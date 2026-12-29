@@ -699,6 +699,7 @@ def test_differencing_two_dumps_equals_a_fresh_accumulator_over_that_window(
         "both the volume and the salt path")
 
 
+@pytest.mark.usefixtures("float64")
 def test_the_final_row_reproduces_the_transports_txt_whole_run_mean(tmp_path):
     """The CSV and transports.txt must be two views of the SAME numbers.
 
@@ -1272,6 +1273,7 @@ def test_gateway_step_require_salt_raises_without_the_pair():
         gateway_step(acc, stack, s1, z_coord, geom, require_salt=True)
 
 
+@pytest.mark.usefixtures("float64")
 def test_gateway_exact_salt_orientation_on_a_synthetic_pair():
     """Hand-set constant v-face salt flux => exact transport is c * sum of
     signed selected face lengths, computable independently from the geometry.
@@ -1306,6 +1308,7 @@ def test_gateway_exact_salt_orientation_on_a_synthetic_pair():
     np.testing.assert_allclose(np.asarray(a2.salt_exact), -want, rtol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_end_to_end_exact_column_differs_from_upwind_on_a_front(tmp_path):
     """Driver-shaped chain with BOTH captures on and a salinity front: the
     CSV's exact column must differ from the upwind column (that difference IS

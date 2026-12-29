@@ -13,18 +13,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import divergence_cell_3d, tangential_velocity_3d
 from legoesm.core.precision import cast_pytree
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.voronoi import VoronoiMesh, compute_upup_cells
 from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
-from legoesm.ocean.dynamics.advection_mpas import (
-    compute_upup_cells,
-    tvd_tracer_to_edges,
-)
+from legoesm.ocean.dynamics.advection_mpas import tvd_tracer_to_edges
 from legoesm.ocean.dynamics.barotropic_implicit_mpas import (
     barotropic_implicit_mpas,
 )
@@ -32,7 +31,6 @@ from legoesm.ocean.dynamics.barotropic_mpas import (
     barotropic_substeps_mpas,
     reconcile_3d_velocity,
 )
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     compute_max_level_edge_bot,
     min_cell_to_edge,
@@ -1365,12 +1363,15 @@ class MPASOceanModel(IntegrationMixin):
 
         # Final state construction with explicit land masking
         T_final = T_corrected
-        # Clamp salinity >= 0.  The virtual_salt_flux closure uses a
-        # constant S_ref (not local S) so it can overshoot to negative
-        # values in shallow cells with large freshwater input (e.g.
-        # Hudson Bay).  The real_freshwater closure would avoid this
-        # but virtual_salt_flux is the standard Boussinesq approach.
-        S_final = jnp.maximum(S_corrected, 0.0)
+        # Keep salinity >= 0 without adding salt: the column's other cells pay
+        # for the clip (a column with net negative salt is still zeroed).  Two
+        # things undershoot: the smooth upwind side (#2994), and the
+        # virtual_salt_flux closure, which uses a constant S_ref (not local S)
+        # and can overshoot to negative values in shallow cells with large
+        # freshwater input (e.g. Hudson Bay).  The real_freshwater closure
+        # would avoid the latter, but virtual_salt_flux is the standard
+        # Boussinesq approach.
+        S_final, _ = conservative_positive_clip(S_corrected, h_k_new)
 
         # Padding edges (dvEdge = 0) see wind stress and vertical mixing but
         # nothing that balances them; zero them so they cannot grow without

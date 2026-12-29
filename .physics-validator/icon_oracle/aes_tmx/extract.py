@@ -19,6 +19,19 @@ ICON_SHA256 = {  # pinned release-2026.10-public 7de853356c
         "17a5c4915b3a605401d81883c1e7bca84dbc41f4138f9c57bc880ee33c58162b",
     "atm_dyn_iconam/mo_nh_vert_interp_les.f90":
         "c0e984de842463911ccf51004d5f35196daf2ae19f72145eaab59a6071601643",
+    "atm_phy_aes/tmx/mo_vdf.f90":
+        "ef5c5287bdbd76445039f6d8ffcc23093e2b8abd94e5817eecb94810a43d9d1f",
+}
+
+# Line ranges copied byte for byte into <name>.inc, which oracle_horizontal.f90 #includes
+# with local variables of ICON's names (RULES.md O5).
+INCLUDES = {
+    "diagnostics": ("atm_phy_aes/tmx/mo_vdf_atmo.f90", 364, 430),
+    "tracer": ("atm_phy_aes/tmx/mo_vdf.f90", 835, 875),
+    "energy": ("atm_phy_aes/tmx/mo_vdf.f90", 1116, 1159),
+    "hor_wind": ("atm_phy_aes/tmx/mo_vdf.f90", 1324, 1430),
+    "stress": ("atm_phy_aes/tmx/mo_vdf.f90", 1482, 1490),
+    "vert_wind": ("atm_phy_aes/tmx/mo_vdf.f90", 1774, 1893),
 }
 
 MODULES = {
@@ -43,6 +56,23 @@ MODULES = {
     TYPE(t_vdf_atmo_config) :: config
     TYPE(t_domain), POINTER :: domain
   END TYPE t_vdf_atmo
+"""),
+    "tmx_vdf_atmo_h_x": ("atm_phy_aes/tmx/mo_vdf_atmo.f90", [
+        "compute_normal_velocity_edge", "interpolate_normal_velocity_edge_interface",
+        "compute_velocity_gradient_tensor", "compute_shear",
+        "get_horizontal_divergence_strain_rate_cell", "interpolate_rate_of_strain_full2half_edge2cell",
+        "interpolate_eddy_viscosity2half_vertex", "interpolate_eddy_viscosity2half_edge"], """\
+  USE mo_kind,               ONLY: wp, vp
+  USE mo_impl_constants,     ONLY: min_rlvert_int, min_rledge_int
+  USE mo_impl_constants_grf, ONLY: grf_bdywidth_e
+  USE mo_model_domain,       ONLY: t_patch
+  USE mo_loopindices,        ONLY: get_indices_c, get_indices_e
+  USE mo_nonhydro_types,     ONLY: t_nh_metrics
+  USE mo_intp_data_strc,     ONLY: t_int_state
+  USE mo_vdf_atmo_memory,    ONLY: t_vel_grad_tensor
+  USE mo_icon_interpolation_scalar, ONLY: cells2verts_scalar, cells2edges_scalar
+  IMPLICIT NONE
+  PUBLIC
 """),
     "tmx_vert_interp_les_x": ("atm_dyn_iconam/mo_nh_vert_interp_les.f90", [
         "vert_intp_full2half_cell_3d", "brunt_vaisala_freq"], """\
@@ -69,16 +99,24 @@ def span(lines, name):
     return beg[0], end[0]
 
 
+def pinned_lines(src, rel):
+    raw = (src / rel).read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != ICON_SHA256[rel]:
+        raise SystemExit(f"{rel}: sha256 {sha} != pinned {ICON_SHA256[rel]}")
+    print(f"file {rel} sha256 {sha}")
+    return raw.decode().splitlines(keepends=True)
+
+
 def main(src, out):
     src, out = pathlib.Path(src), pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    for name, (rel, b, e) in INCLUDES.items():
+        text = "".join(pinned_lines(src, rel)[b - 1:e])
+        print(f"  include {rel}:{b}-{e} {name} sha256 {hashlib.sha256(text.encode()).hexdigest()}")
+        (out / f"{name}.inc").write_text(text)
     for mod, (rel, names, head) in MODULES.items():
-        raw = (src / rel).read_bytes()
-        sha = hashlib.sha256(raw).hexdigest()
-        if sha != ICON_SHA256[rel]:
-            raise SystemExit(f"{rel}: sha256 {sha} != pinned {ICON_SHA256[rel]}")
-        print(f"file {rel} sha256 {sha}")
-        lines = raw.decode().splitlines(keepends=True)
+        lines = pinned_lines(src, rel)
         body = []
         for n in names:
             b, e = span(lines, n)

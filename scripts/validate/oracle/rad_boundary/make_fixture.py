@@ -9,7 +9,7 @@ Earth-Sun distance factor, cos zenith, direct and diffuse ocean albedo).
 
 Points (tier-1 audit set, /burg/glab/users/pg2328/oracle_audit/radiation_boundary_inputs):
 7 columns x 9 simulation days x 48 half-hours.  The calendar day is the production
-map ``forcing.time_utils.day_to_calendar`` (day_of_year, 1.0 = Jan 1 00Z), which is
+map ``core.time_utils.day_to_calendar`` (day_of_year, 1.0 = Jan 1 00Z), which is
 CESM's calday origin.  The orbit is legoESM's ``earth_orbit()``; CESM's ``mvelp`` is
 the longitude of perihelion minus 180 deg (shr_orb_params adds it back).
 
@@ -23,8 +23,8 @@ import sys
 
 import numpy as np
 
-from legoesm.atmosphere.physics.radiation.solar import earth_orbit
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.core.solar import earth_orbit
+from legoesm.core.time_utils import day_to_calendar
 
 ORACLE, CIME, OUT = sys.argv[1:4]
 

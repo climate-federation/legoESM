@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from tests.test_cases.colliding_modons import (
+from legoesm.atmosphere.idealized.colliding_modons import (
     _MODON_H0,
     _MODON_LAT0,
     _MODON_LON1,

@@ -798,7 +798,7 @@ _MB2_FILES = range(int(DAY0) + 1, int(DAY1) + 1)        # windows [d-1, d): Dec 
 
 def _band_int(x, p_half, lo, hi, g0):
     """sum_k x_k dp_k w_k / g over the pressure band [lo, hi) Pa; x (..., col, lev)."""
-    from legoesm.diagnostics.process_ledger import pressure_band_weight
+    from legoesm.core.process_ledger import pressure_band_weight
     w = np.asarray(pressure_band_weight(p_half, lo, hi))
     return (x * w * np.diff(p_half, axis=-1)).sum(-1) / g0
 
@@ -809,7 +809,7 @@ def mombud2(run, mombud_npz, ctl_run, era5_dir, out, ex_run):
     from enso_zm_offline import _to_plev
     import enso_bulk_flux_anomaly as e
     from legoesm import constants
-    from legoesm.diagnostics.process_ledger import LEDGER_PROCESSES
+    from legoesm.core.process_ledger import LEDGER_PROCESSES
     g0, R = constants.g, constants.R_earth
     ref = list(e._REF_YEARS)
     assert ref == [y for y in range(1991, 2001) if y != 1997], f"pre-registered ERA5 years, got {ref}"

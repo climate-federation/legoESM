@@ -525,7 +525,8 @@ def spectral_horizontal_quadrature_probe(grid, hc, metric, state, label, dataset
         uv_from_vordiv_3d, vordiv_from_uv_3d,
     )
 
-    cfg = sn.SpectralNHConfig()
+    # horizontal continuity is in the slow tendency only in the stage-held split
+    cfg = sn.SpectralNHConfig(substep_horizontal_acoustic=False)
     tendency = sn.spectral_nh_slow_tendencies(
         state, grid, hc, metric, cfg, physics_tendency=None)
     theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data)
@@ -737,13 +738,15 @@ def height_vertical_paths(out, rows, provenance, record):
     rho = jnp.broadcast_to(hc.rho_ref, (mesh.nCells, 10))
     from legoesm.timestepping.split_explicit import SplitExplicitConfig
     nhcfg = nh.MPASCompressibleEulerConfig()
+    theta_coefs = nh.mpas_advection_coefficients(mesh)
     def native_acoustic_mp(dt):
-        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg)
+        return nh.mpas_acoustic_substeps(ns, None, dt, 1, SplitExplicitConfig(), hc, metric, nhcfg, mesh, theta_coefs)
     drho = jax.jvp(lambda dt: native_acoustic_mp(dt).rho_prime.data,
                    (jnp.array(0.0),), (jnp.array(1.0),))[1]
     dm_nh = drho * hc.dz * metric.jacobian[..., None]
     with observe(nh, "_vertical_advection_height_1d", "MPAS NH/height", "height", rho, dm_nh, True):
-        nh.mpas_compressible_euler_slow_tendencies(ns, mesh, hc, metric, nh.MPASCompressibleEulerConfig())
+        nh.mpas_compressible_euler_slow_tendencies(ns, mesh, hc, metric, nh.MPASCompressibleEulerConfig(),
+                                                   theta_coefs=theta_coefs)
     acoustic = native_acoustic_mp(jnp.array(1.0))
     assert np.array_equal(acoustic.tracers.data, ns.tracers.data)
     record("MPAS NH/height", "acoustic-only step; tracers unchanged", 1.0, ns.tracers.data[..., 0],
@@ -819,11 +822,11 @@ def height_vertical_paths(out, rows, provenance, record):
     # census state above and separately label the nonuniform supplemental states.
     spectral_fixture = runpy.run_path(str(root /
         "tests/atmosphere/nonhydrostatic/unit/test_spectral_nh.py"))
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import TC2_PARAMS
+    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import LEGOESM_TC2_PARAMS
     provenance["spectral_nonflat_fixture"] = dict(
         name="supplemental_TC2a_metric", state="rough seed1 + positive packed q + census sine w",
         scope="same supplemental Earth-grid state, only terrain metric replaced; not a TC2a integration",
-        metric_parameters={k: np.asarray(value).item() for k, value in TC2_PARAMS.items()},
+        metric_parameters={k: np.asarray(value).item() for k, value in LEGOESM_TC2_PARAMS.items()},
         terrain_lanes=["matrix spectral TC1 mountain", "matrix spectral TC2a gap mountain",
                        "bench_spectral_nh TC1 mountain (existing flat fallback on initialization error)",
                        "factory with supplied nonflat terrain metric"],

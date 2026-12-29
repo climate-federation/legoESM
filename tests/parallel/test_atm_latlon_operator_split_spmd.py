@@ -29,6 +29,8 @@ import numpy as np
 import pytest
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState
 from legoesm.grids.latlon import create_latlon_grid
@@ -158,7 +160,8 @@ def _build_harness(use_polar_filter=False, energy_fixer=False):
         C_H=None, C_E=None, albedo_ice=None, albedo_ocean=None,
         ghg_vmr_override=None, hs_newtonian_relax=None,
         energy_consistent_moisture_clip=False,
-        do_sat_adjust=True, fix_moisture=False,
+        do_sat_adjust=True, sat_adjust_rh_width=SEGMENT_SAT_ADJUST_RH_WIDTH,
+        fix_moisture=False,
         sigma_full=sigma.sigma_full, dsigma=sigma.dsigma, grid=grid,
         owned_mask=None, qv_smooth_coeff=0.02,
         fric_decay=jnp.ones((NLEV,)), hyperdiffusion_3d=hyperdiffusion_3d,
@@ -198,8 +201,14 @@ def test_operator_split_spmd_matches_serial(use_polar_filter, energy_fixer):
         f"carry T not lat-partitioned (spec={c_b.T.sharding.spec})"
     assert "lat" in c_b.tke.sharding.spec, \
         f"flattened tke not lat-partitioned (spec={c_b.tke.sharding.spec})"
+    # Non-vacuity: the bands exchange rows inside the step (gather, serial step,
+    # scatter would not), and its output holds one band per device.
+    assert "ppermute" in str(jax.make_jaxpr(step_dev)(c_b, f_b))
+    assert "ppermute" not in str(jax.make_jaxpr(step_none)(carry, forcing))
     for _ in range(n_steps):
         c_b = step_dev(c_b, f_b)
+    bands = {s.index[0].indices(N_LAT)[:2] for s in c_b.T.addressable_shards}
+    assert len(bands) == N_DEV, bands
     rep = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
     c_b = jax.tree.map(lambda x: np.asarray(jax.device_put(x, rep)), c_b)
 
@@ -248,13 +257,6 @@ def test_operator_split_spmd_matches_serial(use_polar_filter, energy_fixer):
                                    statics.grid, statics.dsigma))
         assert abs(d - float(carry.target_mass)) / float(carry.target_mass) \
             < 1e-12, d
-
-    # Non-vacuity: the band decomposition GENUINELY ran (T cut truncation is
-    # present -> sharding did not collapse to single-device).
-    t_diff = float(np.max(np.abs(np.asarray(c_s.T) - np.asarray(c_b.T))))
-    assert t_diff > 1e-12, (
-        f"T bit-identical to serial ({t_diff:.2e}) — the band decomposition did "
-        f"not actually run; the gate would be vacuous.")
 
 
 def _mock_step_unified_rad_marking(need_rad, *args, **kwargs):

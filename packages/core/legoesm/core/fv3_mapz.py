@@ -1117,7 +1117,8 @@ def map1_q2(pe1, q1, pe2, dp2, km: int, kn: int, iv: int, kord: int,
     """
     pe1, q1, pe2 = _map_common(pe1, q1, pe2, km, kn, "map1_q2")
     dp2 = jnp.asarray(dp2)
-    require_uniform_float_jax("map1_q2", {"dp2": dp2})
+    require_uniform_float_jax("map1_q2", {
+        "pe1": pe1, "q1": q1, "pe2": pe2, "dp2": dp2})
     if dp2.shape != (q1.shape[0], kn + 1):
         raise ValueError(f"map1_q2: dp2 must be 1-based (im, kn+1) = "
                          f"({q1.shape[0]}, {kn + 1}), got {dp2.shape}")
@@ -1251,6 +1252,11 @@ class LagrangianToEulerianOut(NamedTuple):
     omga: jnp.ndarray
     w: jnp.ndarray
     delz: jnp.ndarray
+    #: ``w_limiter_diag`` only: per column ``(n, n, 2)``, what the w limiter
+    #: took out -- [..., 0] kinetic energy sum(0.5 (w_in^2 - w_out^2) delp),
+    #: [..., 1] vertical momentum sum((w_in - w_out) delp), both [Pa m2/s2]
+    #: resp. [Pa m/s] (divide by g for per-area mass weighting)
+    w_limiter_removed: jnp.ndarray | None = None
     # Output-only column budgets, J/m² (momentum: kg m/s/m²), or None
     # when heat return is statically disabled / the limiter is not used.
     w_limiter_energy: jnp.ndarray | None = None
@@ -1469,7 +1475,8 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                            w=None, delz=None, ws=None, kord_wz=9,
                            w_limiter=False, w_limiter_heat_return=True, rdgas=None, grav=None,
                            fill=False, do_sat_adj=False, do_inline_mp=False,
-                           do_adiabatic_init=False, defer_close=False):
+                           do_adiabatic_init=False, defer_close=False,
+                           w_limiter_diag=False):
     """``Lagrangian_to_Eulerian`` for ONE face (fv_mapz.F90:62-1080).
 
     FUNCTIONAL twin of ``fv3_native_mapz.lagrangian_to_eulerian``: that
@@ -1727,6 +1734,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
             q_out.append(unpad1(q2))
 
     ww = None
+    wlim = None
     limiter_energy = limiter_residual = escape_momentum = escape_energy = None
     if not hydrostatic:
         # :347-355 -- w in LINEAR p; kord_wz=9 selects iv=-2, whose bottom
@@ -1738,8 +1746,9 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         dzw = unpad1(map1_ppm(pe1, pad1(dzw), pe2, km, km, 1, abs_kord_tm))
         dzw = -dzw * delp_w                                  # :361-365
         if w_limiter:                                        # :368-418
+            ww_in = ww
             if w_limiter_heat_return:
-                wb = ww
+                wb = ww_in
                 ww, w_pre_escape = _w_limiter_column(
                     wb, delp_w, km, return_pre_escape=True)
                 # Positive D is KE removed (w positive upward); add exactly
@@ -1768,6 +1777,11 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                                  * (top_b + top_a) / grav)
             else:
                 ww = _w_limiter_column(ww, delp_w, km)
+            if w_limiter_diag:           # static; output only
+                wlim = jnp.stack(
+                    [jnp.sum(0.5 * (ww_in ** 2 - ww ** 2) * delp_w, axis=1),
+                     jnp.sum((ww_in - ww) * delp_w, axis=1)], axis=-1)
+                wlim = jnp.transpose(wlim.reshape(n, n, 2), (1, 0, 2))
 
     pk_w = unpad1(pk2)                                       # :424-428
     omw = None
@@ -1865,6 +1879,8 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
     return LagrangianToEulerianOut(
         pe=pe_o, peln=peln_o, pk=pk_o, pkz=pkz_o, delp=delp_o, pt=pt_o,
         u=u_o, v=v_o, ps=ps_o, q=q_o, omga=omga_o, w=w_o, delz=delz_o,
+        w_limiter_removed=(wlim if (w_limiter_diag and w_limiter
+                                    and not hydrostatic) else None),
         w_limiter_energy=(None if limiter_energy is None else
                           _cols_ij(limiter_energy, n, n)),
         w_limiter_energy_residual=(None if limiter_residual is None else
@@ -1949,8 +1965,8 @@ map1_q2_jit = make_map1_q2_jit()
 _L2E_STATIC = (
     "ptop", "akap", "cp", "r_vir", "km", "n", "ng", "kord_mt", "kord_tm",
     "kord_tr", "sphum_index", "last_step", "hydrostatic", "adiabatic",
-    "consv", "kord_wz", "w_limiter", "w_limiter_heat_return", "rdgas", "grav", "fill",
-    "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
+    "consv", "kord_wz", "w_limiter", "w_limiter_diag", "w_limiter_heat_return",
+    "rdgas", "grav", "fill", "do_sat_adj", "do_inline_mp", "do_adiabatic_init")
 
 
 def make_lagrangian_to_eulerian_jit(fn=lagrangian_to_eulerian):

@@ -29,6 +29,8 @@ from legoesm.atmosphere.physics._ifs_thermo import (
     ifs_thermo, lego_thermo, satur_qsat,
 )
 
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
+
 _FIX = Path(__file__).parent / "oracle_fixtures" / "bechtold_ifs.npz"
 _TOL = 1.0e-10  # user-approved oracle-match tolerance (max relative error, fp64)
 _GROUPS = ("L32", "L137", "STRESS")
@@ -327,9 +329,6 @@ def test_column_water_budget(fix, arm):
     assert rel <= _TOL
 
 
-_DX = 1.0e5  # m, the grid length make_fixture.py encoded in PGAW
-
-
 def test_wrapper_matches_openifs(fix):
     """The BechtoldConfig.use_ifs_ascent path, seam included (pipeline
     surface fluxes negated into the IFS sign, PGAW from dx_m, hydrostatic
@@ -445,37 +444,6 @@ def test_wrapper_tunable_reaches_cumastrn(fix, field):
 # --- #2209 (main): reverse-mode gradients through the clamped square roots,
 # carried onto this port.  Sounding and kwargs as the removed reduced chain's
 # tests/unit/test_ifs_faithful.py.
-
-def _deep_column(nlev=30, ps=101300.0):
-    from legoesm import constants
-    from legoesm.atmosphere.physics.thermodynamics import compute_moist_adiabat
-    from legoesm.thermo import saturation_specific_humidity
-
-    sig_h = np.linspace(0.0, 1.0, nlev + 1)
-    p_half = (sig_h * ps)[None, :].astype(np.float32).copy()
-    p_half[0, 0] = max(p_half[0, 0], 1000.0)
-    p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
-    pf = p_full[0].astype(np.float64)
-    T0, q0 = 300.0, 0.017
-    rcpl = constants.R_d / constants.c_pd
-    Tad = np.asarray(compute_moist_adiabat(
-        jnp.array([T0]), jnp.array(pf)[None, :], jnp.array([q0])))[0]
-    T = np.where(pf > 95000, T0 * (pf / ps) ** rcpl, Tad - 1.0)
-    T = np.where(pf < 15000, np.maximum(T, 200.0), T)
-    qs = np.asarray(saturation_specific_humidity(jnp.array(T), jnp.array(pf)))
-    q = np.minimum(np.where(pf > 95000, q0, 0.8 * qs), q0)
-    return (jnp.asarray(T[None, :], jnp.float32), jnp.asarray(q[None, :], jnp.float32),
-            jnp.asarray(p_full), jnp.asarray(p_half))
-
-
-def _kwargs(ncol, nlev):
-    z = jnp.zeros((ncol, nlev))
-    return dict(u=z, v=z, conv_prog_profile=z, conv_stoch_state=jnp.zeros(ncol),
-                prng_key=None, dt=112.5, land_frac=jnp.zeros(ncol),
-                shf_w_m2=jnp.full((ncol,), -20.0),
-                lhf_w_m2=jnp.full((ncol,), -100.0),
-                dT_dt_dyn=z, dq_dt_dyn=z)
-
 
 @pytest.fixture
 def _x64():

@@ -8,6 +8,7 @@ the pipeline-level kick is pinned in test_air_sea_flux_coupling_conservation.
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -24,6 +25,8 @@ from legoesm.thermo import (
     latent_heat_vaporization,
     surface_latent_heat,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 SHAPE = (2, 3)
 
@@ -181,3 +184,110 @@ def test_cesm_ocean_law_water_inverts_with_the_constant_it_charges():
     (_, _, _, lh_t, _), water = compute_tiled_surface_fluxes(
         u, v, T_air, q_v, rho, tiles, cfg, other, other, return_water=True)
     np.testing.assert_allclose(np.asarray(water), np.asarray(lh_t / constants.L_v), rtol=1e-12)
+
+
+# --- water that leaves snow or ice -------------------------------------------------------
+
+
+def test_the_heat_of_fusion_stays_with_the_ice():
+    """The atmosphere counts snow at -L_f per kilogram, so does the store it falls on, and the
+    store that sublimates pays L_s: of that the air takes up L_v alone.  Frost is the mirror.
+    With CAM6's constant latent heats nothing is added to the sensible heat at all."""
+    evap = jnp.asarray([3.0e-5, -2.0e-5, 1.0e-5])
+    frozen = jnp.asarray([3.0e-5, -2.0e-5, 0.4e-5])
+    cfg = SurfaceLayerConfig(prescribed_frozen_evap_kg_m2_s=frozen)
+    lhflx = constants.L_v * (evap - frozen) + constants.L_s * frozen
+    np.testing.assert_allclose(latent_enthalpy_correction(lhflx, evap, cfg), 0.0, atol=1e-10)
+    np.testing.assert_allclose(latent_enthalpy_correction(lhflx, evap),          # not told
+                               constants.L_f * frozen, rtol=1e-9)
+    # one closed system: the ice store loses `frozen` counted at -L_f and pays lhflx
+    T = 255.0
+    paid = latent_heat_sublimation(T) * frozen
+    store = -paid + constants.L_f * frozen
+    air = constants.L_v * frozen + latent_enthalpy_correction(paid, frozen, cfg)
+    np.testing.assert_allclose(store + air, 0.0, atol=1e-10)
+
+
+@pytest.mark.parametrize("key", ["evap_land_frozen", "evap_frozen_hb"])
+@pytest.mark.parametrize("scheme", ["louis", "clubb_lite", "clubb"])
+def test_the_column_is_not_warmed_by_the_fusion_heat_of_sublimated_ice(scheme, key, monkeypatch):
+    """MPAS lane: the part of the land's (or the coupler's) water that left ice lowers the
+    column's heat by L_f per kilogram; no reported flux and no vapour moves."""
+    from legoesm.atmosphere.physics.turbulence import config as tcfg
+    from tests.unit.test_column_lane_handback import _hb_keys, _mpas_case, _turb
+    from tests.unit.test_coupled_water_heat import _column_heat
+    real = tcfg.TurbulenceConfig
+    monkeypatch.setattr(tcfg, "TurbulenceConfig", lambda **kw: real(**{**kw, "scheme": scheme}))
+    case = _mpas_case()
+    _, sigma, state, ncol = case
+    sst, full = jnp.full((ncol,), 301.0), lambda x: jnp.full((ncol,), x)  # noqa: E731
+    f_land = np.linspace(0.0, 1.0, ncol)
+    base = {"T_sfc": sst, "T_sfc_ocean": sst, "shflx_land": full(40.0), "lhflx_land": full(60.0),
+            "evap_land": full(2.0 ** -15)}
+    share = f_land
+    if key == "evap_frozen_hb":
+        base.update(_hb_keys(ncol, jnp.asarray(0.6 * (1.0 - f_land))))
+        share = 1.0
+    frozen = jnp.linspace(-1.0e-5, 3.0e-5, ncol)
+    a, b = _turb(f_land, base, case), _turb(f_land, {**base, key: frozen}, case)
+    gain = _column_heat(b, sigma, state.p_s.data) - _column_heat(a, sigma, state.p_s.data)
+    np.testing.assert_allclose(gain, -constants.L_f * share * np.asarray(frozen), atol=1e-8,
+                               rtol=1e-5 if scheme == "clubb_lite" else 1e-8)
+    for name in ("shflx_sfc", "lhflx_sfc", "evap_sfc"):
+        np.testing.assert_allclose(getattr(b, name).data, getattr(a, name).data, rtol=1e-12,
+                                   err_msg=name)
+    # told on, for the energy budget of the run
+    assert a.evap_frozen_sfc is None
+    np.testing.assert_allclose(b.evap_frozen_sfc.data, share * np.asarray(frozen), rtol=1e-12)
+
+
+@pytest.mark.parametrize("surface", ["cice", "ice_most", "tiled", "prescribed_land"])
+@pytest.mark.parametrize("q_air", [2.0e-4, 2.5e-3])
+def test_each_frozen_surface_tells_its_water(surface, q_air, monkeypatch):
+    """The ice laws that charge L_s and the prescribed land below freezing report their water as
+    ice's, in both directions; the tiled ice law charges L_v and reports none."""
+    from legoesm.atmosphere.physics.turbulence import integration as ti
+    from legoesm.atmosphere.physics.turbulence import louis
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.thermo import prescribed_land_frozen_fraction, prescribed_land_latent_heat
+    from tests.unit.test_column_lane_handback import _mpas_case
+    mesh, sigma, state, ncol = _mpas_case()
+    state = state._replace(T=state.T.replace(data=jnp.full_like(state.T.data, 258.0)),
+                           tracers={"q_v": state.T.replace(data=jnp.full_like(state.T.data, q_air))})
+    told = []
+    real = louis.latent_enthalpy_correction
+
+    def spy(lhflx, evap, config=None):
+        told.append((evap, config.prescribed_frozen_evap_kg_m2_s))
+        return real(lhflx, evap, config)
+    monkeypatch.setattr(louis, "latent_enthalpy_correction", spy)
+    law = surface if surface != "prescribed_land" else "ocean"
+    tc = ti.materialize_sub_config(TurbulenceConfig(scheme="louis"))
+    tc = tc._replace(louis=tc.louis._replace(surface=tc.louis.surface._replace(sea_ice_tile_law=law)))
+    f_land, cover = jnp.linspace(0.0, 0.8, ncol), jnp.linspace(0.9, 0.1, ncol)
+    full = lambda x: jnp.full((ncol,), x)  # noqa: E731
+    if surface == "prescribed_land":
+        forcing = {"T_sfc": full(256.0), "T_sfc_land": full(256.0), "T_sfc_nonland": full(272.0),
+                   "prescribed_land_z0_m": jnp.asarray(0.1),
+                   "prescribed_land_phase_width_K": jnp.asarray(1.0)}
+    else:
+        z = jnp.zeros(ncol)
+        forcing = {"T_sfc": full(256.0), "T_sfc_ocean": full(262.0), "sea_ice_frac": cover,
+                   "T_sfc_ice": full(255.0), "T_sfc_water": full(271.5),
+                   "shflx_land": z, "lhflx_land": z, "evap_land": z}
+    fn = ti.make_turbulence_physics(tc, model_type="mpas", dt=600.0, f_land=f_land)
+    out = fn(state, mesh, sigma, forcing=forcing)
+    out = out[0] if isinstance(out, tuple) else out
+    (_, frozen), = told
+    if surface == "tiled":
+        assert frozen is None
+        return
+    if surface == "prescribed_land":
+        T = full(256.0)
+        want = f_land * prescribed_land_frozen_fraction(T) * out.lhflx_land.data / prescribed_land_latent_heat(T)
+        assert float(prescribed_land_frozen_fraction(T).min()) > 0.99
+    else:
+        L = constants.L_s if surface == "cice" else latent_heat_sublimation(255.0)
+        want = (1.0 - f_land) * cover * out.lhflx_ice.data / L
+    np.testing.assert_allclose(frozen, want, rtol=1e-12)
+    assert np.all(np.sign(np.asarray(want)[1:-1]) == (1.0 if q_air < 1.0e-3 else -1.0))

@@ -25,6 +25,8 @@ from legoesm.driver.component_factory import (
     DiffusionCoeffs,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 # =========================================================================
 # Helpers
@@ -999,6 +1001,43 @@ def test_tracer_vertical_lane_default_and_refusal(grid_type, discretization, ver
         scheme, driver_solver_name(cfg),
         mpas_vert_advection_scheme=cfg.dycore.mpas_vert_advection_scheme) == expected
 
+
+
+@pytest.mark.parametrize("scheme", ["form", "ppm"])
+def test_wind_vertical_scheme_reaches_the_mpas_dycore(scheme):
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    cfg = _make_config(grid_type="mpas", discretization="mpas", nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        mpas_wind_vertical_scheme=scheme, energy_fixer=True))
+    model = create_atmosphere_dycore(cfg, create_grid("mpas", 1, lloyd_iterations=2),
+                                     make_cam6_l32_levels())
+    assert model.config.wind_vertical_scheme == scheme
+
+
+@pytest.mark.parametrize("scheme,coef", [("flux_fct", 1.0), ("flux_fct3", 1.0), ("flux_fct3", 0.25)])
+def test_tracer_horizontal_scheme_reaches_the_mpas_dycore(scheme, coef):
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    cfg = _make_config(grid_type="mpas", discretization="mpas", nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        mpas_tracer_horizontal_scheme=scheme, mpas_tracer_coef_3rd_order=coef))
+    model = create_atmosphere_dycore(cfg, create_grid("mpas", 1, lloyd_iterations=2),
+                                     make_cam6_l32_levels())
+    assert model.config.tracer_horizontal_scheme == scheme
+    assert model.config.tracer_coef_3rd_order == coef
+    assert model.config.theta_horizontal_scheme == "form"
+
+
+def test_theta_horizontal_scheme_reaches_the_mpas_dycore():
+    from legoesm.grids.factory import create_grid
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    cfg = _make_config(grid_type="mpas", discretization="mpas", nlev=32)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(
+        mpas_theta_horizontal_scheme="mpas3", energy_fixer=True))
+    model = create_atmosphere_dycore(cfg, create_grid("mpas", 1, lloyd_iterations=2),
+                                     make_cam6_l32_levels())
+    assert model.config.theta_horizontal_scheme == "mpas3" and model._adv_coefs is not None
 
 
 @pytest.mark.parametrize("grid_type,discretization", [("mpas", "mpas"), ("latlon", "latlon_cgrid")])

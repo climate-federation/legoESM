@@ -47,6 +47,8 @@ from legoesm.ice.ponds import step_ponds
 from legoesm.ice.transport import advect_ice_tracers
 from legoesm.grids.latlon import create_latlon_grid
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ==============================================================================
 # Lipscomb 2001 remap

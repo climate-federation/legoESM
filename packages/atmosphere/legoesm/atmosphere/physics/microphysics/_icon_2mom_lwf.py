@@ -145,9 +145,8 @@ def lwf_constants():
               for sp, fits in _FITS.items() for name, values in fits.items()}
     for sp in _FITS:
         # Both Vivek particles share these five default-REAL constructor values.
-        for key, value in zip(("cnorm1", "cnorm2", "cnorm3", "cmelt1", "cmelt2"),
-                              ("0.5", "4.0", "0.5", "7.246261", "0.666666")):
-            result[f"lwf_{sp}_lwf_{key}"] = tables._f32(value)
+        for key, value in tables._VIVEK_LWF.items():
+            result[f"lwf_{sp}_{key}"] = value
     result.update(_MELTING_PARAMETERS)
     result.update({f"lwf_{name}": value for name, value in _HAIL_COEFFICIENTS.items()})
     return result

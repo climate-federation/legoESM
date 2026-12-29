@@ -31,7 +31,12 @@ try:
 except ImportError:  # pragma: no cover
     from jax.experimental.shard_map import shard_map
 
-from legoesm.grids.halo import pad_halo_local, compute_halo_interp_offsets
+from legoesm.grids.halo import (
+    compute_halo_interp_offsets,
+    compute_halo_interp_offsets_ed,
+    compute_halo_interp_offsets_ed_h2,
+    pad_halo,
+)
 from legoesm.parallel.cubesphere_exchange import (
     _make_exchange_ppermute_tiled,
     make_tiled_pad_body,
@@ -52,18 +57,21 @@ def mesh():
     return Mesh(dev, axis_names=("face", "tile_i", "tile_j"))
 
 
-def test_wrapped_tiled_exchange_matches_serial(mesh):
+@pytest.mark.parametrize("halo, build", [
+    (1, compute_halo_interp_offsets), (1, compute_halo_interp_offsets_ed),
+    (2, compute_halo_interp_offsets_ed_h2)])
+def test_wrapped_tiled_exchange_matches_serial(mesh, halo, build):
     rng = np.random.default_rng(1)
     ref = jnp.asarray(rng.standard_normal((6, N, N)))
-    offs = compute_halo_interp_offsets(N)
-    serial = np.asarray(pad_halo_local(ref, interp_offsets=offs))
+    offs = build(N)
+    serial = np.asarray(pad_halo(ref, halo=halo, interp_offsets=offs))
 
     sharding = NamedSharding(mesh, P("face", "tile_i", "tile_j"))
     ref_sh = jax.device_put(ref, sharding)
-    fn = _make_exchange_ppermute_tiled(mesh, ndim=3, halo=1,
+    fn = _make_exchange_ppermute_tiled(mesh, ndim=3, halo=halo,
                                        with_offsets=True)
     out = fn(ref_sh, jnp.asarray(offs))
-    blk = NL + 2
+    blk = NL + 2 * halo
     for shard in out.addressable_shards:
         f = shard.index[0].start or 0
         ti = (shard.index[1].start or 0) // blk

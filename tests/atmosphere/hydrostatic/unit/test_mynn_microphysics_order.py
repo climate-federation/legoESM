@@ -23,10 +23,10 @@ from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.turbulence.config import (
     MYNN25Config, SurfaceLayerConfig, TurbulenceConfig,
 )
+from legoesm.core.column_integrals import column_mass_integral
 from legoesm.core.field import Field
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.core.state import HydrostaticState
-from legoesm.diagnostics.column_integrals import column_mass_integral
 from legoesm.grids.vertical import create_sigma_coordinate
 
 DT = 600.0

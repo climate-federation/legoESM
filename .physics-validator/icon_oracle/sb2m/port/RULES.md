@@ -46,7 +46,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | S23 | equidistant table lookups `estick_ltab_equi`, `incgfct_lower_lookup`, `incgfct_upper_lookup`, `dmin_wg_gr_ltab_equi` | tables from S2 / the D_min file; indices from S8 | clamp with `_fmin`/`_fmax` in source argument order, S8 index `min(floor((x - x(1))*odx), n-2)` (0-based; gamma tables `floor(x*odx)` since x(1) = 0), interpolation in source operation order (`upper`: `igf(n) - igf(iu) - (...)`, then `MAX(., 0.0)`); D_min outer arms: `T >= x2(n2)` -> 0, `T < x2(1)` -> `999.99e0_wp` (REAL(wp)), tetra-linear in the source's p, T, q_w, q_i order |
 | S24 | optional shedding arguments PRESENT and `SELECT CASE (cfg_params%itype_shedding_gh)` with the default 0 | no CASE matches 0 | not emitted; the shedding arms (CASE 1, 2) are UNCOVERED (V29/V53/V66) |
 | S25 | repeated in-place updates of one derived-type field within a cell (`ice%q = ice%q + rime_q`, then `ice%n = ice%n + mult_n`, then `q_i = ice%q(i,k)` for the conversion; locals `n_i, q_i, x_i, d_i` taken before the first arm) | per-cell statement order; arms gated by `IF` on the same cell | functional state dict updated in statement order, each arm masked by its condition; locals captured where the source assigns them |
-| S26 | `read_dmin_wetgrowth_table` + `init_dmin_wg_gr_ltab_equi(ndT = 61)` | graupel file attributes within 1e-3 of graupel's (else ICON regenerates; port raises) | host float64: fill (`|d - fill| < 1e-6` -> `999.99` default REAL, S1), unit conversions in source order, `x2(j) = minT + (j-1)*dx2`, `ju` defaults to 1 and the search `EXIT`s at the first bracketing interval, linear resampling in source order; file dims (nqi, nqw, ntemp, npres) transposed to Fortran order |
+| S26 | `read_dmin_wetgrowth_table` + `init_dmin_wg_gr_ltab_equi(ndT = 61)` | file attributes within 1e-3 of the selected particle's geometry | host float64: fill (`|d - fill| < 1e-6` -> `999.99` default REAL, S1), unit conversions in source order, `x2(j) = minT + (j-1)*dx2`, `ju` defaults to 1 and the search `EXIT`s at the first bracketing interval, linear resampling in source order; file dims (nqi, nqw, ntemp, npres) transposed to Fortran order. See [init coverage](../rem_b/RULES.md#driver-and-run-start-initialization) for alternate files and generation. |
 | S27 | constant subtree with an intrinsic of constants (`ams * N0s * GAMMA(bms+1.0_wp)`, `amg * N0g * GAMMA(bmg+1.0_wp)`, `1.0_wp/(1.0_wp+bmg)` in `set_qns` / `set_qng`) | gfortran front end folds it (MPFR, each node correctly rounded) | host-side float64 in source order; `GAMMA` = libm `tgamma` (ctypes), which equals the correctly rounded value for these arguments (Gamma(3) = 2 exact; Gamma(4.1): tgamma = mpmath 300-bit rounded value 0x1.b402035328dd6p+2, CPython `math.gamma` is 1 ulp off and is not used) |
 | S28 | `qi / 1e-10` (`set_qni`), default-REAL literal divisor | no `-fdefault-real-8` | `_f32("1e-10")` as a traced divisor (division kept, S1) |
 | S29 | function result from dummy arguments (`set_qnh_expPSD_N0const(q, 750.0_wp, 1.0e6_wp)`: `pi * rhobulk_hail * N0_h`) | not a PARAMETER: evaluated at run time per call in source order | host-side float64 `(pi*750)*1e6` (IEEE, same order); `N0_h * EXP(LOG(q/den)*0.25_wp)` in the kernel, masked log argument where `q < 1e-20` |
@@ -209,7 +209,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V26 | oracle exposure of S2 state | a/a/a | BIND(C) dump routines per group (coefficient vector with a fixed name list in `run_oracle.py`, each table separately), banked as npz, compared array by array |
 | V27 | S2 acceptance | a/a/a | every coefficient and table entry bitwise (float64 as uint64, float32 as uint32), plus a 1-ulp mutant lane (F) that must fail |
 | V28 | placement of the S2 code | a/a/a | private sibling `microphysics/_icon_2mom_tables.py` (pure NumPy/ctypes, built at import) |
-| V29 | graupel/hail shedding coefficients + their 24 gamma tables (`itype_shedding_gh = 0`) | a/a/a | skipped, UNCOVERED |
+| V29 | graupel/hail shedding coefficients + their 24 gamma tables (`itype_shedding_gh = 0`) | a/a/a | skipped in S2. [Run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization) now covers setup. |
 | V30 | oracle access to the PRIVATE `afrac_*` | a/a/a | read the compiled storage: `nm -S` in the job, address = ctypes address of the exported `.data` symbol `__mo_2mom_mcrph_main_MOD_ice_coeffs` - its nm value + the afrac nm value (size 101*101*4 asserted) |
 | V31 | `setup_diag_coeffs` (read only by `mo_opt_nwp_diagnostics`) | a/a/a | skipped, UNCOVERED |
 | V32 | REAL `cfg_params` fields the processes read | a/a/a | in the S2 dump and the port dict (14 fields) |
@@ -224,9 +224,9 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V41 | (ratify S2) real `**` INTEGER variable as libgcc `__powidf2` | a/a/a | keep |
 | V42 | graupel wet-growth D_min table: ICON default path (read off the source, not voted): `luse_dmin_wetgrowth_table = .true.` (PARAMETER, util.f90:75) -> `read_dmin_wetgrowth_table('dmin_wetgrowth_lookup')` in the run dir; ICON's run setup `run/add_required_atmo_non-hydrostatic_files:10` copies `data/dmin_wetgrowth_lookup.nc` (-> `dmin_wetgrowth_graupelhail_cosmo5.nc`, a_geo/b_geo/a_vel/b_vel = graupel's) "for inwp_gscp==4"; hail's parameters fail the file check -> on-the-fly table, read only by shedding (`itype_shedding_gh = 0`: never) | - | port reads the graupel file; oracle runs with the same file |
 | V43 | where the port reads the D_min file | a/a/a | verbatim copy in `microphysics/data/` + sha256 pin test |
-| V44 | D_min reader | a/a/a | `scipy.io.netcdf_file` (classic CDF-1) |
+| V44 | D_min reader | a/a/a | `scipy.io.netcdf_file` (classic CDF-1). Superseded: `netCDF4`, because ICON also accepts NetCDF4 files ([run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization)) |
 | V45 | oracle cwd for the D_min file | a/a/a | job-private run dir holding a copy of the release file |
-| V46 | hail D_min table (unread with shedding off) | a/a/a | not ported, UNCOVERED |
+| V46 | hail D_min table (unread with shedding off) | a/a/a | skipped in S4. [Run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization) now covers setup. |
 | V47 | ice-stage fixtures | a/a/a | new synthetic mixed-phase columns (~12, T 230-285 K, seeded species, varied w / ice supersaturation, threshold edges), per process + whole call at dt 30/60 s |
 | V48 | ice-stage oracle granularity | a/a/a | per-process BIND(C) wrapper on density-unit arrays of all six species + whole call |
 | V49 | mutant control for S3-S5 | a/a/a | one lane per stage, one process PARAMETER read in that stage moved by relative 2^-50, must fail |
@@ -270,7 +270,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V87 | entry / exit clips | a/a/a | entry clip of q_r..q_h: presence-band positive part (closure W0 uses the same clip); exit clips and the clouds_twomoment_implicit clips cannot bind at any width: hard |
 | V88 | arms already C1 at the switch | a/a/a | rain_evaporation mue6 (both arms 1, slope 0 at D_br): hard |
 | V89 | sedimentation | a/a/a | MIN(vsed q, flux_sum) via `min_tie_first`; implicit_time MAX(0, .) via `clip_q`, scale q_impl (|q_sum| + |q|) |
-| V90 | gap metric | a/a/a | per column, max over the 21 outputs of max_k |soft - hard| / max |hard|, 4 whole-call fixtures, one field at default + all_default, JSON, rtol 1e-6 / atol 1e-12 + nonzero pattern |
+| V90 | gap metric | a/a/a | per column, max over the 21 outputs of max_k |soft - hard| / max |hard|, 4 whole-call fixtures, one field at default + all_default, JSON, rtol 1e-6 / atol 1e-12 + nonzero pattern. Revised 2026-12-22 (Claude a, GLM a): the pattern is compared above the 1e-12 floor of RULE 5. Recorded gaps near 1e-17 are rounding noise and no longer reproduced on main (4 failures in jobs 11910770 and 11910789) |
 | V91 | gradient fixtures | a/a/a | 4 mcrph_ice_dt30 columns with that field's largest gap, relative perturbation of the 15 state inputs; FD convergence + check_grads rev order 1 (FD sweep fallback); VJP differs from the field-hard one |
 | V92 | closure tolerance at the default | a/a/a | 1e-12 x column water, as the hard limit |
 | V93 | closure non-vacuity | a/a/a | dropping the hail F_now term must fail on the ice fixtures |
@@ -386,7 +386,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 - RESOLVED (V42-V46, S4): the graupel wet-growth D_min table is the release
   `dmin_wetgrowth_graupelhail_cosmo5.nc`, vendored verbatim and read by the port; the oracle reads
   the same file in a job-private run dir. The hail table (generated on the fly by ICON, read only
-  by shedding) is not ported (V46).
+  by shedding) was outside S4 (V46). See [run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization) for the hail table and fallback paths.
 - S4, not ported (static switches in the NWP call): `llim_gr_prod_rain_riming = .TRUE.` (ice /
   snow riming `grconvflag` from collided densities), graupel/hail shedding (`itype_shedding_gh`
   1 and 2, S24), the hail D_min table. (`ice_multiplication`, `enhanced_melting`,

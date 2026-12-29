@@ -16,6 +16,9 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
+# The output tests run on the lat-lon grid.
+_RUN = dict(grid_type="latlon", resolution=16, nlev=10)
+
 
 # =====================================================================
 # 1. perf-mode + CMIP output
@@ -31,8 +34,7 @@ class TestPerfModeCMIP:
         from legoesm.driver.model_driver import ModelDriver
 
         cfg = create_experiment_config(
-            "piControl",
-            resolution=8, nlev=5, dt=600, days=35,
+            "piControl", **_RUN, dt=600, days=35,
         )
         cfg = cfg._replace(
             output=cfg.output._replace(
@@ -114,7 +116,7 @@ class TestStructuredGridCMIP:
         assert np.all(np.isfinite(result))
 
     def test_voronoi_cmip_regrids(self):
-        """Voronoi/MPAS grid with CMIP output is regridded to lat-lon (IDW),
+        """Voronoi/MPAS grid with CMIP output is regridded to lat-lon (box means),
         not rejected — the unstructured CMIP path the diagnostics collector
         wires up via ``compute_voronoi_to_latlon_weights``."""
         from legoesm.grids.regridding import (
@@ -139,11 +141,12 @@ class TestStructuredGridCMIP:
 class TestGridAwareExperimentConfig:
     """create_experiment_config produces valid configs for all grid types."""
 
-    def test_cubed_sphere_default_unchanged(self):
-        """Default cubed-sphere config keeps cdgrid discretization."""
+    def test_cubed_sphere_auto_discretization(self):
+        """grid_type='cubed_sphere' selects the cube's only solver (e137cbf996)."""
         from legoesm.forcing.experiments import create_experiment_config
-        cfg = create_experiment_config("piControl", resolution=8)
-        assert cfg.dycore.discretization == "cdgrid"
+        cfg = create_experiment_config(
+            "piControl", grid_type="cubed_sphere", resolution=8)
+        assert cfg.dycore.discretization == "fv3_duo"
         assert cfg.dycore.model_type == "hydrostatic"
 
     def test_latlon_auto_discretization(self):
@@ -201,7 +204,7 @@ class TestCMIPDiagnosticCorrectness:
         from legoesm.driver.model_driver import ModelDriver
 
         cfg = create_experiment_config(
-            "piControl", resolution=8, nlev=5, dt=600, days=35,
+            "piControl", **_RUN, dt=600, days=35,
         )
         cfg = cfg._replace(
             cloud_scheme="sundqvist",
@@ -256,7 +259,7 @@ class TestCMIPDiagnosticCorrectness:
         from legoesm.driver.model_driver import ModelDriver
 
         cfg = create_experiment_config(
-            "piControl", resolution=8, nlev=5, dt=600, days=35,
+            "piControl", **_RUN, dt=600, days=35,
         )
         cfg = cfg._replace(
             output=cfg.output._replace(cmip_output=True, diag_days=5),

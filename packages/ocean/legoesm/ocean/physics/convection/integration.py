@@ -11,7 +11,7 @@ from legoesm.ocean.eos import (
     compute_ocean_rho as _compute_rho,
     compute_ocean_rho_and_pressure as _compute_rho_and_pressure,
 )
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.state import OceanState, OceanTendencies
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_ocean_jacobian
 from legoesm.ocean.physics.convection.config import OceanConvectionConfig

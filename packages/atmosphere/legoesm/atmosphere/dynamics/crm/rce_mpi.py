@@ -44,6 +44,7 @@ from legoesm.atmosphere.dynamics.shared.mean_wind_filter import (
 )
 from legoesm.atmosphere.dynamics.crm.moist_mass_fixer import (
     compute_total_water_mass_plane, fix_moist_mass_plane,
+    validate_water_slot_indices,
 )
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     compute_dry_mass_plane, fix_mass_nonhydrostatic_plane,
@@ -245,7 +246,7 @@ def fix_moist_mass_plane_mpi(
             liquid_subset_slots=liquid_subset_slots,
         )
     scaled_slots = (*water_slot_indices, *liquid_subset_slots)
-    _validate_water_slot_indices(scaled_slots, state.tracers.data.shape[-1])
+    validate_water_slot_indices(scaled_slots, state.tracers.data.shape[-1])
     current_global = compute_total_water_mass_plane_mpi(
         state, height_coord, grid, layout, owned_mask,
         water_slot_indices=water_slot_indices,

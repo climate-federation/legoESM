@@ -61,14 +61,15 @@ def test_classifier_names_zfv_and_preserves_both_labels():
     assert result["predictions"]["R257-P3"] == "CONFIRMED"
 
 
-def test_production_cen2_call_selects_certified_nemo_storage(monkeypatch):
+def test_production_cen2_call_fits_the_model_function(monkeypatch):
     from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as model_module
 
     sentinel = object()
+    signature = inspect.signature(model_module._nemo_cen2_tracer_rhs)
 
     def fake_cen2(*args, **kwargs):
-        assert len(args) == 7
-        assert kwargs == {"_certified_nemo_storage": True}
+        signature.bind(*args, **kwargs)
+        assert args == tuple(range(7))
         return sentinel
 
     monkeypatch.setattr(model_module, "_nemo_cen2_tracer_rhs", fake_cen2)

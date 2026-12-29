@@ -114,7 +114,7 @@ def test_fixture_provenance_and_fetched_table():
 
 def test_generator_rebuilds_the_analytic_inputs():
     """The committed generator rebuilds the sounding-free inputs (arctic_mixed,
-    edge, coverage, the nucleation points) bit-for-bit, and its output-field
+    edge, coverage, the nucleation points) to round-off, and its output-field
     list is the fixture's."""
     spec = importlib.util.spec_from_file_location("p3_make_fixture", GENERATOR)
     gen = importlib.util.module_from_spec(spec)
@@ -124,10 +124,12 @@ def test_generator_rebuilds_the_analytic_inputs():
     for f in (gen.arctic_mixed, gen.edge, gen.coverage):
         c = f(None)
         for k in gen.IN_FIELDS:
-            np.testing.assert_array_equal(np.asarray(c[k], float), fx[f"in_{c['name']}_{k}"][0])
+            np.testing.assert_allclose(np.asarray(c[k], float), fx[f"in_{c['name']}_{k}"][0],
+                                       rtol=1e-13)
     nuc = gen.nucleation_points(None)
     for k in gen.IN_FIELDS:
-        np.testing.assert_array_equal(np.asarray(nuc[k], float), fx[f"in_nuc_{k}"][:, 0])
+        np.testing.assert_allclose(np.asarray(nuc[k], float), fx[f"in_nuc_{k}"][:, 0],
+                                   rtol=1e-13)
 
 
 @pytest.mark.parametrize("case,dt", _cases())

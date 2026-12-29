@@ -182,7 +182,7 @@ def test_the_bridge_defaults_to_NEMOs_earth_not_legoESMs():
     """The defect that put the whole oracle lane on the wrong planet."""
     import inspect
     from legoesm import constants
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from legoesm.ocean.fidelity import nemo_state_bridge as B
     got = inspect.signature(
         B.bridge_nemo_to_legoesm_topo).parameters["omega"].default
@@ -201,7 +201,7 @@ def test_the_coriolis_bound_is_tight_enough_to_catch_the_rotation_rate_gap():
     """
     import inspect
     from legoesm import constants
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     from legoesm.ocean.fidelity import nemo_state_bridge as B
     f_rtol = inspect.signature(
         B.bridge_nemo_to_legoesm_topo).parameters["f_rtol"].default
@@ -228,7 +228,7 @@ def test_NEMO_omega_is_the_sidereal_expression_not_the_key_cice_literal():
     """Recomputed here from phycst.F90's own formula.  A regression to the
     key_cice literal 7.292116e-05 is otherwise caught only by a bridge guard
     that needs real NEMO dumps, i.e. never in CI."""
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
     rday = 24.0 * 60.0 * 60.0
     rpi = 3.141592653589793
     rsiyea = 365.25 * rday * 2.0 * rpi / 6.283076
@@ -242,7 +242,7 @@ def test_NEMO_omega_is_the_sidereal_expression_not_the_key_cice_literal():
 def test_there_is_only_ONE_NEMO_constants_preset():
     """Two same-named constants blocks with one divergent field is the
     shadowing pattern that put the oracle lane on the wrong planet."""
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG as canon
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG as canon
     from legoesm.ocean.fidelity.nemo_recipe import (
         NEMO_CONSTANTS_CONFIG as recipe_side)
     assert recipe_side is canon

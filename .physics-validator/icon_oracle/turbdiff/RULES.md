@@ -632,3 +632,36 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   under jit; 901 s, 879 s, 308 s, 197 s per case; peak RSS 63 GB.  Not a hang: very slow
   and memory-heavy order-2 check_grads.  Cause NOT yet measured (compile vs execute split
   and jaxpr size pending) -> OPEN performance defect.
+
+## Remaining turbdiff routines (2026-12-21)
+
+- Forcing smoother vote (Claude / GLM / lead author = a/b/a): port. ICON's
+  `mo_turbdiff_config.f90:133-136` defaults are `frcsmot=0` and `imode_frcsmot=2`.
+  Both `run/exp.exclaim_uncoupled_R02B06L120:306-307` and
+  `run/exp.mch_opr_r04b07:397-398` select 0.2 and mode 2. This supersedes
+  the forcing-smoothing restriction in T1/X2.
+- Follow `turb_diffusion.f90:1687-1705`: only positive factors activate the
+  smoother. Mode 1 is global, mode 2 uses the geographic mask at runtime,
+  and initialization smooths globally in both modes. Mode 2 skips the entire
+  stencil when no column has a positive mask. Other selector values follow
+  ICON's equality test against 2. The namelist defines no additional numeric
+  bounds. The factor remains a static configuration parameter outside training.
+- `mo_nwp_phy_init.f90:424-430` derives the mask from absolute cell latitude
+  alone, and `mo_nwp_turbdiff_interface.f90:638` passes that field. Neither the
+  mask decision nor the config dispatch introduces a traced-state switch
+  under RULE 5. The existing S3 scale for the thermal sign test sums the
+  magnitudes of the stenciled terms using the absolute stencil weights.
+- The discretized-momentum-weighted forcing sum is conserved by the stencil
+  over two or more interior levels. The exact weighted-sum test uses the
+  dyadic routine fixture. With one interior level, ICON executes both endpoint
+  updates on that level and the weighted sum can change. The routine fixture
+  records this behavior directly.
+- Inventory votes: retain V19 for `diag_level_gpu` (CPU selects `diag_level`,
+  `turb_transfer.f90:1747-1753,1990-1996`). `turb_stat` is SCLM-only and
+  its source spells the declaration `INTiEGER`
+  (`turb_utilities.f90:1692-1702,1859-1863`). `zqvap_old` and `zdqsdt_old`
+  have no ICON callers (`turb_utilities.f90:3394-3402,3417-3425`; inlib.mk.in
+  only lists the symbol names). All four stay unported.
+- Use the existing ForTress x64 bitwise comparison and the existing order-2
+  gradient settings. See `banked/smoothing/PROVENANCE` for the fixture cases
+  and coverage scope.

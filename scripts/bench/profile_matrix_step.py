@@ -138,7 +138,7 @@ def main(argv=None):
         SFNOPrimitiveEquationConfig, SFNOPrimitiveEquationModel)
     from legoesm.ml.sfno import SFNO, SFNOConfig
     from legoesm.io.git_provenance import git_provenance
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
 
     jax.config.update('jax_enable_x64', True)
     set_policy(PrecisionPolicy.fp64())

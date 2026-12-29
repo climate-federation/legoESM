@@ -24,18 +24,18 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.core.field import Field
-from legoesm.core.state import HydrostaticState
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
 from legoesm.driver.physics_pipeline import build_physics_pipeline
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.convection.integration import (
     make_convection_physics,
 )
-from legoesm.grids.cubed_sphere import create_cubed_sphere
-from legoesm.grids.vertical import make_hybrid_levels
+from legoesm.grids.vertical import create_sigma_coordinate, make_hybrid_levels
 
-NLEV = 8
-DT = 600.0
+from scripts.validate.shared.pipeline_profile import (
+    DT, NLEV, _make_setup, _zm_pipeline_land_step, zm_cmt_latlon_lift_case,
+)
+
 # tiedtke (WRF port) has its own contract (pure-sigma omega, dynamics and
 # lagged turbulence inputs, cloud ice): test_tiedtke_pipeline_matches_bridge.
 PROFILE_SCHEMES = (
@@ -48,40 +48,9 @@ def setup():
     return _make_setup(NLEV)
 
 
-def _make_setup(nlev):
-    grid = create_cubed_sphere(4)
-    sigma = make_hybrid_levels(nlev)
-    s2 = grid.grid_lat.shape
-    s3 = (*s2, nlev)
-    rng = np.random.default_rng(0)
-    # Moist, conditionally unstable tropical-ish column (index -1 = surface)
-    Tprof = 300.0 - 60.0 * np.linspace(0, 1, nlev)[::-1]
-    T = jnp.asarray(np.broadcast_to(Tprof, s3).copy() + rng.normal(0, 0.3, s3))
-    qprof = 18e-3 * np.exp(-3 * np.linspace(0, 1, nlev)[::-1])
-    q_v = jnp.asarray(np.broadcast_to(qprof, s3) * (1 + 0.05 * rng.normal(0, 1, s3)))
-    u = jnp.asarray(8.0 * np.sin(2 * np.asarray(grid.grid_lon))[..., None]
-                    * np.ones(s3))
-    v = jnp.asarray(8.0 * np.cos(2 * np.asarray(grid.grid_lat))[..., None]
-                    * np.ones(s3))
-    fields = dict(
-        T=T, p_s=jnp.full(s2, 1.0e5), q_v=q_v,
-        q_c=jnp.zeros(s3), q_r=jnp.zeros(s3),
-        u=u, v=v,
-        sst=jnp.full(s2, 302.0), sic=jnp.zeros(s2),
-        lat=jnp.asarray(grid.grid_lat),
-        z2=jnp.zeros(s2), z3=jnp.zeros(s3),
-    )
-    d3 = ("face", "x", "y", "level")
-    d2 = ("face", "x", "y")
-    state = HydrostaticState(
-        u=Field(u, name="u", dims=d3, units="m/s"),
-        v=Field(v, name="v", dims=d3, units="m/s"),
-        T=Field(T, name="T", dims=d3, units="K"),
-        p_s=Field(fields["p_s"], name="p_s", dims=d2, units="Pa"),
-        phis=Field(jnp.zeros(s2), name="phis", dims=d2, units="m2/s2"),
-        tracers={"q_v": Field(q_v, name="q_v", dims=d3, units="kg/kg")},
-    )
-    return grid, sigma, fields, state
+def _levels(hybrid, scheme):
+    """Sigma levels for the two schemes whose w comes from sigma continuity here."""
+    return create_sigma_coordinate(NLEV) if scheme in ("kain_fritsch", "kuo") else hybrid
 
 
 def _pipeline_step(grid, sigma, f, scheme, conv_prog=None, **step_kw):
@@ -121,29 +90,6 @@ def test_zm_cloud_fraction_carry_reaches_rain_evaporation(setup):
     assert d > 0.0, "the cloud-fraction carry did not reach the rain evaporation"
     # less evaporation aloft -> more rain reaches the surface
     assert float((cloudy.precip - base.precip).sum()) > 0.0
-
-
-def _zm_pipeline_land_step(grid, sigma, f, f_land, pblh, enable_cmt=True,
-                           turbulence="none", convection="zhang_mcfarlane",
-                           gravity_wave_drag="none"):
-    """ZM on the PhysicsPipeline with the lane's own land fraction and the
-    carried PBL height (no validate_strict: this fixture uses the column-lane
-    discretization only to build the pipeline)."""
-    config = ExperimentConfig(
-        grid=GridConfig(grid_type="cubed_sphere", resolution=4, nlev=NLEV),
-        dycore=DycoreConfig(model_type="hydrostatic", discretization="fv3_duo"),
-        convection=convection, radiation="none", microphysics="none",
-        turbulence=turbulence, gravity_wave_drag=gravity_wave_drag,
-    )
-    pipe = build_physics_pipeline(grid, sigma, config)
-    pipe.f_land = f_land
-    if not enable_cmt and convection == "zhang_mcfarlane":
-        pipe.convection_config = pipe.convection_config._replace(enable_cmt=False)
-    return pipe.physics_step_no_rad(
-        f["T"], f["p_s"], f["q_v"], f["q_c"], f["q_r"], None,
-        f["u"], f["v"], f["sst"], f["sic"], f["lat"], DT,
-        f["z3"], f["z2"], f["z2"], f["z2"], f["z2"], f["z2"],
-        pblh_prev=pblh)
 
 
 @pytest.fixture
@@ -348,6 +294,7 @@ class TestBridgeEquivalence:
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES + ("kuo",))
     def test_pipeline_matches_bridge(self, setup, scheme):
         grid, sigma, f, state = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         pipe_dT = out.dT_dt - base.dT_dt
@@ -390,6 +337,7 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     (KainFritschConfig.variant) agree to roundoff."""
     from legoesm.atmosphere.physics.convection.config import KainFritschConfig
     grid, sigma, f, state = setup
+    sigma = _levels(sigma, "kain_fritsch")
 
     def step(scheme):
         config = ExperimentConfig(
@@ -421,11 +369,31 @@ def test_kf_wrf_variant_pipeline_matches_bridge(setup):
     assert float(jnp.max(jnp.abs(pipe_dT - bridge_dT))) <= 1e-12 + 1e-9 * scale
 
 
+@pytest.mark.parametrize("scheme", ["kain_fritsch", "kuo"])
+def test_hybrid_levels_need_the_dycore_s_vertical_wind(setup, scheme):
+    """Without the dycore's omega both paths diagnose w by sigma continuity,
+    which is wrong on hybrid levels: refused there; with it the scheme runs."""
+    grid, _, f, state = setup
+    hybrid = make_hybrid_levels(NLEV)
+    with pytest.raises(ValueError, match="host_omega"):
+        _pipeline_step(grid, hybrid, f, scheme)
+    ncol = int(np.prod(f["p_s"].shape))
+    phys_state = SimpleNamespace(conv_prog_profile=jnp.zeros((ncol, NLEV)),
+                                 conv_stoch_state=jnp.zeros((ncol,)),
+                                 prng_key=jax.random.PRNGKey(0))
+    bridge = make_convection_physics(ConvectionConfig(scheme=scheme), "hydrostatic", DT)
+    with pytest.raises(ValueError, match="host_omega"):
+        bridge(state, grid, hybrid, phys_state)
+    out = _pipeline_step(grid, hybrid, f, scheme, host_omega=jnp.full(f["T"].shape, -0.1))
+    assert bool(jnp.all(jnp.isfinite(out.dT_dt)))
+
+
 class TestCarryAndFiring:
 
     @pytest.mark.parametrize("scheme", PROFILE_SCHEMES)
     def test_profile_carry_shape_stable(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         ncol = int(np.prod(f["p_s"].shape))
         out1 = _pipeline_step(grid, sigma, f, scheme)
         assert out1.conv_prog.shape == (ncol, NLEV)
@@ -438,6 +406,7 @@ class TestCarryAndFiring:
     )
     def test_scheme_fires_on_unstable_column(self, setup, scheme):
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, scheme)
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, scheme)
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12
@@ -446,6 +415,7 @@ class TestCarryAndFiring:
         """Regression: the pipeline used to call Kuo without MC, leaving
         it permanently quiescent on resolved grids (fixed 2026-06-10)."""
         grid, sigma, f, _ = setup
+        sigma = _levels(sigma, "kuo")
         base = _pipeline_step(grid, sigma, f, "none")
         out = _pipeline_step(grid, sigma, f, "kuo")
         assert float(jnp.max(jnp.abs(out.dT_dt - base.dT_dt))) > 1e-12
@@ -786,70 +756,14 @@ def test_pipeline_numbers_match_bridge(scheme, ccn):
 
 # RULE 0 closure of the lat-lon C-grid physics wind lift (#2862): the schemes
 # close their heating against the CELL kinetic energy; the lift is
-# mass-weighted (face column momentum = mean of the cells' column momenta,
-# the polar filter acting on the face momentum) and returns the heating
+# mass-weighted (face column momentum = mean of the cells' column momenta; the
+# polar filter, where it acts, keeps each row's momentum) and returns the heating
 # -(dK_face - dK_cell)/c_pd, so energy closes against the dycore's TRiSK FACE
 # kinetic energy per column.  Before the fix (2-point average, no heating;
 # 16x32 L8, 600 s, filter off): energy -2.6e-4 W/m2 global / 0.56 W/m2 max
 # column, face column momentum 3.4 % (seten 0.086 W/m2).  Votes on every
 # detail (scope, filter operand, finite-step form, ledger, test, pole faces):
 # author / codex / GLM all A; per-column tolerance (T1) A / A / A.
-
-
-def zm_cmt_latlon_lift_case(polar_filter):
-    """Fixture of the #2862 closure test (also drives
-    ``scripts/plot/plot_latlon_wind_lift_closure.py``): the 16x32 L8 lat-lon
-    model and state and the ZM CMT on-minus-off cell tendencies (fp64)."""
-    from legoesm import constants
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel,
-        face_to_cell_winds)
-    from legoesm.grids.latlon import create_latlon_grid
-
-    nlat, nlon = 16, 32
-    grid = create_latlon_grid(nlat, nlon, dtype=jnp.float64)
-    sigma = make_hybrid_levels(NLEV)
-    model = CGridLatLonPrimitiveEquationModel(
-        grid, sigma, dt=DT, config=CGridLatLonPrimitiveEquationConfig(
-            use_polar_filter=polar_filter, polar_filter_cutoff_deg=35.9041))
-    rng = np.random.default_rng(0)
-    s2, s3 = (nlat, nlon), (nlat, nlon, NLEV)
-    T = jnp.asarray(np.broadcast_to(300.0 - 60.0 * np.linspace(0, 1, NLEV)[::-1], s3)
-                    + rng.normal(0, 0.3, s3))
-    q_v = jnp.asarray(np.broadcast_to(18e-3 * np.exp(-3 * np.linspace(0, 1, NLEV)[::-1]), s3)
-                      * (1 + 0.05 * rng.normal(0, 1, s3)))
-    p_s = jnp.asarray(1.0e5 + 800.0 * rng.normal(0, 1, s2))
-    shear = np.linspace(2.0, -0.5, NLEV)
-    lat_u = np.asarray(grid.lat)[:, None, None]
-    lon_u = (np.arange(nlon + 1) * float(grid.dlon))[None, :, None]
-    u_f = jnp.asarray((10 * np.cos(lat_u) + 5 * np.sin(2 * lon_u)) * shear
-                      + rng.normal(0, 1.0, (nlat, nlon + 1, NLEV)))
-    u_f = u_f.at[:, -1].set(u_f[:, 0])
-    v_f = jnp.asarray(4 * np.sin(np.asarray(grid.lon))[None, :, None]
-                      * np.cos(np.asarray(grid.lat_v))[:, None, None] * shear[::-1]
-                      + rng.normal(0, 1.0, (nlat + 1, nlon, NLEV)))
-    v_f = model.wall_v(v_f)
-    u_c, v_c = face_to_cell_winds(u_f, v_f)
-    config = ExperimentConfig(
-        grid=GridConfig(grid_type="latlon", resolution=nlat, nlev=NLEV),
-        dycore=DycoreConfig(model_type="hydrostatic"),
-        convection="zhang_mcfarlane", radiation="none", microphysics="none")
-    z2, z3 = jnp.zeros(s2), jnp.zeros(s3)
-
-    def step(cmt):
-        pipe = build_physics_pipeline(grid, sigma, config)
-        pipe.f_land = jnp.where(jnp.asarray(grid.lon2d) > np.pi, 1.0, 0.0)
-        pipe.convection_config = pipe.convection_config._replace(enable_cmt=cmt)
-        return pipe.physics_step_no_rad(
-            T, p_s, q_v, z3, z3, None, u_c, v_c, jnp.full(s2, 302.0), z2,
-            jnp.asarray(grid.lat2d), DT, z3, z2, z2, z2, z2, z2,
-            pblh_prev=jnp.full(s2, 3000.0))
-
-    on, off = step(True), step(False)
-    return SimpleNamespace(
-        grid=grid, sigma=sigma, model=model, u_f=u_f, v_f=v_f, p_s=p_s,
-        du=on.du_dt - off.du_dt, dv=on.dv_dt - off.dv_dt,
-        heat=constants.c_pd * (on.dT_dt - off.dT_dt))
 
 
 @pytest.mark.parametrize("polar_filter", [False, True])
@@ -862,6 +776,7 @@ def test_zm_cmt_latlon_face_lift_closes(fp64, polar_filter):
 
     cs = zm_cmt_latlon_lift_case(polar_filter)
     grid, sigma, model = cs.grid, cs.sigma, cs.model
+    nlon = grid.n_lon
     u_f, v_f, p_s, du, dv, heat = cs.u_f, cs.v_f, cs.p_s, cs.du, cs.dv, cs.heat
     assert (model._polar_mask is not None) == polar_filter
     du_f, dv_f, dT_lift = model.lift_wind_increment(
@@ -892,9 +807,20 @@ def test_zm_cmt_latlon_face_lift_closes(fp64, polar_filter):
     dp_v = jnp.concatenate([dp[:1], 0.5 * (dp[:-1] + dp[1:]), dp[-1:]], axis=0)
     # (round-off scale = the largest face column |momentum|, as T1: a face
     # the filter only touches at FFT round-off has no meaningful own scale)
-    for d, m in ((du_f, dp_u), (dv_f, dp_v)):
-        res = float(jnp.max(jnp.abs(jnp.sum(d * m, -1))))
-        assert res < 1e-10 * float(jnp.max(jnp.sum(jnp.abs(d) * m, -1)))
+    # Rows the polar filter acts on: the row is closed at every level, and with
+    # it the sum over its columns.  A velocity increment without the waves the
+    # filter removes cannot close each column over terrain as well.
+    masks = ((None, None) if model._polar_mask is None
+             else (model._polar_mask, model._polar_mask_v))
+    for d, m, mask in ((du_f, dp_u, masks[0]), (dv_f, dp_v, masks[1])):
+        scale = 1e-10 * float(jnp.max(jnp.sum(jnp.abs(d) * m, -1)))
+        column = jnp.sum(d * m, -1)
+        if mask is not None:
+            whole = jnp.all(mask == 1, axis=1)
+            assert bool(jnp.any(whole)) and not bool(jnp.all(whole))
+            assert float(jnp.max(jnp.abs(jnp.sum(column[:, :nlon], 1)))) < nlon * scale
+            column = column[whole]
+        assert float(jnp.max(jnp.abs(column))) < scale
     # the filter changes the lifted increment where it acts (non-vacuous ON)
     if polar_filter:
         raw = model.lift_wind_increment(DT * du, DT * dv, u_f, v_f, p_s)[0]

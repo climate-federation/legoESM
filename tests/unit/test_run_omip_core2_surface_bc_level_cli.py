@@ -2,7 +2,7 @@
 
 NEMO holds ``en(1)`` at the z=0 W-point and SOLVES the tridiagonal from
 ``jk=2`` (``zdftke.F90:264,403-410``), so its first interior interface is a
-genuinely solved row that receives downward TKE transport. legoESM's default
+genuinely solved row that receives downward TKE transport. The legacy option
 ``interior_pinned`` pins that row ITSELF, one w-level deeper, and a pinned row
 can receive no transport at all -- the measured signature is a turbulent layer
 ending at 25 m against the oracle's 73 m.
@@ -12,7 +12,7 @@ virtual-surface face distance was then taken from ``dz_surface``, the top
 cell's midpoint depth and half of ``e3t(1)``, which doubled the coupling.
 #1690 gave that face its own metric (``dz_face_surface = dz_ref[0]*jacobian``,
 derived inside ``tke_vertical_mixing``), so the revert's reason no longer
-holds. This module pins the flag that re-exposes it, and the two preconditions
+holds. This module pins the restored ORCA1 default and the two preconditions
 that must raise rather than be silently ignored.
 """
 from __future__ import annotations
@@ -26,8 +26,8 @@ def _core2():
 
 
 def test_card_default_is_unchanged_without_the_flag():
-    """No existing run moves; the flag reports the gap, it does not hide it."""
-    assert _core2().orca1_zdftke_config().tke_surface_bc_level == "interior_pinned"
+    """Without an override the ORCA1 card holds the surface W-point."""
+    assert _core2().orca1_zdftke_config().tke_surface_bc_level == "nemo_z0"
 
 
 def test_flag_reaches_the_closure_config():
@@ -38,7 +38,7 @@ def test_flag_reaches_the_closure_config():
     assert cfg.tke_mxl_choice in (3, 4)
 
 
-def test_explicit_default_value_is_also_accepted():
+def test_explicit_legacy_value_is_also_accepted():
     cfg = _core2().orca1_zdftke_config(surface_bc_level="interior_pinned")
     assert cfg.tke_surface_bc_level == "interior_pinned"
 

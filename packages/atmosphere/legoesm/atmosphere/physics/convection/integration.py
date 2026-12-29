@@ -104,9 +104,13 @@ from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
     compute_moisture_convergence,
     compute_rho,
+    require_height_form,
     diagnose_grid_w_from_omega,
     moisture_convergence_supported,
     zero_like_tracers,
+)
+from legoesm.atmosphere.physics.clouds.cloud_fraction import (
+    cam6_deep_convective_fraction,
 )
 from legoesm.atmosphere.physics.convection.bechtold import (
     bechtold_convection,
@@ -276,6 +280,15 @@ def convection_scheme_traits(scheme_name: str) -> ConvectionSchemeTraits:
     )
 
 
+def _refuse_pure_sigma_w_on_hybrid(sigma_coord):
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        raise ValueError(
+            "convection='kain_fritsch' / 'kuo' needs the resolved vertical "
+            "wind, which is diagnosed here by PURE-sigma continuity; on a "
+            "hybrid coordinate pass the dycore's native pressure velocity "
+            "(host_omega) or use a sigma coordinate")
+
+
 def diagnose_w_grid_columns_hydrostatic(
     u_grid,
     v_grid,
@@ -307,6 +320,11 @@ def diagnose_w_grid_columns_hydrostatic(
     ``need_concrete`` (Kain-Fritsch reads ``w_grid`` unconditionally) or
     ``None`` otherwise (Kuo then raises if it is given a moisture
     convergence: it needs a real ``w``, not a spurious zero-w gate).
+    A single column has no horizontal divergence: its resolved ``w`` is
+    zero, like its moisture convergence, and Kuo rests there.
+
+    The continuity above is pure-sigma: where it would run on a hybrid
+    coordinate it is refused.
 
     Shared by the hydrostatic bridge below and the unified driver
     pipeline.
@@ -316,10 +334,11 @@ def diagnose_w_grid_columns_hydrostatic(
         u_grid, v_grid, p_s, grid, sigma_coord, ncol, nlev,
         full_continuity=False)
     if omega_col is not None:
+        _refuse_pure_sigma_w_on_hybrid(sigma_coord)
         return diagnose_grid_w_from_omega(
             omega_col, T_col, p_full_col, q_v_col,
         ).astype(dtype)
-    if need_concrete:
+    if need_concrete or getattr(grid, "grid_n_columns", None) == 1:
         return jnp.zeros((ncol, nlev), dtype=dtype)
     return None
 
@@ -401,8 +420,20 @@ def make_convection_physics(
     icon_koe: bool = False,
     koe_config=None,
     icon_mtnmask=None,
+    detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
+    cloud_config=None,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
+
+    ``cloud_config``: the run's ``CloudConfig``; with ``cam6_carried_cover``
+    Zhang-McFarlane's rain evaporates outside CAM's total cloud cover.
+
+    ``detrained_snow_species``: the tracer the IFS detrained snow (PSNDE)
+    joins -- ``"q_s"``, or ``"q_i"`` where the microphysics keeps rime mass
+    in q_s (P3: the one free ice category; vote 2026-12-03 V3: a, b, b).
+    KNOWN DIFFERENCE there: mass only, N_i and rime unchanged, so the mean
+    ice particle mass grows and the rime fraction drops where snow detrains.
 
     Parameters
     ----------
@@ -451,11 +482,23 @@ def make_convection_physics(
     # ``(nCells,)``.  Without this branch the MPAS combined path (which
     # passes ``model_type="mpas"`` through to all sub-physics factories)
     # crashes the moment convection is enabled on an MPAS run.
+    require_height_form(height_form, model_type, convection_config.scheme,
+                        ("zhang_mcfarlane", "none"))
+    if not getattr(cloud_config, "cam6_carried_cover", False):
+        cloud_config = None
+    elif model_type != "mpas":
+        raise ValueError("CloudConfig.cam6_carried_cover runs on the MPAS lane only; "
+                         f"got model_type={model_type!r}.")
     if model_type in ("hydrostatic", "mpas"):
-        return _make_hydrostatic_convection(
+        physics_fn = _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe, koe_config=koe_config,
-            icon_mtnmask=icon_mtnmask)
+            defer_to_cloudsc=defer_to_cloudsc,
+            detrained_snow_species=detrained_snow_species, icon_koe=icon_koe, koe_config=koe_config,
+            icon_mtnmask=icon_mtnmask, height_form=height_form,
+            carried_cover_config=cloud_config)
+        if model_type == "mpas":
+            physics_fn._projects_cell_winds = True
+        return physics_fn
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -509,6 +552,9 @@ def _make_hydrostatic_convection(
     icon_koe: bool = False,
     koe_config=None,
     icon_mtnmask=None,
+    detrained_snow_species: str = "q_s",
+    height_form: str = "pressure_thickness",
+    carried_cover_config=None,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
 
@@ -1009,6 +1055,17 @@ def _make_hydrostatic_convection(
                              if phys_state is not None
                              and getattr(phys_state, "pblh", None) is not None
                              else None)
+                    if carried_cover_config is not None:
+                        # CAM: pbuf CLD of the step before, min(max(ALST, AIST)
+                        # + deepcu, 1) (clubb_intr.F90:2492-2586); the carried
+                        # mass flux and in-cloud water are still that step's.
+                        _cf = jnp.minimum(
+                            jnp.maximum(jnp.clip(_cf.reshape(ncol, nlev), 0.0, 1.0),
+                                        phys_state.ice_cloud_fraction.reshape(ncol, nlev))
+                            + cam6_deep_convective_fraction(
+                                phys_state.conv_mass_flux_up.reshape(ncol, nlev + 1),
+                                phys_state.conv_icwmr.reshape(ncol, nlev),
+                                carried_cover_config), 1.0)
                     conv_out, prog_new_profile = conv_fn(
                         T=T_col, q_v=q_v_col,
                         p_full=p_full_col, p_half=p_half_col,
@@ -1021,6 +1078,7 @@ def _make_hydrostatic_convection(
                         pref_edge=sigma_coord.pressure_at_half(
                             jnp.asarray(constants.p_ref, dtype=T_col.dtype)),
                         tracers=_convtran1_columns(state.tracers, ncol, nlev),
+                        height_form=height_form,
                     )
                 conv_prog_out = prog_new_profile
             elif is_w_grid_consumer:
@@ -1182,7 +1240,8 @@ def _make_hydrostatic_convection(
             # species, never to the surface or to cloud water (user
             # 2026-10-28, S1''/R12); no species to take it -> refuse.
             for _nm, _detr in (("q_r", getattr(conv_out, "dq_r_detr_dt", None)),
-                               ("q_s", getattr(conv_out, "dq_s_detr_dt", None)),
+                               (detrained_snow_species,
+                                getattr(conv_out, "dq_s_detr_dt", None)),
                                ("q_i", getattr(conv_out, "dq_i_conv_dt", None))):
                 if _detr is None or defer_to_cloudsc:
                     continue
@@ -1963,6 +2022,7 @@ def _make_spectral_pe_convection(
         # Same diagnostic ``w`` also feeds Kuo's ``w_lcl>0`` activation
         # gate (faithful to the oracle's independent ``w``).
         if is_w_grid_consumer or is_simple_mc_consumer:
+            _refuse_pure_sigma_w_on_hybrid(sigma_coord)
             div_grid = fields['div'].astype(_state_dtype)   # (n_lat, n_lon, nlev)
             sigma_top = sigma_coord.sigma_half[0]
             # Iter-55: share the cumsum between σ̇ and ``D_total``.

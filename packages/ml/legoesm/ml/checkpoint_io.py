@@ -27,7 +27,12 @@ _KNOWN_LAYOUT_BREAKS = (
     "from 59 trainable entries to 50);\n"
     "  - 2026-10-15: AIMIP spatial surface fields the selected schemes never "
     "read (e.g. z0 under the constant bulk law) are no longer built, so a "
-    "checkpoint that still holds them has extra leaves.\n"
+    "checkpoint that still holds them has extra leaves;\n"
+    "  - 2026-12-24: CLUBBConfig.mf_alphturb (default 0 = off) is no longer "
+    "selected by tier; a run trains it only by naming it with a start value. "
+    "Its transform changed too, so give that value in physical units.\n"
+    "  - 2026-10-30: the NeuralPhysics column network gained a u/v wind "
+    "output (final layer 4*nlev+6 -> 6*nlev+6 outputs).\n"
     "Those checkpoints are not migrated by design — retrain from scratch "
     "with the current code.")
 
@@ -48,9 +53,10 @@ def knob_record_path(path) -> Path:
 
 
 def knob_record(model) -> dict | None:
-    """The knob record of the AIMIP parameter module(s) in ``model``, or None
-    when there is none.  Optimizer-moment copies (None / masked slots at
-    frozen knobs) are skipped; two different records in one tree raise."""
+    """The knob record of the AIMIP parameter module(s) in ``model`` and the
+    ranges of its spec-collected scheme parameters, or None when it has neither.
+    Optimizer-moment copies (None / masked slots at frozen knobs) are skipped;
+    two different records in one tree raise."""
     import jax.tree_util as jtu
 
     has = lambda x: hasattr(x, "knob_record")  # noqa: E731
@@ -58,18 +64,58 @@ def knob_record(model) -> dict | None:
     jtu.tree_map(lambda x: recs.append(x.knob_record()) if has(x) else None,
                  model, is_leaf=has)
     recs = [r for r in recs if r is not None]
-    if not recs:
+    schemes = _scheme_ranges(model)
+    if not recs and not schemes:
         return None
     if any(r != recs[0] for r in recs[1:]):
         raise ValueError("checkpoint holds AIMIP parameter modules with "
                          "different frozen sets or ranges; no single record")
-    return {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION,
-            **recs[0]}
+    rec = {"format": KNOB_RECORD_FORMAT, "version": KNOB_RECORD_VERSION,
+           **(recs[0] if recs else {"frozen": [], "ranges": {}})}
+    return rec | {"scheme_ranges": schemes} if schemes else rec
+
+
+def _scheme_ranges(model) -> dict:
+    """``{name: [transform, lo, hi]}`` of every spec-collected parameter in ``model``
+    (``TrainablePhysicsParams.range_record``), as JSON holds it."""
+    import json
+
+    import jax.tree_util as jtu
+    import numpy as np
+
+    has = lambda x: hasattr(x, "range_record")  # noqa: E731
+    recs, out = [x.range_record() for x in jtu.tree_leaves(model, is_leaf=has)
+                 if has(x)], {}
+    for rec in json.loads(json.dumps(recs, default=lambda x: np.asarray(x).tolist())):
+        for name, how in rec.items():
+            if out.setdefault(name, how) != how:
+                raise ValueError(f"scheme parameter {name!r} has two ranges in one "
+                                 f"model: {out[name]} and {how}")
+    return out
+
+
+def _check_scheme_ranges(record, skeleton, path) -> None:
+    """Refuse a checkpoint whose scheme parameters had other names or ranges, or whose
+    record names none (written before 2026-12-28): a raw value decodes through TODAY'S
+    range, so a moved range changes the physics unsaid (ice_nuc_radius, December 2026)."""
+    now, saved = _scheme_ranges(skeleton), (record or {}).get("scheme_ranges") or {}
+    if now and not saved:
+        raise ValueError(
+            f"no record beside {path} names ranges for this model's {len(now)} scheme "
+            f"parameters, so raw values cannot be read. If it was trained with them and "
+            f"the ranges are known, record them: "
+            f"write_knob_record(<a model with those ranges>, path)")
+    other = {k: (saved.get(k), now.get(k)) for k in sorted(saved.keys() | now.keys())
+             if saved.get(k) != now.get(k)}
+    if other:
+        raise ValueError(
+            f"checkpoint trained with other scheme parameters or ranges (then, now): "
+            f"{other}; convert its raw values through the physical ones first")
 
 
 def write_knob_record(model, path) -> None:
     """Write ``model``'s knob record beside checkpoint ``path`` (atomic), or
-    remove a stale one when the model has no AIMIP knobs."""
+    remove a stale one when the model has nothing to record."""
     import json
     import os
 
@@ -277,6 +323,7 @@ def knob_filter_spec(path, skeleton):
     import jax.tree_util as jtu
 
     record = read_knob_record(path)
+    _check_scheme_ranges(record, skeleton, path)
     has = lambda x: hasattr(x, "checkpoint_load_spec")  # noqa: E731
     return jtu.tree_map(
         lambda x: (x.checkpoint_load_spec(record) if has(x)
@@ -284,17 +331,20 @@ def knob_filter_spec(path, skeleton):
         skeleton, is_leaf=has)
 
 
-def deserialise_knob_aware(path, skeleton):
+def deserialise_knob_aware(path, skeleton, *, record_path=None):
     """For loaders that call equinox directly (trainer mid-epoch and EMA
     resume, WB resume and FD check): ``eqx.tree_deserialise_leaves`` with the
     same knob spec as :func:`load_checkpoint_or_fail`, so the dtype and range
     rules match it (non-AIMIP leaves, e.g. optimizer moments, keep equinox's
-    exact-dtype check, as there).  Errors propagate unwrapped; no
-    trailing-bytes check."""
+    exact-dtype check, as there).  ``record_path``: read the knob record
+    beside that file instead (a file saved without its own record, e.g. the
+    WB EMA, beside the params checkpoint of the same save).  Errors propagate
+    unwrapped; no trailing-bytes check."""
     import equinox as eqx
 
     return eqx.tree_deserialise_leaves(
-        str(checkpoint_path(path)), skeleton, knob_filter_spec(path, skeleton))
+        str(checkpoint_path(path)), skeleton,
+        knob_filter_spec(record_path or path, skeleton))
 
 
 def checkpoint_path(path) -> Path:

@@ -7,6 +7,7 @@ the model lat-lon grid.  (Full physical validation against real ERA5 is
 deferred to when a zarr path is provided.)
 """
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 import pytest
@@ -17,6 +18,8 @@ from legoesm.training.era5_to_state import (
     era5_to_latlon_carry,
     prognostic_carry_seeds,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 
 def _synthetic_era5(n_lat=37, n_lon=72, n_plev=8):
@@ -424,8 +427,8 @@ def test_scale_build_latlon_samples_seed_the_ice_skin():
            / "training" / "scale_build.py").read_text()
     tree = ast.parse(src)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and getattr(n.func, "id", None) == "era5_to_latlon_carry"]
-    assert calls
+             and getattr(n.func, "id", None) == "_to_carry"]
+    assert calls and "_to_carry = era5_to_latlon_carry" in src
     for n in calls:
         kws = {k.arg: ast.unparse(k.value) for k in n.keywords if k.arg}
         assert kws.get("ice_skin_prognostic") == "_skin"

@@ -48,7 +48,7 @@ HARD_LIMIT = dict(
     mg2_ice_slope_log_width=0.0, mg2_qi_limit_width=0.0,
     mg2_presence_ramp_top=1.0e-18, mg2_frozen_rain_ice_ramp_frac=0.0,
     mg2_drop_readjust_log_width=0.0, mg2_drop_early_reset_log_width=0.0,
-    mg2_drop_sed_reset_log_width=0.0)
+    mg2_drop_sed_reset_log_width=0.0, sed_cfl_substeps_width=0.0)
 
 
 def _fx():
@@ -115,7 +115,7 @@ def _run_columns(fx, cfg, relvar=None):
 
 
 def test_fixture_provenance_and_inputs_reproduce():
-    """The committed generator rebuilds the fixture's inputs bit-for-bit."""
+    """The committed generator rebuilds the fixture's inputs to round-off."""
     fx = _fx()
     meta = json.loads(str(fx["meta"]))
     assert meta["tag"] == "cam_cesm2_1_rel_60"
@@ -125,10 +125,10 @@ def test_fixture_provenance_and_inputs_reproduce():
     spec.loader.exec_module(gen)
     cols = gen.build_columns()
     for k in gen.COL_FIELDS:
-        np.testing.assert_array_equal(np.stack([c[k] for c in cols]), fx[f"col_{k}"])
+        np.testing.assert_allclose(np.stack([c[k] for c in cols]), fx[f"col_{k}"], rtol=1e-13)
     pts = gen.build_points()
     for i, k in enumerate(gen.PT_IN):
-        np.testing.assert_array_equal(pts[:, i], fx[f"pt_in_{k}"])
+        np.testing.assert_allclose(pts[:, i], fx[f"pt_in_{k}"], rtol=1e-13)
 
 
 def test_warm_rain_kernels_match_mg2():

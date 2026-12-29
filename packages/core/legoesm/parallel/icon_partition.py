@@ -25,6 +25,7 @@ by the sharded-vs-global parity test, not derived.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -34,7 +35,7 @@ import numpy as np
 # Connectivity fields of ICONGrid and the entity their VALUES index.
 _CONN_TARGET = {"c2e": "e", "c2v": "v", "c2e2c": "c", "c2e2co": "c",
                 "e2c": "c", "e2v": "v", "e2c2v": "v", "e2c2e": "e",
-                "e2c2eo": "e", "v2e": "e", "v2c": "c"}
+                "e2c2eo": "e", "c2e2c2e": "e", "v2e": "e", "v2c": "c"}
 _COUNT_FIELD = {"n_cells": "c", "n_edges": "e", "n_vertices": "v"}
 
 
@@ -47,6 +48,14 @@ class ICONShardLayout(NamedTuple):
     fix: dict          # entity -> (n_dev, max_l) local row each row copies after a fill
     real: dict         # entity -> (n_dev, max_l) bool, row is a real local entity
     schedule: dict     # ppermute_schedule_from_maps output (cells + edges)
+
+
+def check_icon_halo_env():
+    # Read at construction AND at every trace: the shared MPAS fill resolves
+    # these switches while tracing.
+    for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
+        if os.environ.get(v, "") not in ("", "0"):
+            raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
 
 
 def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:

@@ -20,6 +20,8 @@ from legoesm.core.conservation import (
 from legoesm.core.operators import global_integral
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 
+jax.config.update("jax_enable_x64", True)
+
 
 class TestConservationFixers:
     """Tests for mass and energy conservation fixers."""

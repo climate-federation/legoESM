@@ -217,6 +217,16 @@ def _stable_div_jvp(primals, tangents):
     return out, stable_div(dx - out * dy, y)
 
 
+def decay_mean(y):
+    """(1 - exp(-y)) / y, the mean of exp(-y s) over s in [0, 1]; 1 at y = 0."""
+    near_zero = jnp.abs(y) < 0.02   # Taylor series there; the quotient's derivatives lose digits
+    series = 1.0
+    for k in range(7, 1, -1):
+        series = 1.0 - y / k * series
+    y_safe = jnp.where(near_zero, 1.0, y)
+    return jnp.where(near_zero, series, -jnp.expm1(-y_safe) / y_safe)
+
+
 def _pnorm_ratio(lo, hi, eps):
     ok = hi > eps
     return ok, jnp.where(ok, stable_div(lo, jnp.where(ok, hi, jnp.ones_like(hi))), jnp.zeros_like(lo))
@@ -576,7 +586,10 @@ def max_rel(a: jax.Array, b: jax.Array, width: float) -> jax.Array:
     relative to the operands (dimensionless static ``width``): exact outside it,
     ``b + u**2 / (2 w)`` inside (``u = a - b + w/2``, ``w = width*(|a| + |b|)``;
     value and slope match at both joins).  No division outside the band, so the
-    gradient is finite at zero operands.  ``width = 0`` is ``jnp.maximum``."""
+    gradient is finite at zero operands.  ``width = 0`` is ``jnp.maximum``.  Above
+    ``width = 2`` the minimum of two positive operands could be negative, so it raises."""
+    if not 0 <= width <= 2:
+        raise ValueError(f"max_rel / min_rel: width must be in [0, 2], got {width!r}")
     if width == 0:
         return jnp.maximum(a, b)
     a, b = jnp.broadcast_arrays(jnp.asarray(a), jnp.asarray(b))

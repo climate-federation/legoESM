@@ -1,0 +1,176 @@
+{
+ "scheme": "macv2_sp_simple_plumes",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 79,
+   "name": "setup_bc_aeropt_splumes",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 193,
+   "name": "set_time_weight",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py nwp_set_time_weight; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. NWP time weights: year index from the calendar year, week index from (day of year - 1) / days in year. The date is static; the gradient goes to the weights table."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 235,
+   "name": "sp_plume_profile_550",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py nwp_sp_plume_profile_550; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. 550 nm AOD per plume and level (beta-function profile, two rotated Gaussians) and the Twomey ratio dNovrN."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 397,
+   "name": "sp_aop_profile_wavelength",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py nwp_sp_aop_profile_wavelength; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. Angstrom scaling to a band wavelength, plume sum, ssa and asymmetry weighting."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 479,
+   "name": "add_bc_aeropt_splumes",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py nwp_add_bc_aeropt_splumes; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. NWP interface: level reversal, degrees from radians, band wavelength, mixing into the background optics; no plumes for year <= 1850."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 650,
+   "name": "cloud_num_scaling_factor",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py nwp_cloud_num_scaling_factor; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. Droplet-number scaling factor: dNovrN ratio to the reference date, floor 1e-6, limits 0.1 and 3."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 782,
+   "name": "read_1d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 832,
+   "name": "read_2d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
+   "line": 890,
+   "name": "read_3d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 74,
+   "name": "setup_bc_aeropt_splumes_opt",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 200,
+   "name": "set_time_weight",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py aes_set_time_weight; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. AES time weights from the fractional year (31 December rolls into week 1 of the next year). The date is static; the gradient goes to the weights table."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 239,
+   "name": "sp_aop_profile",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py aes_sp_aop_profile; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. AES profile kernel: same formulas as the two NWP kernels in another floating-point order (cached geometry factor times time weight)."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 439,
+   "name": "precalc_sp_aop_profile",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py aes_precalc_sp_aop_profile; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. AES geometry factors f1..f4 (feature weight times Gaussian), computed once per block (ICON recomputes only while f1(jcs, 1), the first active column of plume 1, is negative). The cache is the caller's (argument f). Subnormal factors are zero in the port."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 519,
+   "name": "add_bc_aeropt_splumes_opt",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "radiation/icon_macv2sp.py aes_add_bc_aeropt_splumes_opt; byte-identical to compiled ICON at ICON_MACV2SP_HARD_LIMIT with glibc's math functions, fixed XLA flags and subnormal numbers as zero, smooth default with recorded gaps; not wired. AES interface: fractional year, level reversal, degrees from radians, band wavelength, mixing; x_cdnc is not written for year <= 1850."
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 666,
+   "name": "read_1d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 716,
+   "name": "read_2d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",
+   "line": 774,
+   "name": "read_3d_wrapper",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - NetCDF reader of the MACv2-SP parameter table with a dimension check, no arithmetic; the table enters the kernels as arrays"
+  }
+ ]
+}

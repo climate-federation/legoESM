@@ -219,6 +219,9 @@ _PA_PER_HPA = 100.0
 # length): the Morrison sedimentation sub-step cap, reused unchanged.
 _MAX_SUBCYCLES = MorrisonConfig._field_defaults["sed_cfl_substeps_max"]
 
+# Versioned identifier for the ESCOMP Kessler scheme.
+KESSLER_SCHEME_ID = "kessler-escomp-v1"
+
 # Config fields with no counterpart in the oracle (must stay at default).
 _NO_ORACLE_FIELDS = (
     "evaporation_coeff", "rain_fall_speed", "hard_saturation_adjustment",
@@ -389,6 +392,25 @@ def kessler_microphysics(
     )
 
 
+def _kessler_saturation_pressure_factor(pk):
+    xk = constants.c_pd / constants.R_d
+    pref_hpa = constants.p_ref / _PA_PER_HPA
+    return _QVS_P_HPA / ((pk ** xk) * pref_hpa)
+
+
+def kessler_saturation_mixing_ratio(T, p_full, *, pressure_factor=None):
+    """KW78 2.11 saturation mixing ratio for T [K] and full pressure [Pa].
+
+    The subcycling kernel supplies its precomputed pressure factor.
+    """
+    T = jnp.asarray(T)
+    if pressure_factor is None:
+        p_full = jnp.asarray(p_full)
+        pk = (p_full / constants.p_ref) ** (constants.R_d / constants.c_pd)
+        pressure_factor = _kessler_saturation_pressure_factor(pk)
+    return pressure_factor * jnp.exp(_QVS_A * (T - _QVS_T0_K) / (T - _QVS_T1_K))
+
+
 def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
                         config: KesslerConfig = KesslerConfig(), *,
                         return_sed_flux: bool = False):
@@ -445,8 +467,6 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
 
     lv = constants.L_v
     cp = constants.c_pd
-    xk = cp / constants.R_d                        # 1/kappa
-    pref_hpa = constants.p_ref / _PA_PER_HPA
     f5 = _COND_COEFF * lv / cp
 
     z_full = heights_from_layer_dz(dz)[0]
@@ -464,7 +484,7 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     r = _G_CM3_PER_KG_M3 * rho
     rho_sfc = rho[:, -1:]
     rhalf = jnp.sqrt(rho_sfc / rho)
-    pc = _QVS_P_HPA / ((pk ** xk) * pref_hpa)
+    pc = _kessler_saturation_pressure_factor(pk)
     lv_cp_pk = lv / (cp * pk)
 
     q_r_init = jnp.maximum(q_r0, 0.0)
@@ -492,7 +512,7 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         qr_n = jnp.maximum(qr + qrprod + sed, 0.0)
         # saturation mixing ratio (KW78 2.11) and condensation (DK83 A13-A14)
         T_c = pk * theta
-        qvs = pc * jnp.exp(_QVS_A * (T_c - _QVS_T0_K) / (T_c - _QVS_T1_K))
+        qvs = kessler_saturation_mixing_ratio(T_c, p_full, pressure_factor=pc)
         prod = (qv - qvs) / (1.0 + qvs * f5 / (T_c - _QVS_T1_K) ** 2)
         # rain evaporation (KW78 2.14a,b)
         rq = r * qr_n

@@ -210,7 +210,7 @@ Implemented the FV3 case-8 "soliton twin-vortex" / JAMES Colliding-Modons test
 - Non-rotating handled as experiment glue: `cdgrid._replace(f_corner=0)` (the SW
   core's only Coriolis use is `f_corner + rarea_c·vort`), mirroring `f0=fC=0`.
 
-`tests/test_cases/colliding_modons.py` (`colliding_modons_cdgrid`, the FV3
+`packages/atmosphere/legoesm/atmosphere/idealized/colliding_modons.py` (`colliding_modons_cdgrid`, the FV3
 edge-midpoint assembler; all-grid IC kernels live in the same module) +
 `tests/atmosphere/shallow_water/unit/test_colliding_modons_run.py` (IC
 faithfulness + short non-rotating prognostic run: stable, mass-conserving,

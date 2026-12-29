@@ -461,7 +461,7 @@ class TestCosineBellTransport(unittest.TestCase):
             FV3EdgeShallowWaterModel, CDGridShallowWaterConfig,
         )
         from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 8
         grid = create_cubed_sphere(n)
@@ -492,7 +492,7 @@ class TestCosineBellTransport(unittest.TestCase):
             FV3EdgeShallowWaterModel, CDGridShallowWaterConfig,
         )
         from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 8
         grid = create_cubed_sphere(n)

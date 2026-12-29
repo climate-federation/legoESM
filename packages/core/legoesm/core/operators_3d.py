@@ -285,7 +285,7 @@ def laplacian_compact_3d(
 
 def fv_flux_divergence_3d(
     q_3d: jax.Array, u_3d: jax.Array, v_3d: jax.Array,
-    grid: CubedSphereGrid, limiter: bool = True,
+    grid: CubedSphereGrid, limiter: bool = True, dt: float | None = None,
 ) -> jax.Array:
     """Conservative FV flux-divergence TENDENCY at all levels via vmap.
 
@@ -303,6 +303,8 @@ def fv_flux_divergence_3d(
     u_3d, v_3d : jax.Array, shape (6, n, n, nlev)
     grid : CubedSphereGrid
     limiter : bool
+    dt : float or None
+        Step of a non-negative forward update; see the 2D operator.
 
     Returns
     -------
@@ -310,7 +312,7 @@ def fv_flux_divergence_3d(
         ``dq/dt = -div(q · v)`` — the tracer-advection tendency.
     """
     def single_level(q_k, u_k, v_k):
-        return _fv_flux_divergence_2d(q_k, u_k, v_k, grid, limiter)
+        return _fv_flux_divergence_2d(q_k, u_k, v_k, grid, limiter, dt=dt)
 
     q_t = jnp.moveaxis(q_3d, -1, 0)
     u_t = jnp.moveaxis(u_3d, -1, 0)
@@ -349,6 +351,25 @@ def fv_scalar_advection_3d(
 # ==============================================================================
 # Vertical operators for height-based coordinates (non-hydrostatic)
 # ==============================================================================
+
+def vertical_transport_mass_flux(
+    field_full: jax.Array, mass_flux: jax.Array, layer_mass: jax.Array,
+) -> jax.Array:
+    """Vertical transport of a specific quantity on continuity's mass flux.
+
+    ``m df/dt = -d(F f) + f dF`` with 2-point interface values.  With
+    ``dm/dt = -dF`` from continuity, the column sums of ``m f`` and
+    ``m f^2 / 2`` are unchanged by it (momentum and kinetic energy).
+
+    ``field_full`` ``(..., nlev)``, level 0 at the top; ``mass_flux``
+    ``(..., nlev-1)`` [kg/m^2/s] positive UPWARD through the inner interfaces
+    (none through the lid and the ground); ``layer_mass`` ``(..., nlev)``
+    [kg/m^2].  Returns the tendency [field/s].
+    """
+    work = mass_flux * (field_full[..., :-1] - field_full[..., 1:])
+    work = jnp.pad(work, ((0, 0),) * (work.ndim - 1) + ((1, 1),))
+    return -0.5 * (work[..., :-1] + work[..., 1:]) / layer_mass
+
 
 def vertical_advection_height(
     field_full: jax.Array,

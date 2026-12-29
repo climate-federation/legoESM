@@ -1,0 +1,76 @@
+{
+ "scheme": "kinne_aerosol_optics",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 75,
+   "name": "su_bc_aeropt_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - allocation of the monthly tables and month-range bookkeeping for the file reader; its one arithmetic statement rdz_clim = 1/dz_clim (:134, coupler path) moves into the kernel port (RULES.md K3)"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 181,
+   "name": "shift_months_bc_aeropt_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - storage shuffle at a change of year (months 12:13 copied to 0:1); no arithmetic"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 223,
+   "name": "read_bc_aeropt_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - file reading and coupler receive (no file reader in scope, coordinator note); its one arithmetic statement rdz_clim = 1/dz_clim (:351) moves into the kernel port (RULES.md K3)"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 372,
+   "name": "set_bc_aeropt_kinne",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported in atmosphere/physics/radiation/icon_kinne_aerosol.py (standalone kernel, not wired). Hard limit bitwise on 9 compiled cases (22 kernel calls) in float64 under fixed XLA flags, last digits differ under ordinary flags (RULES.md); smooth default with three widths, recorded gaps and gradient tests. The month positions and weights are arguments (see calculate_time_interpolation_weights). UNCOVERED: the stale-data abort :436-440 (an error exit, not ported)"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 685,
+   "name": "read_months_bc_aeropt_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - netCDF reading (file names, month records, delta_z); no file reader in scope (coordinator note)"
+  },
+  {
+   "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
+   "line": 812,
+   "name": "read_single_month_bc_aeropt_kinne",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - netCDF reading; no file reader in scope (coordinator note)"
+  },
+  {
+   "file": "src/shared/mo_bcs_time_interpolation.f90",
+   "line": 44,
+   "name": "calculate_time_interpolation_weights",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "dependency outside the scheme's file list, called by set_bc_aeropt_kinne (:434); compiled unchanged with ICON's pinned mtime. Banked: 216 weight records (195 dates in three calendar tables, 21 dates of the kernel cases); the function ran 256 times in the oracle (also 22 calls inside the kernel and 18 in su_bc_aeropt_kinne). Not ported on this branch: its month positions and weights stay plain arguments of the kernel port (coordinator decision, 2026-12-24)"
+  }
+ ]
+}

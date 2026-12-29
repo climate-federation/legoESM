@@ -289,15 +289,22 @@ def dmin_wetgrowth_fit_check(particle):
 
 
 def _at_least(tc, threshold, upper, lower, sw):
+    if sw is None:
+        return upper if tc >= threshold else lower
     colder = sw.tgt(~(tc >= threshold), threshold - tc)
     return if_(colder, lower, upper)
 
 
 def e_stick(ta, istick: int, sw):
-    """Sticking efficiency. The ICON case selector is static under JIT."""
-    tc = jnp.asarray(ta) - _TMELT
+    """Sticking efficiency. Use sw=None for host-side float64 table setup."""
+    host = sw is None
+    tc = (float(ta) if host else jnp.asarray(ta)) - _TMELT
     if istick in (1, 2, 3):
         slope = _STICK_LIN_RIMED if istick == 1 else _STICK_LIN_UNRIMED
+        if host:
+            if istick == 3 and tc <= _STICK_COLD:
+                return _STICK_COLD_EFF
+            return _tables._fmin(math.exp(slope * tc), 1.0)
         value = sw.min(_kernels._exp(slope * tc), 1.0)
         if istick == 3:
             value = if_(sw.tgt(tc > _STICK_COLD, tc - _STICK_COLD), value, _STICK_COLD_EFF)
@@ -315,7 +322,7 @@ def e_stick(ta, istick: int, sw):
         value = _at_least(tc, 0.0, _tables._E5_HI, value, sw)
         return _STICK_CONNOLLY_SCALE[istick] * value
     if istick == 7:
-        return jnp.full_like(tc, _STICK_CONSTANT)
+        return _STICK_CONSTANT if host else jnp.full_like(tc, _STICK_CONSTANT)
     if istick == 8:
         value = _tables._E5_LO
         threshold, slope, shift, offset = _tables._E5[-1]
@@ -326,8 +333,10 @@ def e_stick(ta, istick: int, sw):
         return value
     if istick == 10:
         slope, offset, cap = _tables._E10
+        if host:
+            return _tables._fmin(10.0 ** (slope * tc - offset), cap)
         return sw.min(_kernels._pow(10.0, slope * tc - offset), cap)
-    return jnp.ones_like(tc)
+    return 1.0 if host else jnp.ones_like(tc)
 
 
 def rat2do3(x, y, a, b):

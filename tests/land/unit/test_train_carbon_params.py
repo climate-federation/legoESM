@@ -516,17 +516,23 @@ def test_chunked_grad_equals_single_batch_slow():
         jax.clear_caches()
 
 
-def test_resolve_om_to_oc_is_preset_aware():
-    """Default om_to_oc: 0.58 (van Bemmelen) for CLM5 organic MATTER, 1.0 for the
-    HWSD-carbon legoesm_surfdata; an explicit --om-to-oc overrides either."""
+def test_om_to_oc_and_our_own_map(tmp_path):
+    """Default om_to_oc: 0.58 (van Bemmelen) for CLM5 organic MATTER; an explicit --om-to-oc
+    overrides it.  Our own legoesm_surfdata is refused: its organic carbon is a mass percent
+    (called ``organic`` until 2026-12-28), no density."""
     import argparse
 
+    import xarray as xr
+
     clm5 = argparse.Namespace(om_to_oc=None, surfdata_preset="clm5_surfdata")
-    lego = argparse.Namespace(om_to_oc=None, surfdata_preset="legoesm_surfdata")
     explicit = argparse.Namespace(om_to_oc=0.7, surfdata_preset="clm5_surfdata")
-    assert tcp._resolve_om_to_oc(clm5) == tcp._VAN_BEMMELEN_OC_PER_OM == 0.58
-    assert tcp._resolve_om_to_oc(lego) == 1.0
+    assert tcp._resolve_om_to_oc(clm5) == 0.58
     assert tcp._resolve_om_to_oc(explicit) == 0.7
+    for name in ("organic", "organic_carbon_pct"):
+        path = str(tmp_path / f"{name}.nc")
+        xr.Dataset({name: (("soil_layer", "lat", "lon"), np.ones((2, 3, 4)))}).to_netcdf(path)
+        with pytest.raises(SystemExit, match="mass percent"):
+            tcp._load_surfdata_organic(path, om_to_oc=0.58, soil_depth=3.0)
 
 
 def test_input_mode_required():

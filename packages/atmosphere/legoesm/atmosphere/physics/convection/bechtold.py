@@ -71,7 +71,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import positive_part_c1, validate_smoothing_width
+from legoesm.core.smooth import positive_part_c1, stable_div, validate_smoothing_width
 from legoesm.thermo import saturation_mixing_ratio, saturation_specific_humidity
 from legoesm.atmosphere.physics._shared import (
     compute_rho,
@@ -371,12 +371,14 @@ def _penetrative_downdraft_transport(
     # negative ratio here would flip and amplify the whole column's transport
     # (r << 0), so the limiter reads max(q_v, 0) and clips r to [0, 1]; such a
     # level shuts the column's transport off, conservatively.
+    # Both ratios can reach the tiny denominator on inactive levels.
+    # Keep their zero cotangents finite without forming tiny**-2.
     r_q = jnp.where(
         drying > 0.0,
-        _DD_CFL_FRAC * jnp.maximum(q_v, 0.0) / (drying * dt + tiny),
+        stable_div(_DD_CFL_FRAC * jnp.maximum(q_v, 0.0), drying * dt + tiny),
         1.0e30,
     )
-    r_t = _BECHTOLD_DTDT_MAX / (jnp.abs(dt_dd) + tiny)
+    r_t = stable_div(_BECHTOLD_DTDT_MAX, jnp.abs(dt_dd) + tiny)
     r = jnp.clip(
         jnp.min(jnp.minimum(r_q, r_t), axis=1, keepdims=True), 0.0, 1.0
     )
@@ -2273,6 +2275,11 @@ def bechtold_convection(
             "diurnal correction subtracts from the closure's ZCAPE); "
             "enable both or neither."
         )
+    # Checked here because rain formed in the plume (the default) skips the split.
+    if config.precip_split_scheme not in ("constant", "autoconversion"):
+        raise ValueError(
+            f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
+            "expected 'constant' or 'autoconversion'")
 
     # -- Column geometry, moist adiabat, CAPE ------------------------------
     # Pass q_v so dz / rho / z use virtual-temperature moist hydrostatic
@@ -3068,14 +3075,10 @@ def bechtold_convection(
         if config.precip_split_scheme == "constant":
             dq_c_conv_dt, dq_r_conv_dt = split_convective_rain(
                 dq_c_conv_dt, config.precip_efficiency)
-        elif config.precip_split_scheme == "autoconversion":
+        else:
             dq_c_conv_dt, dq_r_conv_dt = convective_autoconversion_split(
                 dq_c_conv_dt, plume.q_c_u,
                 config.autoconv_q_c_crit, config.autoconv_pe_max)
-        else:
-            raise ValueError(
-                f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
-                "expected 'constant' or 'autoconversion'")
         _split_done = True
 
     # -- Optional downdraft (RH-dependent) ---------------------------------
@@ -3175,7 +3178,8 @@ def bechtold_convection(
         dT_dt = dT_dt - (constants.L_v / constants.c_pd) * e_dd
         _e_tot = jnp.sum(jnp.maximum(-dd_pdmfdp, 0.0), axis=-1, keepdims=True)
         _dd_scale = jnp.clip(
-            1.0 - _e_tot / jnp.maximum(_rain_tot_dd[:, None], 1e-30), 0.0, 1.0)
+            1.0 - stable_div(_e_tot, jnp.maximum(_rain_tot_dd[:, None], 1e-30)),
+            0.0, 1.0)
         dq_r_conv_dt = dq_r_conv_dt * _dd_scale
 
     # -- IFS Kessler sub-cloud rain evaporation (cuflxn.F90:436-475, default ON) --
@@ -3320,14 +3324,10 @@ def bechtold_convection(
     elif config.precip_split_scheme == "constant":
         dq_c_conv_dt, dq_r_conv_dt = split_convective_rain(
             dq_c_conv_dt, config.precip_efficiency)
-    elif config.precip_split_scheme == "autoconversion":
+    else:
         dq_c_conv_dt, dq_r_conv_dt = convective_autoconversion_split(
             dq_c_conv_dt, plume.q_c_u,
             config.autoconv_q_c_crit, config.autoconv_pe_max)
-    else:
-        raise ValueError(
-            f"unknown precip_split_scheme {config.precip_split_scheme!r}; "
-            "expected 'constant' or 'autoconversion'")
 
     # Sanitize the returned carry + diagnostics too — M_u_new is a real
     # physics-state carry (feeds next step's relaxation), so a non-finite here

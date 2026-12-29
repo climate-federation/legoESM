@@ -297,25 +297,30 @@ def test_gaussian_grid_checkpoint_rejects_missing_icon_turbulence(tmp_path, monk
         driver.load_checkpoint(tmp_path / "gaussian.npz")
 
 
-def test_default_physics_matches_pre_icon_bytes():
-    """Compare CPU JAX 0.9.1 x64 outputs banked at 015e78f294.
+def _default_physics_outputs():
+    """float64 physics carries with float32 tendencies: x64 on, fp32 policy."""
+    import jax
+    from legoesm.core.precision import PrecisionPolicy, set_policy
 
-    Run _default_physics_sample and _default_physics_arrays against that
-    checkout and save the returned arrays with np.savez_compressed.
+    set_policy(PrecisionPolicy.fp32())
+    with jax.enable_x64():
+        return _default_physics_arrays(_default_physics_sample())
+
+
+@pytest.mark.usefixtures("float32_policy")
+def test_default_physics_matches_pre_icon_bytes(tmp_path):
+    """The default physics is bit for bit the one of 015e78f294 (before ICON).
+
     Perturbing default Smagorinsky changes the nonzero wind tendency.
     """
-    from pathlib import Path
+    import jax
+    from tests._code_at_commit import arrays_at, assert_same_bits
 
-    seeded, tendencies, carried = _default_physics_sample()
+    with jax.enable_x64():
+        seeded, tendencies, carried = _default_physics_sample()
     assert bool(jnp.any(tendencies.du_dt.data != 0))
-    actual = _default_physics_arrays((seeded, tendencies, carried))
-    fixture = Path(__file__).with_name("fixtures") / "default_physics_015e78f294.npz"
-    with np.load(fixture, allow_pickle=False) as expected:
-        assert actual.keys() == set(expected.files)
-        for key, array in actual.items():
-            assert array.shape == expected[key].shape, key
-            assert array.dtype == expected[key].dtype, key
-            assert array.tobytes() == expected[key].tobytes(), key
+    assert_same_bits(_default_physics_arrays((seeded, tendencies, carried)),
+                     arrays_at("015e78f294", __file__, "_default_physics_outputs", tmp_path))
 
     for state in (seeded, carried):
         for placeholder in (state.icon_turb_state, state.qc_sgs):

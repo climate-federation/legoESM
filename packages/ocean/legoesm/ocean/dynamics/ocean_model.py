@@ -406,6 +406,7 @@ class OceanModel:
         -------
         OceanState : State after one time step.
         """
+        stored = state
         state = cast_pytree(state, None, "compute")
 
         if getattr(self.config, "baroclinic_rk3", False):
@@ -480,8 +481,10 @@ class OceanModel:
             # with the selected scheme's actual freshwater/salt/restoring rate.
             expected_dHeat, expected_dSalt = self._surface_tracer_gains(
                 state, surface_forcing, dt, rk3_stages)
+            # ``stored``: same values as ``state`` in the dtype that is kept, so
+            # the budgets close in that dtype and the last cast is exact.
             state_new = ocean_conservation_fixer(
-                state_new, state, self.grid, self.z_coord, self.config,
+                state_new, stored, self.grid, self.z_coord, self.config,
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
             )

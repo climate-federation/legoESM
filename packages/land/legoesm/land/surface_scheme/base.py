@@ -114,6 +114,7 @@ class SurfaceFluxOutput(NamedTuple):
     # flux sourced from the canopy-water store (two-leaf interception path).
     # ``None`` when interception is off.
     LE_wet_canopy: jax.Array | None = None
+    sw_ground: jax.Array | None = None     # sunlight absorbed by the ground [W/m^2]
     LE_soil: jax.Array | None = None
     # Canopy-air condensation (dew limit) [kg m-2 s-1, >= 0], already netted
     # out of ``lhflx`` (at the snow-weighted ground charge ``L_soil``) and added
@@ -121,9 +122,9 @@ class SurfaceFluxOutput(NamedTuple):
     # pack as ice, the rest in the canopy-water store (overflow to the soil).
     # None for schemes without a canopy-air node.
     condensation: jax.Array | None = None
-    # SimpleSEB over a layered pack (fractional cover f): the pack's share of
-    # ``lhflx`` [W/m^2 per cell area], f times the snow surface's own latent
-    # flux.  ``None`` on the binary snow path and for the canopy schemes.
+    # The pack's share [W/m^2 per cell area] of ``lhflx`` (SimpleSEB over a layered
+    # pack, f times the snow surface's own latent flux; ``None`` on its binary snow
+    # path) or of ``LE_soil`` (two-leaf canopy told the snow cover of its ground).
     LE_snow: jax.Array | None = None
     # SimpleSEB over a layered pack: cell vapour conductance [kg m-2 s-1 per
     # kg/kg] (> 0), so the caller can export the humidity q_air + E / g that
@@ -217,6 +218,9 @@ class SurfaceFluxOutput(NamedTuple):
     # sensible energy change by dt*(snow_ground_heat_applied + geothermal) +
     # snow_advected_heat.  Melt water enters the soil carrying no heat (same
     # convention as rain infiltration), so the drainage enthalpy leaves the column.
+    # With freeze/thaw the energy is the soil enthalpy (water gained at rho_w L_f per
+    # m3) and the advected heat includes the sensible heat of the water that entered or
+    # left the soil, taken at the temperature of its layer.
     snow_advected_heat: jax.Array | None = None
     snow_ground_heat_applied: jax.Array | None = None
     # The scheme's solved surface stress MAGNITUDE rho*u*^2 [Pa] (appended
@@ -228,7 +232,8 @@ class SurfaceFluxOutput(NamedTuple):
     # Latent heat [J/kg] the canopy scheme charged its GROUND latent flux
     # ``LE_soil`` at, so ground vapour mass = LE_soil / L_soil exactly (appended
     # last, same positional reason).  Over snow it carries the sublimation share
-    # (#1875).  ``None`` for SimpleSEB.
+    # (#1875).  ``None`` for SimpleSEB.  With ``LE_snow`` it is only the mean by area:
+    # the vapour is LE_snow / L_s from the snow and (LE_soil - LE_snow) / L_v from the soil.
     L_soil: jax.Array | None = None
     # Columns whose soil-water (Richards) solve kept an unconverged last
     # iterate this step (any water left over is in RichardsOutput.water_created).
@@ -249,3 +254,10 @@ class SurfaceFluxOutput(NamedTuple):
     canopy_snow_sublimation: jax.Array | None = None
     # Native surface-solve momentum/heat mass conductances [kg/m2/s].
     exchange: tuple[jax.Array, jax.Array] | None = None
+    # Two parts of the surface mass flux [kg m-2 s-1, positive up]: water the roots
+    # drew, and water off the leaves less the dew that settled there.  The rest left
+    # the ground (soil, standing water, snow).  Unlike ``LE_canopy`` and ``LE_soil``,
+    # which are what the air asked for, these are what the stores gave.  Filled in
+    # by the land step (appended last, same positional reason).
+    transpiration: jax.Array | None = None
+    canopy_evaporation: jax.Array | None = None

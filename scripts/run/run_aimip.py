@@ -21,9 +21,6 @@ the dycore.  The variants are:
   MLP (Rasp et al., 2018 style) via
   :func:`legoesm.training.neural_gcm_spectral.train_column_mlp_spectral`;
   no classical scheme runs alongside it.
-* ``sfno_physics`` — SFNO replaces the entire gridded physics step
-  (radiation included), dycore retained, via
-  :func:`legoesm.training.neural_gcm_spectral.train_neural_gcm_spectral`.
 * ``sfno_full`` — SFNO as the full atmospheric emulator (no dycore,
   no physics tendency) via
   :func:`legoesm.training.neural_gcm_spectral.train_sfno_full_spectral`.
@@ -141,7 +138,7 @@ def _surface_forcing_cfg(cfg: dict[str, Any]) -> tuple[str | None, str | None]:
     Returns ``(forcing_path, cache_path)``.  ``aimip_surface_forcing``
     (default True) gates it; the cache is keyed by spectral truncation so
     a T63 cache can never be silently reused at T106 (the loader also
-    hard-validates ncol).  Forcing is what gives column_nn / sfno_physics
+    hard-validates ncol).  Forcing is what gives column_nn
     a prescribed-SST (AMIP / interannual-variability) pathway.
     """
     if not bool(cfg.get("aimip_surface_forcing", True)):
@@ -244,7 +241,7 @@ def _build_spectral_config(cfg: dict[str, Any]):
     crps_ft_epochs = int(cfg.get("crps_finetune_epochs", 0))
     crps_ensemble_size = int(cfg.get("crps_ensemble_size", 2))
     # Stage 2 is implemented ONLY in the sfno_full trainer
-    # (_train_sfno_full_loop). classical / column_nn / sfno_physics dispatch to
+    # (_train_sfno_full_loop). classical / column_nn dispatch to
     # _train_spectral_loop, which never reads these fields — an active setting
     # there would run pure stage 1 and log nothing (codex review 2026-08-02).
     _variant = cfg.get("aimip_variant")
@@ -332,6 +329,10 @@ def _build_spectral_config(cfg: dict[str, Any]):
         sfno_mlp_expansion=sfno_mlp_expansion,
         sfno_dropout=sfno_dropout,
         sfno_history_steps=int(cfg.get("sfno_history_steps", 0)),
+        sfno_clip_q_width_kg_kg=float(cfg.get(
+            "sfno_clip_q_width_kg_kg",
+            NeuralGCMSpectralConfig._field_defaults["sfno_clip_q_width_kg_kg"])),
+        sfno_filter_lnps=cfg.get("sfno_filter_lnps"),
         crps_finetune_epochs=crps_ft_epochs,
         crps_ensemble_size=crps_ensemble_size,
         muon_lr_scale=float(cfg.get("muon_lr_scale", 1.0)),
@@ -416,20 +417,6 @@ def _train_variant(
             seed=int(cfg.get("nn_seed", 0)),
             hidden_dim=int(cfg.get("nn_hidden_dim", 256)),
             n_layers=int(cfg.get("nn_n_layers", 4)),
-            resume_from_dir=resume_from_dir,
-            surface_forcing_path=forcing_path,
-            forcing_cache_path=forcing_cache,
-        )
-
-    if variant == "sfno_physics":
-        from legoesm.training.neural_gcm_spectral import (
-            train_neural_gcm_spectral,
-        )
-        forcing_path, forcing_cache = _surface_forcing_cfg(cfg)
-        return train_neural_gcm_spectral(
-            config=spec_cfg,
-            cache_dir=cache_dir,
-            seed=int(cfg.get("sfno_seed", 0)),
             resume_from_dir=resume_from_dir,
             surface_forcing_path=forcing_path,
             forcing_cache_path=forcing_cache,
@@ -535,7 +522,8 @@ def _train_aimip_classical(
     # Used by the combinatorial physics sweep
     # (scripts/run/run_aimip_classical_sweep_stage1.py).
     from legoesm.training.aimip_params import CLASSICAL_DEFAULT_SCHEMES as _DS
-    conv_scheme = str(cfg.get("aimip_convection", _DS["convection"]))
+    from legoesm.training.aimip_params import resolve_convection
+    conv_scheme = resolve_convection(cfg, "aimip_convection")
     gwd_scheme = str(cfg.get("aimip_gwd", _DS["gwd"]))
     from legoesm.training.aimip_spatial import grid_with_land_fraction
     grid = grid_with_land_fraction(grid, land_mask)
@@ -780,11 +768,11 @@ def _evaluate_variant(
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.training.aimip_params import (
         make_aimip_classical_spectral_physics,
+        resolve_convection,
     )
     from legoesm.training.neural_gcm_spectral import (
         load_training_data,
         make_column_mlp_spectral_physics,
-        make_sfno_spectral_physics,
         spectral_rollout,
         spectral_state_vs_carry_loss,
     )
@@ -822,7 +810,7 @@ def _evaluate_variant(
     # evaluated with the same inputs (a forced network scored unforced
     # would see out-of-distribution proxies and mis-rank the variants).
     eval_forcings = None
-    if variant in ("column_nn", "sfno_physics"):
+    if variant == "column_nn":
         forcing_path, forcing_cache = _surface_forcing_cfg(cfg)
         if forcing_path is not None:
             from legoesm.training.aimip_amip_forcing import (
@@ -888,7 +876,7 @@ def _evaluate_variant(
             trained_model, grid, spec_cfg.dt,
             radiation=str(cfg.get("aimip_radiation", "rrtmgp")),
             rad_update_interval_steps=eval_rad_interval,
-            convection_scheme=str(cfg.get("aimip_convection", "tiedtke")),
+            convection_scheme=resolve_convection(cfg, "aimip_convection"),
             turbulence_scheme=str(cfg.get("aimip_turbulence", "louis")),
             surface_bulk_scheme=str(cfg.get("aimip_surface_bulk_scheme", "constant")),
             gwd_scheme=str(cfg.get("aimip_gwd", "mcfarlane")),
@@ -914,16 +902,14 @@ def _evaluate_variant(
             physics_fn = built
     elif variant == "column_nn":
         physics_fn = make_column_mlp_spectral_physics(trained_model, grid)
-    elif variant == "sfno_physics":
-        physics_fn = make_sfno_spectral_physics(trained_model, grid)
     elif variant == "sfno_full":
         from legoesm.atmosphere.dynamics.neural.sfno_pe import (
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
         from legoesm.ml.sfno import SFNOConfig
-        from legoesm.ml.normalization import load_normalization_stats
+        from legoesm.core.normalization import load_normalization_stats
         _channels = PE3DChannelSpec(nlev=spec_cfg.n_levels).n_channels
         eval_dt_sfno = float(cfg.get("dt_sfno", 21600.0))
         # sfno_full trains WITH per-channel Z-score normalization; reload the
@@ -972,9 +958,12 @@ def _evaluate_variant(
             # WB2 evaluator already read these off pe_config; this lane was
             # missed, so it scored a different model from the one trained.
             clip_q=True,
+            clip_q_width_kg_kg=float(spec_cfg.sfno_clip_q_width_kg_kg),
+            conserve_water_clip=True,
             spectral_filter_strength=(
                 spec_cfg.pe_config.spectral_filter_strength),
             spectral_filter_order=spec_cfg.pe_config.spectral_filter_order,
+            filter_lnps=spec_cfg.sfno_filter_lnps,
             use_normalization=True,
         )
         eval_full_wrapper = SFNOPrimitiveEquationModel(
@@ -1338,6 +1327,9 @@ def main():
                 "eval_metrics_train_period": eval_metrics_train,
                 "checkpoint": str(ckpt_path),
                 "eval_weights": eval_weights,
+                # The convection scheme that ran, as resolved (a config naming
+                # none resolves to the logged default; user 2026-11-06).
+                "aimip_convection": cfg.get("aimip_convection"),
                 # dycore option record (default off): the AIMIP spectral core
                 "spectral_t_damping_pressure_surfaces":
                     _dyo["spectral_t_damping_pressure_surfaces"],

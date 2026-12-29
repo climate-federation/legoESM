@@ -79,7 +79,7 @@ def _run_column(mode):
         MPASPrimitiveEquationConfig,
         MPASPrimitiveEquationModel,
     )
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
     storage = resolve_dtype(None, "storage")
     accum = resolve_dtype(None, "accumulate")
@@ -110,7 +110,7 @@ def _run_latlon(mode):
         CGridLatLonPrimitiveEquationConfig,
         hydrostatic_to_cgrid,
     )
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
 
     storage = resolve_dtype(None, "storage")
     accum = resolve_dtype(None, "accumulate")
@@ -169,12 +169,14 @@ def test_sharded_ps_carry_guard():
     _assert_sharded_ps_carry_f64(jnp.float32)  # fp32: correct, no raise
 
 
+@pytest.mark.usefixtures("float64")
 @pytest.mark.parametrize("mode", MODES)
 def test_mpas_pe_leaf_dtypes(mode):
     state, storage, accum = _run_column(mode)
     _assert_leaf_dtypes(state, storage, accum)
 
 
+@pytest.mark.usefixtures("float64")
 @pytest.mark.parametrize("mode", MODES)
 # The lat-lon tracer promotion this used to be waived for is the #1675 defect:
 # the mass fixer's float64 ``p_s`` flowed into the tracer mass rescale, so

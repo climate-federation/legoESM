@@ -62,6 +62,7 @@ from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
     SeifertBehengConfig,
     MorrisonConfig,
+    condensate_mass_slots,
     KesslerConfig,
 )
 from legoesm.atmosphere.physics.microphysics.sdm import (  # noqa: E402
@@ -283,6 +284,7 @@ def build(args, dtype, *, microphysics_config=None):
     """Grid + reference column + IC + forcing profiles from the gSAM deck."""
     cfg = sl.SpectralLESConfig(
         nx=args.nx, ny=args.ny, nz=args.nz, Lx=args.Lx, Ly=args.Ly, Lz=args.Lz,
+        condensate_slots=condensate_mass_slots(args.microphysics),
         z0=args.z0, dealias=True, c_s=args.cs,
         smagorinsky_dynamic=args.dynamic, sgs_model=args.sgs_model,
         time_scheme=args.time_scheme, nu_floor=args.nu_floor,
@@ -802,7 +804,8 @@ def main():
         * args.micro_relax_factor)
     micro = make_les_microphysics_fn(
         micro_cfg, ref, g.dz, micro_dt, z_f=g.z_f,
-        latitude_deg=SAM_SCM_CASES["bomex"].latitude_deg)
+        latitude_deg=SAM_SCM_CASES["bomex"].latitude_deg,
+        condensate_slots=g.cfg.condensate_slots)
     forcing = make_forcing_fn(g, ref, forc, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -820,11 +823,14 @@ def main():
         if args.positive_mode == "clip":
             q = jnp.clip(tr[..., :6], 0.0, None)
             numbers = jnp.clip(tr[..., 6:], 0.0, None)
-            created = jnp.sum(jnp.clip(-tr[..., :6], 0.0, None)
+            _ws = jnp.asarray([k for k in (0,) + g.cfg.condensate_slots
+                               if k < tr.shape[-1]])          # water mass
+            created = jnp.sum(jnp.clip(-tr[..., _ws], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
             return jnp.concatenate([q, numbers], axis=-1), created, theta
         return conserving_positive(tr, rho_c, g.dz, theta=theta, exner=ref.exner_c,
-                                   microphysics_config=micro_cfg)
+                                   microphysics_config=micro_cfg,
+                                   mass_slots=g.cfg.condensate_slots)
 
     def _apply_micro(state, dt):
         created_tot = jnp.asarray(0.0, state.theta.dtype)

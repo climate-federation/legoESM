@@ -489,7 +489,7 @@ def pair_swap_report(npz, c_npz, t_npz):
         print("# GATE FAILED: no attribution reported")
         return
     from legoesm import constants
-    cp, Lv = constants.c_pd, constants.L_v  # latent-ok: deferred #2973
+    cp, Lv = constants.c_pd, constants.L_v  # latent-ok: diagnostic conversion
     for bn in _SWAP_BOXES:
         b = _BOXES[bn]
         m = (lat >= b[0]) & (lat <= b[1]) & (lon >= b[2]) & (lon <= b[3]) & ocean

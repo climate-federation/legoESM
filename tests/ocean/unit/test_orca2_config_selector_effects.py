@@ -716,7 +716,7 @@ def test_rk3_vector_raw_vmask_changes_step_and_tendencies_with_fold_exchanges_of
         assert np.count_nonzero(
             np.asarray(diag_raw_on.vertadv_v.data).view(np.uint64)
             != np.asarray(diag_raw_off.vertadv_v.data).view(np.uint64)
-        ) == 24
+        ) == 19   # of 24: a level that only loses water keeps its current in either case
         assert np.count_nonzero(
             np.asarray(diag_raw_on.vortcor_v.data).view(np.uint64)
             != np.asarray(diag_raw_off.vortcor_v.data).view(np.uint64)
@@ -996,7 +996,7 @@ def test_l4b_and_l6_geothermal_and_damping_validator_coupling_and_valid_pair_ste
 def test_stage_transport_stored_r3uv_pair_runs_the_written_ratio_path(
         monkeypatch):
     """The carried pair reaches native U/V ratio interpolation."""
-    import legoesm.ocean.vertical as vertical
+    import legoesm.ocean.dynamics.ocean_model_latlon_cgrid as model_mod
 
     calls = []
 
@@ -1007,7 +1007,7 @@ def test_stage_transport_stored_r3uv_pair_runs_the_written_ratio_path(
             r3v=jnp.asarray([[2.0 * float(eta[0, 0])]]))
 
     monkeypatch.setattr(
-        vertical, "nemo_qco_live_face_geometry_from_operands", fake_geometry)
+        model_mod, "nemo_qco_live_face_geometry_from_operands", fake_geometry)
     ops = SimpleNamespace(
         e3u_0=None, e3v_0=None, umask3=None, vmask3=None,
         hu_0=None, hv_0=None, area_t=None, area_u=None, area_v=None)

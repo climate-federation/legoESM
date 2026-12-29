@@ -1,5 +1,5 @@
 """Direct unit tests for the atmospheric conservation correctors in
-``legoesm.ml.conservation``.
+``legoesm.grids.neural_conservation``.
 
 Previously this module had no direct coverage — only indirect exercise via
 ``SFNOPrimitiveEquationModel._apply_conservation`` (which pins only the
@@ -13,11 +13,13 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.grids.gaussian import create_gaussian_grid
-from legoesm.ml.conservation import (
+from legoesm.grids.neural_conservation import (
     correct_dry_air_mass,
     correct_moisture,
     clip_humidity,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 GRID = create_gaussian_grid(n_max=8)
 N_LAT = GRID.weights.shape[0]
@@ -125,7 +127,7 @@ class TestCorrectMoisture:
 class TestClipHumidity:
     def test_clips_negative_only(self):
         q = jnp.array([-1.0, -1e-9, 0.0, 1e-4, 5.0])
-        clipped = clip_humidity(q)
+        clipped = clip_humidity(q, width_kg_kg=0.0)
         assert jnp.all(clipped >= 0.0)
         # Non-negative entries are untouched.
         assert clipped[2] == 0.0

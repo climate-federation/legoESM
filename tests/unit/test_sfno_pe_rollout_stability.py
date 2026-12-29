@@ -33,7 +33,7 @@ from legoesm.atmosphere.dynamics.neural.sfno_pe import (
 from legoesm.core.field import Field
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.ml.channel_packing import PE3DChannelSpec
+from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 from legoesm.ml.sfno import SFNOConfig
 
 jax.config.update("jax_enable_x64", True)
@@ -106,7 +106,7 @@ def test_filter_damps_small_scales_and_leaves_the_mean_alone(
     """
     strength = 0.01
     m = _model(grid_t8, sigma_coord, sfno_config,
-               spectral_filter_strength=strength)
+               spectral_filter_strength=strength, filter_lnps=False)
     f = np.asarray(m._spectral_filter)
     ls = np.asarray(grid_t8.ls)
     assert f[ls == 0] == pytest.approx(1.0)
@@ -126,7 +126,7 @@ def test_step_actually_applies_the_filter(grid_t8, sigma_coord, sfno_config):
     state = _state(grid_t8, sigma_coord)
     plain = _model(grid_t8, sigma_coord, sfno_config)
     damped = _model(grid_t8, sigma_coord, sfno_config,
-                    spectral_filter_strength=0.01)
+                    spectral_filter_strength=0.01, filter_lnps=True)
     # Same weights on both (constructed from the same PRNGKey).
     a = plain.step(state, _DT_SFNO)
     b = damped.step(state, _DT_SFNO)
@@ -177,7 +177,7 @@ def test_filter_must_run_before_the_mass_correction(grid_t8, sigma_coord,
 
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, spectral_filter_strength=0.01)
+        correct_mass=True, spectral_filter_strength=0.01, filter_lnps=True)
     m = SFNOPrimitiveEquationModel(grid=grid_t8, sigma_coord=sigma_coord,
                                    config=cfg, key=jax.random.PRNGKey(0))
     target = _mean_ps(state)
@@ -211,7 +211,7 @@ def test_step_conserves_mass_when_the_ps_floor_does_not_fire(
     state = _state(grid_t8, sigma_coord)
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, clip_q=True, spectral_filter_strength=0.01)
+        correct_mass=True, clip_q=True, spectral_filter_strength=0.01, filter_lnps=True)
     m = SFNOPrimitiveEquationModel(grid=grid_t8, sigma_coord=sigma_coord,
                                    config=cfg, key=jax.random.PRNGKey(0))
     out = m.step(state, _DT_SFNO)
@@ -232,7 +232,8 @@ def test_clip_q_removes_negative_moisture(grid_t8, sigma_coord, sfno_config):
     """A randomly-initialised net readily emits q<0; clip_q must remove it."""
     state = _state(grid_t8, sigma_coord)
     off = _model(grid_t8, sigma_coord, sfno_config, clip_q=False)
-    on = _model(grid_t8, sigma_coord, sfno_config, clip_q=True)
+    on = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
+                conserve_water_clip=False)
     q_off = np.asarray(off.step(state, _DT_SFNO).tracers["q_v"].data)
     q_on = np.asarray(on.step(state, _DT_SFNO).tracers["q_v"].data)
     assert q_off.min() < 0.0, (
@@ -241,6 +242,65 @@ def test_clip_q_removes_negative_moisture(grid_t8, sigma_coord, sfno_config):
     assert q_on.min() >= 0.0
     # Only the negatives moved.
     np.testing.assert_allclose(q_on, np.maximum(q_off, 0.0))
+
+
+def _total_water(out, grid, sigma):
+    """Global area-weighted water sum(q dsigma p_s w_lat) of a state (the
+    1/g and the planet's area are common factors)."""
+    from legoesm.grids.gaussian import sh_synthesis
+    ps = np.asarray(jnp.exp(sh_synthesis(grid, out.lnps_hat.data)))
+    q = np.asarray(out.tracers["q_v"].data, dtype=np.float64)
+    col = np.tensordot(q, np.asarray(sigma.dsigma), axes=([2], [0])) * ps
+    return float(np.sum(np.asarray(grid.weights)[:, None] * col))
+
+
+def _noisy_moist_state(grid, sigma, seed=0):
+    """Moist state with many negative cells and some net-negative columns but
+    a POSITIVE global total (the regime the conserving clip claims), plus
+    values inside the smoothing band."""
+    rng = np.random.default_rng(seed)
+    q = 2e-3 + 3e-3 * rng.standard_normal((grid.n_lat, grid.n_lon,
+                                            sigma.n_levels))
+    q[0, :3, :] = 5e-8                                   # inside the band
+    st = _state(grid, sigma)
+    return st._replace(tracers={"q_v": st.tracers["q_v"].replace(
+        data=jnp.asarray(q))})
+
+
+def test_conserving_clip_keeps_the_global_water(grid_t8, sigma_coord,
+                                                sfno_config):
+    """RULE 0: with conserve_water_clip (the default) the post-step clip keeps
+    exactly the water it was handed, every value >= 0; the plain clip ADDS
+    water on the same state (the defect this removes)."""
+    raw = _noisy_moist_state(grid_t8, sigma_coord)
+    q_raw = np.asarray(raw.tracers["q_v"].data)
+    w_raw = _total_water(raw, grid_t8, sigma_coord)
+    col = np.tensordot(q_raw, np.asarray(sigma_coord.dsigma), axes=([2], [0]))
+    assert q_raw.min() < 0.0 and col.min() < 0.0 and w_raw > 0.0, "vacuous"
+    fixed = _model(grid_t8, sigma_coord, sfno_config, clip_q=True
+                   )._apply_postprocess(raw, raw)
+    plain = _model(grid_t8, sigma_coord, sfno_config, clip_q=True,
+                   conserve_water_clip=False)._apply_postprocess(raw, raw)
+    assert SFNOPrimitiveEquationConfig().conserve_water_clip is True
+    assert np.asarray(fixed.tracers["q_v"].data).min() >= 0.0
+    np.testing.assert_allclose(_total_water(fixed, grid_t8, sigma_coord),
+                               w_raw, rtol=1e-12)
+    assert _total_water(plain, grid_t8, sigma_coord) > w_raw * (1 + 1e-3)
+
+
+def test_conserving_clip_is_differentiable(grid_t8, sigma_coord, sfno_config):
+    """The rescale is a guarded quotient: the gradient of a loss on the
+    clipped moisture w.r.t. the predicted moisture is finite and non-zero."""
+    raw = _noisy_moist_state(grid_t8, sigma_coord)
+    model = _model(grid_t8, sigma_coord, sfno_config, clip_q=True)
+
+    def loss(q):
+        st = raw._replace(tracers={"q_v": raw.tracers["q_v"].replace(data=q)})
+        return jnp.sum(model._apply_postprocess(st, st).tracers["q_v"].data
+                       ** 2)
+
+    g = jax.grad(loss)(raw.tracers["q_v"].data)
+    assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.abs(g).sum()) > 0.0
 
 
 def test_clip_q_is_a_noop_without_tracers(grid_t8, sigma_coord, sfno_config):
@@ -263,7 +323,7 @@ def test_damped_step_stays_differentiable(grid_t8, sigma_coord, sfno_config):
     net = SFNO(sfno_config, grid_t8, key=jax.random.PRNGKey(0))
     cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_config, mode="state_update", dt_sfno=_DT_SFNO,
-        correct_mass=True, clip_q=True, spectral_filter_strength=0.01)
+        correct_mass=True, clip_q=True, spectral_filter_strength=0.01, filter_lnps=True)
 
     def loss(m):
         model = SFNOPrimitiveEquationModel(

@@ -38,7 +38,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.smooth import smoothstep_quintic
 from legoesm import constants
-from legoesm.ocean.constants_config import (
+from legoesm.core.ocean_constants import (
     NEMO_CONSTANTS_CONFIG as _NEMO_CONSTANTS,
 )
 from legoesm.ocean.physics.shortwave_penetration import (
@@ -97,7 +97,7 @@ class DINOConfig:
     c_p: float = 3991.86           # Specific heat capacity [J/(kg·K)]
     # Gravitational acceleration [m/s²].  Defaults to legoESM's canonical Earth
     # value; the NEMO oracle cards pin NEMO's STANDARD gravity via
-    # ocean.constants_config.NEMO_CONSTANTS_CONFIG (phycst.F90:38).  The two
+    # core.ocean_constants.NEMO_CONSTANTS_CONFIG (phycst.F90:38).  The two
     # differ by 5.0e-5 relative, which enters EVERY buoyancy term -- on the DINO
     # y5 twin that single constant WAS the entire remaining N^2 residual against
     # NEMO's own dumped rn2b (median rel err 4.95e-05 -> 6.96e-06, #1226).
@@ -105,7 +105,7 @@ class DINOConfig:
     # Earth rotation rate [rad/s], feeds f = 2*omega*sin(lat) at grid
     # construction (create_mercator_grid). Defaults to legoESM's canonical
     # (rounded) value; the NEMO oracle card pins NEMO's own value via
-    # ocean.constants_config.NEMO_CONSTANTS_CONFIG (phycst.F90:91, the
+    # core.ocean_constants.NEMO_CONSTANTS_CONFIG (phycst.F90:91, the
     # non-key_cice sidereal-day branch DINO takes: omega = 2*pi/rsiday --
     # :89 is the key_cice literal, which DINO does NOT take and which this
     # preset used to carry). legoESM's rounded
@@ -985,8 +985,8 @@ class DINOConfig:
     momentum_advection: str = "vector_invariant"  # "flux_form" (MITgcm) | "weno7" (Oceananigans)
     momentum_flux_scheme: str = "upwind"          # "centered" (MITgcm flux-form advScheme=2)
     # Vertical momentum advection (ZAD half of NEMO dyn_adv).  #1226
-    # stage-chain audit root cause: legoESM's non-default options
-    # ("upwind_perturbation", "centered_full") both compute the FLUX form
+    # stage-chain audit root cause: legoESM's other options
+    # ("upwind_perturbation" until 2026-12, "centered_full") compute the FLUX form
     # d(w*u)/dz, but NEMO dynzad.F90 discretizes the ADVECTIVE form w*du/dz
     # (NEMO's own comment: "w dz(u) = 1/(e1e2u*e3u)*mk+1[mi(e1e2t*ww)*dk(u)]").
     # The two forms differ by u*dw/dz at EVERY interior level -- measured as
@@ -1442,8 +1442,8 @@ DINO_RECIPES: dict[str, dict] = {
         "gm_treguier_sqrt_evaluation": "nemo_forward_exact",
         "gm_bolus_kappa_face_average": True,
         # #1226 root cause: NEMO dynzad.F90 is the ADVECTIVE form w*du/dz,
-        # not the FLUX form d(w*u)/dz that "centered_full" (and the default
-        # "upwind_perturbation") compute -- the two differ by u*dw/dz at
+        # not the FLUX form d(w*u)/dz that "centered_full" (and, until 2026-12,
+        # the default "upwind_perturbation") computes -- the two differ by u*dw/dz at
         # every level, which was the whole dyn_zad mismatch (see the
         # DINOConfig.vertical_momentum_scheme comment above for the measured
         # numbers).  "nemo_advective" is the literal transcription of
@@ -3138,7 +3138,7 @@ def dino_lat_lon_grid(cfg: DINOConfig | None = None, n_lon: int = 50):
                 f"nemo_faithful_grid builds Coriolis on NEMO's own rotation "
                 f"rate {float(geom.omega)!r}; the card asks for "
                 f"{float(cfg.omega)!r}. Set DINOConfig.omega to NEMO's "
-                "(legoesm.ocean.constants_config.NEMO_OMEGA).")
+                "(legoesm.core.ocean_constants.NEMO_OMEGA).")
         if cfg.metric_convention != "nemo_isotropic":
             raise ValueError(
                 "nemo_faithful_grid reproduces NEMO's own isotropic Mercator "

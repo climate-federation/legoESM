@@ -6,7 +6,8 @@ running simulation — and a map for "where do I look next?"
 If you have never touched legoESM before, start with the step-by-step,
 verified [Getting started](../../README.md#getting-started-about-one-hour)
 section of the README (clone → install → first Held–Suarez experiment →
-plots), then come back here for the map of the code.
+plots), then come back here for the map of the code. To pick a kind of run, a grid
+or a physics scheme, use the pictures in [Choosing your options](choosing_options.md).
 
 For technical depth, see [SPECIFICATION.md](../science/specs/SPECIFICATION.md). For
 context on what changed recently, see [CHANGELOG.md](../../CHANGELOG.md).
@@ -25,6 +26,19 @@ coordinates, time integrators, and model complexity are all swappable
 independently, so you can run anything from a single-column RCE
 experiment to a fully coupled centennial spin-up using the same
 codebase.
+
+```mermaid
+flowchart TB
+    subgraph M["one JAX program"]
+        ATM["atmosphere<br/>core + physics"] <--> CPL["coupler<br/>fluxes over surface tiles"]
+        CPL <--> OCN["ocean"]
+        CPL <--> ICE["sea ice"]
+        CPL <--> LND["land and lakes"]
+    end
+    F["forcing and start state<br/>SST, gases, ozone, aerosol, ERA5"] --> ATM
+    M --> OUT["output<br/>fields, budgets, manifest"]
+    M -.->|"jax.grad"| G["gradients: fit parameters,<br/>assimilate data, train networks"]
+```
 
 Three things that make it different from a traditional ESM:
 
@@ -205,6 +219,9 @@ A few principles to internalise:
 | Multi-device or MPI | `ParallelRuntime.create()` |
 | Differentiable training | `legoesm.training.training_driver` |
 
+Which one fits your question, as a picture:
+[Choosing your options](choosing_options.md#1-which-kind-of-run).
+
 All drivers are thin: read the relevant CLI script, then jump into
 the `driver/` package to see what they call. For how the grid, complexity,
 and physics bricks that these drivers assemble are chosen, see
@@ -296,7 +313,7 @@ dynamics, transport, ITD and integration cases; `--list` prints them).
   Use the `.raw` variant (non-donating) inside `jax.grad`.
 - **A new function that already exists.** Search before writing.
   Constants in `constants.py`, thermo in `thermo.py`, column
-  integrals in `diagnostics/column_integrals.py`, losses in
+  integrals in `core/column_integrals.py`, losses in
   `ml/loss.py`, atmosphere column helpers in
   `atmosphere/physics/_shared.py`.
 - **NumPy in source.** Use `jax.numpy` everywhere. NumPy breaks
@@ -308,6 +325,7 @@ dynamics, transport, ITD and integration cases; `--list` prints them).
 
 ## 9. Where to go next
 
+- [docs/user-guide/choosing_options.md](choosing_options.md) — **which kind of run, grid and physics scheme**, with decision pictures.
 - [docs/architecture/composability.md](../architecture/composability.md) — **how the model is assembled**: instantiating each axis (grids, regional/idealized extent, the SCM/LES/CRM/shallow-water/3-D complexity ladder), a high-level package tour, and the research → operational (AMIP/OMIP/CMIP) ladder.
 - [README.md](../../README.md) — feature inventory and platform matrix.
 - [SPECIFICATION.md](../science/specs/SPECIFICATION.md) — full technical specification.

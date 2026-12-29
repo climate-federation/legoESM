@@ -18,12 +18,8 @@ import pytest
 import jax.numpy as jnp
 
 from legoesm.ocean.coupler.sss_apply import apply_sss_restoring_step_fesom
-from legoesm.ocean.dynamics.ocean_model_fesom import (
-    FesomOceanGrid,
-    build_flat_bottom_mesh,
-    create_lock_exchange_state,
-    with_surface_salinity,
-)
+from legoesm.ocean.dynamics.ocean_model_fesom import create_lock_exchange_state, with_surface_salinity
+from legoesm.grids.fesom import FesomOceanGrid, build_flat_bottom_mesh
 from legoesm.ocean.experiments.lock_exchange import LockExchangeConfig
 from legoesm.ocean.forcing.sss_restoring import SSSRestoringConfig
 

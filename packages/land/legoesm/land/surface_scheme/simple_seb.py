@@ -23,11 +23,8 @@ from legoesm import constants
 from legoesm.thermo import (
     latent_heat_sublimation, latent_heat_vaporization, saturation_mixing_ratio,
     saturation_mixing_ratio_ice)
-from legoesm.atmosphere.physics.turbulence.surface_layer import (
-    beta_limited_surface_humidity,
-)
 from legoesm.core.bulk_flux import (
-    simple_bulk_fluxes, compute_most_fluxes, surface_flux_widths,
+    beta_limited_surface_humidity, simple_bulk_fluxes, compute_most_fluxes, surface_flux_widths,
     surface_reference_state)
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.surface_energy import surface_radiation_fluxes
@@ -313,6 +310,8 @@ def compute_simple_seb_fluxes(
     # --- Radiation ---
     sw_net, lw_net, lw_up = surface_radiation_fluxes(
         forcing.sw_down, forcing.lw_down, T_surface, alpha, emissivity)
+    if forcing.sw_net is not None:      # what the radiation solve delivered
+        sw_net = forcing.sw_net
 
     # --- Ground heat flux (residual of surface energy balance) ---
     G_soil = sw_net + lw_net - shflx - lhflx

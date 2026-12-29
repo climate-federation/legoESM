@@ -33,6 +33,10 @@ from scipy.spatial import ConvexHull, Delaunay, SphericalVoronoi
 from legoesm import constants
 
 
+# fill for padded (dummy) cells of ``VoronoiMesh.sso`` (std, gamma, theta, sigma)
+SSO_PAD_FILL = (0.0, 1.0, 0.0, 0.0)
+
+
 class VoronoiMesh(NamedTuple):
     """MPAS-style Voronoi mesh for TRiSK discretization.
 
@@ -113,6 +117,16 @@ class VoronoiMesh(NamedTuple):
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
+    # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
+    # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
+    sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)
+    # rank whose part of a larger mesh this is; set by build_local_mesh, cleared
+    # by the device-sharded lane, which needs no exchange layout (#3099)
+    mpi_rank: int | None = None
+    # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
+    # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
+    # model driver from ``oro_ridge_path``
+    oro_ridges: jnp.ndarray | None = None            # (nCells, nrdg, 5)
 
     # ------------------------------------------------------------------
     # GridProtocol properties
@@ -2237,9 +2251,17 @@ def _owner_cell_values(mesh, *fields):
     through, and without such a layout (serial, one rank, a global mesh) the
     fields are returned unchanged.  docs/85 13.34: the physics of a halo copy
     of a column can differ from its owner's in the last bits, and the cut edges
-    then carried that difference into the surface winds."""
-    from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
-    lay = get_matching_voronoi_layout(mesh)
+    then carried that difference into the surface winds.  One rank's part of a
+    mesh without a layout is an error on several ranks (#3099)."""
+    from legoesm.parallel.voronoi_mpi import get_voronoi_projection_layout
+    lay = get_voronoi_projection_layout(mesh)
+    if lay is None and getattr(mesh, "mpi_rank", None) is not None:
+        from legoesm.parallel.reductions import mpi_world_size
+        if mpi_world_size() > 1:
+            raise ValueError(
+                "cell-to-edge projection on one rank's part of a Voronoi mesh without "
+                "its exchange layout: the winds at the cut would be wrong. Call it "
+                "inside the MPI step, or arm the layout with initialize_voronoi_mpi.")
     if lay is None or lay.n_ranks < 2:
         return fields
     ex = lay.halo_exchange.exchange_cell_field
@@ -2281,3 +2303,64 @@ def cell_vector_to_edge_normal(du_cell, dv_cell, mesh, dp_cell=None):
         dv_e_north = (w0 * dv_cell[c0] + w1 * dv_cell[c1]) * inv
     angle = mesh.angleEdge[:, None]
     return du_e_east * jnp.cos(angle) + dv_e_north * jnp.sin(angle)
+
+
+def compute_upup_cells(mesh: VoronoiMesh) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Precompute upwind-of-upwind cell indices for TVD on edges.
+
+    For each edge *e* with cells (c1, c2), computes:
+    - ``upup_pos[e]``: the cell "behind" c1 when flow goes c1 → c2
+    - ``upup_neg[e]``: the cell "behind" c2 when flow goes c2 → c1
+
+    Found by locating the edge in the donor cell's CCW edge list and
+    taking the neighbor at the opposite slot (half-way around the cell).
+
+    Invalid neighbors (padded -1, land) are replaced with the donor cell
+    index, producing ``r = 0`` and thus pure upwind (safe fallback).
+
+    Parameters
+    ----------
+    mesh : VoronoiMesh
+
+    Returns
+    -------
+    upup_pos : jnp.ndarray, shape (nEdges,)
+        Upwind-of-upwind cell index for positive (c1→c2) flow.
+    upup_neg : jnp.ndarray, shape (nEdges,)
+        Upwind-of-upwind cell index for negative (c2→c1) flow.
+    """
+    nEdges = mesh.nEdges
+    c1 = mesh.cellsOnEdge[0]  # (nEdges,)
+    c2 = mesh.cellsOnEdge[1]  # (nEdges,)
+
+    edge_ids = jnp.arange(nEdges)  # (nEdges,)
+
+    # --- Positive flow: donor = c1, find upup behind c1 ---
+    # edgesOnCell[:, c1] has shape (maxEdges, nEdges): each column is
+    # the edge list of c1[e].
+    edges_of_c1 = mesh.edgesOnCell[:, c1]           # (maxEdges, nEdges)
+    match_c1 = (edges_of_c1 == edge_ids[None, :])   # (maxEdges, nEdges)
+    pos_in_c1 = jnp.argmax(match_c1, axis=0)        # (nEdges,)
+
+    n1 = mesh.nEdgesOnCell[c1]                       # (nEdges,)
+    opposite_idx_c1 = (pos_in_c1 + n1 // 2) % n1    # (nEdges,)
+
+    neighbors_of_c1 = mesh.cellsOnCell[:, c1]        # (maxEdges, nEdges)
+    upup_pos = neighbors_of_c1[opposite_idx_c1, edge_ids]  # (nEdges,)
+
+    # Replace invalid (-1) with donor cell (gives r=0 → upwind)
+    upup_pos = jnp.where(upup_pos >= 0, upup_pos, c1)
+
+    # --- Negative flow: donor = c2, find upup behind c2 ---
+    edges_of_c2 = mesh.edgesOnCell[:, c2]
+    match_c2 = (edges_of_c2 == edge_ids[None, :])
+    pos_in_c2 = jnp.argmax(match_c2, axis=0)
+
+    n2 = mesh.nEdgesOnCell[c2]
+    opposite_idx_c2 = (pos_in_c2 + n2 // 2) % n2
+
+    neighbors_of_c2 = mesh.cellsOnCell[:, c2]
+    upup_neg = neighbors_of_c2[opposite_idx_c2, edge_ids]
+    upup_neg = jnp.where(upup_neg >= 0, upup_neg, c2)
+
+    return upup_pos, upup_neg

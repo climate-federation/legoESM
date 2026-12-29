@@ -53,8 +53,7 @@ from legoesm.parallel.latlon_spmd import (
     cell_to_cgrid_winds_spmd, spmd_pole_end_masks, activate_latlon_spmd_halo,
     latlon_band_perms, reconstruct_vface_lower, to_vface_lower)
 from legoesm.parallel.shard_map_compat import shard_map
-from legoesm.forcing.time_utils import day_to_calendar
-from legoesm.grids.vertical import HybridSigmaPressureCoordinate
+from legoesm.core.time_utils import day_to_calendar
 from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
     build_band_grids_atm, atm_grid_array_field_names, lat_spec)
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -66,9 +65,9 @@ from legoesm.driver.compiled_segments import (
     ghg_array_to_dict)
 
 
-def _band_option_host_omega(model, band_grid, state, dt, T, p_s, moist, options):
+def _band_host_omega(model, band_grid, state, dt, T, p_s, moist, needed):
     """Diagnose the native omega on the post-fixer band that enters physics."""
-    if options is None or not isinstance(model.sigma_coord, HybridSigmaPressureCoordinate):
+    if not needed:
         return None
     physics_state = state._replace(
         T=T, p_s=p_s, tracers={k: v for k, v in moist.items() if v is not None})
@@ -577,8 +576,9 @@ def make_sharded_operator_split_step(
         lz = split_physics_single_rank(
             carry, T_new, u_new, v_new, p_s_new, need_rad, doy, sod,
             band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc, lift_wind_increment=_lift,
-            host_omega=_band_option_host_omega(
-                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist, carry.option_moisture))
+            host_omega=_band_host_omega(
+                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist,
+                carry.option_moisture is not None or band_statics.needs_host_omega))
         return finalize_split_step(carry, lz, band_statics)
 
     if mesh is None:                       # serial / single-device
@@ -839,8 +839,9 @@ def make_sharded_operator_split_segment(
         lz = split_physics_single_rank(
             carry, T_new, u_new, v_new, p_s_new, need_rad, doy, sod,
             band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc, lift_wind_increment=_lift,
-            host_omega=_band_option_host_omega(
-                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist, carry.option_moisture),
+            host_omega=_band_host_omega(
+                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist,
+                carry.option_moisture is not None or band_statics.needs_host_omega),
         )
         return finalize_split_step(carry, lz, band_statics)
 

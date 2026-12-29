@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -12,6 +13,8 @@ from legoesm.ocean.coupler.tidal_mixing_apply import (
     _thomas_solve_columns,
     apply_tidal_mixing_step,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 
 class _FakeState:

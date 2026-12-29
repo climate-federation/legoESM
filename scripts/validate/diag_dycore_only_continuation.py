@@ -34,7 +34,7 @@ def _load_run_amip():
     return mod
 
 
-def global_masses(state, area, sigma_coord):
+def global_masses(state, area, sigma_coord, water_names=None):
     """Global mass [kg] of air, total water and each tracer, all in f64.
 
     Tracer mass is ``sum_cells area * sum_k q_k dp_k / g`` with ``dp`` the
@@ -53,13 +53,13 @@ def global_masses(state, area, sigma_coord):
         q = np.asarray(getattr(f, "data", f), dtype=np.float64)
         m = float(np.sum(area[:, None] * q * dp) / constants.g)
         out[name] = m
-        if name in WATER_MASS_SPECIES:
+        if name in (WATER_MASS_SPECIES if water_names is None else water_names):
             water += m
     out["water"] = water
     return out
 
 
-def water_tendency_terms(state, model):
+def water_tendency_terms(state, model, water_names=None):
     """Instantaneous global total-water tendency [kg/m2/day], split by term.
 
     Tracer mass per layer is ``q*dp/g``, so its rate is ``(dp*dq + q*ddp)/g``
@@ -85,7 +85,8 @@ def water_tendency_terms(state, model):
     ps = state.p_s.data
     dp = sc.layer_thickness_dp(ps)
     dB = jax.jvp(sc.layer_thickness_dp, (ps,), (jnp.ones_like(ps),))[1]  # exact d(dp)/d(p_s)
-    names = [k for k in WATER_MASS_SPECIES if k in (state.tracers or {})]
+    names = [k for k in (WATER_MASS_SPECIES if water_names is None else water_names)
+             if k in (state.tracers or {})]
     q = jnp.stack([state.tracers[k].data for k in names], axis=-1)
     u = state.u.data
     area = jnp.asarray(mesh.areaCell)
@@ -177,10 +178,11 @@ def main():
               f"Tmax(k={a.hot_level})={T[:, a.hot_level].max():8.2f}  "
               f"hot_mean={h.mean():8.2f}  |u|max={np.abs(u).max():8.2f}", flush=True)
         if a.tracer_mass:
-            m = global_masses(s, driver.model.mesh.areaCell, driver.model.sigma_coord)
+            m = global_masses(s, driver.model.mesh.areaCell, driver.model.sigma_coord,
+                              driver._water_mass_names())
             print("  mass " + " ".join(f"{k}={v:.17e}" for k, v in m.items()), flush=True)
         if a.water_terms and n in (0, a.steps):
-            w = water_tendency_terms(s, driver.model)
+            w = water_tendency_terms(s, driver.model, driver._water_mass_names())
             print("  water_terms kg/m2/day " + " ".join(f"{k}={v:+.6e}" for k, v in w.items()),
                   flush=True)
 

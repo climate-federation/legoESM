@@ -19,6 +19,7 @@ import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (  # noqa: E402
     ICONColumnModel, ICONColumnState, ICONPressureCoord, cell_wind, edge_normal_tendency,
 )
+from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS  # noqa: E402
 
 RES, NLEV, DT = 2, 8, 1800.0
 
@@ -172,6 +173,9 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
     # the moist lane needs reported sedimentation fluxes (owner decision)
     (dict(microphysics="kessler", convection="sbm"), "sedimentation fluxes"),
     (dict(microphysics="kessler", turbulence="louis"), "sedimentation fluxes"),
+    # icon_tmx is exempt itself (user decision 2026-12-22), what runs next to it is not
+    (dict(microphysics="kessler", turbulence="icon_tmx", convection="sbm"), "sedimentation fluxes"),
+    (dict(turbulence="icon_tmx"), "sedimentation fluxes"),
     (dict(microphysics="sundqvist"), "sedimentation fluxes"),
     (dict(microphysics="kessler", physics_update_steps=2, rad_update_steps=2),
      "no longer match the water moved"),
@@ -212,7 +216,7 @@ def test_terrain_reaches_the_dynamics(tmp_path, source):
 
 
 @pytest.mark.parametrize("moist", [False, True])
-def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
+def test_era5_ic_through_the_driver(tmp_path, monkeypatch, caplog, moist):
     """ic='era5' (was refused) over terrain: an isothermal ERA5 store lands
     as the isothermal rest state's mass field on the triangles' heights, its
     winds through ICON's physics-wind map (exact, see
@@ -251,7 +255,17 @@ def test_era5_ic_through_the_driver(tmp_path, monkeypatch, moist):
     over = dict(topography="gaussian", ic="era5", ic_path="stub.zarr")
     if moist:
         over["microphysics"] = "kessler"
+    import logging
+    import json
+    caplog.set_level(logging.INFO)
     drv = _driver(tmp_path, **over)
+    records = [r.message.removeprefix("ERA5_START_INVENTORY ") for r in caplog.records
+               if r.message.startswith("ERA5_START_INVENTORY ")]
+    assert len(records) == 1
+    inventory = json.loads(records[0])
+    np.testing.assert_allclose(inventory["stages"]["model"]["dry_air_kg"],
+                               float(drv.model.compute_dry_mass(drv.state)), rtol=1e-12)
+    assert inventory["nlev"] == NLEV
     assert seen["args"] == ("stub.zarr", drv.config.start_year)
     col = drv.model
     m = col.dyn.metrics
@@ -569,7 +583,8 @@ def test_passive_tracers_keep_the_dry_thermodynamics(tmp_path):
                                   np.asarray(st.native.theta_v * st.native.exner))
 
 
-def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
+@pytest.mark.parametrize("turbulence", ["none", "icon_tmx"])
+def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path, turbulence):
     """Kessler + gray radiation, 2 days straight vs 1 + checkpoint + 1:
     dry air mass exact to round-off over the run (water comes and goes with
     the surface fluxes and rain), native state and tracers bitwise."""
@@ -577,7 +592,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
     for name, days in (("c", 2.0), ("a", 1.0)):
         d = tmp_path / name
         d.mkdir()
-        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler")
+        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
         dm0, dry0 = _masses(drv.model, drv.state.native)
         assert drv.run() == "COMPLETED"
         runs[name] = drv
@@ -591,7 +606,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
             assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
     b = tmp_path / "b"
     b.mkdir()
-    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler")
+    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
     step, day = drv_b.load_checkpoint(tmp_path / "a" / "checkpoint_day_0001.npz")
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     nc, nb = runs["c"].state.native, drv_b.state.native
@@ -879,3 +894,75 @@ def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
                         lambda T, d, *a, **k: seen.append(sorted(d)) or real(T, d, *a, **k))
     icol.tv_factor(tr_, names)
     assert seen and "q_v" in seen[0]
+
+
+def test_icon_tmx_step_applies_the_published_surface_fluxes(tmp_path, monkeypatch):
+    """One windy driver step against the same step with the handed fluxes set to zero: dry air is
+    kept, the water gained is the published evaporation minus the rain, the lowest wind slows and
+    the lowest air warms where the published heat flux is upward."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_tmx
+    orig, new, water, flux = icon_nh_tmx.tmx_step, {}, {}, {}
+    for name, factor in (("on", 1.0), ("zero", 0.0)):
+        monkeypatch.setattr(icon_nh_tmx, "tmx_step", lambda *a, surface, factor=factor, **k: orig(
+            *a, surface=jax.tree.map(lambda x: factor * x, surface), **k))
+        (tmp_path / name).mkdir()
+        drv = _driver(tmp_path / name, microphysics="kessler", turbulence="icon_tmx", days=DT / 86400.0)
+        col, g = drv.model, drv.model.grid
+        nat = drv.state.native
+        east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))       # 10 m/s solid rotation
+        nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+        drv.state = col._view(nat)
+        dm0, dry0 = _masses(col, nat)
+        assert drv.run() == "COMPLETED"
+        new[name] = drv.state
+        dm1, dry1 = _masses(col, drv.state.native)
+        assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+        d = dict(zip(("precip", *MPAS_SFC_DIAG_EXTRA_KEYS), col._sfc_diag[2:]))
+        flux[name] = {k: np.asarray(getattr(d[k], "data", d[k])) for k in ("precip", "evap_sfc", "shflx_sfc")}
+        water[name] = float(dm1.sum() - dm0.sum())
+    on, area = flux["on"], np.asarray(g.cell_area)
+    np.testing.assert_allclose(water["on"], DT * float((area * (on["evap_sfc"] - on["precip"])).sum()), rtol=1e-6)
+    assert water["on"] > 100.0 * abs(water["zero"])
+    ke = {k: float((np.asarray(n.native.vn[:, -1]) ** 2).mean()) for k, n in new.items()}
+    assert ke["on"] < 0.95 * ke["zero"], ke
+    warming = np.asarray(new["on"].T.data - new["zero"].T.data)[:, -1]
+    strong = np.abs(on["shflx_sfc"]) > 5.0
+    assert strong.sum() > 0.5 * strong.size and (warming[strong] * on["shflx_sfc"][strong] > 0).all()
+
+
+@pytest.mark.parametrize("lane", [dict(), dict(discretization="icon", model_type="nonhydrostatic")])
+def test_icon_tmx_needs_the_icon_column_lane(lane):
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig
+    assert ExperimentConfig().turbulence != "icon_tmx" and not ExperimentConfig().icon_tmx_exact
+    with pytest.raises(ValueError, match="icon_tmx"):
+        ExperimentConfig(turbulence="icon_tmx", dycore=DycoreConfig(**lane)).validate_strict()
+
+
+def test_icon_tmx_surface_exchange_uses_one_column_with_and_without_land(tmp_path):
+    """Handing over land fluxes leaves the ocean cells' own exchange unchanged, and the land cells
+    get exactly the land's fluxes. The boundary-layer height does not include the terrain height."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import _make_mpas_turbulence
+    drv = _driver(tmp_path, microphysics="kessler", turbulence="icon_tmx", topography="gaussian")
+    col, g = drv.model, drv.model.grid
+    nat = drv.state.native
+    east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))
+    nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+    view, n = col._view(nat), g.n_cells
+    land = np.arange(n) % 2 == 0
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="icon_tmx"), DT, f_land=jnp.asarray(land, jnp.float64))
+    keys = ("shflx_sfc", "lhflx_sfc", "evap_sfc", "taux_sfc", "tauy_sfc")
+    given = dict(shflx_land=jnp.full(n, 40.0), lhflx_land=jnp.full(n, 90.0), evap_land=jnp.full(n, 3.0e-5))
+
+    def fluxes(**extra):
+        tend, updates = fn(view, col.mesh, col.pressure_coord(nat),
+                           forcing={"T_sfc": view.T.data[:, -1] + 3.0, **extra})
+        return {k: np.asarray(getattr(tend, k).data) for k in keys}, np.asarray(updates["pblh"])
+    (ocean, pblh), (both, _) = fluxes(), fluxes(**given)
+    for k in keys:
+        assert np.abs(ocean[k][~land]).max() > 0.0
+        np.testing.assert_allclose(both[k][~land], ocean[k][~land], rtol=1e-12, err_msg=k)
+    for k, v in zip(keys, (40.0, 90.0, 3.0e-5)):
+        np.testing.assert_allclose(both[k][land], v, rtol=1e-12, err_msg=k)
+    z_s = np.asarray(col.dyn.metrics.topography)
+    assert z_s.max() > 1000.0 and pblh[z_s.argmax()] < z_s.max(), (pblh[z_s.argmax()], z_s.max())

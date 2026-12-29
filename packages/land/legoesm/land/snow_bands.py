@@ -518,6 +518,7 @@ def band_net_radiation(
     lw_down: jnp.ndarray,
     emissivity: jnp.ndarray,
     cfg: ElevationSnowBandConfig,
+    sw_net: jnp.ndarray | None = None,
 ) -> BandRadiation:
     """Per-band surface radiation balance with elevation-lapsed SW/LW down.
 
@@ -541,6 +542,10 @@ def band_net_radiation(
     (``mean_k SW_down_k*alpha_k / mean_k SW_down_k``) so reflected + absorbed = incident
     exactly (energy-conserving in a coupled run); it reduces to the plain band-mean
     albedo when ``sw_elev_grad_per_m = 0``.
+
+    ``sw_net`` (ncol,) [W/m2]: the sunlight the radiation solve let the column absorb.
+    The bands then take exactly that together, their albedos scaled as in
+    ``canopy.radiative_transfer.bands_absorbing`` (each stays between 0 and 1).
 
     Sign convention: all fluxes positive INTO the surface; ``sigma`` T^4 is emission
     (out), entering ``lw_net`` with a minus sign.
@@ -578,6 +583,16 @@ def band_net_radiation(
     sw_slope = jnp.minimum(_sw_grad, 1.0 / jnp.maximum(-dz_lo, 1e-6))
     sw_down_b = sw_down[:, None] * (1.0 + sw_slope * dz)
     lw_down_b = lw_down[:, None] - lw_slope * dz
+    if sw_net is not None:
+        lit = sw_down > 0.0
+        own = jnp.where(lit, jnp.mean(sw_down_b * alpha_bands, axis=-1)
+                        / jnp.where(lit, sw_down, 1.0), 0.5)
+        refl = jnp.where(lit, 1.0 - sw_net / jnp.where(lit, sw_down, 1.0), own)
+        less = refl >= own
+        absorb = ((1.0 - refl) / jnp.where(less, 1.0 - own, 1.0))[:, None]
+        reflect = (refl / jnp.where(less, 1.0, own))[:, None]
+        alpha_bands = jnp.where(less[:, None], 1.0 - absorb * (1.0 - alpha_bands),
+                                reflect * alpha_bands)
     sw_net_b = sw_down_b * (1.0 - alpha_bands)
     lw_up_b = emis * constants.sigma_sb * T_skin ** 4
     lw_net_b = emis * lw_down_b - lw_up_b

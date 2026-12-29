@@ -46,7 +46,7 @@ def _fp64_policy():
     set_policy(orig)
 
 from legoesm.grids.voronoi import create_voronoi_mesh
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     iterate_eos_and_pressure_anomaly,
 )

@@ -1,0 +1,307 @@
+RESULT coverage mo_rte_rrtmgp_radiation.f90: 106 executable lines, 0 never executed, 67 lines with a branch never taken
+  untaken-branch mo_rte_rrtmgp_radiation:45: & loglac         ,&!< in  fraction of land covered by glaciers
+  untaken-branch mo_rte_rrtmgp_radiation:47: & pcos_mu0       ,&!< in  cosine of solar zenith angle
+  untaken-branch mo_rte_rrtmgp_radiation:48: & alb_vis_dir    ,&!< in  surface albedo for visible range, direct
+  untaken-branch mo_rte_rrtmgp_radiation:49: & alb_nir_dir    ,&!< in  surface albedo for near IR range, direct
+  untaken-branch mo_rte_rrtmgp_radiation:50: & alb_vis_dif    ,&!< in  surface albedo for visible range, diffuse
+  untaken-branch mo_rte_rrtmgp_radiation:51: & alb_nir_dif    ,&!< in  surface albedo for near IR range, diffuse
+  untaken-branch mo_rte_rrtmgp_radiation:52: & emissivity     ,&!< in surface longwave emissivity
+  untaken-branch mo_rte_rrtmgp_radiation:54: & zf             ,&!< in  geometric height at full level      [m]
+  untaken-branch mo_rte_rrtmgp_radiation:55: & zh             ,&!< in  geometric height at half level      [m]
+  untaken-branch mo_rte_rrtmgp_radiation:56: & dz             ,&!< in  geometric height thickness of layer [m]
+  untaken-branch mo_rte_rrtmgp_radiation:57: & pp_hl          ,&!< in  pressure at half levels at t-dt [Pa]
+  untaken-branch mo_rte_rrtmgp_radiation:58: & pp_fl          ,&!< in  pressure at full levels at t-dt [Pa]
+  untaken-branch mo_rte_rrtmgp_radiation:59: & lts            ,&!< out lower troposheric stability  [K]
+  untaken-branch mo_rte_rrtmgp_radiation:60: & cinhoml        ,&!< out cloud liquid water inhomogeneity
+  untaken-branch mo_rte_rrtmgp_radiation:61: & tk_fl          ,&!< in  tk_fl  = temperature at full level at t-dt
+  untaken-branch mo_rte_rrtmgp_radiation:62: & xm_air         ,&!< in  air mass in layer [kg/m2]
+  untaken-branch mo_rte_rrtmgp_radiation:63: & xq_trc         ,&!< in  tracer  mass fraction [kg/kg]
+  untaken-branch mo_rte_rrtmgp_radiation:64: & xv_ozn         ,&!< out ozone volume mixing ratio [mol/mol]
+  untaken-branch mo_rte_rrtmgp_radiation:66: & reff_ice       ,&!< inout  effective radius of cloud ice (Fu needles) [m]
+  untaken-branch mo_rte_rrtmgp_radiation:67: & cdnc           ,&!< in  cloud droplet number concentration
+  untaken-branch mo_rte_rrtmgp_radiation:73: & lw_dnw         ,&!< out all-sky   downward longwave  at all levels
+  untaken-branch mo_rte_rrtmgp_radiation:74: & lw_upw         ,&!< out all-sky   upward   longwave  at all levels
+  untaken-branch mo_rte_rrtmgp_radiation:75: & sw_dnw         ,&!< out all-sky   downward shortwave at all levels
+  untaken-branch mo_rte_rrtmgp_radiation:76: & sw_upw         ,&!< out all-sky   upward   shortwave at all levels
+  untaken-branch mo_rte_rrtmgp_radiation:78: & q_rlw          ,&!< out all-sky longwave  heating at all full levels
+  untaken-branch mo_rte_rrtmgp_radiation:79: & q_rsw          ,&!< out all-sky shortwave heating at all full levels
+  untaken-branch mo_rte_rrtmgp_radiation:80: & q_rad          ,&!< out all-sky radiative heating at all full levels
+  untaken-branch mo_rte_rrtmgp_radiation:82: & lw_up_toa      ,&!< out all-sky upward   longwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:83: & lw_nt_toa      ,&!< out all-sky net      longwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:84: & lw_dn_sfc      ,&!< out all-sky downward longwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:85: & lw_up_sfc      ,&!< out all-sky upward   longwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:86: & lw_nt_sfc      ,&!< out all-sky net      longwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:88: & lw_up_toa_clr  ,&!< out clear-sky upward   longwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:89: & lw_nt_toa_clr  ,&!< out clear-sky net      longwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:90: & lw_dn_sfc_clr  ,&!< out clear-sky downward longwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:91: & lw_nt_sfc_clr  ,&!< out clear-sky net      longwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:93: & sw_dn_toa      ,&!< out all-sky downward shortwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:94: & sw_up_toa      ,&!< out all-sky upward   shortwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:95: & sw_nt_toa      ,&!< out all-sky net      shortwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:96: & sw_dn_sfc      ,&!< out all-sky downward shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:97: & sw_up_sfc      ,&!< out all-sky upward   shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:98: & sw_nt_sfc      ,&!< out all-sky net      shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:100: & sw_up_toa_clr  ,&!< out clear-sky upward   shortwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:101: & sw_nt_toa_clr  ,&!< out clear-sky net      shortwave flux at top of atmosphere
+  untaken-branch mo_rte_rrtmgp_radiation:102: & sw_dn_sfc_clr  ,&!< out clear-sky downward shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:103: & sw_up_sfc_clr  ,&!< out clear-sky upward   shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:104: & sw_nt_sfc_clr  ,&!< out clear-sky net      shortwave flux at surface
+  untaken-branch mo_rte_rrtmgp_radiation:106: & vis_dn_dir_sfc ,&!< out all-sky downward direct visible radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:107: & par_dn_dir_sfc ,&!< out all-sky downward direct PAR     radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:108: & nir_dn_dir_sfc ,&!< out all-sky downward direct near-IR radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:109: & vis_dn_dff_sfc ,&!< out all-sky downward diffuse visible radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:110: & par_dn_dff_sfc ,&!< out all-sky downward diffuse PAR     radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:111: & nir_dn_dff_sfc ,&!< out all-sky downward diffuse near-IR radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:112: & vis_up_sfc     ,&!< out all-sky upward visible radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:113: & par_up_sfc     ,&!< out all-sky upward PAR     radiation at surfac
+  untaken-branch mo_rte_rrtmgp_radiation:114: & nir_up_sfc     ,&!< out all-sky upward near-IR radiation at surface
+  untaken-branch mo_rte_rrtmgp_radiation:116: & aer_aod_533    ,&!< out  aerosol optical density at 533 nm
+  untaken-branch mo_rte_rrtmgp_radiation:117: & aer_ssa_533    ,&!< out  single scattering albedo at 533 nm
+  untaken-branch mo_rte_rrtmgp_radiation:118: & aer_asy_533    ,&!< out  asymmetrie factor at 533 nm
+  untaken-branch mo_rte_rrtmgp_radiation:119: & aer_aod_2325   ,&!< out  aerosol optical density at 2325 nm
+  untaken-branch mo_rte_rrtmgp_radiation:120: & aer_ssa_2325   ,&!< out  single scattering albedo at 2325 nm
+  untaken-branch mo_rte_rrtmgp_radiation:121: & aer_asy_2325   ,&!< out  asymmetrie factor at 2325 nm
+  untaken-branch mo_rte_rrtmgp_radiation:122: & aer_aod_9731    &!< out  aerosol optical density at 9731 nm
+  untaken-branch mo_rte_rrtmgp_radiation:245: IF (ltimer) CALL timer_start(timer_rte_rrtmgp_rad)
+  untaken-branch mo_rte_rrtmgp_radiation:248: pp_hl(:,:), pp_fl(:,:), tk_fl(:,:), tk_sfc(:), pp_sfc, tk_hl)
+  untaken-branch mo_rte_rrtmgp_radiation:256: & xvmr_cfc                                              )
+  untaken-branch mo_rte_rrtmgp_radiation:308: IF (ltimer) CALL timer_stop(timer_rte_rrtmgp_rad)
+RESULT coverage mo_rte_rrtmgp_interface.f90: 541 executable lines, 15 never executed, 180 lines with a branch never taken
+  never-executed mo_rte_rrtmgp_interface:281: ALLOCATE( aer_tau_lw(nproma,klev,nbndlw), &
+  never-executed mo_rte_rrtmgp_interface:282: aer_tau_sw(nproma,klev,nbndsw), &
+  never-executed mo_rte_rrtmgp_interface:283: aer_ssa_sw(nproma,klev,nbndsw), &
+  never-executed mo_rte_rrtmgp_interface:367: ALLOCATE( aer_tau_lw(1,1,0), &
+  never-executed mo_rte_rrtmgp_interface:368: aer_tau_sw(1,1,0), &
+  never-executed mo_rte_rrtmgp_interface:369: aer_ssa_sw(1,1,0), &
+  never-executed mo_rte_rrtmgp_interface:793: IF (ltimer) CALL timer_start(timer_rte_rrtmgp_int_onb)
+  never-executed mo_rte_rrtmgp_interface:1028: 'Droplet minimum size must not be bigger than maximum size.')
+  never-executed mo_rte_rrtmgp_interface:1250: 'Droplet minimum size must not be bigger than maximum size.')
+  never-executed mo_rte_rrtmgp_interface:1623: ALLOCATE( s_aer_tau_lw(jce-jcs+1,klev,k_dist_lw%get_nband()), &
+  never-executed mo_rte_rrtmgp_interface:1624: s_aer_tau_sw(jce-jcs+1,klev,k_dist_sw%get_nband()), &
+  never-executed mo_rte_rrtmgp_interface:1625: s_aer_ssa_sw(jce-jcs+1,klev,k_dist_sw%get_nband()), &
+  never-executed mo_rte_rrtmgp_interface:1643: ALLOCATE( s_aer_tau_lw(1,1,0), &
+  never-executed mo_rte_rrtmgp_interface:1644: s_aer_tau_sw(1,1,0), &
+  never-executed mo_rte_rrtmgp_interface:1645: s_aer_ssa_sw(1,1,0), &
+  untaken-branch mo_rte_rrtmgp_interface:99: & loland          ,loglac          ,this_datetime                    ,&
+  untaken-branch mo_rte_rrtmgp_interface:100: & pcos_mu0                                                           ,&
+  untaken-branch mo_rte_rrtmgp_interface:101: & alb_vis_dir     ,alb_nir_dir     ,alb_vis_dif     ,alb_nir_dif     ,&
+  untaken-branch mo_rte_rrtmgp_interface:102: & emissivity                                                         ,&
+  untaken-branch mo_rte_rrtmgp_interface:103: & zf              ,zh              ,dz                               ,&
+  untaken-branch mo_rte_rrtmgp_interface:104: & pp_sfc          ,pp_fl           ,pp_hl                            ,&
+  untaken-branch mo_rte_rrtmgp_interface:105: & tk_sfc          ,tk_fl           ,tk_hl                            ,&
+  untaken-branch mo_rte_rrtmgp_interface:106: & lts             ,cinhoml                                           ,&
+  untaken-branch mo_rte_rrtmgp_interface:107: & xvmr_vap        ,xm_liq          ,xm_ice                           ,&
+  untaken-branch mo_rte_rrtmgp_interface:108: & reff_ice                                                           ,&
+  untaken-branch mo_rte_rrtmgp_interface:109: & cdnc                                                               ,&
+  untaken-branch mo_rte_rrtmgp_interface:110: & xvmr_co2        ,xvmr_ch4        ,xvmr_n2o        ,xvmr_cfc        ,&
+  untaken-branch mo_rte_rrtmgp_interface:111: & xvmr_o3         ,xvmr_o2                                           ,&
+  untaken-branch mo_rte_rrtmgp_interface:112: & lw_upw          ,lw_upw_clr      ,lw_dnw          ,lw_dnw_clr      ,&
+  untaken-branch mo_rte_rrtmgp_interface:113: & sw_upw          ,sw_upw_clr      ,sw_dnw          ,sw_dnw_clr      ,&
+  untaken-branch mo_rte_rrtmgp_interface:114: & q_rlw           ,q_rsw           ,q_rad                            ,&
+  untaken-branch mo_rte_rrtmgp_interface:115: &                  lw_up_toa       ,lw_nt_toa                        ,&
+  untaken-branch mo_rte_rrtmgp_interface:116: & lw_dn_sfc       ,lw_up_sfc       ,lw_nt_sfc                        ,&
+  untaken-branch mo_rte_rrtmgp_interface:117: &                  lw_up_toa_clr   ,lw_nt_toa_clr                    ,&
+  untaken-branch mo_rte_rrtmgp_interface:118: & lw_dn_sfc_clr                    ,lw_nt_sfc_clr                    ,&
+  untaken-branch mo_rte_rrtmgp_interface:119: & sw_dn_toa       ,sw_up_toa       ,sw_nt_toa                        ,&
+  untaken-branch mo_rte_rrtmgp_interface:120: & sw_dn_sfc       ,sw_up_sfc       ,sw_nt_sfc                        ,&
+  untaken-branch mo_rte_rrtmgp_interface:121: &                  sw_up_toa_clr   ,sw_nt_toa_clr                    ,&
+  untaken-branch mo_rte_rrtmgp_interface:122: & sw_dn_sfc_clr   ,sw_up_sfc_clr   ,sw_nt_sfc_clr                    ,&
+  untaken-branch mo_rte_rrtmgp_interface:123: & vis_dn_dir_sfc  ,par_dn_dir_sfc  ,nir_dn_dir_sfc                   ,&
+  untaken-branch mo_rte_rrtmgp_interface:124: & vis_dn_dff_sfc  ,par_dn_dff_sfc  ,nir_dn_dff_sfc                   ,&
+  untaken-branch mo_rte_rrtmgp_interface:125: & vis_up_sfc      ,par_up_sfc      ,nir_up_sfc                       ,&
+  untaken-branch mo_rte_rrtmgp_interface:126: & aer_aod_533     ,aer_ssa_533     ,aer_asy_533                      ,&
+  untaken-branch mo_rte_rrtmgp_interface:127: & aer_aod_2325    ,aer_ssa_2325    ,aer_asy_2325                     ,&
+  untaken-branch mo_rte_rrtmgp_interface:128: & aer_aod_9731                                                        )
+  untaken-branch mo_rte_rrtmgp_interface:264: IF (ltimer) CALL timer_start(timer_rte_rrtmgp_int)
+  untaken-branch mo_rte_rrtmgp_interface:284: aer_asy_sw(nproma,klev,nbndsw)  )
+  untaken-branch mo_rte_rrtmgp_interface:295: & irad_aero==18 .OR. irad_aero==19) THEN
+  untaken-branch mo_rte_rrtmgp_interface:370: aer_asy_sw(1,1,0)  )
+  untaken-branch mo_rte_rrtmgp_interface:455: DO jchunk_start = jcs,jce, nproma_sub
+  untaken-branch mo_rte_rrtmgp_interface:511: IF (ltimer) CALL timer_stop(timer_rte_rrtmgp_int)
+  untaken-branch mo_rte_rrtmgp_interface:513: END SUBROUTINE rte_rrtmgp_interface
+  untaken-branch mo_rte_rrtmgp_interface:517: SUBROUTINE clamp_pressure(src, tgt, low, high)
+  untaken-branch mo_rte_rrtmgp_interface:555: SUBROUTINE clamp_temperature(src, tgt, low, high)
+  untaken-branch mo_rte_rrtmgp_interface:582: & laland,         laglac,                             &
+  untaken-branch mo_rte_rrtmgp_interface:584: & alb_vis_dir,    alb_nir_dir,                        &
+  untaken-branch mo_rte_rrtmgp_interface:585: & alb_vis_dif,    alb_nir_dif,                        &
+  untaken-branch mo_rte_rrtmgp_interface:586: & emissivity,                                         &
+  untaken-branch mo_rte_rrtmgp_interface:587: & dz,                                                 &
+  untaken-branch mo_rte_rrtmgp_interface:588: & pp_sfc,         pp_fl,          pp_hl,              &
+  untaken-branch mo_rte_rrtmgp_interface:589: & tk_sfc,         tk_fl,          tk_hl,              &
+  untaken-branch mo_rte_rrtmgp_interface:590: & lts,            cinhoml,                            &
+  untaken-branch mo_rte_rrtmgp_interface:591: & xvmr_vap,       xm_liq,                             &
+  untaken-branch mo_rte_rrtmgp_interface:592: & xm_ice,         reff_ice,                           &
+  untaken-branch mo_rte_rrtmgp_interface:593: & cdnc,                                               &
+  untaken-branch mo_rte_rrtmgp_interface:594: & xvmr_co2,       xvmr_ch4,       xvmr_n2o ,          &
+  untaken-branch mo_rte_rrtmgp_interface:595: & xvmr_cfc ,      xvmr_o3,        xvmr_o2,            &
+  untaken-branch mo_rte_rrtmgp_interface:596: & aer_tau_lw,                                         &
+  untaken-branch mo_rte_rrtmgp_interface:597: & aer_tau_sw,     aer_ssa_sw  ,   aer_asy_sw,         &
+  untaken-branch mo_rte_rrtmgp_interface:598: & flx_uplw,       flx_uplw_clr,                       &
+  untaken-branch mo_rte_rrtmgp_interface:599: & flx_dnlw,       flx_dnlw_clr,                       &
+  untaken-branch mo_rte_rrtmgp_interface:600: & flx_upsw,       flx_upsw_clr,                       &
+  untaken-branch mo_rte_rrtmgp_interface:601: & flx_dnsw,       flx_dnsw_clr,                       &
+  untaken-branch mo_rte_rrtmgp_interface:602: & q_rlw,          q_rsw,          q_rad,              &
+  untaken-branch mo_rte_rrtmgp_interface:603: &                 lw_up_toa,      lw_nt_toa,          &
+  untaken-branch mo_rte_rrtmgp_interface:604: & lw_dn_sfc,      lw_up_sfc,      lw_nt_sfc,          &
+  untaken-branch mo_rte_rrtmgp_interface:605: &                 lw_up_toa_clr,  lw_nt_toa_clr,      &
+  untaken-branch mo_rte_rrtmgp_interface:606: & lw_dn_sfc_clr,                  lw_nt_sfc_clr,      &
+  untaken-branch mo_rte_rrtmgp_interface:607: & sw_dn_toa,      sw_up_toa,      sw_nt_toa,          &
+  untaken-branch mo_rte_rrtmgp_interface:608: & sw_dn_sfc,      sw_up_sfc,      sw_nt_sfc,          &
+  untaken-branch mo_rte_rrtmgp_interface:609: &                 sw_up_toa_clr,  sw_nt_toa_clr,      &
+  untaken-branch mo_rte_rrtmgp_interface:610: & sw_dn_sfc_clr,  sw_up_sfc_clr,  sw_nt_sfc_clr,      &
+  untaken-branch mo_rte_rrtmgp_interface:611: & vis_dn_dir_sfc, par_dn_dir_sfc, nir_dn_dir_sfc,     &
+  untaken-branch mo_rte_rrtmgp_interface:612: & vis_dn_dff_sfc, par_dn_dff_sfc, nir_dn_dff_sfc,     &
+  untaken-branch mo_rte_rrtmgp_interface:613: & vis_up_sfc,     par_up_sfc,     nir_up_sfc          )
+  untaken-branch mo_rte_rrtmgp_interface:829: IF (ltimer) CALL timer_start(timer_gas_concs)
+  untaken-branch mo_rte_rrtmgp_interface:841: IF (ltimer) CALL timer_stop (timer_gas_concs)
+  untaken-branch mo_rte_rrtmgp_interface:851: IF (ltimer) CALL timer_start(timer_clamp_pr_temp)
+  untaken-branch mo_rte_rrtmgp_interface:873: IF (ltimer) CALL timer_stop (timer_clamp_pr_temp)
+  untaken-branch mo_rte_rrtmgp_interface:935: IF (ltimer) CALL timer_start(timer_source_lw)
+  untaken-branch mo_rte_rrtmgp_interface:937: IF (ltimer) CALL timer_stop (timer_source_lw)
+  untaken-branch mo_rte_rrtmgp_interface:938: IF (ltimer) CALL timer_start(timer_atmos_lw)
+  untaken-branch mo_rte_rrtmgp_interface:940: IF (ltimer) CALL timer_stop (timer_atmos_lw)
+  untaken-branch mo_rte_rrtmgp_interface:947: IF (ltimer) CALL timer_start(timer_k_dist_lw)
+  untaken-branch mo_rte_rrtmgp_interface:952: IF (ltimer) CALL timer_stop (timer_k_dist_lw)
+  untaken-branch mo_rte_rrtmgp_interface:959: IF (ltimer) CALL timer_start(timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:961: k_dist_lw%get_band_lims_wavenumber()))
+  untaken-branch mo_rte_rrtmgp_interface:962: IF (ltimer) CALL timer_stop (timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:980: IF (ltimer) CALL timer_start(timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:982: IF (ltimer) CALL timer_stop (timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:985: DEALLOCATE(aerosol_lw%tau)
+  untaken-branch mo_rte_rrtmgp_interface:987: IF (ltimer) CALL timer_start(timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:989: IF (ltimer) CALL timer_stop (timer_aerosol_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1012: IF (ltimer) CALL timer_start(timer_rte_lw_clrsky)
+  untaken-branch mo_rte_rrtmgp_interface:1014: IF (ltimer) CALL timer_stop (timer_rte_lw_clrsky)
+  untaken-branch mo_rte_rrtmgp_interface:1019: IF (ltimer) CALL timer_start(timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1026: IF (relmax < relmin .OR. reimax < reimin) THEN
+  untaken-branch mo_rte_rrtmgp_interface:1040: k_dist_lw%get_band_lims_wavenumber()))
+  untaken-branch mo_rte_rrtmgp_interface:1041: IF (ltimer) CALL timer_stop (timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1046: IF (ltimer) CALL timer_start(timer_cloud_optics_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1049: IF (ltimer) CALL timer_stop (timer_cloud_optics_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1053: IF (ltimer) CALL timer_start(timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1055: IF (ltimer) CALL timer_stop (timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1059: DEALLOCATE(clouds_bnd_lw%tau)
+  untaken-branch mo_rte_rrtmgp_interface:1061: IF (ltimer) CALL timer_start(timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1063: IF (ltimer) CALL timer_stop (timer_clouds_bnd_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1082: IF (ltimer) CALL timer_start(timer_rte_lw_allsky)
+  untaken-branch mo_rte_rrtmgp_interface:1085: IF (ltimer) CALL timer_stop (timer_rte_lw_allsky)
+  untaken-branch mo_rte_rrtmgp_interface:1090: DEALLOCATE(atmos_lw%tau)
+  untaken-branch mo_rte_rrtmgp_interface:1092: IF (ltimer) CALL timer_start(timer_source_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1094: IF (ltimer) CALL timer_stop (timer_source_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1095: IF (ltimer) CALL timer_start(timer_atmos_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1097: IF (ltimer) CALL timer_stop (timer_atmos_lw)
+  untaken-branch mo_rte_rrtmgp_interface:1114: IF (ltimer) CALL timer_start(timer_atmos_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1116: IF (ltimer) CALL timer_stop (timer_atmos_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1123: IF (ltimer) CALL timer_start(timer_k_dist_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1128: IF (ltimer) CALL timer_stop (timer_k_dist_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1182: IF (ltimer) CALL timer_start(timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1184: &                                    k_dist_sw%get_band_lims_wavenumber()))
+  untaken-branch mo_rte_rrtmgp_interface:1185: IF (ltimer) CALL timer_stop (timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1204: IF (ltimer) CALL timer_start(timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1206: IF (ltimer) CALL timer_stop (timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1210: IF (ltimer) CALL timer_start(timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1212: IF (ltimer) CALL timer_stop (timer_aerosol_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1234: IF (ltimer) CALL timer_start(timer_rte_sw_clrsky)
+  untaken-branch mo_rte_rrtmgp_interface:1236: IF (ltimer) CALL timer_stop (timer_rte_sw_clrsky)
+  untaken-branch mo_rte_rrtmgp_interface:1241: IF (ltimer) CALL timer_start(timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1248: IF (relmax < relmin .OR. reimax < reimin) THEN
+  untaken-branch mo_rte_rrtmgp_interface:1271: k_dist_sw%get_band_lims_wavenumber()))
+  untaken-branch mo_rte_rrtmgp_interface:1272: IF (ltimer) CALL timer_stop (timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1277: IF (ltimer) CALL timer_start(timer_cloud_optics_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1280: IF (ltimer) CALL timer_stop (timer_cloud_optics_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1282: IF (ltimer) CALL timer_start(timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1285: IF (ltimer) CALL timer_stop (timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1289: IF (ltimer) CALL timer_start(timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1291: IF (ltimer) CALL timer_stop (timer_clouds_bnd_sw)
+  untaken-branch mo_rte_rrtmgp_interface:1321: IF (ltimer) CALL timer_start(timer_rte_sw_allsky)
+  untaken-branch mo_rte_rrtmgp_interface:1325: IF (ltimer) CALL timer_stop (timer_rte_sw_allsky)
+  untaken-branch mo_rte_rrtmgp_interface:1364: IF (ltimer) CALL timer_stop(timer_rte_rrtmgp_int_onb)
+  untaken-branch mo_rte_rrtmgp_interface:1366: END SUBROUTINE rte_rrtmgp_interface_onBlock
+  untaken-branch mo_rte_rrtmgp_interface:1379: & laland,         laglac,                         &
+  untaken-branch mo_rte_rrtmgp_interface:1380: & pcos_mu0,                                       &
+  untaken-branch mo_rte_rrtmgp_interface:1381: & alb_vis_dir,    alb_nir_dir,                    &
+  untaken-branch mo_rte_rrtmgp_interface:1382: & alb_vis_dif,    alb_nir_dif,                    &
+  untaken-branch mo_rte_rrtmgp_interface:1383: & emissivity,                                     &
+  untaken-branch mo_rte_rrtmgp_interface:1385: & pp_sfc,         pp_fl,          pp_hl,          &
+  untaken-branch mo_rte_rrtmgp_interface:1386: & tk_sfc,         tk_fl,          tk_hl,          &
+  untaken-branch mo_rte_rrtmgp_interface:1387: & lts,            cinhoml,                        &
+  untaken-branch mo_rte_rrtmgp_interface:1388: & xvmr_vap,       xm_liq,                         &
+  untaken-branch mo_rte_rrtmgp_interface:1389: & xm_ice,         reff_ice,                       &
+  untaken-branch mo_rte_rrtmgp_interface:1390: & cdnc,                                           &
+  untaken-branch mo_rte_rrtmgp_interface:1391: & xvmr_co2,       xvmr_ch4,       xvmr_n2o,       &
+  untaken-branch mo_rte_rrtmgp_interface:1392: & xvmr_cfc,       xvmr_o3,        xvmr_o2,        &
+  untaken-branch mo_rte_rrtmgp_interface:1393: & aer_tau_lw,                                     &
+  untaken-branch mo_rte_rrtmgp_interface:1394: & aer_tau_sw,     aer_ssa_sw,     aer_asy_sw,     &
+  untaken-branch mo_rte_rrtmgp_interface:1396: & lw_upw,         lw_upw_clr,                     &
+  untaken-branch mo_rte_rrtmgp_interface:1397: & lw_dnw,         lw_dnw_clr,                     &
+  untaken-branch mo_rte_rrtmgp_interface:1398: & sw_upw,         sw_upw_clr,                     &
+  untaken-branch mo_rte_rrtmgp_interface:1399: & sw_dnw,         sw_dnw_clr,                     &
+  untaken-branch mo_rte_rrtmgp_interface:1401: & q_rlw,          q_rsw,          q_rad,          &
+  untaken-branch mo_rte_rrtmgp_interface:1403: &                 lw_up_toa,      lw_nt_toa,      &
+  untaken-branch mo_rte_rrtmgp_interface:1404: & lw_dn_sfc,      lw_up_sfc,      lw_nt_sfc,      &
+  untaken-branch mo_rte_rrtmgp_interface:1406: &                 lw_up_toa_clr,  lw_nt_toa_clr,  &
+  untaken-branch mo_rte_rrtmgp_interface:1407: & lw_dn_sfc_clr,                  lw_nt_sfc_clr,  &
+  untaken-branch mo_rte_rrtmgp_interface:1409: & sw_dn_toa,      sw_up_toa,      sw_nt_toa,      &
+  untaken-branch mo_rte_rrtmgp_interface:1410: & sw_dn_sfc,      sw_up_sfc,      sw_nt_sfc,      &
+  untaken-branch mo_rte_rrtmgp_interface:1412: &                 sw_up_toa_clr,  sw_nt_toa_clr,  &
+  untaken-branch mo_rte_rrtmgp_interface:1413: & sw_dn_sfc_clr,  sw_up_sfc_clr,  sw_nt_sfc_clr,  &
+  untaken-branch mo_rte_rrtmgp_interface:1415: & vis_dn_dir_sfc, par_dn_dir_sfc, nir_dn_dir_sfc, &
+  untaken-branch mo_rte_rrtmgp_interface:1416: & vis_dn_dff_sfc, par_dn_dff_sfc, nir_dn_dff_sfc, &
+  untaken-branch mo_rte_rrtmgp_interface:1417: & vis_up_sfc,     par_up_sfc,     nir_up_sfc      )
+  untaken-branch mo_rte_rrtmgp_interface:1626: s_aer_asy_sw(jce-jcs+1,klev,k_dist_sw%get_nband())  )
+  untaken-branch mo_rte_rrtmgp_interface:1646: s_aer_asy_sw(1,1,0)  )
+  untaken-branch mo_rte_rrtmgp_interface:1730: END SUBROUTINE shift_and_call_rte_rrtmgp_interface_onBlock
+  untaken-branch mo_rte_rrtmgp_interface:1734: SUBROUTINE reorient_3d_wrt2 (field)
+  untaken-branch mo_rte_rrtmgp_interface:1773: field(:,:,:) = field(:,:,[nbnd, (i, i = 1, nbnd-1)])
+  untaken-branch mo_rte_rrtmgp_interface:1796: & zlwp,          ziwp       )
+  untaken-branch mo_rte_rrtmgp_interface:1815: & zlwp,        ziwp,         &
+  untaken-branch mo_rte_rrtmgp_interface:1816: & cdnc,        reff_ice,     &
+  untaken-branch mo_rte_rrtmgp_interface:1817: & dz,                        &
+  untaken-branch mo_rte_rrtmgp_interface:1818: & laland,      laglac,       &
+  untaken-branch mo_rte_rrtmgp_interface:1819: & re_drop,     re_cryst      )
+  untaken-branch mo_rte_rrtmgp_interface:1867: & pp_fl,        pp_sfc,                          &
+  untaken-branch mo_rte_rrtmgp_interface:1868: & laland,       laglac,          lts,            &
+  untaken-branch mo_rte_rrtmgp_interface:1869: & cinhoml,      zlwp,            ziwp            )
+RESULT coverage mo_cloud_gas_profiles.f90: 147 executable lines, 14 never executed, 14 lines with a branch never taken
+  never-executed mo_cloud_gas_profiles:243: & CALL finish('mo_cloud_gas_profiles: gas_profiles', 'Only ozone is supported for irad = 4')
+  never-executed mo_cloud_gas_profiles:258: & CALL finish('mo_cloud_gas_profiles: gas_profiles', 'Only ozone is supported for irad = 5 or 6')
+  never-executed mo_cloud_gas_profiles:410: SUBROUTINE snow_profiles(jg,            jcs,           jce,         &
+  never-executed mo_cloud_gas_profiles:411: &                   klev,          xq_trc,xm_air, xm_snw       )
+  never-executed mo_cloud_gas_profiles:423: frad = aes_rad_config(jg)% frad_h2o
+  never-executed mo_cloud_gas_profiles:426: SELECT CASE (aes_rad_config(jg)%irad_h2o)
+  never-executed mo_cloud_gas_profiles:429: DO jk=1,klev
+  never-executed mo_cloud_gas_profiles:430: DO jl = jcs,jce
+  never-executed mo_cloud_gas_profiles:431: xm_snw(jl,jk) = 0._wp
+  never-executed mo_cloud_gas_profiles:437: DO jk=1,klev
+  never-executed mo_cloud_gas_profiles:438: DO jl = jcs,jce
+  never-executed mo_cloud_gas_profiles:439: xm_snw(jl,jk) = MAX(xq_trc(jl,jk,iqs) * xm_air(jl,jk) * frad, 0._wp)
+  never-executed mo_cloud_gas_profiles:446: END SUBROUTINE snow_profiles
+  never-executed mo_cloud_gas_profiles:469: END MODULE mo_cloud_gas_profiles
+  untaken-branch mo_cloud_gas_profiles:242: IF (igas /= 5) &
+  untaken-branch mo_cloud_gas_profiles:257: IF (igas /= 5) &
+  untaken-branch mo_cloud_gas_profiles:260: ALLOCATE(zo3_timint(kbdim,ext_ozone(jg)%nplev_o3))
+  untaken-branch mo_cloud_gas_profiles:280: DEALLOCATE(zo3_timint)
+  untaken-branch mo_cloud_gas_profiles:332: END SUBROUTINE gas_profiles
+  untaken-branch mo_cloud_gas_profiles:335: &                    klev,          xq_trc,        xm_air,      &
+  untaken-branch mo_cloud_gas_profiles:336: &                    xm_liq,        xm_ice                      )
+  untaken-branch mo_cloud_gas_profiles:389: DO jk=jks,klev ! clouds in layers jks to klev
+  untaken-branch mo_cloud_gas_profiles:449: &                  pressure, vpp,     gas_profile )
+RESULT coverage mo_fluxes_icon.f90: 73 executable lines, 1 never executed, 16 lines with a branch never taken
+  never-executed mo_fluxes_icon:219: END MODULE mo_fluxes_icon
+  untaken-branch mo_fluxes_icon:56: IF (.not. ALLOCATED(this%frc_par)) THEN
+  untaken-branch mo_fluxes_icon:57: ALLOCATE(this%frc_par(nbndsw))
+  untaken-branch mo_fluxes_icon:58: ALLOCATE(this%frc_vis(nbndsw))
+  untaken-branch mo_fluxes_icon:59: ALLOCATE(this%frc_nir(nbndsw))
+  untaken-branch mo_fluxes_icon:60: ALLOCATE(wavenum(2,nbndsw))
+  untaken-branch mo_fluxes_icon:61: ALLOCATE(delwave(nbndsw))
+  untaken-branch mo_fluxes_icon:63: wavenum = optical_props%get_band_lims_wavenumber()
+  untaken-branch mo_fluxes_icon:64: delwave = wavenum(2,:) - wavenum(1,:)
+  untaken-branch mo_fluxes_icon:81: END SUBROUTINE set_fractions
+  untaken-branch mo_fluxes_icon:83: FUNCTION reduce_icon(this, gpt_flux_up, gpt_flux_dn, spectral_disc, top_at_1, gpt_flux_dn_dir) result(error_ms
+  untaken-branch mo_fluxes_icon:94: INTEGER :: band2gpt(2, spectral_disc%get_nband())
+  untaken-branch mo_fluxes_icon:99: spectral_disc, top_at_1, gpt_flux_dn_dir)
+  untaken-branch mo_fluxes_icon:100: IF (TRIM(error_msg) /= '') RETURN
+  untaken-branch mo_fluxes_icon:106: IF (TRIM(error_msg) /= '') RETURN
+  untaken-branch mo_fluxes_icon:147: band2gpt(:,:) = spectral_disc%get_band_lims_gpoint()
+RESULT coverage mo_radiation_general.f90: no executable lines (data module)
+RESULT coverage mo_radiation_solar_data.f90: no executable lines (data module)

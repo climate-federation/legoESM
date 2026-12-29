@@ -3,6 +3,7 @@ sam -> kk2000) at the driver and the scheme, and every committed deck that
 runs Morrison names its law."""
 from pathlib import Path
 
+import jax
 import pytest
 import yaml
 
@@ -12,6 +13,8 @@ from legoesm.atmosphere.physics.microphysics.config import (
 from legoesm.atmosphere.physics.microphysics.morrison import (
     resolve_morrison_flavor)
 from legoesm.driver.config import ExperimentConfig
+
+jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -109,7 +112,8 @@ def test_aimip_classical_factory_pins_kk2000_for_morrison(monkeypatch):
         make_aimip_classical_spectral_physics(
             AIMIPClassicalParams.from_defaults(),
             create_gaussian_grid(11, dealiasing="quadratic"), dt=1800.0,
-            radiation="gray", microphysics_scheme="morrison")
+            radiation="gray", microphysics_scheme="morrison",
+            convection_scheme="zhang_mcfarlane")
     assert seen["law"] == "kk2000"
 
 

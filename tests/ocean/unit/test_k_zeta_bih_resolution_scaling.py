@@ -9,7 +9,7 @@ it (measured on GPU, jobs 27330187 / 27330586).  The coefficient is therefore
 DERIVED from the mesh the model is built on, as ``K_ref*(dx/dx_ref)**3``.
 
 These tests pin the three properties that make that safe: the anchor mesh is
-unchanged (bit-identical), a finer mesh gets the cubed law, and an explicit
+unchanged (to 1e-8), a finer mesh gets the cubed law, and an explicit
 value still pins (including 0.0 = off).
 """
 from __future__ import annotations
@@ -27,12 +27,14 @@ def _derive_cfg(**kw) -> MPASOceanConfig:
     return MPASOceanConfig(K_zeta_bih=None, **kw)
 
 
-def test_anchor_mesh_is_bit_identical_to_the_tuned_value():
-    """The ico6 mesh the value was tuned on gets EXACTLY the tuned value.
+def test_anchor_mesh_gets_the_tuned_value():
+    """The ico6 mesh the value was tuned on gets the tuned value.
 
     Not the tautology ``(x/x)**3 == 1``: this builds the real anchor mesh and
-    checks the coefficient the model derives from it is bit-identical to the
-    1e14 that mesh was tuned with, so the change is a no-op there.
+    checks the coefficient the model derives from it is the 1e14 that mesh was
+    tuned with.  Not to the bit: 50 Lloyd iterations end 1.0e-9 apart in the
+    mean spacing on the machine that stored the anchor and on Levante, which
+    the cubed law makes 3.0e-9 on the coefficient.
     """
     from legoesm.grids.voronoi import create_voronoi_mesh
 
@@ -41,7 +43,7 @@ def test_anchor_mesh_is_bit_identical_to_the_tuned_value():
     mesh = create_voronoi_mesh(6)             # ico6 at the DEFAULT 50 Lloyd its
     dc, dv = np.asarray(mesh.dcEdge), np.asarray(mesh.dvEdge)
     dx = float(dc[(dv > 0) & (dc > 0)].mean(dtype=np.float64))
-    assert resolution_scaled_k_zeta_bih(dx, cfg) == 1.0e14   # bit-identical
+    assert resolution_scaled_k_zeta_bih(dx, cfg) == pytest.approx(1.0e14, rel=1.0e-8)
 
 
 def test_scaling_is_cubed_in_the_spacing():
@@ -170,11 +172,14 @@ def test_sharding_padded_mesh_derives_the_same_coefficient():
     assert shard.K_zeta_bih == pytest.approx(plain.K_zeta_bih, rel=1e-12)
 
 
-def test_omip_recipe_defaults_to_derived():
-    """The OMIP MPAS recipe ships the derived coefficient, not a fixed one."""
+def test_omip_recipe_is_off_and_can_be_derived():
+    """The OMIP MPAS recipe ships with the filter off (owner's decision,
+    2026-09-06); ``None`` still selects the derived coefficient."""
     from legoesm.ocean.fidelity.nemo_match_recipe import (
         NEMOMatchMPASRecipeConfig,
         nemo_match_mpas_model_config,
     )
-    assert NEMOMatchMPASRecipeConfig().K_zeta_bih is None
-    assert nemo_match_mpas_model_config().K_zeta_bih is None
+    assert NEMOMatchMPASRecipeConfig().K_zeta_bih == 0.0
+    assert nemo_match_mpas_model_config().K_zeta_bih == 0.0
+    assert nemo_match_mpas_model_config(
+        NEMOMatchMPASRecipeConfig(K_zeta_bih=None)).K_zeta_bih is None

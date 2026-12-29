@@ -80,7 +80,7 @@ base = _import_sibling("_zdf_bn2_base", "eos_rab_bn2_per_element.py")
 kamm = _import_sibling("_zdf_kamm_twin", "kamm_twin_90d.py")
 sh2_probe = _import_sibling("_zdf_sh2_capture", "sh2_canonical.py")
 sh2_walk = _import_sibling("_zdf_sh2_walk", "sh2_walk.py")
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG
 from legoesm.ocean.eos import (
     _nemo_bn2_zrw,
     NemoSEOSConfig,

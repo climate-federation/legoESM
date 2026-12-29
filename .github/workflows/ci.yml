@@ -118,6 +118,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python scripts/experiment/install_federation.py --all --extras dev
+      - name: Install partitioner and native ERA5 remapper
+        run: |
+          python -m pip install pymetis
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cdo
       # Deliberately NO JAX_ENABLE_X64 here: the unit tier is fp32-by-default
       # (CLAUDE.md: "finite-volume can float32"); unit tests that need x64
       # self-enable it at module scope (e.g. test_spectral_plane_ops.py,
@@ -132,12 +137,14 @@ jobs:
       # tests were deselected or skipped, so a file that collects nothing fails.
       - name: Run unit tests
         run: |
-          list=$(python scripts/matrix/unit_test_shards.py \
+          list=$(python scripts/matrix/unit_test_shards.py --github \
             --shards "${{ strategy.job-total }}" --index "${{ strategy.job-index }}")
           run_file() {
             local out rc=0
+            local -a args
+            read -r -a args <<< "$1"
             echo "-- start $1"
-            out=$(python -m pytest "$1" --timeout=900 \
+            out=$(python -m pytest "${args[@]}" --timeout=900 \
               -k "not test_coupler_with_3d_ocean_fc_gram" --tb=short -q 2>&1) || rc=$?
             printf '%s\n%s\n' "== $1 (exit $rc)" "$out"
             [ "$rc" -eq 0 ] || { [ "$rc" -eq 5 ] && grep -qE '[0-9]+ (deselected|skipped)' <<< "$out"; }

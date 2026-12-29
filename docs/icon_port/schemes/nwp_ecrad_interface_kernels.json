@@ -1,0 +1,186 @@
+{
+ "scheme": "nwp_ecrad_interface_kernels",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 87,
+   "name": "ecrad_check_input_fields",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - debug-only input check that aborts the run (CALL finish when pressure is not monotone or the model top is below 100 hPa); called only if ecrad_check_input, default .FALSE. (mo_radiation_nml.f90:309); no model arithmetic (vote A1-R1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 135,
+   "name": "ecrad_set_single_level",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; surface and sun fields plus the McICA seed; SCM coordinates; ICON's OpenACC stop in SCM mode is not relevant"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 212,
+   "name": "ecrad_set_thermodynamics",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; half-level temperature and copies; ecRad's calc_saturation_wrt_liquid and out_of_physical_bounds, which ICON calls here, are ecRad code and not ported; no branch on model state"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 302,
+   "name": "ecrad_set_clouds",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; all branches (general cloud optics or not, own or external radii, SCM, fsd, ecrad_check_input clamp); cloud threshold, large-hydrometeor threshold, radius clamps and the clamp at 1 are smooth by default (gaps recorded per site); ecRad's set_overlap_param is not ported here; operand order of the MIN / MAX sites taken from the disassembly, not observable in the fixtures (the droplet clamp is, see reff_droplet)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 611,
+   "name": "ecrad_set_gas",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; returns the mixing ratios, units and well-mixed flags are static (ecrad_gas_units); every irad_* value; an unknown value raises ValueError where ICON stops; ecRad's unit conversion is not ported"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 800,
+   "name": "ecrad_store_fluxes",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; transmissivities, diffuse fractions, optional 3-D fluxes; direct / total cap and EPSILON floor smooth by default; band weights are inputs (ecRad's get_sw_weights is outside)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 990,
+   "name": "transmissivity_in_band",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_store_fluxes; the branch without nbands (:1009) is dead in ICON and not ported"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1039,
+   "name": "add_3D_diffuse_rad",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; port name add_3d_diffuse_rad; pressure cutoff, overlap factors and caps smooth by default, cosmu0 > 0.05 exact (sun position)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1135,
+   "name": "create_rdm_seed_in_time",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; integer, no derivative"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1176,
+   "name": "create_rdm_seed",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": false,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; integer, no derivative; NINT is the repo's icon_turb_transfer.nint, ties of both signs in the fixtures"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1199,
+   "name": "reff_crystal",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_clouds; clamps smooth by default; repo's mo_reff_main RRTM formula differs by up to 5.8e-7 relative, so it is not reused"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1222,
+   "name": "reff_droplet",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_clouds; clamps smooth by default; droplet number 0 without water gives NaN as in ICON; repo's mo_reff_main RRTM formula differs by up to 8 ulp, so it is not reused"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1254,
+   "name": "gas_profile",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; through ecrad_set_gas (CH4 and N2O, ICON's default); no branch"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1348,
+   "name": "get_indices_rad_subblock",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework (start / end indices of the nproma sub-blocks, loop bookkeeping; no model arithmetic) (vote A1-R2 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 52,
+   "name": "nwp_ecrad_prep_aerosol_constant",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: writes the optional scalars od / ssa / g (absent, hence zero, in both of ICON's calls, mo_nwp_ecrad_interface.f90:423 and :1288) to every band, level and column of the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 137,
+   "name": "nwp_ecrad_prep_aerosol_tegen",
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs) at the hard limit with glibc's functions and fixed XLA flags; ICON's own band table and a synthetic one; zero optical depth gives NaN as in ICON; do_lw / do_sw false only in a unit test; no branch on model state"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 255,
+   "name": "nwp_ecrad_prep_aerosol_td",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: copies per-band od / ssa / g computed elsewhere (Kinne, ART, external) into the ecRad aerosol storage; its only arithmetic, ssa_sw = MIN(ssa_sw, 1) at :311-320, runs only with the debug switch ecrad_check_input (default .FALSE.) and is not ported (vote A1-R4 a/a/b)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 328,
+   "name": "nwp_ecrad_prep_aerosol_CAMS",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: copies the 11 CAMS aerosol tracers into the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
+  }
+ ]
+}

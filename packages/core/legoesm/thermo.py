@@ -130,6 +130,17 @@ _AERK_C1_ICE,   _AERK_A_ICE,   _AERK_B_ICE   = 611.21, 22.587, 273.86  # satcurv
 _AERK_BLEND_HALFWIDTH_C = 1.0   # logistic blend half-width [degC]
 
 
+def _aerk_celsius(T):
+    """Temperature [degC], floored at 150 K as in :func:`saturation_vapor_pressure`:
+    the Magnus poles sit at 30.1 K (water) and -0.7 K (ice) and ``exp`` overflows
+    beside them.  A near-empty leaf class of the canopy solve does get trial
+    temperatures there.  Unchanged for T >= 150 K.  Below, the two analytic
+    derivative functions keep their (tiny, non-zero) 150 K value instead of the
+    floored curve's 0, because the Penman-Monteith quadratic divides by the
+    second derivative."""
+    return jnp.clip(T, 150.0, None) - constants.T_freeze
+
+
 def _aerk_magnus(C1, A, B, Tc):
     return C1 * jnp.exp(A * Tc / (Tc + B))
 
@@ -159,7 +170,7 @@ def saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     matters (the canopy energy balance) — the over-water form over-estimates e_s
     by ~10-60 % below -10 degC.
     """
-    Tc = T - constants.T_freeze
+    Tc = _aerk_celsius(T)
     w  = _aerk_w(Tc)
     ew = _aerk_magnus(_AERK_C1_WATER, _AERK_A_WATER, _AERK_B_WATER, Tc)
     ei = _aerk_magnus(_AERK_C1_ICE,   _AERK_A_ICE,   _AERK_B_ICE,   Tc)
@@ -168,7 +179,7 @@ def saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
 
 def d_saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     """First derivative d e_s/dT [Pa K-1] of the AERK blend (analytic)."""
-    Tc = T - constants.T_freeze
+    Tc = _aerk_celsius(T)
     w  = _aerk_w(Tc)
     dw = w * (1.0 - w) / _AERK_BLEND_HALFWIDTH_C
     ew  = _aerk_magnus(_AERK_C1_WATER, _AERK_A_WATER, _AERK_B_WATER, Tc)
@@ -184,7 +195,7 @@ def dd_saturation_vapor_pressure_aerk(T: jax.Array) -> jax.Array:
     Uses the saturation curve only (no actual vapour pressure) — fixing the
     historical ``e_c``-instead-of-``e_s`` Penman-Monteith bug at the source.
     """
-    Tc  = T - constants.T_freeze
+    Tc  = _aerk_celsius(T)
     w   = _aerk_w(Tc)
     dw  = w * (1.0 - w) / _AERK_BLEND_HALFWIDTH_C
     ddw = w * (1.0 - w) * (1.0 - 2.0 * w) / _AERK_BLEND_HALFWIDTH_C ** 2
@@ -1224,10 +1235,11 @@ def relative_humidity(
 def latent_heat_vaporization(
     T: jax.Array,
     c_liquid: float = constants.c_pw,
+    c_vapour: float = constants.c_pv,
 ) -> jax.Array:
     """Latent heat of vaporization at ``T`` [J/kg], Kirchhoff form.
 
-    ``L_v(T) = L_v - (c_liquid - c_pv) (T - T_freeze)``: equals ``constants.L_v``
+    ``L_v(T) = L_v - (c_liquid - c_vapour) (T - T_freeze)``: equals ``constants.L_v``
     at 0 degC and falls by ``c_pw - c_pv`` = 2372 J/kg per kelvin (about 3 %
     lower at 30 degC).  The one latent-heat family of the codebase
     (``latent_heat_sublimation``, ``latent_heat_fusion``, ``surface_latent_heat``):
@@ -1237,9 +1249,11 @@ def latent_heat_vaporization(
     ``tests/test_no_bare_latent_heat.py`` for migration; the DifferBESS canopy
     slope (2361) was retired for this formula too.
     ``c_liquid`` exists for Emanuel's CONVECT port, which carries its own tunable
-    liquid heat capacity.  Dtype-preserving.
+    liquid heat capacity; ``c_vapour`` for the CAM6 Zhang-McFarlane parcel
+    entropy, which can take CAM's pair (``c_pw_cam``, ``c_pv_cam``).
+    Dtype-preserving.
     """
-    return constants.L_v - (c_liquid - constants.c_pv) * (T - constants.T_freeze)
+    return constants.L_v - (c_liquid - c_vapour) * (T - constants.T_freeze)
 
 
 def latent_heat_sublimation(T: jax.Array) -> jax.Array:
@@ -1305,6 +1319,8 @@ def charged_latent_heat(scheme: str, T: jax.Array, *, ice: bool = False) -> jax.
     T = jnp.asarray(T)
     if scheme == "clm_ml":
         return jnp.where(T > constants.T_freeze, constants.L_v, constants.L_s).astype(T.dtype)
+    if scheme == "cice":   # the sea-ice tile's law has no liquid stream
+        return jnp.full(jnp.shape(T), constants.L_s, dtype=T.dtype)
     if scheme in _ORACLE_CONSTANT_LATENT_SCHEMES:
         L = constants.L_s if ice else constants.L_v
         return jnp.full(jnp.shape(T), L, dtype=T.dtype)
@@ -1326,6 +1342,25 @@ def moist_air_cp(q_air: jax.Array) -> jax.Array:
     return constants.c_p_dry_air_nemo + constants.c_p_vapor_nemo * q_air
 
 
+def prescribed_land_frozen_fraction(T_sfc, phase_width_K=1.0):
+    """Part of a prescribed land's evaporation that leaves ice: 1 well below freezing,
+    0 well above, a tanh of ``phase_width_K`` between (0 = a switch at freezing)."""
+    T = jnp.asarray(T_sfc)
+    width = jnp.asarray(phase_width_K, dtype=T.dtype)
+    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
+                                  / jnp.where(width > 0, width, 1.0)))
+    return jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
+
+
+def frozen_evaporation(latent_heat_flux, evaporation, T):
+    """Part of ``evaporation`` [kg/m2/s] that left ice, recovered from the latent heat
+    [W/m2] charged with it at the temperature ``T``: ``(LH - L_v(T) E) / L_f(T)``,
+    between none and all of it."""
+    excess = ((latent_heat_flux - latent_heat_vaporization(T) * evaporation)
+              / latent_heat_fusion(T))
+    return jnp.clip(excess, jnp.minimum(evaporation, 0.0), jnp.maximum(evaporation, 0.0))
+
+
 def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
     """Phase-consistent prescribed heat/water conversion [J/kg].
 
@@ -1339,8 +1374,4 @@ def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
     reservoir and converts the atmosphere's water flux.
     """
     T = jnp.asarray(T_sfc)
-    width = jnp.asarray(phase_width_K, dtype=T.dtype)
-    smooth = 0.5 * (1.0 - jnp.tanh((T - constants.T_freeze)
-                                  / jnp.where(width > 0, width, 1.0)))
-    frozen = jnp.where(width == 0, (T < constants.T_freeze).astype(T.dtype), smooth)
-    return surface_latent_heat(T, frozen)
+    return surface_latent_heat(T, prescribed_land_frozen_fraction(T, phase_width_K))

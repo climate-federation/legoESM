@@ -33,7 +33,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.grids.latlon import LatLonGrid, create_regional_latlon_grid
-from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 from legoesm.ocean.fidelity.veros_stepping import veros_faithful_stepping
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
 from legoesm.ocean.physics.bottom_drag.config import BottomDragConfig

@@ -33,39 +33,10 @@ from legoesm.driver.config import (
 from legoesm.driver.model_driver import ModelDriver
 from tests._land_surfdata import require_surfdata
 
-MPAS_RES, MPAS_NLEV, DT = 3, 8, 300.0   # icosahedral level 3 = 642 cells
+from scripts.validate.shared.mpas_land import DT, MPAS_NLEV, MPAS_RES, _patch_land_loaders
+
 FOUR_STEPS_DAYS = 1201.0 / 86400.0      # int(1201/300) = 4 steps
 TWO_STEPS_DAYS = 601.0 / 86400.0
-
-
-def _fake_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
-    """Uniform-loam, all-bare-soil CLM map sized to the requested columns
-    (same synthetic map as test_multilayer_land_driver)."""
-    n = int(np.asarray(lat_deg).size)
-    pft = np.zeros((n, 17)); pft[:, 0] = 1.0
-    o = np.ones(n)
-    return dict(
-        pft_fractions=jnp.asarray(pft),
-        theta_wp=jnp.asarray(0.12 * o), theta_fc=jnp.asarray(0.30 * o),
-        glacier_frac=jnp.asarray(np.zeros(n)),
-        pct_sand=jnp.asarray(40.0 * o), pct_clay=jnp.asarray(20.0 * o),
-        theta_r=jnp.asarray(0.05 * o), theta_sat=jnp.asarray(0.45 * o),
-        alpha_vg=jnp.asarray(2.0 * o), n_vg=jnp.asarray(1.4 * o),
-        K_sat=jnp.asarray(1.0e-5 * o),
-    )
-
-
-def _patch_land_loaders(monkeypatch):
-    import legoesm.land.clm_surface_map as clm
-    import legoesm.grids.topography as topo
-    monkeypatch.setattr(clm, "download_clm_surfdata", lambda *a, **k: "synthetic")
-    monkeypatch.setattr(clm, "load_clm_surface", _fake_surface_map)
-    # Half-land everywhere; grid_lat (GridProtocol) so the patch is
-    # layout-agnostic (VoronoiMesh has no ``.lat``).
-    monkeypatch.setattr(
-        topo, "load_land_fraction",
-        lambda grid, path, *a, **k: jnp.full(
-            jnp.asarray(grid.grid_lat).shape, 0.5))
 
 
 def _build_driver(tmpdir: str, days: float, *, turbulence: str = "none",
@@ -618,9 +589,31 @@ def test_mpas_land_forcing_uses_moist_lowest_level_density(monkeypatch,
     assert float(np.max(q)) > 0.0
 
 
-#: land stepped every 3 atmosphere steps: a 2-step link ends with ONE
-#: pending sample (step 0 is the bootstrap call), which a restart used to drop
-_WIN_KW = dict(_LS_KW, land_update_seconds=3 * DT)
+def test_land_reads_the_air_the_radiation_left(monkeypatch, tmp_path):
+    """surface_coupler_air: the land takes the lowest layer after the radiation of the
+    physics step just made (CESM's cam_export), which the next step's sea fluxes take
+    too, not the state after the drags and the dynamics."""
+    import legoesm.land.multilayer_land as _mll
+    _patch_land_loaders(monkeypatch)
+    seen = []
+    real = _mll.step_multilayer_land_with_diagnostics
+
+    def _capture(state, forcing, *a, **k):
+        jax.debug.callback(
+            lambda *xs: seen.append([np.asarray(x) for x in xs]),
+            forcing.u_lowest, forcing.v_lowest, forcing.T_lowest,
+            forcing.q_lowest, forcing.p_surface)
+        return real(state, forcing, *a, **k)
+
+    monkeypatch.setattr(_mll, "step_multilayer_land_with_diagnostics", _capture)
+    d = _build_driver(str(tmp_path), TWO_STEPS_DAYS, surface_coupler_air=True,
+                      surface_bulk_scheme="large_yeager_cesm", sea_ice_tile_law="cice",
+                      cld_macmic_num_steps=2, **_LS_KW)
+    assert d.run() == "COMPLETED"
+    held = np.asarray(d._mpas_phys_state.surface_air)
+    for i, name in enumerate(("u", "v", "T", "q_v", "p_s")):
+        assert np.isin(seen[-1][i], held[:, i]).all(), name
+    assert not np.isin(seen[-1][2], np.asarray(d.state.T.data)[:, -1]).any()
 
 
 def _land_leaves(d):
@@ -628,8 +621,9 @@ def _land_leaves(d):
 
 
 @pytest.mark.usefixtures("allow_version_drift")
+@pytest.mark.parametrize("scheme", ["simple_seb", "two_leaf"])
 def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
-                                                     caplog):
+                                                     caplog, scheme):
     """F31: the pending land-cadence window and the held land outputs ride
     the checkpoint, so 2 steps + checkpoint + 2 resumed steps leave the land
     BIT-identical to 4 unbroken steps.  Non-vacuous: the same checkpoint with
@@ -637,7 +631,12 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
     the pending sample dropped and a bootstrap call, and the land differs."""
     import logging
     _patch_land_loaders(monkeypatch)
-    dA = _build_driver(str(tmp_path / "a"), TWO_STEPS_DAYS, **_WIN_KW)
+    # Land stepped every 3 atmosphere steps: a 2-step link ends with ONE pending
+    # sample (step 0 is the bootstrap call), which a restart used to drop.
+    win_kw = dict(_LS_KW, land_update_seconds=3 * DT, land_surface_scheme=scheme)
+    if scheme == "two_leaf":        # hands the land the solve's own sunlight too
+        win_kw["surfdata_path"] = require_surfdata()
+    dA = _build_driver(str(tmp_path / "a"), TWO_STEPS_DAYS, **win_kw)
     assert dA.run() == "COMPLETED"
     ckpt = sorted(glob.glob(os.path.join(str(tmp_path / "a"),
                                          "checkpoint_day_*.npz")))[-1]
@@ -645,15 +644,16 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
         assert int(z["land_win_n"]) == 1, "one sample pending at the checkpoint"
         assert "land_win_sum_precip_total" in z.files
         assert "land_held_T_skin" in z.files
+        assert ("land_win_sum_sw_net" in z.files) is (scheme == "two_leaf")
         stripped = {k: z[k] for k in z.files
                     if not k.startswith(("land_win_", "land_held_"))}
     old = str(tmp_path / "old_checkpoint_day_0000.npz")
     np.savez(old, **stripped)
 
-    dC = _build_driver(str(tmp_path / "c"), FOUR_STEPS_DAYS, **_WIN_KW)
+    dC = _build_driver(str(tmp_path / "c"), FOUR_STEPS_DAYS, **win_kw)
     assert dC.run() == "COMPLETED"
 
-    dB = _build_driver(str(tmp_path / "b"), TWO_STEPS_DAYS, **_WIN_KW)
+    dB = _build_driver(str(tmp_path / "b"), TWO_STEPS_DAYS, **win_kw)
     step, day = dB.load_checkpoint(ckpt)
     assert step == 2
     with caplog.at_level(logging.INFO):
@@ -663,7 +663,7 @@ def test_land_window_restart_matches_an_unbroken_run(monkeypatch, tmp_path,
     for a, b in zip(_land_leaves(dB), _land_leaves(dC)):
         np.testing.assert_array_equal(a, b)
 
-    dO = _build_driver(str(tmp_path / "o"), TWO_STEPS_DAYS, **_WIN_KW)
+    dO = _build_driver(str(tmp_path / "o"), TWO_STEPS_DAYS, **win_kw)
     step, day = dO.load_checkpoint(old)
     caplog.clear()
     with caplog.at_level(logging.WARNING):
@@ -682,15 +682,14 @@ def test_land_window_payload_roundtrip():
     import io
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.driver.model_driver import (
-        land_window_checkpoint_payload, land_window_from_checkpoint,
+        _LAND_HELD_NAMES, land_window_checkpoint_payload, land_window_from_checkpoint,
     )
     n_cells = 5
     rng = np.random.default_rng(3)
     a2s = AtmToSurface(*[jnp.asarray(rng.normal(size=n_cells))
                          for _ in AtmToSurface._fields])
-    # all ten held outputs (T_skin, albedo, qsfc_last, qsfc, shflx, lhflx,
-    # evap, beta, T_rad, emis): a shorter tuple would zip-truncate the tail
-    held = tuple(jnp.asarray(rng.normal(size=n_cells)) for _ in range(10))
+    # all held outputs: a shorter tuple would zip-truncate the tail
+    held = tuple(jnp.asarray(rng.normal(size=n_cells)) for _ in _LAND_HELD_NAMES)
     cz, w = jnp.asarray(rng.normal(size=n_cells)), jnp.ones(n_cells)
     pay = land_window_checkpoint_payload(a2s, 2, cz, w, held)
     buf = io.BytesIO()
@@ -698,7 +697,7 @@ def test_land_window_payload_roundtrip():
     buf.seek(0)
     with np.load(buf) as z:
         back = {k: z[k] for k in z.files}
-    assert "land_held_beta" in back and "land_held_emis" in back
+    assert "land_held_beta" in back and "land_held_albedo_nir_dif" in back
     a2s_b, n_b, cz_b, w_b, held_b = land_window_from_checkpoint(back, 3, n_cells)
     assert n_b == 2 and len(held_b) == len(held)
     for x, y in zip(a2s, a2s_b):
@@ -710,6 +709,23 @@ def test_land_window_payload_roundtrip():
         land_window_from_checkpoint(back, 2, n_cells)
     with pytest.raises(ValueError, match="mesh mismatch"):
         land_window_from_checkpoint(back, 3, n_cells + 1)
+    # a file from before the solve's own sunlight was handed over
+    old = {k: v for k, v in back.items() if k != "land_win_sum_sw_net"}
+    assert land_window_from_checkpoint(old, 3, n_cells)[0].sw_net is None
+    got = land_window_from_checkpoint(old, 3, n_cells, land_sw_net=True)[0].sw_net
+    np.testing.assert_array_equal(
+        np.asarray(got), np.asarray(a2s.sw_down) * (1.0 - np.asarray(held[1])))
+    # a file from before the land told which part of its water left ice: recovered
+    # from the latent heat, sublimation and frost alike
+    from legoesm.thermo import surface_latent_heat
+    T, ice = jnp.asarray([250.0, 265.0, 273.0, 285.0, 300.0]), jnp.asarray([1.0, 0.4, 0.0, 0.0, 0.0])
+    E = 1.0e-5 * jnp.asarray([1.0, -2.0, 3.0, 4.0, 5.0])
+    old = {**back, "land_held_T_skin": T, "land_held_evap": E,
+           "land_held_lhflx": surface_latent_heat(T, ice) * E}
+    del old["land_held_evap_frozen"]
+    np.testing.assert_allclose(
+        land_window_from_checkpoint(old, 3, n_cells)[-1][_LAND_HELD_NAMES.index("evap_frozen")],
+        ice * E, rtol=1e-9, atol=1e-18)
     partial = {k: v for k, v in back.items() if k != "land_held_T_skin"}
     with pytest.raises(ValueError, match="incomplete land cadence state"):
         land_window_from_checkpoint(partial, 3, n_cells)
@@ -719,7 +735,8 @@ def test_land_window_payload_roundtrip():
     empty = {k: v for k, v in back.items() if not k.startswith("land_win_")}
     empty["land_win_n"] = np.asarray(0, dtype=np.int64)
     land_window_from_checkpoint(empty, 3, n_cells)
-    for drop in ("land_held_evap", "land_held_T_skin", "land_held_emis"):
+    for drop in ("land_held_evap", "land_held_T_skin", "land_held_emis",
+                 "land_held_albedo_vis_dif"):
         bad = {k: v for k, v in empty.items() if k != drop}
         with pytest.raises(ValueError, match="partial held land-output set"):
             land_window_from_checkpoint(bad, 3, n_cells)
@@ -857,13 +874,14 @@ def test_land_compute_precision_runs_land_in_fp64(monkeypatch, tmp_path,
     T_soil_dtype = d._land_ml_state.T_soil.dtype
     assert d.run() == "COMPLETED"
     assert seen, "land step never traced"
-    if want == jnp.float64:
-        assert all(f == want for f, _ in seen), seen
-    else:
-        # only the first trace: under JAX_ENABLE_X64 an fp32 MPAS run's
-        # atmosphere already turns float64 after step 1, switch or not
-        assert seen[0][0] == jnp.float32, seen
-    assert d._land_ml_state.T_soil.dtype == T_soil_dtype
+    assert all(f == want and s == want for f, s in seen), seen
+    assert d.state.T.data.dtype == jnp.float32
+    assert d._land_ml_state.T_soil.dtype == T_soil_dtype == jnp.float32
+    for path, leaf in jax.tree_util.tree_leaves_with_path(d._land_ml_state):
+        if hasattr(leaf, "dtype") and jnp.issubdtype(leaf.dtype, jnp.floating):
+            assert leaf.dtype == jnp.float32, (
+                f"land_ml{jax.tree_util.keystr(path)}: {leaf.dtype} != float32"
+            )
     assert np.all(np.isfinite(np.asarray(d._land_ml_state.T_soil)))
 
 
@@ -925,7 +943,7 @@ def test_compute_precision_fp64_refused_on_backend_without_fp64(monkeypatch,
                       microphysics_compute_precision="fp64")
 
 
-def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path):
+def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path, float64):
     """A column carrying a 1e-14 (or 1e-16) water fraction from area-binning
     roundoff leaves setup with an exactly-zero water fraction; real fractions
     and tiny land fractions are kept."""
@@ -941,3 +959,208 @@ def test_setup_snaps_roundoff_land_fraction_to_one(monkeypatch, tmp_path):
     want = np.resize(np.array([1.0, 1.0, 0.5, 1e-16, 1.0]), f.shape)
     np.testing.assert_array_equal(f, want)
     assert np.all(1.0 - f[f > 0.9] == 0.0)
+
+
+_MPAS_LAND_FP32_CACHE_CHECK = r'''
+import json, sys
+import jax, jax.numpy as jnp, numpy as np
+from legoesm.driver.config import (
+    ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
+)
+from legoesm.driver.model_driver import ModelDriver
+import legoesm.land.clm_surface_map as clm
+import legoesm.grids.topography as topo
+
+def _fake_surface_map(path, lat_deg, lon_deg, *, vg_air_entry_m):
+    n = int(np.asarray(lat_deg).size)
+    pft = np.zeros((n, 17)); pft[:, 0] = 1.0
+    o = np.ones(n)
+    return dict(
+        pft_fractions=jnp.asarray(pft),
+        theta_wp=jnp.asarray(0.12 * o), theta_fc=jnp.asarray(0.30 * o),
+        glacier_frac=jnp.asarray(np.zeros(n)),
+        pct_sand=jnp.asarray(40.0 * o), pct_clay=jnp.asarray(20.0 * o),
+        theta_r=jnp.asarray(0.05 * o), theta_sat=jnp.asarray(0.45 * o),
+        alpha_vg=jnp.asarray(2.0 * o), n_vg=jnp.asarray(1.4 * o),
+        K_sat=jnp.asarray(1.0e-5 * o),
+    )
+
+clm.download_clm_surfdata = lambda *a, **k: "synthetic"
+clm.load_clm_surface = _fake_surface_map
+topo.load_land_fraction = (
+    lambda grid, path, *a, **k: jnp.full(jnp.asarray(grid.grid_lat).shape, 0.5)
+)
+
+out_dir, mode = sys.argv[1], sys.argv[2]
+beta_soil = mode != "policy_nobeta"
+sea_ice_split = True if beta_soil else None
+land_prec = "fp64" if mode == "land64_beta_split" else "policy"
+micro_prec = "fp64" if mode == "micro64_autox64" else "policy"
+
+cfg = ExperimentConfig(
+    grid=GridConfig(grid_type="mpas", resolution=2, nlev=5,
+                    vertical_coord="hybrid"),
+    dycore=DycoreConfig(discretization="mpas", dt=300.0),
+    output=OutputConfig(output_dir=out_dir, diag_days=0, checkpoint_days=0),
+    days=(3 * 300.0 + 1.0) / 86400.0,
+    dataset="analytical",
+    radiation="gray",
+    convection="none",
+    turbulence="clubb",
+    microphysics="kessler",
+    precision="fp32",
+    land_mask_path="synthetic.nc",
+    use_multilayer_land=True,
+    multilayer_n_layers=4,
+    multilayer_soil_depth=2.0,
+    land_surface_scheme="simple_seb",
+    land_params_refresh=False,
+    land_compute_precision=land_prec,
+    microphysics_compute_precision=micro_prec,
+    land_beta_soil=beta_soil,
+    sea_ice_flux_split=sea_ice_split,
+)
+d = ModelDriver(cfg, output_dir=out_dir)
+d.setup()
+if mode == "staged_f64_ckpt":
+    aux = {}
+    for f, v in d._land_ml_state._asdict().items():
+        if v is not None:
+            aux[f"land_ml_{f}"] = np.asarray(v, dtype=np.float64)
+    d._carry_aux = aux
+    d._restore_land_ml_from_carry_aux()
+    ncell = int(d.state.T.data.shape[0])
+    d._carry_aux = {
+        "land_win_n": np.asarray(0, dtype=np.int64),
+        "land_held_T_skin": np.full(ncell, 290.0, dtype=np.float64),
+        "land_held_albedo": np.full(ncell, 0.2, dtype=np.float64),
+        "land_held_qsfc_last": np.full(ncell, 0.005, dtype=np.float64),
+        "land_held_qsfc": np.full(ncell, 0.005, dtype=np.float64),
+        "land_held_shflx": np.zeros(ncell, dtype=np.float64),
+        "land_held_lhflx": np.zeros(ncell, dtype=np.float64),
+        "land_held_evap": np.zeros(ncell, dtype=np.float64),
+        "land_held_beta": np.full(ncell, 0.5, dtype=np.float64),
+    }
+
+def _f64_leaves(tree):
+    return sorted(
+        jax.tree_util.keystr(p)
+        for p, v in jax.tree_util.tree_leaves_with_path(tree)
+        if hasattr(v, "dtype") and str(v.dtype) == "float64"
+    )
+
+init_land_f64 = _f64_leaves(d._land_ml_state)
+status = d.run()
+end_land_f64 = _f64_leaves(d._land_ml_state)
+ps = d.model._phys_state
+print("RESULT " + json.dumps({
+    "status": status,
+    "x64": bool(jax.config.jax_enable_x64),
+    "T_dtype": str(d.state.T.data.dtype),
+    "u_dtype": str(d.state.u.data.dtype),
+    "ps_dtype": str(d.state.p_s.data.dtype),
+    "rad_h_dtype": str(ps.rad_heating.dtype),
+    "pblh_dtype": str(ps.pblh.dtype),
+    "ice_skin_dtype": str(d._ice_T_skin.dtype),
+    "init_land_f64": init_land_f64,
+    "end_land_f64": end_land_f64,
+}))
+'''
+
+
+@pytest.mark.parametrize("mode, env_x64", [
+    ("policy_nobeta", "1"),
+    ("policy_beta_split", "1"),
+    ("land64_beta_split", "1"),
+    ("micro64_autox64", "0"),
+    ("staged_f64_ckpt", "1"),
+])
+def test_mpas_multilayer_land_fp32_storage_dtype_no_recompile(
+    tmp_path, mode, env_x64
+):
+    """Under x64-enabled fp32 MPAS runs (including microphysics_compute_precision='fp64'
+    enabling x64 automatically and staged float64 land checkpoint restores via
+    _carry_aux), multilayer land state, beta_soil, and step outputs must stay
+    in float32 storage dtype so the atmosphere does not promote to float64 and
+    the jitted step/land/surface functions each trace once."""
+    import json
+    import re
+    import subprocess
+    import sys
+
+    out = tmp_path / mode
+    out.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("SLURM_", "PMI", "PMIX", "OMPI_"))}
+    env.update(
+        JAX_ENABLE_X64=env_x64,
+        JAX_PLATFORMS="cpu",
+        JAX_EXPLAIN_CACHE_MISSES="1",
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", _MPAS_LAND_FP32_CACHE_CHECK, str(out), mode],
+        env=env, capture_output=True, text=True, timeout=600,
+    )
+    combined = r.stdout + "\n" + r.stderr
+    assert r.returncode == 0, combined[-3000:]
+    res = json.loads(r.stdout.split("RESULT ", 1)[1].splitlines()[0])
+
+    def _miss_count(fn_name: str) -> int:
+        pat = (rf"(?:never seen function:\s+{re.escape(fn_name)}\b"
+               rf"|for {re.escape(fn_name)} defined at)")
+        return len(re.findall(pat, combined))
+
+    assert res["status"] == "COMPLETED"
+    assert res["x64"] is True
+    assert res["T_dtype"] == "float32"
+    assert res["u_dtype"] == "float32"
+    assert res["ps_dtype"] == "float32"
+    assert res["rad_h_dtype"] == "float32"
+    assert res["pblh_dtype"] == "float32"
+    assert res["ice_skin_dtype"] == "float32"
+    assert res["init_land_f64"] == []
+    assert res["end_land_f64"] == []
+    assert _miss_count("_step_jit") == 1, combined[-3000:]
+    assert _miss_count("_land_step") == 1, combined[-3000:]
+    assert _miss_count("mpas_surface_anchors") == 1, combined[-3000:]
+    assert _miss_count("advance_ice_skin") == 1, combined[-3000:]
+
+
+def test_the_land_absorbs_the_sunlight_each_solve_delivered(monkeypatch, tmp_path):
+    """Sunlight is booked once: at every land call the land absorbs what the held
+    radiation solve let it absorb, at the albedo THAT solve was given.  Radiation
+    runs every second step and the land's export is replaced by 0.4, so its own
+    albedo is never the solve's; absorbing with it fails.  All-land cells take
+    the solver's net, half-land cells the land's share of it."""
+    import legoesm.grids.topography as topo
+    import legoesm.land.multilayer_land as _mll
+    _patch_land_loaders(monkeypatch)
+    monkeypatch.setattr(topo, "load_land_fraction", lambda grid, path, *a, **k: (
+        1.0 - 0.5 * (jnp.arange(jnp.asarray(grid.grid_lat).size) % 2)).reshape(
+            jnp.asarray(grid.grid_lat).shape))
+    calls = []
+    real = _mll.step_multilayer_land_with_diagnostics
+
+    def _land(state, forcing, *a, **k):
+        new, resp, carbon, sfc = real(state, forcing, *a, **k)
+        jax.debug.callback(
+            lambda *xs: calls.append([np.asarray(x) for x in xs]),
+            forcing.sw_down, forcing.sw_net, sfc.sw_net, resp.albedo, ordered=True)
+        return new, resp._replace(albedo=jnp.full_like(resp.albedo, 0.4)), carbon, sfc
+
+    monkeypatch.setattr(_mll, "step_multilayer_land_with_diagnostics", _land)
+    d = _build_driver(str(tmp_path), FOUR_STEPS_DAYS, rad_update_steps=2,
+                      **{k: v for k, v in _LS_KW.items() if k != "land_surface_scheme"})
+    assert d.run() == "COMPLETED"
+    assert len(calls) == 4
+    first = np.broadcast_to(np.asarray(d.physics.albedo_land).reshape(-1), calls[0][0].shape)
+    whole = np.arange(first.size) % 2 == 0
+    for i, (down, delivered, absorbed, own) in enumerate(calls):
+        solve = first if i < 2 else np.full_like(first, 0.4)
+        lit = down > 1.0
+        assert lit[whole].any() and lit[~whole].any()
+        assert np.abs(own - solve)[lit].max() > 0.02      # else it proves nothing
+        np.testing.assert_allclose(delivered, down * (1.0 - solve), rtol=2e-6, atol=1e-9)
+        np.testing.assert_allclose(absorbed, delivered, rtol=1e-9, atol=1e-9)
+    net = np.asarray(d.model._sfc_diag[0].data).reshape(-1)
+    np.testing.assert_array_equal(calls[-1][1][whole], net[whole])

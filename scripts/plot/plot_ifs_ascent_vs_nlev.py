@@ -20,7 +20,8 @@ import numpy as np  # noqa: E402
 
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection  # noqa: E402
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig  # noqa: E402
-from tests.atmosphere.test_bechtold_ifs_oracle import _DX, _deep_column, _kwargs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs  # noqa: E402
 
 NLEVS = [30, 32, 40, 60, 90, 137]
 # issue #2208 body (2026-09, earlier standalone test-ascent port)
@@ -185,8 +186,118 @@ def plot_cloud_depth(payload, output):
     plt.close(fig)
 
 
+def plot_updraught_top(out_dir, output):
+    """Where the updraught ends (#2208): the synthetic sounding against level count
+    and level by level, and the ERA5 columns on several grids.  Reads what
+    scripts/validate/ifs_updraught_top_2208.py wrote into ``out_dir``."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    out_dir = Path(out_dir)
+    levels = json.loads((out_dir / "levels.json").read_text())
+    rows = json.loads((out_dir / "openifs.json").read_text())["rows"]
+    report = json.loads((out_dir / "report.json").read_text())
+    blue, orange, green, grey = "#0072B2", "#E69F00", "#009E73", "0.55"
+    types = ((1, blue, "deep"), (2, orange, "shallow"), (3, green, "mid-level"))
+    fig, axes = plt.subplots(2, 3, figsize=(15.5, 9.2))
+
+    # a, b: OpenIFS itself on the synthetic sounding, against level count
+    n = [r["nlev"] for r in rows]
+    top, heat = axes[0, 0], axes[0, 1]
+    top.plot(n, [np.nan if r["trigger_top"] is None else r["trigger_top"] for r in rows], "-",
+             c=grey, lw=1.2, label="top of the trigger's test parcel")
+    heat.plot(n, [r["heating_w_m2"] for r in rows], "-", c=grey, lw=0.8)
+    for t, color, label in types:
+        sub = [r for r in rows if r["type"] == t]
+        for ax, key in ((top, "top"), (heat, "heating_w_m2")):
+            ax.plot([r["nlev"] for r in sub], [r[key] for r in sub], "o", c=color, ms=5,
+                    label=f"updraught, final type {label}")
+    port = [(int(k.split("L")[-1]), v["scaled"]["smooth default"]) for k, v in
+            levels["grids"].items() if k.startswith("sigma")]
+    heat.plot([k for k, _ in port], [v["heating_w_m2"] for _, v in port], "D", c="k", mfc="w",
+              ms=7, label="port at the deck's defaults")
+    top.set(xlabel="number of levels (uniform sigma)", ylabel="pressure (hPa)",
+            title="a. Synthetic sounding, OpenIFS itself: cloud top")
+    top.invert_yaxis()
+    heat.set(xlabel="number of levels (uniform sigma)", ylabel="column heating (W m$^{-2}$)",
+             yscale="log", title="b. The same columns: heating")
+    top.legend(fontsize=8, loc="center right")
+    heat.legend(fontsize=8, loc="lower right")
+
+    # c: buoyancy level by level
+    ax = axes[0, 2]
+    for name, color in (("sigma L60", blue), ("CAM L32", orange)):
+        lev = levels["grids"][name]["levels"]["as is"]
+        up = [r for r in lev if "buoy_k" in r]
+        ax.plot([r["trigger_buoy_k"] for r in lev], [r["p_hpa"] for r in lev], "s--", c=color,
+                mfc="w", label=f"{name}: test parcel")
+        ax.plot([r["buoy_k"] for r in up], [r["p_hpa"] for r in up], "o-", c=color,
+                label=f"{name}: updraught")
+        ax.annotate("updraught ends", (up[-1]["buoy_k"], up[-1]["p_hpa"]), fontsize=8,
+                    xytext=(0, 7), textcoords="offset points", ha="center")
+    ax.margins(x=0.18, y=0.1)
+    ax.axvline(0, c="k", lw=0.6)
+    ax.set(xlabel="buoyancy (K, virtual temperature)", ylabel="pressure (hPa)",
+           title="c. Buoyancy up to the end of the updraught")
+    ax.invert_yaxis()
+    ax.legend(fontsize=8, loc="center right")
+
+    # d to f: ERA5 columns, the port at the deck's defaults
+    grids = sorted(report["grids"], key=lambda g: (report["nlev"][g], g))
+    x = np.arange(len(grids))
+    names = [g.replace("CAM L32 x", "CAM L32\nsplit x") for g in grids]
+    get = lambda key: [report["grids"][g]["default"][key] for g in grids]
+    share = np.array(get("types")) * 100.0 / sum(get("types")[0])
+    ncol, base, ax = sum(get("types")[0]), np.zeros(len(grids)), axes[1, 0]
+    for t, color, label in types:
+        ax.bar(x, share[:, t], 0.7, bottom=base, color=color, edgecolor="w", lw=1.5, label=label)
+        base += share[:, t]
+    ax.plot(x, np.array(get("trigger_types"))[:, 1] * 100.0 / ncol, "kD", ms=6,
+            label="deep at the trigger")
+    deep = np.array(get("deep_in_both")) / get("types")[grids.index("L137")][1] * 100.0
+    for k in range(len(grids)):
+        ax.annotate(f"{deep[k]:.0f}%", (x[k], base[k]), xytext=(0, 4), fontsize=9,
+                    textcoords="offset points", ha="center")
+    ax.set(ylabel="share of columns (%)", ylim=(0, 80), title="d. ERA5 columns: type",
+           xlabel="above the bars: share of the columns deep on L137 that are deep here")
+    ax.legend(fontsize=8, ncol=2, loc="upper left")
+
+    ax = axes[1, 1]
+    q = np.array([v or [np.nan] * 3 for v in get("top_minus_reference_hpa")])
+    ax.axhline(0, c="k", lw=0.6)
+    ax.vlines(x, q[:, 0], q[:, 2], color=blue, lw=6, alpha=0.35, label="middle half")
+    ax.plot(x, q[:, 1], "o", c=blue, ms=8, label="median")
+    ax.set(ylabel="cloud top minus L137 (hPa; positive: lower cloud)",
+           title="e. ERA5 columns deep on both grids: cloud top")
+    ax.legend(fontsize=8)
+
+    ax = axes[1, 2]
+    ax.plot(x, get("heating_w_m2"), "o", c=blue, ms=8, label="mean of all columns")
+    other = np.array(grids) != "L137"
+    ax.plot(x[other], np.array(get("heating_rms_difference_w_m2"))[other], "s", c=orange, ms=8,
+            label="rms difference from L137, column by column")
+    ax.set(ylabel="column heating (W m$^{-2}$)", ylim=(0, None), title="f. ERA5 columns: heating")
+    ax.legend(fontsize=8)
+    for ax in axes[1]:
+        ax.set_xticks(x, names, fontsize=8)
+        ax.margins(x=0.08)
+    for ax in axes.flat:
+        ax.grid(alpha=0.2)
+    fig.suptitle("#2208: IFS convection, where the updraught ends.  a, b: OpenIFS 8f6f722 on the "
+                 "synthetic sounding, exact switches; c: port, exact switches (identical);\n"
+                 f"d to f: port at the deck's defaults, {ncol} ERA5 columns 60S to 60N, "
+                 + ", ".join(report["hours"]) + " UTC, one call of 112.5 s each | git "
+                 + levels["provenance"]["sha"][:10], fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(output, dpi=140)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--cloud-depth":
+    if sys.argv[1] == "--updraught-top":
+        plot_updraught_top(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "--cloud-depth":
         plot_cloud_depth(json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])
     else:
         main(sys.argv[1])

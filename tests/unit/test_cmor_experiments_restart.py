@@ -470,7 +470,7 @@ class TestDiagnosticCollector(unittest.TestCase):
         boundary key the same way."""
         import xarray as xr
         from legoesm.driver.diagnostics import DiagnosticCollector
-        from legoesm.forcing.time_utils import day_to_calendar
+        from legoesm.core.time_utils import day_to_calendar
 
         def _dkey(abs_day):
             doy, _ = day_to_calendar(abs_day)
@@ -800,7 +800,8 @@ class TestCreateExperimentConfig(unittest.TestCase):
         """Overrides are applied to the config."""
         from legoesm.forcing.experiments import create_experiment_config
 
-        cfg = create_experiment_config("piControl", resolution=48, dt=300.0)
+        cfg = create_experiment_config(
+            "piControl", grid_type="cubed_sphere", resolution=48, dt=300.0)
         # create_experiment_config now returns ExperimentConfig (canonical)
         # where resolution lives under grid and dt under dycore.
         self.assertEqual(cfg.grid.resolution, 48)

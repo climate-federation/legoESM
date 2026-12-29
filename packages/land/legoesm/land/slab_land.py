@@ -43,6 +43,7 @@ import jax.numpy as jnp
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.bucket_hydrology import partition_bucket_runoff
+from legoesm.land.canopy.radiative_transfer import bands_absorbing, broadband_albedo
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import LandConfig
@@ -57,11 +58,19 @@ from legoesm.land.surface_scheme import (
 )
 from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
+    canopy_band_albedo,
     compute_prognostic_lai,
+    scale_leaf_traits,
 )
 from legoesm.land.topmodel_runoff import partition_topmodel_runoff
 from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice, surface_latent_heat
+from legoesm.thermo import (
+    charged_latent_heat,
+    latent_heat_fusion,
+    saturation_mixing_ratio,
+    saturation_mixing_ratio_ice,
+    surface_latent_heat,
+)
 
 from legoesm import constants
 
@@ -207,6 +216,7 @@ def step_land_with_diagnostics(
     multilayer lane does): their fluxes are the solver's fallback iterate and
     are used as-is, so callers that care must count them from ``converged``.
     """
+    land_params = scale_leaf_traits(land_params, config)
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         result = _step_land_canopy(
             state, forcing, config, U_min, dt,
@@ -300,7 +310,7 @@ def step_land_with_diagnostics(
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
     # Melt at T_freeze uses L_f(T_freeze) == L_f (W/m²).
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
     if not config.two_layer_soil:
         dT_dt = (Q_net - melt_energy) / heat_cap
         T_soil_new = T_soil + dt * dT_dt
@@ -490,6 +500,7 @@ def step_land_with_diagnostics(
         surface_mass_flux=lhflx_actual / L_eff,
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros_like(T_soil),
+        frozen_mass_flux=sublim_actual,
     )
 
     result = new_state, response, carbon_state_new, surface_out
@@ -570,9 +581,12 @@ def _step_land_canopy(
     original_shape = T_soil.shape
     is_flat = (T_soil.ndim == 1)
 
-    # --- Flatten state for the canopy vmap ---
+    # --- Flatten state for the canopy vmap, and back ---
     def _flat(x):
         return x if is_flat else x.reshape(-1)
+
+    def _unflat(x):
+        return x if x is None or is_flat else x.reshape(original_shape)
 
     # Every spatial land param (the coupler hands slab land ``reshape_params``
     # output: each leaf on the state's grid shape) is flattened like the state,
@@ -652,7 +666,31 @@ def _step_land_canopy(
     _lai_full = compute_prognostic_lai(carbon_state, config, config.surface_scheme)
     LAI_override = _flat(_lai_full) if _lai_full is not None else None
 
+    # One albedo for the column, absorbed and handed to the atmosphere, as in
+    # multilayer_land: snow of the state's amount and age on each band's own
+    # snow-free albedo.  The canopy absorbs with the start-of-step snow; the
+    # atmosphere gets that of the post-step snow, in the precision the state
+    # stores, with which the next step absorbs.
+    def _snowy_bands(swe, age):
+        return tuple(compute_land_albedo(
+            lat, swe.astype(snow.dtype), age.astype(snow_age.dtype), config.land_albedo,
+            base_albedo=_unflat(jnp.broadcast_to(a, T_soil_flat.shape)))
+            for a in canopy_band_albedo(lp, T_soil_flat.shape[0]))
+
     # --- Canopy surface flux closure ---
+    # Under the canopy the ground IS the snowpack where snow lies, so its latent
+    # flux is charged L_s inside the solve; the leaves are charged L_v.  Snow is
+    # a saturated surface: the bucket does not throttle it (beta = 1, as in the
+    # SimpleSEB path).
+    band_albedo = (tuple(map(_flat, _snowy_bands(snow, snow_age)))
+                   if config.snow_albedo_feedback else None)
+    if forcing_flat.sw_net is not None:
+        # The radiation solve reflected with the albedo of an earlier export:
+        # absorb what it delivered, not what today's snow would.
+        band_albedo = bands_absorbing(
+            *(band_albedo or canopy_band_albedo(lp, T_soil_flat.shape[0])),
+            forcing_flat.sw_down, forcing_flat.sw_net, config.surface_scheme.sw_scheme)
+    has_snow = snow_flat > 1e-6
     surface_out = compute_two_leaf_canopy_fluxes(
         T_soil_top=T_soil_flat,
         forcing=forcing_flat,
@@ -667,10 +705,12 @@ def _step_land_canopy(
         dt=dt,
         TgC_override=TgC_override,
         LAI_override=LAI_override,
+        w_frac_soil_evap=jnp.where(has_snow, 1.0, w_frac),
+        ground_latent_heat=surface_latent_heat(T_soil_flat, has_snow),
+        band_albedo=band_albedo,
     )
 
     # --- Slab post-flux: snow, bucket, T_soil dT/dt (flattened) ---
-    has_snow = snow_flat > 1e-6
     G_surface = surface_out.G_soil  # canopy-converged ground heat flux
 
     snow_new, snow_age_new, snow_melt = update_snow(
@@ -681,7 +721,7 @@ def _step_land_canopy(
         snow_age_activation_K=config.land_albedo.snow_age_activation_K,
     )
     # melt at T_freeze, L_f(T_freeze) == L_f
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
+    melt_energy = snow_melt * latent_heat_fusion(constants.T_freeze) / dt
 
     # Slab energy balance: net energy into soil = G - melt_energy.
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the
@@ -691,12 +731,19 @@ def _step_land_canopy(
         T_soil_new = T_soil_flat + dt * Q_net_slab / heat_cap_total
 
     # --- Latent mass partition ---
-    L_eff = surface_latent_heat(T_soil_flat, has_snow)   # the L the surface solve charged
-    evap_rate_demand = surface_out.lhflx / L_eff
+    # Each stream becomes water with the latent heat the solve charged it, as in
+    # multilayer_land: the ground (less the canopy-air condensate) leaves the
+    # pack at L_s over snow, transpiration leaves the bucket at L_v.  Leaf dew
+    # over snow has no canopy store and frosts the pack; the fusion heat it
+    # releases is in ``evap_excess_energy``.
+    L_ground = surface_out.L_soil
+    L_leaf = charged_latent_heat("two_leaf", T_soil_flat)
+    E_ground = surface_out.LE_soil / L_ground - surface_out.condensation
+    E_leaf = surface_out.LE_canopy / L_leaf
 
     snow_after_melt = snow_new
     max_sublim = jnp.maximum(snow_after_melt / dt, 0.0)
-    sublim_demand = jnp.where(has_snow, evap_rate_demand, 0.0)
+    sublim_demand = jnp.where(has_snow, E_ground + jnp.minimum(E_leaf, 0.0), 0.0)
     sublim_actual = jnp.minimum(sublim_demand, max_sublim)
     sublim_actual = jnp.where(sublim_demand < 0.0, sublim_demand, sublim_actual)
     snow_new = jnp.maximum(snow_new - sublim_actual * dt, 0.0)
@@ -704,7 +751,9 @@ def _step_land_canopy(
     precip_rain = _flat(forcing.precip_total) - _flat(forcing.precip_snow)
     melt_rate = snow_melt / dt
 
-    soil_evap_demand = jnp.where(has_snow, 0.0, evap_rate_demand)
+    # Snow-free: one latent heat for every stream (L_ground == L_leaf == L_v).
+    soil_evap_demand = jnp.where(has_snow, jnp.maximum(E_leaf, 0.0),
+                                 surface_out.lhflx / L_leaf)
     P_input = precip_rain + melt_rate
     _runoff_scheme = config.runoff_scheme
     if _runoff_scheme == "topmodel":
@@ -724,9 +773,14 @@ def _step_land_canopy(
             f"Unknown land runoff_scheme {_runoff_scheme!r}; "
             "expected one of: 'bucket', 'topmodel'."
         )
-    evap_rate_actual = jnp.where(has_snow, sublim_actual, soil_evap_actual)
-    evap_excess_energy = (evap_rate_demand - evap_rate_actual) * L_eff
-    lhflx_actual = evap_rate_actual * L_eff
+    evap_rate_actual = sublim_actual + soil_evap_actual
+    lhflx_actual = sublim_actual * L_ground + soil_evap_actual * L_leaf
+    # = surface_out.lhflx - lhflx_actual: demand the stores could not meet, plus
+    # the fusion heat of leaf dew that froze onto the pack.
+    evap_excess_energy = (
+        (sublim_demand - sublim_actual) * L_ground
+        + (soil_evap_demand - soil_evap_actual) * L_leaf
+        + jnp.minimum(E_leaf, 0.0) * (L_leaf - L_ground))
 
     if two_layer:
         # G, melt and the unrealised latent energy all enter the top layer in
@@ -754,13 +808,6 @@ def _step_land_canopy(
     w_frac_new = jnp.clip(W_new / W_max, 0.0, 1.0)
 
     # --- Reshape back to original (cubed-sphere or columnar) shape ---
-    def _unflat(x):
-        if x is None:
-            return None
-        if is_flat:
-            return x
-        return x.reshape(original_shape)
-
     T_soil_new   = _unflat(T_soil_new)
     T_soil_low_new = (state.T_soil_low.replace(data=_unflat(T_low_new))
                       if two_layer else None)
@@ -787,15 +834,23 @@ def _step_land_canopy(
     )
 
     # Post-step coupler-facing surface state (re-uses canopy-derived
-    # albedo and emissivity from surface_out).  T_soil_new is already
-    # unflattened above; surface_out fields are still flat.
+    # emissivity from surface_out, and its albedo where snow_albedo_feedback is
+    # off).  T_soil_new is already unflattened above; surface_out fields are
+    # still flat.
     # ``T_sfc`` is the AERODYNAMIC surface temperature for the atmosphere's
     # sensible-heat coupling: the canopy air-space temperature ``Tc`` (the
     # exchange node, H_tot = rho*cp*(Tc - Ta)/Ra), NOT the soil temperature.
     # The LW-derived radiometric ``T_surface`` is carried separately as T_rad.
     # (``T_soil_new`` remains the soil thermal prognostic in the land state.)
     response_T_surface     = _unflat(surface_out.T_canopy_air)
-    response_albedo        = _unflat(surface_out.albedo)
+    if config.snow_albedo_feedback:
+        response_albedo = broadband_albedo(*_snowy_bands(snow_new, snow_age_new),
+                                           config.surface_scheme.sw_scheme)
+    elif forcing.sw_net is None:
+        response_albedo = _unflat(surface_out.albedo)
+    else:       # its own: surface_out has that of the light it was given
+        response_albedo = _unflat(broadband_albedo(
+            *canopy_band_albedo(lp, T_soil_flat.shape[0]), config.surface_scheme.sw_scheme))
     response_emissivity    = _unflat(surface_out.emissivity)
     response_z0            = _unflat(surface_out.z0)
     response_q_surface     = _unflat(surface_out.q_surface)
@@ -856,6 +911,7 @@ def _step_land_canopy(
         # Phase-aware moisture mass flux (kg/m²/s): the actual evaporation
         # rate that produced lhflx_actual_full.
         surface_mass_flux=_unflat(evap_rate_actual),
+        frozen_mass_flux=_unflat(sublim_actual),
         # Land tile does not exchange salt with the ocean directly.
         salt_flux=jnp.zeros_like(T_soil_new),
     )

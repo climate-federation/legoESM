@@ -110,6 +110,7 @@ def test_latlon_explicit_dt_has_no_inherited_advice(monkeypatch, capsys):
         run_amip.main([
             "--grid-type", "latlon", "--discretization", "latlon_cgrid",
             "--resolution", "48", "--dt", "450", "--days", "0",
+            "--ic", "default",
         ])
     build.assert_called_once()
     assert build.call_args.args[0].dt == 450.0
@@ -129,5 +130,6 @@ def test_latlon_dt_auto_refuses_before_config_construction(monkeypatch):
         run_amip.main([
             "--grid-type", "latlon", "--discretization", "latlon_cgrid",
             "--resolution", "48", "--dt", "450", "--dt-auto", "--days", "0",
+            "--ic", "default",
         ])
     build.assert_not_called()

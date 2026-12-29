@@ -32,6 +32,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.smooth import stable_div
 from legoesm.ocean.physics.vertical_mixing.config import CATKEConfig
 from legoesm.ocean.physics.vertical_mixing._shared import (
     compute_N2,
@@ -166,7 +167,7 @@ def _variable_mixing_length(w_star, Ri, N2, N2_above, S2, depth,
 
 def _richardson(N2, S2):
     """Gradient Richardson number Ri = N2 / S2 (shear-floored; sign = sign N2)."""
-    return N2 / jnp.maximum(S2, _EPS_S2)
+    return stable_div(N2, jnp.maximum(S2, _EPS_S2))
 
 
 def catke_diffusivities(e, N2, N2_above, S2, depth, height_above_bottom, H, Jb,
@@ -231,14 +232,14 @@ def catke_dissipation_rate(e, N2, N2_above, S2, depth, height_above_bottom, H,
         w_star, N2, depth, height_above_bottom,
         cfg.c_surface_shear, cfg.c_bottom_shear)
     # Dissipation stable length is DIVIDED by the stability function.
-    ell_star = ell_star / jnp.maximum(sigma_D, _EPS_LEN)
+    ell_star = stable_div(ell_star, jnp.maximum(sigma_D, _EPS_LEN))
     ell_h = _convective_length(
         w_star, N2, N2_above, S2, depth, Jb,
         cfg.c_conv_diss, cfg.c_entr_diss, cfg.c_sheared_plume,
         cfg.minimum_convective_buoyancy_flux)
     ell_D = jnp.minimum(H, jnp.maximum(ell_star, ell_h))
 
-    omega_physical = jnp.sqrt(jnp.abs(e)) / jnp.maximum(ell_D, _EPS_LEN)
+    omega_physical = stable_div(jnp.sqrt(jnp.abs(e)), jnp.maximum(ell_D, _EPS_LEN))
     omega_numerical = 1.0 / cfg.negative_tke_damping_time_s
     return jnp.where(e < 0.0, omega_numerical, omega_physical)
 
@@ -285,16 +286,16 @@ def _catke_solve_backward_euler(e_old, K_e, omega, P_s, buoy_sink_rate,
     c_diff = jnp.zeros_like(e_old)
     b_diff = jnp.zeros_like(e_old)
     if N >= 3:
-        coef = K_face / dz_face                  # (..., N-1)
+        coef = stable_div(K_face, dz_face)                  # (..., N-1)
         # Effective cell thickness around interface k (avg adjacent faces).
         dz_int_eff = jnp.where(
             jnp.arange(N) == 0, dz_face[..., :1],
             jnp.concatenate([dz_face[..., :1], dz_face], axis=-1)[..., :N],
         )
-        a_inter = dt * coef / jnp.maximum(dz_int_eff[..., 1:N], _EPS_LEN)
+        a_inter = stable_div(dt * coef, jnp.maximum(dz_int_eff[..., 1:N], _EPS_LEN))
         a_diff = jnp.concatenate(
             [jnp.zeros_like(a_inter[..., :1]), -a_inter], axis=-1)
-        c_inter = dt * coef / jnp.maximum(dz_int_eff[..., :N - 1], _EPS_LEN)
+        c_inter = stable_div(dt * coef, jnp.maximum(dz_int_eff[..., :N - 1], _EPS_LEN))
         c_diff = jnp.concatenate(
             [-c_inter, jnp.zeros_like(c_inter[..., :1])], axis=-1)
         b_diff = -(a_diff + c_diff)
@@ -303,7 +304,7 @@ def _catke_solve_backward_euler(e_old, K_e, omega, P_s, buoy_sink_rate,
     rhs = e_old + dt * (P_s + buoy_source)
     # Surface TKE-flux injection at the top interface over the surface volume.
     inj_vol = jnp.maximum(dz_half[..., 0], _EPS_LEN)
-    rhs = rhs.at[..., 0].add((dt * surface_injection / inj_vol).astype(_dt_e))
+    rhs = rhs.at[..., 0].add((stable_div(dt * surface_injection, inj_vol)).astype(_dt_e))
 
     # Solve in e_old's dtype (cast the assembled bands; Jb/u_star-driven
     # promotion above is absorbed here without an implicit downcast).

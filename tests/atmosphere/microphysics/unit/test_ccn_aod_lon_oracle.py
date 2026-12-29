@@ -35,6 +35,7 @@ the hard-limit gap.  Relative error is ``|a-b| / max(|a|, |b|)``.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -247,6 +248,8 @@ def test_owned_lon_follows_owned_lat_layout():
 def test_generator_reproduces_fixture():
     """The committed generator's oracle reproduces the fixture from its own
     stored records (direct test of the generator)."""
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == (
+        "8f522fcee0fae4c97072d179f8da6f91c1a8c2ecff4edd89c26c086e203dd1f0")
     spec = importlib.util.spec_from_file_location("ccn_aod_lon_fixture", GENERATOR)
     gen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen)
@@ -261,7 +264,10 @@ def test_generator_reproduces_fixture():
             v0 = gen.column_value(rec[pos[2 * q]], fx["lat"], fx["lon"], la, lo)[0]
             v1 = gen.column_value(rec[pos[2 * q + 1]], fx["lat"], fx["lon"], la, lo)[0]
             assert (1.0 - w) * v0 + w * v1 == fx["aod_oracle"][q, k]
-    np.testing.assert_array_equal(gen.andreae_ccn_m3(fx["aod_oracle"]), fx["n_oracle_m3"])
+    # the last bit of numpy's power function is another on processors with AVX-512,
+    # where the file was made
+    np.testing.assert_array_max_ulp(
+        gen.andreae_ccn_m3(fx["aod_oracle"]), fx["n_oracle_m3"], maxulp=1)
     # CAM's lininterp (run) agrees with the centre/corner oracle in that band.
     n11 = fx["col_lat"].size
     assert _rel(fx["aod_band_cam"][:, meta["band_index"], :n11],

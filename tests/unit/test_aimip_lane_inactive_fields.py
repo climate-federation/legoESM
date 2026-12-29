@@ -21,6 +21,8 @@ import pytest
 
 from legoesm.training import aimip_params as ap
 
+jax.config.update("jax_enable_x64", True)
+
 ROOT = Path(__file__).resolve().parents[2]
 _SB = {"atm.micro.MorrisonConfig." + f for f in ("k_au", "k_ac", "x_star")}
 _KK = {"atm.micro.MorrisonConfig." + f
@@ -36,33 +38,201 @@ def _load(name, rel):
     return mod
 
 
+# Option-unread knobs of the default Morrison (mg flavor) and of any cloud
+# scheme other than xu_randall / resolved without convective cloud (gate
+# 2026-11-06; one rule each, forced-option tests below).
+_MOR_DEFAULT = {"atm.micro.MorrisonConfig." + f for f in (
+    "lami_max", "rho_snow", "snow_aggregation_eii", "rain_breakup_d0",
+    "rain_breakup_steepness", "rain_selfcoll_k", "D_eq", "k_sc", "evap_coeff",
+    "a_v_i", "b_v_i", "a_v_r", "b_v_r", "dep_coeff", "bergeron_rate",
+    "T_center", "T_width", "agg_coeff", "hard_sat_adjust_threshold",
+    "hard_sat_max_heating_K")}
+_CL = "atm.clouds.CloudConfig."
+_CONV = {_CL + f for f in ("conv_cloud_coeff", "conv_cloud_max", "conv_precip_scale")}
+_XR = {_CL + f for f in ("alpha_xr", "gamma_xr", "p_xr")}
+_RES = {_CL + "q_cloud_resolved_ref"}
+_CAM6 = {_CL + "T_ice_only", _CL + "adiabatic_lwc_rate"}
+_REFF_ICE = _CL + "r_eff_ice"
+_MF_CLD = _CL + "mf_cldfrac_fac"   # read only with clubb_mf_cloud
+
+
 def test_helper_follows_scheme_pins_and_orography():
     kw = dict(cloud_scheme="cam6_clubb", microphysics="morrison",
               gwd="mcfarlane")
-    cloud = ap._INACTIVE_FIELDS_BY_CLOUD_SCHEME["cam6_clubb"]
+    cloud = (ap._INACTIVE_FIELDS_BY_CLOUD_SCHEME["cam6_clubb"] | _CONV | _XR
+             | _RES | _CAM6 | {_REFF_ICE, _MF_CLD})
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=False) == (
-        cloud | _SB)
+        cloud | _SB | _MOR_DEFAULT)
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=True) == (
-        cloud | _SB | {_HTOPO})
+        cloud | _SB | _MOR_DEFAULT | {_HTOPO})
     assert ap.aimip_inactive_fields(**kw, subgrid_orography=False,
-                                    param_fixed=_PIN_SB) == cloud | _KK | _SB
+                                    param_fixed=_PIN_SB) == cloud | _KK | _SB | _MOR_DEFAULT
     assert ap.aimip_inactive_fields(
         cloud_scheme="xu_randall", microphysics="sundqvist", gwd="none",
-        subgrid_orography=True) == frozenset()
+        subgrid_orography=True) == _CONV | _RES | {_MF_CLD}
     # smagorinsky's default WRF km_opt=3 arm reads none of the Lilly knobs
     assert ap.aimip_inactive_fields(
         cloud_scheme="xu_randall", microphysics="sundqvist", gwd="none",
-        subgrid_orography=True, turbulence="smagorinsky") == frozenset(
+        subgrid_orography=True, turbulence="smagorinsky") == _CONV | _RES | {_MF_CLD} | frozenset(
         "atm.turb.SmagorinskyConfig." + f for f in ("C_s", "Pr_t", "l_mix_max"))
 
 
-def _run_aimip_bundle(monkeypatch):
+def _inactive(micro=None, cloud=None, clubb=None, cloud_scheme="cam6_clubb"):
+    fixed = {k: v for k, v in (("atm.micro.MorrisonConfig", micro),
+                               ("atm.clouds.CloudConfig", cloud),
+                               ("atm.turb.CLUBBConfig", clubb)) if v}
+    return ap.aimip_inactive_fields(cloud_scheme=cloud_scheme,
+                                    microphysics="morrison", gwd="none",
+                                    subgrid_orography=False, param_fixed=fixed)
+
+
+# (pins that select the reading option, fields that option reads); each must
+# be inactive at the defaults and active once its option is selected.
+_READERS = [
+    ({"morrison_flavor": "sam"}, ("lami_max", "rho_snow", "snow_aggregation_eii")),
+    ({"morrison_flavor": "sam"}, ("rain_breakup_d0", "rain_breakup_steepness",
+                                  "rain_selfcoll_k")),
+    ({"rain_selfcoll_scheme": "legacy"}, ("D_eq", "k_sc")),
+    ({"rain_evap_scheme": "bulk"}, ("evap_coeff",)),
+    ({"fall_speed_scheme": "bulk_qpower"}, ("a_v_i", "b_v_i")),
+    ({"ice_deposition_scheme": "heuristic"}, ("dep_coeff",)),
+    ({"wbf_scheme": "bergeron_heuristic"}, ("bergeron_rate", "T_center", "T_width")),
+    ({"morrison_flavor": "sam", "ice_to_snow_scheme": "heuristic"}, ("agg_coeff",)),
+    ({"hard_saturation_adjustment": True}, ("hard_sat_adjust_threshold",
+                                            "hard_sat_max_heating_K")),
+]
+
+
+@pytest.mark.parametrize("pins,fields", _READERS)
+def test_a_morrison_knob_trains_once_its_option_is_selected(pins, fields):
+    names = {"atm.micro.MorrisonConfig." + f for f in fields}
+    assert names <= _inactive()
+    assert not names & _inactive(micro=pins)
+
+
+def test_the_mg_resolver_decides_ice_to_snow_and_self_collection():
+    # mg sets ice_to_snow itself and refuses another choice, so agg_coeff can
+    # only train under the sam flavor; an explicit "legacy" self-collection
+    # survives the resolver.
+    with pytest.raises(ValueError, match="ice_to_snow_scheme"):
+        _inactive(micro={"ice_to_snow_scheme": "heuristic"})
+    assert "atm.micro.MorrisonConfig.agg_coeff" in _inactive()
+    assert not {"atm.micro.MorrisonConfig.D_eq"} & _inactive(
+        micro={"rain_selfcoll_scheme": "legacy"})
+
+
+def test_cloud_knobs_follow_the_cloud_options():
+    assert not _XR & _inactive(cloud_scheme="xu_randall")
+    assert not _RES & _inactive(cloud_scheme="resolved")
+    assert _CONV <= _inactive(cloud_scheme="xu_randall")
+    assert not _CONV & _inactive(cloud_scheme="xu_randall",
+                                 cloud={"convective_cloud": True})
+    assert _CONV <= _inactive(cloud_scheme="resolved",
+                              cloud={"convective_cloud": True})
+
+
+def test_pdf_variance_scale_is_dead_only_with_prognostic_clubb():
+    n = "atm.turb.CLUBBConfig.pdf_variance_scale"
+    assert n not in _inactive()
+    assert n in _inactive(clubb={"prognostic": True})
+
+
+def test_the_wb_cam6_deck_excludes_the_option_unread_knobs():
+    import yaml
+
+    deck = yaml.safe_load(open(ROOT / "config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml"))
+    fixed = deck["classical"]["param_fixed"]
+    got = ap.aimip_inactive_fields(cloud_scheme="cam6_clubb", microphysics="morrison",
+                                   gwd="mcfarlane", subgrid_orography=True,
+                                   param_fixed=fixed)
+    assert _MOR_DEFAULT | _CONV | _XR | _RES | {
+        "atm.turb.CLUBBConfig.pdf_variance_scale"} <= got
+
+
+def test_the_wb_cam6_deck_freezes_the_gate_dead_knobs():
+    """The knobs the gradient-access gate found dead on this deck
+    (2026-11-16/19, and seven more on 2026-12-07) leave the trainable set by
+    name: the structurally unread ones through the shared rule, six held at their library default by a
+    deck pin (incl. the McFarlane tendency clip and, since 2026-12-14, the
+    snow collection efficiency).  The other four two-moment-snow knobs stay
+    trainable (the lane now carries the snow number)."""
+    import yaml
+
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import McFarlaneConfig
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+    from legoesm.training.param_collector import build_registry
+    from legoesm.training.scale_build import _pinned_trainable_names
+
+    deck = yaml.safe_load(open(ROOT / "config/wb/campaign/spectral_t63_cam6_tier3_v9.yaml"))
+    cl = deck["classical"]
+    fixed = cl["param_fixed"]
+    kw = dict(cloud_scheme=cl["cloud"], microphysics=cl["microphysics"],
+              gwd=cl["gwd"], subgrid_orography=True, turbulence=cl["turbulence"])
+    rule = ap.aimip_inactive_fields(**kw, param_fixed=fixed)
+    mor = "atm.micro.MorrisonConfig."
+    # + the seven the gate found dead on the fluxmatrix deck (2026-12-07):
+    # MG2-mode-unread Morrison knobs and the CLUBB-MF knobs (no MF here)
+    mg2_dead = {mor + f for f in ("rime_coeff", "q_i_min_growth",
+                                  "cooper_T_act", "a_v_s", "b_v_s")}
+    mf_dead = {_MF_CLD, "atm.turb.CLUBBConfig.mf_alphturb"}
+    by_rule = _CAM6 | {_REFF_ICE, mor + "a_v_r", mor + "b_v_r",
+                       mor + "graupel_embryo_mass",
+                       "atm.turb.CLUBBParams.bv_efold"} | mg2_dead | mf_dead
+    by_pin = {_CL + "pgam_max", _CL + "r_eff_liq",
+              mor + "koop_s_hom_max", mor + "melt_rate",
+              mor + "snow_collect_eff",
+              "atm.gwd.McFarlaneConfig.tndmax_per_day"}
+    assert by_rule <= rule and not by_pin & rule
+    assert by_pin <= _pinned_trainable_names(fixed)
+    assert by_rule | by_pin <= {m.qualified_name for m in build_registry()}
+    # a pin that moved the value would change the physics
+    for key, cls in (("atm.clouds.CloudConfig", CloudConfig),
+                     ("atm.micro.MorrisonConfig", MorrisonConfig),
+                     ("atm.gwd.McFarlaneConfig", McFarlaneConfig)):
+        for name in by_pin:
+            if name.startswith(key + "."):
+                f = name.rsplit(".", 1)[1]
+                assert fixed[key][f] == getattr(cls(), f), name
+    # melt_rate is dead only while "melt all in one step" wins (its pin's reason)
+    dt_micro = float(deck["spectral"]["dt"]) / int(cl["cld_macmic_num_steps"])
+    assert fixed["atm.micro.MorrisonConfig"]["melt_rate"] * dt_micro / 2 >= 1
+    stay = {mor + f for f in ("fall_a_s", "lams_max", "snow_vent_f1",
+                              "snow_vent_f2")}
+    assert not stay & (rule | _pinned_trainable_names(fixed))
+    assert stay <= {m.qualified_name for m in build_registry()}
+
+    # each rule releases its knob under the option that reads it
+    def alt(pins=None, **over):
+        f = {k: dict(v) for k, v in fixed.items()}
+        f.setdefault("atm.micro.MorrisonConfig", {}).update(pins or {})
+        return ap.aimip_inactive_fields(**{**kw, **over}, param_fixed=f)
+    assert not alt(pins={"fall_speed_scheme": "bulk_qpower"}) & {
+        mor + "a_v_r", mor + "b_v_r"}
+    assert _REFF_ICE not in alt(microphysics="sundqvist")
+    assert not alt(cloud_scheme="xu_randall") & (_CAM6 | {_REFF_ICE})
+    assert "atm.turb.CLUBBParams.bv_efold" not in alt(turbulence="smagorinsky")
+    # outside the MG2 mode (no snow number) all five are read again
+    assert not alt(pins={"warm_rain_incloud": False}) & mg2_dead
+    # MG2 replaces the bulk snow speed too; the heuristic aggregation reads f_ice
+    assert {mor + "a_v_s", mor + "b_v_s"} <= alt(
+        pins={"fall_speed_scheme": "bulk_qpower"})
+    assert mor + "cooper_T_act" not in alt(pins={
+        "morrison_flavor": "sam", "ice_to_snow_scheme": "heuristic"})
+    f_mf = {k: dict(v) for k, v in fixed.items()}
+    f_mf["atm.clouds.CloudConfig"]["clubb_mf_cloud"] = True
+    assert _MF_CLD not in ap.aimip_inactive_fields(**kw, param_fixed=f_mf)
+
+
+def _run_aimip_bundle(monkeypatch, *, overrides=None):
     import legoesm.training.neural_gcm_spectral as ngs
     mod = _load("run_aimip_lane_inactive", "scripts/run/run_aimip.py")
+    if overrides is None:
+        overrides = {"aimip_radiation": "gray", "aimip_rad_update_interval": 1,
+                     "aimip_microphysics": "morrison"}
     cfg = mod._merge(mod._load_yaml(ROOT / "config" / "aimip" / "aimip_era5.yaml"), {
         "n_max": 8, "aimip_variant": "classical", "aimip_spatial_surface": False,
-        "aimip_radiation": "gray", "aimip_rad_update_interval": 1,
-        "aimip_microphysics": "morrison", "aimip_trainable_schemes": "extended"})
+        "aimip_trainable_schemes": "extended", **overrides})
     spec_cfg = mod._build_spectral_config(cfg)
 
     def fake_data(spec_cfg_, grid, sigma, cache_dir, **kw):

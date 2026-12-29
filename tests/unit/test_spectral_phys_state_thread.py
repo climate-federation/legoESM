@@ -28,7 +28,7 @@ from legoesm.training.neural_gcm_spectral import (
 )
 
 # Reuse the minimal-carry builder from the tracer-set tests.
-from tests.unit.test_spectral_carry_tracer_set import _carry
+from scripts.validate.shared.spectral_carry import _carry
 
 
 def _stub_physics(grid, sigma, *, heat_per_unit_state=1.0e-6):
@@ -269,7 +269,7 @@ def test_shear_equilibrium_wp2_seed_values():
 
     from legoesm.atmosphere.physics.physics_state import PhysicsState
     ps = _phys_state_with_tke(jnp.full((ncol, 8), 1.0e-6))
-    seeded = _apply_wp2_seed(ps, state, grid, sigma)
+    seeded = _apply_wp2_seed(ps, state, grid, sigma, "tke")
     w = np.asarray(seeded.tke)
     assert np.isfinite(w).all()
     assert (w >= _TKE_SEED_FLOOR - 1e-15).all()
@@ -288,7 +288,7 @@ def test_unsheared_column_seeds_at_floor():
     carry = _carry(grid.n_lat, grid.n_lon, nlev=8, extras=False)   # u=v=0
     state = carry_to_spectral_state(carry, grid)
     ps = _phys_state_with_tke(jnp.full((ncol, 8), 1.0e-6))
-    seeded = _apply_wp2_seed(ps, state, grid, sigma)
+    seeded = _apply_wp2_seed(ps, state, grid, sigma, "tke")
     np.testing.assert_allclose(np.asarray(seeded.tke), _TKE_SEED_FLOOR,
                                rtol=1e-10)
 
@@ -335,7 +335,7 @@ def test_seed_has_zero_gradient_wrt_ck():
 
     def f(c_k):
         ps = _phys_state_with_tke(jnp.full((ncol, 8), 1.0e-6))
-        seeded = _apply_wp2_seed(ps, state, grid, sigma, c_k=c_k)
+        seeded = _apply_wp2_seed(ps, state, grid, sigma, "tke", c_k=c_k)
         return jnp.sum(seeded.tke)
 
     val = float(f(0.548))

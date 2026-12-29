@@ -1,9 +1,8 @@
 """Training driver for differentiable dycore + WeatherBench.
 
-Three training modes:
+Two training modes:
 1. Physics parameter tuning (Mode 1)
 2. Neural GCM (Mode 2) — neural network replaces/augments physics
-3. SFNO coupled to dycore (Mode 3)
 
 All modes share the same core loop:
     IC from ERA5 → rollout through dycore → loss vs ERA5 target → grad → update
@@ -13,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
+from types import SimpleNamespace
 from typing import Callable
 
 import jax
@@ -90,7 +90,7 @@ def build_training_segment(model, step_unified, grid, sigma, dt,
     ``fric_decay``: per-level Rayleigh-friction decay factors (the driver's
     ``exp(-k_f dt)`` boundary-layer profile). Pass the DRIVER's profile for
     rollouts whose physics provides no dissipation of its own (pure-dycore
-    epoch-0 neural_gcm / sfno): without it the forward 6 h rollout stays
+    epoch-0 neural_gcm): without it the forward 6 h rollout stays
     finite but the 720-step ADJOINT through the undamped dycore returns NaN
     gradients (#797 bug 11). ``None`` keeps the legacy no-friction ones.
     """
@@ -139,6 +139,68 @@ def build_training_segment(model, step_unified, grid, sigma, dt,
     )
 
 
+def build_mpas_training_segment(exp, physics_fn):
+    """The MPAS twin of ``build_training_segment(...)``: an object whose
+    ``.raw(ic, n_steps, forcing) -> MPASCarry`` advances an ERA5
+    :class:`~legoesm.training.era5_to_state.MPASCarry` with the production
+    MPAS step (``exp`` = ``ModelDriver.export_mpas_step()``: model, dt and the
+    post-step edits) and ``physics_fn`` in place of the exported physics.
+    Non-JIT, non-donating; every step is rematerialised in the reverse pass
+    (``mpas_segment(checkpoint=True)``; voted 3-0).
+
+    ``forcing`` is the grid-point ``SegmentForcing`` with ``(nCells,)``
+    planes.  Its ``day_of_year`` / ``seconds_of_day`` are the sample's start
+    (1-based day + seconds, ``era5_time_to_forcing_calendar``, the WB
+    loader's packing); step ``k`` sees the sun of ``day_to_calendar(day0 +
+    k*dt/86400)``, ``day0 = day_of_year - 1 + seconds_of_day/86400``
+    (start-of-step, as the eager MPAS loop).  The condensate tracers start at zero when the carry
+    has none (an ERA5 sample) and are carried out, so a chained call does not
+    reset them."""
+    from legoesm.core.state import MPASHydrostaticState
+    from legoesm.driver.mpas_diff_step import mpas_segment
+    from legoesm.core.time_utils import day_to_calendar
+    from legoesm.training.era5_to_state import MPASCarry
+
+    if exp["hold_phys"] or exp["subcycle_rad"]:
+        raise ValueError(
+            "the MPAS training segment runs one physics_fn every step; the "
+            "exported run has a physics/radiation cadence (physics_update_"
+            "steps / rad_update_steps > 1), which the network does not have")
+    template, dt = exp["state"], float(exp["dt"])
+    tracer_names = tuple((template.tracers or {}).keys())
+    unknown = set(tracer_names) - {"q_v", "q_c", "q_r"}
+    if unknown or "q_v" not in tracer_names:
+        raise ValueError(f"MPAS training segment: state tracers {tracer_names} "
+                         "are not the warm-rain set (q_v[, q_c, q_r])")
+
+    def raw(ic, n_steps, forcing):
+        f = forcing._asdict() if hasattr(forcing, "_asdict") else dict(forcing)
+        day0 = (jnp.asarray(f["day_of_year"], jnp.float64) - 1.0
+                + jnp.asarray(f["seconds_of_day"], jnp.float64) / 86400.0)
+        tr = {}
+        for k in tracer_names:
+            x = getattr(ic, k)
+            tr[k] = template.tracers[k].replace(
+                data=jnp.zeros_like(ic.T) if x is None else x)
+        state = MPASHydrostaticState(
+            u=template.u.replace(data=ic.u), T=template.T.replace(data=ic.T),
+            p_s=template.p_s.replace(data=ic.p_s),
+            phis=template.phis.replace(data=ic.phis), tracers=tr)
+        seg_exp = dict(
+            exp, physics_fn=physics_fn, physics_fn_norad=physics_fn,
+            physics_fn_held=None,
+            calendar=lambda k: day_to_calendar(day0 + k * dt / 86400.0))
+        out, _ = mpas_segment(seg_exp, state, None, int(n_steps), forcing=f,
+                              checkpoint=True)
+        t = out.tracers
+        return MPASCarry(u=out.u.data, T=out.T.data, p_s=out.p_s.data,
+                         phis=out.phis.data, q_v=t["q_v"].data,
+                         q_c=t["q_c"].data if "q_c" in t else None,
+                         q_r=t["q_r"].data if "q_r" in t else None)
+
+    return SimpleNamespace(raw=raw, dt=dt)
+
+
 def _build_train_step(make_run_seg, optimizer, sigma_full, grid, dt, loss_config,
                       rollout_hours: float = 24.0):
     """Build the ONCE-jitted differentiable train step shared by all modes.
@@ -161,9 +223,9 @@ def _build_train_step(make_run_seg, optimizer, sigma_full, grid, dt, loss_config
         (b) the segment build is captured by the single surrounding
         ``filter_jit`` trace rather than rebuilt eagerly per sample.
         Pre-building it OUTSIDE the loss with concrete params would bake
-        the params in as constants and zero their gradients.  The three
+        the params in as constants and zero their gradients.  The two
         modes differ ONLY in this factory: physics-param tuning feeds
-        ``params.to_segment_kwargs()``; neural-GCM / SFNO build their
+        ``params.to_segment_kwargs()``; neural-GCM builds its
         ``step_unified`` from the (traced) network.
     optimizer : optax.GradientTransformation
         Captured as a closure constant (static under ``filter_jit``); its
@@ -268,7 +330,7 @@ def _training_loop(
     params : updated parameters
     loss_history : list[float]
     """
-    from legoesm.runtime.backend import enable_persistent_compile_cache
+    from legoesm.core.backend import enable_persistent_compile_cache
     enable_persistent_compile_cache()
 
     opt_state = optimizer.init(eqx.filter(params, eqx.is_array))
@@ -572,84 +634,6 @@ def train_neural_gcm(
     )
     return _training_loop(
         train_step, neural_physics, optimizer,
-        initial_carries, target_carries, forcings,
-        n_epochs=n_epochs, log_every=log_every,
-    )
-
-
-# ======================================================================
-# Mode 3: SFNO coupled to dycore
-# ======================================================================
-
-def train_sfno_coupled(
-    model,
-    grid,
-    sigma,
-    sfno_physics,
-    initial_carries,
-    target_carries,
-    forcings,
-    *,
-    n_epochs: int = 100,
-    lr: float = 5e-4,
-    dt: float = 600.0,
-    coupling_mode: str = "correction",
-    physics_pipeline=None,
-    weight_decay: float = 1e-5,
-    grad_clip_norm: float = _DRIVER_GRAD_CLIP_NORM,
-    warmup_steps: int = _DRIVER_WARMUP_STEPS,
-    loss_config: LossConfig = LossConfig(),
-    log_every: int = 10,
-):
-    """Train SFNO coupled to the differentiable dycore.
-
-    Parameters
-    ----------
-    sfno_physics : SFNOPhysics (eqx.Module)
-    coupling_mode : "correction" or "replacement"
-    physics_pipeline : PhysicsPipeline, optional
-        Required when coupling_mode="correction" to provide the traditional
-        physics step that SFNO corrects.
-    (other params same as train_neural_gcm)
-
-    Returns
-    -------
-    sfno_physics : updated SFNOPhysics
-    list[float] — loss history
-    """
-    from legoesm.training.sfno_dycore_coupling import make_sfno_step_unified
-
-    sigma_full = jnp.asarray(sigma.sigma_full)
-
-    # Build traditional physics step for correction mode.
-    traditional_step = None
-    if coupling_mode == "correction":
-        if physics_pipeline is None:
-            raise ValueError(
-                "physics_pipeline is required when coupling_mode='correction'. "
-                "Pass the PhysicsPipeline so the SFNO can compute corrections "
-                "on top of traditional physics."
-            )
-        traditional_step = physics_pipeline.build_step_unified()
-
-    def make_run_seg(sfno_ph):
-        step_unified = make_sfno_step_unified(
-            sfno_ph,
-            mode=coupling_mode,
-            traditional_step_unified=traditional_step,
-        )
-        return build_training_segment(model, step_unified, grid, sigma, dt)
-
-    optimizer = _make_driver_optimizer(
-        lr, "adamw", n_epochs, len(initial_carries),
-        weight_decay=weight_decay,
-        grad_clip_norm=grad_clip_norm, warmup_steps=warmup_steps,
-    )
-    train_step = _build_train_step(
-        make_run_seg, optimizer, sigma_full, grid, dt, loss_config,
-    )
-    return _training_loop(
-        train_step, sfno_physics, optimizer,
         initial_carries, target_carries, forcings,
         n_epochs=n_epochs, log_every=log_every,
     )

@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     CIRCULAR_ORBIT_OBLIQUITY_DEG,
     cos_zenith_angle,
 )
@@ -222,7 +222,7 @@ def cariolle_month_weights(day_of_year: float):
     ``(month1, month2, w1)`` with 0-based months; the monthly fields sit on
     day 15, ``w1 = (IJT2 - IJOUR) / (IJT2 - IJT1)`` with IJOUR the integer
     day of month of 1-based ``day_of_year``."""
-    from legoesm.forcing.time_utils import (
+    from legoesm.core.time_utils import (
         NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS)
     doy = int(math.floor(day_of_year)) - 1                    # 0-based
     imois = max(m for m in range(12) if NOLEAP_MONTH_STARTS[m] <= doy)

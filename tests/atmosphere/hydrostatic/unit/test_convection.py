@@ -44,7 +44,8 @@ from legoesm.atmosphere.physics.convection.integration import (
     make_convection_physics,
 )
 from legoesm import constants
-from tests._kuo_sounding import W_UP, build_sounding
+from legoesm.thermo import saturation_mixing_ratio
+from scripts.validate.shared.kuo_sounding import W_UP, build_sounding
 
 
 # ===========================================================================
@@ -585,14 +586,9 @@ class TestIntegration:
     def test_nonhydrostatic_nonzero_heating(self):
         """NH convection should produce nonzero theta tendencies.
 
-        SBM only heats a convectively ACTIVE column: it relaxes T/q toward a
-        moist-adiabatic reference where CAPE exceeds ``cape_threshold``.  A dry
-        (q_v=0), unperturbed state sits at the dry-neutral ``theta_ref=300 K``
-        reference with CAPE well below threshold, so the trigger is exactly zero
-        and zero heating is PHYSICALLY CORRECT — a ``> 0`` assertion on it is
-        vacuous.  Seed a moist column (q_v ~18 g/kg at the surface, level index
-        -1 per SBM's z-up convention, tapering to ~0 aloft) so the moist adiabat
-        clears the reference and the scheme genuinely heats.
+        SBM only heats a convectively ACTIVE column (CAPE above threshold, parcel
+        buoyancy ending below the model top), so seed warm moist low levels
+        under a stratosphere; a dry state correctly gives zero heating.
         """
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.grids.vertical import (
@@ -605,7 +601,7 @@ class TestIntegration:
         n = 8
         nlev = 10
         grid = create_cubed_sphere(n)
-        height_coord = create_height_coordinate(nlev, 30000.0)
+        height_coord = create_height_coordinate(nlev, 16000.0)
         z_s = jnp.zeros((6, n, n))
         terrain_metric = compute_terrain_metric(z_s, height_coord)
 
@@ -614,19 +610,27 @@ class TestIntegration:
         dims_2d = ("face", "x", "y")
         dims_tr = ("face", "x", "y", "level", "tracer")
 
-        # Water-vapour tracer: 0 at the model top (level 0) rising to ~18 g/kg at
-        # the surface (level -1).  Against the dry-neutral reference this gives
-        # CAPE > threshold, so the SBM trigger fires.
-        q_surface = 0.018
-        qv_profile = q_surface * jnp.linspace(0.0, 1.0, nlev)
-        qv = jnp.broadcast_to(qv_profile, (6, n, n, nlev))
+        # A 215 K stratosphere over the isentropic reference, at the reference
+        # pressure (rho' compensates theta'): SBM returns NaN for a parcel still
+        # buoyant at the model top.
+        theta_0 = height_coord.theta_ref
+        p = constants.p_ref * (
+            constants.R_d * height_coord.rho_ref * theta_0 / constants.p_ref
+        ) ** (constants.c_pd / (constants.c_pd - constants.R_d))
+        exner = (p / constants.p_ref) ** constants.kappa
+        theta = jnp.maximum(theta_0, 215.0 / exner)
+        full = lambda x: jnp.broadcast_to(x, (6, n, n, nlev))
+        qv = full(jnp.where(
+            height_coord.z_full < 3000.0,
+            0.8 * saturation_mixing_ratio(theta * exner, p), 0.0))
 
         state = NonHydrostaticState(
             u=Field(data=jnp.zeros((6, n, n, nlev)), name="u", dims=dims_3d, units="m/s"),
             v=Field(data=jnp.zeros((6, n, n, nlev)), name="v", dims=dims_3d, units="m/s"),
             w=Field(data=jnp.zeros((6, n, n, nlev + 1)), name="w", dims=dims_w, units="m/s"),
-            theta_prime=Field(data=jnp.zeros((6, n, n, nlev)), name="theta_prime", dims=dims_3d, units="K"),
-            rho_prime=Field(data=jnp.zeros((6, n, n, nlev)), name="rho_prime", dims=dims_3d, units="kg/m^3"),
+            theta_prime=Field(data=full(theta - theta_0), name="theta_prime", dims=dims_3d, units="K"),
+            rho_prime=Field(data=full(height_coord.rho_ref * (theta_0 / theta - 1.0)),
+                            name="rho_prime", dims=dims_3d, units="kg/m^3"),
             phis=Field(data=jnp.zeros((6, n, n)), name="phis", dims=dims_2d, units="m^2/s^2"),
             tracers=Field(data=qv[..., None], name="tracers", dims=dims_tr, units="kg/kg"),
         )

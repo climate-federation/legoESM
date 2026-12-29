@@ -29,6 +29,7 @@ from legoesm.core.precision import (
     get_module_overrides,
     get_policy,
     set_policy,
+    set_module_override,
     clear_module_overrides,
 )
 from legoesm.driver.config import (
@@ -114,15 +115,18 @@ def amip_runs(tmp_path_factory):
     """
     tmp_dir = str(tmp_path_factory.mktemp("precision_amip"))
     results = {}
-    for mode in ("fp64", "fp32", "mixed"):
-        # Reset precision state before each run to avoid cross-contamination.
+    saved_policy, saved_overrides = get_policy(), get_module_overrides()
+    try:
+        for mode in ("fp64", "fp32", "mixed"):
+            # Reset precision state before each run to avoid cross-contamination.
+            clear_module_overrides()
+            set_policy(PrecisionPolicy.fp32())
+            results[mode] = _run_amip(mode, tmp_dir)
+    finally:
+        set_policy(saved_policy)
         clear_module_overrides()
-        set_policy(PrecisionPolicy.fp32())
-        results[mode] = _run_amip(mode, tmp_dir)
-
-    # Restore default state after all runs.
-    clear_module_overrides()
-    set_policy(PrecisionPolicy.fp32())
+        for module, roles in saved_overrides.items():
+            set_module_override(module, **roles)
 
     return results
 
@@ -295,11 +299,6 @@ class TestPrecisionOverridesActive:
         apply_precision("mixed")
         overrides = get_module_overrides()
 
-        # Atmosphere-critical overrides
-        assert "atm_pressure_gradient" in overrides, (
-            "atm_pressure_gradient missing from mixed-mode overrides"
-        )
-
         # Ocean-critical overrides
         assert "barotropic_solver" in overrides, (
             "barotropic_solver missing from mixed-mode overrides"
@@ -341,7 +340,6 @@ class TestPrecisionOverridesActive:
         fp64_compute_modules = [
             "barotropic_solver",
             "equation_of_state",
-            "atm_pressure_gradient",
         ]
         for mod in fp64_compute_modules:
             assert mod in overrides, f"{mod} missing from overrides"

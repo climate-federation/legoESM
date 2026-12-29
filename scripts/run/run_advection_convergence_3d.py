@@ -366,7 +366,7 @@ def _run_single_3d(scheme, n_lat, n_lon, n_lev, output_dir,
     # ``DEFAULT_MIN_BASELINE = 1.0`` floor.
     mass_init = float(np.sum(tracer_init_np * vol))
     mass_final = float(np.sum(tracer_final * vol))
-    from legoesm.diagnostics import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     mass_drift = compute_relative_drift([mass_init, mass_final])
 
     result = {

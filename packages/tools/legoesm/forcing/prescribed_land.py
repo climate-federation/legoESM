@@ -32,10 +32,9 @@ from typing import NamedTuple
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.forcing.amip import (
-    climatology_interp_indices, regrid_monthly_latlon_to_grid,
-)
-from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
+from legoesm.core.time_utils import climatology_interp_indices
+from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
+from legoesm.core.time_utils import NOLEAP_DAYS_PER_YEAR
 
 REQUIRED_VARS = ("ts", "hfss", "hfls")
 OPTIONAL_VARS = ("albedo",)
@@ -163,7 +162,7 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None,
         raise ValueError("prescribed land regrid requires target land_fraction")
     from legoesm import constants
     from legoesm.grids.conservative_regrid import (
-        apply_conservative_regrid, cell_edges_1d, source_area_deposition_weights,
+        cell_edges_1d, source_area_deposition_weights,
     )
     from legoesm.grids.regridding import latlon_to_xyz
 
@@ -194,12 +193,20 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None,
     dst_xyz = latlon_to_xyz(np.asarray(grid.grid_lat).ravel(),
                            np.asarray(grid.grid_lon).ravel())
     weights = source_area_deposition_weights(sub_xyz, sub_area, dst_xyz, area * f)
+    src_idx = np.asarray(weights.src_idx_flat)
+    dst_idx = np.asarray(weights.dst_idx_flat)
+    # File ingestion is host-side. Accumulate the signed flux contributions
+    # in double: millions of sequential float32 additions drift even
+    # for a constant flux. This does not alter model/sharded remap arithmetic
+    # or recover bits already rounded when the weights were created.
+    coefficients = np.asarray(weights.weights, dtype=np.float64)
     cols = {}
     for v, arr in fields.items():
         if v in _UPWARD_FLUXES:
-            cols[v] = np.asarray(jnp.stack([
-                apply_conservative_regrid(jnp.asarray(split(a)).reshape(-1), weights)
-                for a in arr]))
+            cols[v] = np.stack([
+                np.bincount(dst_idx, weights=split(a).reshape(-1)[src_idx] * coefficients,
+                            minlength=weights.n_dst_cells)
+                for a in arr])
         else:
             # Normalised masked interpolation: bilinear where land is sampled;
             # nearest LAND source only for target points beyond source coverage.

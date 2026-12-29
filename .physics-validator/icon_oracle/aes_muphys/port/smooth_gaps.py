@@ -3,7 +3,8 @@ graupel_1mom/port/smooth_gaps.py, votes D17/D24).
 
 Per smoothing field and banked graupel_run fixture: the port with that field at
 its default width (others 0) vs all fields 0 (the oracle-bitwise hard form),
-default XLA path, x64.  Gap per column = max over the output arrays of
+x64, under ICON_EXACT_XLA_FLAGS (tests/atmosphere/conftest.py).
+Gap per column = max over the output arrays of
 max_k |soft - hard| / max(max |hard| over the whole fixture array, 1e-300).
 ``all_default``: every field at its default.  Only non-zero columns stored.
 

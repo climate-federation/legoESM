@@ -428,13 +428,13 @@ def test_idealized_lanes_record_the_kessler_config_they_run(
     config as ``_spectral_micro_config`` resolves it, and nothing else."""
     from legoesm.driver.model_driver import _spectral_micro_config
     write_run_manifest(tmp_path, ExperimentConfig())
-    cfg = ExperimentConfig(microphysics="kessler",
-                           hard_saturation_adjustment=True)
+    cfg = ExperimentConfig(microphysics="kessler", kessler_variant="icon")
     d = _driver_at(tmp_path)
     d.config = cfg
     d._record_idealized_kessler_physics("FV3-duo Kessler")
     rec = read_run_manifest(tmp_path)["config"]["resolved_physics"]
     want = _spectral_micro_config(cfg, lane="FV3-duo Kessler").kessler
+    assert want.variant == "icon"
     assert rec["microphysics"] == resolved_physics_record({"m": want})["m"]
     assert rec == _full_record(microphysics=want)
 
@@ -630,3 +630,34 @@ def test_reproduce_refuses_an_unreplayable_pipeline_scheme(
         _reproduce(tmp_path, tmp_path / "out")
     assert exc.value.code == 2
     assert "cannot reapply the recorded pipeline schemes" in caplog.text
+
+
+def test_manifest_notes_what_the_morrison_flavour_replaces_at_entry(tmp_path: Path) -> None:
+    """The record holds the config handed to the kernel; the mg flavour then
+    replaces seven of its fields.  The manifest must show the values that run."""
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig, MorrisonConfig
+    from legoesm.driver.restart import scheme_entry_resolution
+    micro = MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(morrison_flavor="mg"))
+    entry = scheme_entry_resolution({"microphysics": micro})
+    runs = {k.rsplit(".", 1)[1]: v["runs"] for k, v in entry.items()}
+    assert {k: runs[k] for k in ("rho_snow", "fall_b_i", "snow_aggregation_eii")} == {
+        "rho_snow": 250.0, "fall_b_i": 1.0, "snow_aggregation_eii": 0.5}
+    assert runs["lami_max"] == pytest.approx(1.0e5) and runs["lamr_min"] == pytest.approx(2000.0)
+    assert runs["ice_to_snow_scheme"] == "mg_ferrier" and runs["rain_selfcoll_scheme"] == "mg2"
+    assert entry["microphysics.morrison.rho_snow"]["recorded"] == MorrisonConfig().rho_snow != 250.0
+    # nothing to note when the scheme is not selected, or for the sam flavour's numbers
+    assert scheme_entry_resolution({"microphysics": micro._replace(scheme="kessler")}) == {}
+    assert scheme_entry_resolution({"microphysics": None}) == {}
+    sam = scheme_entry_resolution({"microphysics": micro._replace(
+        morrison=MorrisonConfig(morrison_flavor="sam"))})
+    assert "microphysics.morrison.rho_snow" not in sam
+    # written beside the record by the driver, and absent when empty
+    write_run_manifest(tmp_path, ExperimentConfig())
+    _driver_at(tmp_path)._record_resolved_physics(microphysics=micro)
+    cfg = read_run_manifest(tmp_path)["config"]
+    assert cfg["scheme_entry_resolution"] == json.loads(json.dumps(entry))
+    assert cfg["resolved_physics"]["microphysics"]["morrison"]["rho_snow"] == MorrisonConfig().rho_snow
+    out = tmp_path / "none"
+    write_run_manifest(out, ExperimentConfig())
+    _driver_at(out)._record_resolved_physics(turbulence=_turb())
+    assert "scheme_entry_resolution" not in read_run_manifest(out)["config"]

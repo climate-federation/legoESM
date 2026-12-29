@@ -249,6 +249,10 @@ class TopographyConfig(NamedTuple):
         Variable name in ``land_mask_path``.  Empty → auto-detect among
         ``sftlf``, ``lsm``, ``land_sea_mask``, ``land``,
         ``land_area_fraction``.
+    zero_over_sea : bool
+        Pin the terrain to 0 where the land fraction is 0 (default).  False
+        keeps the file's own height there, as CESM does: its terrain is a
+        field of its own, not cut at the coast of its land fraction.
     """
     source: str = "flat"
     path: str = ""
@@ -260,6 +264,7 @@ class TopographyConfig(NamedTuple):
     land_mask_var: str = ""
     land_mask_lat_var: str = ""
     land_mask_lon_var: str = ""
+    zero_over_sea: bool = True
 
 
 # ==============================================================================
@@ -1016,13 +1021,15 @@ def grid_ownership(grid) -> dict:
 
 def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
                          f_land_override=None, smoothing_passes: int = 4,
-                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean"):
+                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean",
+                         zero_over_sea: bool = True):
     """THE terrain product of ``grid`` from one elevation field (metres,
     ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
     land fraction (area fraction with ``elev > 0``) from the SAME binning,
     then the masked diffusion.  ``f_land_override`` (an sftlf-type field
     already on the grid) replaces the land fraction BEFORE the filter and
-    masks it; where it says ocean the elevation is pinned to 0.
+    masks it; where it says ocean the elevation is pinned to 0, unless
+    ``zero_over_sea=False`` keeps it.
     ``f_land_src`` (a land fraction on the SOURCE grid) is binned with the
     elevation and replaces the ``elev > 0`` fraction.  ``closed_cells``
     (bool ``(n_cells,)``, a closed barrier) get land fraction 1 and
@@ -1032,6 +1039,8 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
     column lane filters on its faces).  ``cell_reduce="max"`` takes the
     elevation as the cell MAXIMUM of the owned source points (peaks kept);
     the land fraction stays the area-weighted mean."""
+    if smoothing_passes > 0 and not zero_over_sea:
+        raise ValueError("the terrain filter stops at the coast: zero_over_sea=False needs smoothing_passes=0")
     elev = np.asarray(elev_m, dtype=np.float64)
     area = getattr(grid, "grid_area", None)
     if area is None:
@@ -1051,7 +1060,7 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
         f_land = np.where(closed, 1.0, f_land)
         z_mean = np.where(closed, 0.0, z_mean)
         smooth_mask = np.where(closed, 0.0, f_land)   # barrier stays at elevation 0
-    z_s = np.where(f_land > 0.0, z_mean, 0.0)
+    z_s = np.where(f_land > 0.0, z_mean, 0.0) if zero_over_sea else z_mean
     table = neighbour_table(grid)
     if table is not None and smoothing_passes > 0:
         z_s = masked_diffusion(z_s, smooth_mask, table[0], table[1], passes=smoothing_passes)
@@ -1720,7 +1729,8 @@ def load_real_topography(
             config.land_mask_lat_var, config.land_mask_lon_var)
     z_s, f_land = grid_terrain_product(
         grid, lat_src, lon_src, elev_data, f_land_override=f_over,
-        smoothing_passes=config.smoothing_passes, **terrain_kw)
+        smoothing_passes=config.smoothing_passes,
+        zero_over_sea=config.zero_over_sea, **terrain_kw)
     phis = jnp.asarray(constants.g * z_s.reshape(shape))
     f_land = jnp.asarray(np.clip(f_land, 0.0, 1.0).reshape(shape))
     return phis, f_land
@@ -1820,3 +1830,48 @@ def load_tofd_sgh30(mesh, path, expected_sha256):
         if not np.all(np.isfinite(a)) or np.any(a < 0):
             raise ValueError("TOFD SGH30 must be finite nonnegative metres")
         return jnp.asarray(a)
+
+
+CAM6_RIDGE_FIELDS = ("mxdis", "angll", "anixy", "hwdth", "area_frac")
+
+
+def load_cam6_ridges(lat_rad, lon_rad, path: str) -> np.ndarray:
+    """CAM6 ridge table at cell centres: (ncol, nrdg, 5), columns
+    :data:`CAM6_RIDGE_FIELDS`.
+
+    ``path`` is the npz written by ``scripts/data/build_cam6_ridges.py`` (the
+    CAM topography file's ridge fields on its own FV grid, with the area
+    fraction ``hwdth*clngt/gbxar`` precomputed) next to its
+    ``<path>.manifest.json``, whose sha256 must match the file.  Each cell
+    takes the ridges of the FV box containing its centre: nearest FV latitude
+    centre and nearest longitude centre modulo 360 (no averaging: ridge
+    angles and anisotropies do not average).  Works on any set of cell
+    centres, so a rank-local mesh loads its own cells.
+    """
+    import hashlib
+    import json
+
+    with open(f"{path}.manifest.json") as fh:
+        want = json.load(fh)["npz_sha256"]
+    with open(path, "rb") as fh:
+        got = hashlib.sha256(fh.read()).hexdigest()
+    if got != want:
+        raise ValueError(
+            f"{path}: sha256 {got} does not match its manifest ({want}); "
+            "rebuild with scripts/data/build_cam6_ridges.py")
+    with np.load(path) as d:
+        lat, lon, table = d["lat"], d["lon"], d["ridges"]
+    dlat, dlon = lat[1] - lat[0], lon[1] - lon[0]
+    if not (np.allclose(np.diff(lat), dlat) and np.allclose(np.diff(lon), dlon)
+            and np.isclose(lon[0], 0.0) and np.isclose(lon[-1] + dlon, 360.0)):
+        raise ValueError(f"{path}: expected a regular global lat-lon grid starting at 0E")
+    sizes = table[..., [CAM6_RIDGE_FIELDS.index(f) for f in ("mxdis", "hwdth", "area_frac")]]
+    if not (np.isfinite(table).all() and (sizes >= 0.0).all()):
+        raise ValueError(
+            f"{path}: ridge values must be finite, and heights, widths and "
+            "area fractions nonnegative")
+    latd = np.rad2deg(np.asarray(lat_rad, dtype=np.float64)).reshape(-1)
+    lond = np.rad2deg(np.asarray(lon_rad, dtype=np.float64)).reshape(-1) % 360.0
+    j = np.clip(np.rint((latd - lat[0]) / dlat).astype(int), 0, lat.size - 1)
+    i = np.rint(lond / dlon).astype(int) % lon.size
+    return np.ascontiguousarray(table[j, i])

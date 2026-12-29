@@ -15,10 +15,10 @@ from legoesm.driver.config import (  # noqa: E402
     DycoreConfig, ExperimentConfig, GridConfig,
 )
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
-from legoesm.forcing.time_utils import (  # noqa: E402
+from legoesm.core.time_utils import (  # noqa: E402
     NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS,
 )
-from legoesm.thermo import latent_heat_vaporization  # noqa: E402
+from legoesm.thermo import latent_heat_vaporization, prescribed_land_frozen_fraction  # noqa: E402
 
 _MID = np.asarray(NOLEAP_MONTH_STARTS[:12]) + 0.5 * np.asarray(NOLEAP_DAYS_PER_MONTH)
 # far from any ocean anchor, so a fallback to the ocean value is visible
@@ -145,8 +145,10 @@ def test_atmosphere_receives_the_file_over_land_only(runs):
         np.testing.assert_allclose(on["shflx_land"], drv._land_presc.hfss[0], rtol=1e-6)
         np.testing.assert_allclose(on["lhflx_land"], drv._land_presc.hfls[0], rtol=1e-6)
         np.testing.assert_allclose(on["evap_land"] * L, on["lhflx_land"], rtol=1e-6)
+        np.testing.assert_allclose(on["evap_land_frozen"], on["evap_land"] * float(
+            prescribed_land_frozen_fraction(jnp.asarray(_TS))), rtol=1e-6, atol=1e-12)
         assert "shflx_land_bulk_weight" not in on
-        for k in ("shflx_land", "lhflx_land", "evap_land"):
+        for k in ("shflx_land", "lhflx_land", "evap_land", "evap_land_frozen"):
             assert k not in off, k
         assert "sfc_albedo" in on and "sfc_albedo" in off
         np.testing.assert_allclose(on["sfc_albedo"][land], _ALB, rtol=1e-6)

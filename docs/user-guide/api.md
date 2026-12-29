@@ -46,7 +46,7 @@ nonhydrostatic atmosphere).
 
 `legoesm.ml` — SFNO neural cores (`ml/sfno.py`), losses (`ml/loss.py`:
 `area_weighted_mse`, `spectral_loss`, `per_variable_mse`), the optimizer
-(`ml.training.create_optimizer`), and channel packing (`ml/channel_packing.py`).
+(`ml.training.create_optimizer`), and channel packing (`atmosphere/dynamics/neural/channel_packing.py`).
 Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 `build_segment_fn(...).raw` inside `eqx.filter_value_and_grad`.
 
@@ -56,7 +56,7 @@ Training modes (physics-param tuning, neural GCM, SFNO+dycore) build on
 |--------|----------|
 | `legoesm.constants` | physical constants (`T_freeze`, `R_d`, `c_pd`, `L_v`, `g`, `p_ref`, …) |
 | `legoesm.thermo` | `saturation_vapor_pressure`, `saturation_mixing_ratio`, `saturation_mixing_ratio_ice` |
-| `legoesm.diagnostics.column_integrals` | `column_water_vapor` and other column integrals |
+| `legoesm.core.column_integrals` | `column_water_vapor` and other column integrals |
 | `legoesm.ocean.eos` | `compute_ocean_rho`, `compute_ocean_rho_and_pressure` |
 
 ## Command-line interface

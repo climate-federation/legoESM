@@ -33,6 +33,7 @@ from legoesm.atmosphere.physics.radiation.rrtmgp.optics.lookup_volume_mixing_rat
 )
 from legoesm.atmosphere.physics.radiation.rrtmgp.optics.optics import optics_factory
 from legoesm.atmosphere.physics.radiation.rrtmgp.rte import two_stream
+from legoesm.core.smooth import decay_mean
 
 Array: TypeAlias = jax.Array
 
@@ -110,10 +111,15 @@ _DEFAULT_LW_CLOUD = _default_data_path("rrtmgp-clouds-lw-bnd.nc")
 # "reduced" = the module defaults above (LW g128 / SW g112): (lw, sw) are "" so
 # RRTMGPConfig keeps its defaults and reduced runs stay byte-identical.  "full" =
 # the reference tables (LW g256 / SW g224), content-identical to rrtmgp-data.
+# "rrtmg_sw" = the longwave of "full", the shortwave of CAM6 (RRTMG_SW g112: gas absorption, the sun's
+# split by column, delta scaling of air + haze as one mixture and of cloud by each phase's g**2).
+MAX_RRTMG_SPLIT_WIDTH = 0.1                                 # half the distance of the tables' reference pressures in ln p
 GAS_TABLE_FILES = {
     "reduced": ("", ""),
     "full": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
              _default_data_path("rrtmgp-gas-sw-g224.nc")),
+    "rrtmg_sw": (_default_data_path("rrtmgp-gas-lw-g256.nc"),
+                 _default_data_path("rrtmg-gas-sw-g112.nc")),
 }
 
 
@@ -124,6 +130,12 @@ def gas_table_files(tables: str) -> tuple[str, str]:
                          f"must be one of {tuple(GAS_TABLE_FILES)}, got {tables!r}")
     return GAS_TABLE_FILES[tables]
 _DEFAULT_SW_CLOUD = _default_data_path("rrtmgp-clouds-sw-bnd.nc")
+
+def cloud_table_paths(config) -> tuple[str, str]:
+    """The exact cloud tables loaded by the solver and fingerprinted by WB."""
+    return (config.lw_cloud_file or _DEFAULT_LW_CLOUD,
+            config.sw_cloud_file or _DEFAULT_SW_CLOUD)
+
 
 # Module-level optics cache (shared across RRTMGP instances)
 _legoesm_optics_cache: dict = {}
@@ -236,6 +248,25 @@ def standard_o3_profile(p_full):
     pass ``None`` to let RRTMGP build the same profile internally.
     """
     return _standard_o3_profile(p_full)
+
+
+# CAM6 rrtmg_state.F90:213-216, "based on model tuning": pressure at which its ozone above the model top ends
+_CAM_O3_ZERO_PA = 50.0
+
+
+def cam6_ozone_above_top(o3_top_layer, p_top, p_mid):
+    """Ozone mixing ratio of the layer above the model top by CAM6's rule (rrtmg_state.F90:
+    216-233): a value at the top interface ``p_top`` [Pa] that falls linearly in ln p to 0 at
+    50 Pa, averaged over the mass above.  That value is CAM's top layer / (1 + beta); a straight
+    line through the layer's middle ``p_mid`` [Pa] would give 1 - beta.  A top at or above 50 Pa
+    keeps the top layer's value."""
+    below = p_top > _CAM_O3_ZERO_PA
+    # where the rule is off both pressures are replaced: its derivative must stay finite there
+    top = jnp.where(below, p_top, 2.0 * _CAM_O3_ZERO_PA)
+    mid = jnp.where(below, p_mid, 4.0 * _CAM_O3_ZERO_PA)
+    beta = jnp.log(mid / top) / jnp.log(mid / _CAM_O3_ZERO_PA)
+    share = 1.0 - decay_mean(jnp.log(top / _CAM_O3_ZERO_PA))
+    return o3_top_layer * jnp.where(below, share / (1.0 + beta), 1.0)
 
 
 def _cast_optics_f64_to_f32(obj, _seen=None):
@@ -375,7 +406,7 @@ class RRTMGP:
               config.include_clouds,
               config.ice_optics, config.mitchell_ice_file,
               config.ice_lw_cap_width,
-              config.liquid_optics, config.cam6_liquid_file,
+              config.liquid_optics, config.cam6_liquid_file, config.rrtmg_split_width,
               config.co2_ppmv, config.ch4_ppbv, config.n2o_ppbv,
               config.hcfc22_pptv, config.ccl4_pptv, config.cf4_pptv,
               config.cfc11_pptv, config.cfc12_pptv,
@@ -471,6 +502,7 @@ class RRTMGP:
       )
 
   @staticmethod
+  @jax.ensure_compile_time_eval()  # the cache must not keep tracers of a caller's jit
   def _build_optics_and_vmr(config):
       """Build (or retrieve from cache) optics scheme and VMR library.
 
@@ -499,8 +531,7 @@ class RRTMGP:
       if key not in _legoesm_optics_cache:
           lw_file = config.lw_gas_file or _DEFAULT_LW_GAS
           sw_file = config.sw_gas_file or DEFAULT_SW_GAS
-          lw_cloud = config.lw_cloud_file or _DEFAULT_LW_CLOUD
-          sw_cloud = config.sw_cloud_file or _DEFAULT_SW_CLOUD
+          lw_cloud, sw_cloud = cloud_table_paths(config)
 
           rrtm_optics = RRTMOpticsConfig(
               longwave_nc_filepath=lw_file,
@@ -536,6 +567,9 @@ class RRTMGP:
               optics_params, vmr_lib,
               include_clouds=config.include_clouds,
           )
+          if not 0.0 <= config.rrtmg_split_width <= MAX_RRTMG_SPLIT_WIDTH:
+              raise ValueError(f"rrtmg_split_width must lie in [0, {MAX_RRTMG_SPLIT_WIDTH}], got {config.rrtmg_split_width!r}")
+          optics_lib.rrtmg_split_width = float(config.rrtmg_split_width)
           if getattr(config, "compute_fp32", False):
               # Cast the optics tables float64 -> float32 (the dycore keeps
               # fp64).  GATED OFF in production: the MPAS driver sets
@@ -654,8 +688,16 @@ class RRTMGP:
       cloud_liq_mu: jnp.ndarray | None = None,
       cloud_ice_weight: jnp.ndarray | None = None,
       aerosol_delta_scaling: bool | None = None,
+      sfc_albedo_bands: jnp.ndarray | None = None,
   ):
       """Compute radiation for legoESM column arrays.
+
+      ``sfc_albedo_bands`` (ncol, 4): surface albedo for visible beam, visible
+      diffuse, near-infrared beam and near-infrared diffuse light (CAM's asdir,
+      asdif, aldir, aldif), in place of ``sfc_albedo`` and
+      ``sfc_albedo_direct``.  Also returns ``sw_flux_down_sfc_bands``, the
+      sunlight at the surface in the same four parts: the surface reflects the
+      sum of their products.  ``None``: one albedo in all bands.
 
       ``aerosol_delta_scaling`` overrides the static config for this call.
       CAM bulk optics are already species-wise scaled, and pass False here
@@ -929,6 +971,12 @@ class RRTMGP:
           p_full = _top(p_full, 0.5 * (p_lid + p_top))
           T = _top(T, T[:, :1])
           q_v = _top(q_v, q_v[:, :1])
+          if ghg_vmr_override is not None:
+              # per-level gas profiles: the overhead layer copies the top
+              # level (CAM rrtmg_state.F90, kk = max(..., 1))
+              ghg_vmr_override = {
+                  k: (_top(v, v[:, :1]) if jnp.ndim(v) == 2 else v)
+                  for k, v in ghg_vmr_override.items()}
           o3_vmr = _top(o3_vmr, o3_vmr[:, :1] if o3_top_vmr is None
                         else jnp.asarray(o3_top_vmr).astype(
                             _table_dtype).reshape(ncol, 1))
@@ -999,7 +1047,14 @@ class RRTMGP:
 
       if ghg_vmr_override is not None:
           for gas_name, vmr_value in ghg_vmr_override.items():
-              vmr_fields[gas_name] = jnp.full_like(p_3d, vmr_value)
+              if jnp.ndim(vmr_value) == 2:
+                  # (ncol, nlev) TOA-first profile -> surface-first, halo
+                  # cells replicate the edge (never negative; vote A/A)
+                  _g = vmr_value[:, None, ::-1]
+                  vmr_fields[gas_name] = jnp.concatenate(
+                      [_g[:, :, :1], _g, _g[:, :, -1:]], axis=2)
+              else:
+                  vmr_fields[gas_name] = jnp.full_like(p_3d, vmr_value)
 
       # Exact layer thickness from interface pressures.
       # p_half is (ncol, nlev+1) with index 0 = TOA (sigma=0 → p≈0).
@@ -1067,6 +1122,8 @@ class RRTMGP:
           sfc_emis=eff_emis,
           sfc_alb=eff_albedo,
           sfc_alb_dir=eff_albedo_dir,
+          sfc_alb_bands=(None if sfc_albedo_bands is None else jnp.asarray(
+              sfc_albedo_bands, dtype=p_3d.dtype).reshape(ncol, 1, 4)),
           zenith=zenith_col,
           irrad=config.S_0,
           vmr=vmr_lib,
@@ -1454,6 +1511,8 @@ class RRTMGP:
                               if clear_sky else None),
           sw_absorbed_above_top=sw_above,
           lw_absorbed_above_top=lw_above,
+          sw_flux_down_sfc_bands=(sw_fluxes['flux_down_bands'][:, 0]
+                                  if 'flux_down_bands' in sw_fluxes else None),
       )
 
   def solve_columns_chunked(
@@ -1595,7 +1654,13 @@ class RRTMGP:
       _non_column_opt = ("solar_spectral_fraction",)
       static = {}
       for k, v in opt.items():
-          if k not in _non_column_opt and _is_col_array(v):
+          if (k == "ghg_vmr_override" and isinstance(v, dict)
+                  and any(_is_col_array(x) for x in v.values())):
+              # per-level gas profiles: every leaf becomes (ncol, nlev) so
+              # the whole dictionary is split with the columns
+              mapped[k] = {g: _split(jnp.broadcast_to(jnp.asarray(x), T.shape))
+                           for g, x in v.items()}
+          elif k not in _non_column_opt and _is_col_array(v):
               mapped[k] = _split(v)
           else:
               static[k] = v

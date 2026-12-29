@@ -606,11 +606,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 1284,
     "name": "two_moment_mcrph_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Standalone host init in _icon_2mom_setup_ext.py. NWP gscp 4/5/7, default/supplied config, CCN override and gscp=5 CCN/IN profiles. Compiled ICON init_digests bank covers primary NetCDF3, alternate NetCDF3/4, primary and alternate ASCII, and generated graupel and hail Dmin. UNCOVERED: source-only Dmin fit, malformed-file and generated-attribute rejection, split aerosol arguments, ART caller, and debug/accelerator side effects."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -636,31 +636,31 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 764,
     "name": "init_2mom_scheme",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Host init in _icon_2mom_tables.py. Each namelist particle override uses ICON's strict > -900 gate. Default, boundary and all-override fixtures in compiled ICON init_digests bank."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 808,
     "name": "init_2mom_types_base",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false,
-    "note": "rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "tested": true,
+    "note": "Host init in _icon_2mom_tables.py. COSMO5 (gscp 4/5) and Vivek (gscp 7) particle fields, including both liquid-fraction fits, match compiled ICON init_digests bank."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 833,
     "name": "init_2mom_scheme_once",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: gscp=4 default arm; shedding coeffs/tables, setup_diag_coeffs and wet-growth Dmin table not ported (RULES.md UNCOVERED); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16); rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Host init in _icon_2mom_setup_ext.py reuses S2, rem-b partial moments, gamma and hail diagnostic setup. Compiled ICON init_digests bank covers namelist-reachable switches, including unconditional shedding setup. UNCOVERED: mu_Dm_rain_typ 0/2/3, nuc_c_typ <= 5 and print-only calls."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
@@ -2251,7 +2251,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A OpenACC-only twin of diag_level (vote V19)"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
@@ -2310,7 +2311,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A SCLM-only diagnostics, source typo INTiEGER cannot compile (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2356,10 +2358,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3091,
     "name": "vert_smooth",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Bitwise vs compiled ICON on six CPU routine fixtures and five full turbdiff calls at frcsmot=0.2, modes 1 and 2. Latitude-only mask; no new traced switch. Order-2 check_grads on the mode-2 step. OpenACC UNCOVERED."
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2408,7 +2411,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2427,7 +2431,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -4563,7 +4568,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4573,7 +4578,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4583,7 +4588,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.normal_wind_tendency; default weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4593,7 +4598,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.vertical_wind_tendency; default uses the edge-to-vertex distance and weights by layer thickness, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4769,31 +4774,31 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1147,
     "name": "compute_normal_velocity_edge",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py normal_component_at_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1196,
     "name": "interpolate_normal_velocity_edge_interface",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, icon_tmx.full_to_half), checked through its vertical differences in the gradient tensor (3rd column), which match compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1255,
     "name": "compute_velocity_gradient_tensor",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py velocity_gradient_tensor), bitwise vs compiled ICON on the 80-cell grid except the sign of zero in resting air (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4819,21 +4824,21 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1550,
     "name": "get_horizontal_divergence_strain_rate_cell",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, edge_to_cell), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1596,
     "name": "interpolate_rate_of_strain_full2half_edge2cell",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics and icon_tmx.compute_column_diagnostics), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4849,21 +4854,21 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1699,
     "name": "interpolate_eddy_viscosity2half_vertex",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py viscosity_at_vertex_and_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md); default is the smooth km_min floor, gaps in icon_tmx_horizontal_gaps.json"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1740,
     "name": "interpolate_eddy_viscosity2half_edge",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py viscosity_at_vertex_and_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md); default is the smooth km_min floor, gaps in icon_tmx_horizontal_gaps.json"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4883,7 +4888,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "same body as _wp under __MIXED_PRECISION (vp=sp); the port covers it in working precision only; mixed-precision build untested"
+    "note": "N/A precision twin of _wp: same body under __MIXED_PRECISION (vp=sp), ported in working precision; mixed-precision build untested (vote)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",

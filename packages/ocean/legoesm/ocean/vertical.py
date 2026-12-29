@@ -23,9 +23,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.precision import get_policy
+from legoesm.core.smooth import smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.timestepping.tridiagonal import thomas_solve
-from legoesm.grids.halo_latlon import lat_faces_from_north, lat_north
+from legoesm.grids.halo_latlon import lat_faces_from_north, lat_north, refuse_split_latitude
 
 # Shchepetkin (2015) adaptive-implicit vertical-advection Courant
 # thresholds (NEMO ``ln_zad_Aimp`` PARAMETERs).  Below ``CU_MIN`` the
@@ -39,6 +40,12 @@ _AIMP_CU_MAX = 0.30
 # Layer-thickness floor [m] for advective-tendency / Courant denominators
 # (matches ``flux_form_vertical_momentum_advection``).
 _H_FLOOR = 1.0e-10
+# Width [m/s] of the smooth upwind-side selection in vertical tracer advection
+# (#2994): across |w| < width/2 the face value blends the two neighbours with
+# a C1 smoothstep instead of jumping, so the flux is differentiable in w at
+# w = 0. 0 recovers the hard upwind switch. Dimensional and ~2 orders below
+# any resolved ocean |w|; not a per-lane tuning knob.
+VERTICAL_UPWIND_WIDTH_M_S = 1.0e-8
 
 
 def nemo_qco_live_t_thickness(
@@ -218,6 +225,7 @@ def nemo_qco_live_face_geometry_from_operands(
     thickness: round 49 measured that executing both sides changes the final
     few ULPs in ``mlf_baro_corr``.
     """
+    refuse_split_latitude("the literal NEMO qco face thickness")
     dtype = jnp.asarray(e3u_0).dtype
     # Source statements, not a scheduling hint: XLA strips
     # ``optimization_barrier`` before optimized HLO.  The IEEE identity in
@@ -2264,6 +2272,28 @@ def flux_form_vertical_momentum_advection(
     return -vert_flux_div / h_u_safe
 
 
+def upwind_advective_vertical_momentum_advection(
+    u: jnp.ndarray,
+    w_half: jnp.ndarray,
+    h_u: jnp.ndarray,
+    face_active: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """``-w du/dz`` [m/s2] with first-order upwind faces: the vertical partner of the
+    vector-invariant form ``zeta x v - grad K``.
+
+    :func:`flux_form_vertical_momentum_advection` returns ``-d(w u)/dz = -w du/dz - u dw/dz``.
+    By continuity its second part is ``+u (div_h(h v) + dh/dt) / h``.  Horizontal terms in flux
+    form cancel it; the vector-invariant ones do not, so next to them it is a source that speeds
+    up every current on diverging water.  Here it is subtracted with the same faces, masks and
+    thickness: a current that is uniform in the vertical does not change, and ``u`` and
+    ``u - u_bar`` give the same answer.  The column sum is not zero: it is the vertical part of
+    the depth-mean acceleration.
+    """
+    flux = flux_form_vertical_momentum_advection
+    return (flux(u, w_half, h_u, face_active)
+            - u * flux(jnp.ones_like(u), w_half, h_u, face_active))
+
+
 def flux_form_vertical_momentum_advection_centered(
     u: jnp.ndarray,
     w_half: jnp.ndarray,
@@ -2643,6 +2673,7 @@ def implicit_vertical_advection_ocean(
     h: jnp.ndarray,
     dt: float,
     face_active: jnp.ndarray | None = None,
+    advective: bool = False,
 ) -> jnp.ndarray:
     """Backward-Euler first-order-upwind vertical advection (one solve).
 
@@ -2665,6 +2696,12 @@ def implicit_vertical_advection_ocean(
     backward-Euler step is unconditionally stable and monotone, and the
     telescoping flux form conserves the column integral ``sum_k h[k]*field[k]``
     to machine precision (with the zero-flux top/bottom boundaries).
+
+    ``advective=True`` solves ``field_new + dt * w d(field_new)/dz = field``
+    instead: the same off-diagonals with ``b = 1 - a - c``, so a field that is
+    uniform in the vertical does not change and no new extremum can appear.
+    Both forms take the upwind side from the sign of ``w``, without the explicit
+    helper's blending below ``VERTICAL_UPWIND_WIDTH_M_S``.
 
     Solver-conditioning note
     ------------------------
@@ -2708,7 +2745,8 @@ def implicit_vertical_advection_ocean(
 
     a = dt * jnp.minimum(w_top, 0.0) * inv_h
     c = -dt * jnp.maximum(w_bot, 0.0) * inv_h
-    b = 1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    b = (1.0 - a - c if advective else
+         1.0 + dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h)
 
     return thomas_solve(a, b, c, field)
 
@@ -2745,7 +2783,8 @@ def adaptive_implicit_vertical_momentum_advection(
         Velocity at the momentum point (u-face or v-face).
     w_half : array, shape ``(..., nlev+1)``
         Vertical velocity on interfaces at the same momentum point,
-        positive up, zero at surface and bottom.
+        positive up, zero at surface and bottom.  ``"nemo_advective"`` uses
+        ``w_area_half / face_area`` instead.
     h : array, shape ``(..., nlev)``
         Layer thickness at the momentum point.
     dt : float
@@ -2755,10 +2794,36 @@ def adaptive_implicit_vertical_momentum_advection(
         :func:`shchepetkin_implicit_fraction`).
     face_active : array | None, shape ``(..., nlev)``
         Per-level face-activity mask (1 = wet, 0 = below seafloor).
+    explicit_scheme : str
+        ``"upwind"``, ``"nemo_up3"`` = flux form, for horizontal terms in flux
+        form; ``"upwind_advective"``, ``"nemo_advective"`` = ``-w du/dz`` in
+        both shares, for the vector-invariant horizontal terms.  The two NEMO
+        names take ``dynadv_up3`` or ``dynzad`` as the explicit share.
+
+    Known differences of ``"nemo_advective"`` from NEMO 5 (``ln_dynadv_vec`` +
+    ``ln_zad_Aimp``, dynzdf.F90:233-251):
+
+    - NEMO's implicit rows take ``w`` at the layer's centre over the distance of
+      the layer centres; here ``w`` at the interface over the layer thickness, as
+      in ``dynzad``: the column sum of the term stays that of the explicit share,
+      and mixing can only take kinetic energy out.  Equal for constant ``w`` in
+      equal layers, except where the water enters the first or last level: there
+      this form is twice NEMO's.
+    - NEMO couples the last wet level to the zero in the rock; here that
+      interface is closed.
+    - NEMO's RK3 split takes ``|w| dt`` over the distance of the layer centres and
+      starts at 0.8 (less with a horizontal current); this one takes the larger of
+      what a layer receives and gives up vertically and starts at ``cu_min``.
     """
     nlev = u.shape[-1]
     if nlev < 2:
         return u
+    if explicit_scheme == "nemo_advective":
+        if w_area_half is None or face_area is None:
+            raise ValueError(
+                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
+        # NEMO's e1e2t-weighted w: in the split and in both shares.
+        w_half = w_area_half / jnp.maximum(face_area, 1.0e-10)
 
     inv_h = 1.0 / jnp.maximum(h, _H_FLOOR)
     # Per-cell vertical (outflow) Courant number: the upward outflow
@@ -2771,7 +2836,15 @@ def adaptive_implicit_vertical_momentum_advection(
     # CFL is governed separately by dt and the grid spacing.)
     w_top = w_half[..., :-1]
     w_bot = w_half[..., 1:]
+    advective = explicit_scheme in ("upwind_advective", "nemo_advective")
     cu_cell = dt * (jnp.maximum(w_top, 0.0) - jnp.minimum(w_bot, 0.0)) * inv_h
+    if advective:
+        # -w du/dz: upwind, a level changes with the water it receives, so its
+        # bound is the inflow (from below and from above); the centred dynzad
+        # uses the outflow interfaces as well and needs the larger of the two.
+        inflow = dt * (jnp.maximum(w_bot, 0.0) - jnp.minimum(w_top, 0.0)) * inv_h
+        cu_cell = (jnp.maximum(cu_cell, inflow) if explicit_scheme == "nemo_advective"
+                   else inflow)
 
     # Interface Courant number = max over the two adjacent cells
     # (interior interfaces 1..nlev-1); pad the surface/bottom interfaces
@@ -2790,30 +2863,33 @@ def adaptive_implicit_vertical_momentum_advection(
         tend_exp = flux_form_vertical_momentum_advection(
             u, w_exp, h, face_active=face_active,
         )
+    elif explicit_scheme == "upwind_advective":
+        tend_exp = upwind_advective_vertical_momentum_advection(
+            u, w_exp, h, face_active=face_active,
+        )
     elif explicit_scheme == "nemo_up3":
         tend_exp = nemo_up3_vertical_momentum_advection(
             u, w_exp, h, face_active=face_active,
         )
     elif explicit_scheme == "nemo_advective":
         # NEMO ln_dynadv_vec + ln_zad_Aimp: dynzad (centered advective, full u)
-        # on the explicit share of the e1e2t-weighted w; the implicit share
-        # goes to the upwind solve below, as dynzdf does with wi.
-        if w_area_half is None or face_area is None:
-            raise ValueError(
-                "explicit_scheme='nemo_advective' needs w_area_half and face_area")
+        # on the explicit share; the implicit share goes to the upwind solve
+        # below, also as -w du/dz.
         tend_exp = nemo_advective_vertical_momentum_advection(
             u, (1.0 - zcff) * w_area_half, h, face_area, face_active=face_active,
             bottom_face_mask_mode=bottom_face_mask_mode,
         )
     else:
         raise ValueError(
-            "explicit_scheme must be 'upwind', 'nemo_up3' or 'nemo_advective', got "
+            "explicit_scheme must be 'upwind', 'upwind_advective', 'nemo_up3' or "
+            "'nemo_advective', got "
             f"{explicit_scheme!r}")
     u_exp = u + dt * tend_exp
 
     # Implicit part: unconditionally-stable backward-Euler upwind solve.
     return implicit_vertical_advection_ocean(
         u_exp, w_imp, h, dt, face_active=face_active,
+        advective=advective,
     )
 
 
@@ -2821,6 +2897,7 @@ def flux_form_vertical_tracer_advection(
     field: jnp.ndarray,
     w_half: jnp.ndarray,
     cell_active: jnp.ndarray | None = None,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> jnp.ndarray:
     """Flux-form vertical tracer advection with first-order upwind.
 
@@ -2841,6 +2918,20 @@ def flux_form_vertical_tracer_advection(
       - w[k] <= 0 (downward): fluid from level k-1 (above) → T_face = field[k-1]
 
     Surface and bottom fluxes are zero (w[0] = w[nlev] = 0 by construction).
+
+    Within ``|w| < upwind_width/2`` the face value is a C1 smoothstep blend
+    of the two neighbours (one flux per interface, so tracer is still
+    conserved exactly). KNOWN DIFFERENCE from the hard upwind reference: the
+    flux there differs by at most ``|w| * |T_below - T_above|``; on the
+    lat-lon test cases the 20-day temperature differs by at most 6.5e-8 K
+    at the 1e-8 m/s default (#2994). The blend is NOT bounded: inside the
+    band the face partly takes the downstream cell, so one step can pass the
+    neighbours' min/max by about |w| dt / h times their difference (1.7e-8 K
+    for dt = 1200 s on the unit-test column; the hard switch gives 0). No new
+    global extremum appeared in 20 lat-lon days. A passive tracer near zero
+    can go negative by the same small amount; the TVD variant is monotone
+    only outside the band. ``upwind_width`` is in m/s: callers must pass
+    ``w_half`` in m/s. ``upwind_width=0`` gives the hard switch.
 
     Parameters
     ----------
@@ -2886,7 +2977,11 @@ def flux_form_vertical_tracer_advection(
     T_below = field[..., 1:]    # field[k]   for k=1..nlev-1 → (..., nlev-1)
     T_above = field[..., :-1]   # field[k-1] for k=1..nlev-1 → (..., nlev-1)
 
-    T_face_interior = jnp.where(w_interior > 0.0, T_below, T_above)
+    if upwind_width == 0:
+        T_face_interior = jnp.where(w_interior > 0.0, T_below, T_above)
+    else:
+        T_face_interior = T_above + smoothstep_cubic(
+            w_interior / upwind_width + 0.5) * (T_below - T_above)
     F_interior = w_interior * T_face_interior  # (..., nlev-1)
 
     # Mask the flux at interfaces that border any inactive cell.  An
@@ -3000,6 +3095,7 @@ def flux_form_vertical_tracer_advection_tvd(
     dt: float,
     cell_active: jnp.ndarray | None = None,
     limiter_fn=_van_leer_limiter_vert,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> jnp.ndarray:
     """Flux-form vertical tracer advection with TVD scheme.
 
@@ -3116,6 +3212,19 @@ def flux_form_vertical_tracer_advection_tvd(
     # --- Flux limiter and TVD correction ---
     phi = limiter_fn(r)
     F_interior = F_upwind + 0.5 * jnp.abs(w_interior) * (1.0 - CFL) * phi * delta
+    if upwind_width != 0:
+        def _one_side(donor, h_don, d_up, sgn):
+            # signed, not |w|: equal where s_up selects this side alone, and
+            # no w*|w| kink in the second derivative at w = 0
+            cfl = jnp.minimum(_grad_safe_ratio(
+                sgn * w_interior * dt_face, jnp.maximum(h_don, eps), h_don > t_grad), 1.0)
+            r_ = _grad_safe_ratio(
+                d_up, jnp.where(jnp.abs(delta) > eps, delta, eps), jnp.abs(delta) > t_grad)
+            return w_interior * (donor + sgn * 0.5 * (1.0 - cfl) * limiter_fn(r_) * delta)
+        s_up = smoothstep_cubic(w_interior / upwind_width + 0.5)
+        F_down = _one_side(T_above, h_above, delta_upwind_down, -1.0)
+        F_interior = F_down + s_up * (
+            _one_side(T_below, h_below, delta_upwind_up, 1.0) - F_down)
 
     # Full flux array with zero boundaries — single Pad HLO op.
     pad_axes_t = ((0, 0),) * (F_interior.ndim - 1)

@@ -21,6 +21,8 @@ from legoesm import constants
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import inverse_poisson_power, poisson_power
 
+jax.config.update("jax_enable_x64", True)
+
 
 def test_mpas_sigma_edge_thickness_is_bitwise_identical():
     """Compare both slices of the same (edge, 1) surface-pressure average."""

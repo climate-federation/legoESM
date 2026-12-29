@@ -132,6 +132,8 @@ def test_nemo_association_changes_the_full_mle_transport_operator():
         mle_tracer_tendency_latlon_cgrid,
     )
 
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp32())  # the bit patterns below need the f32 vertical coordinate
     args = _association_front()
     common = dict(
         return_horizontal_transport=True, omega=constants.Omega,
@@ -168,7 +170,7 @@ def test_through_fct_removes_the_standalone_combined_physics_route(
     from legoesm.ocean.physics import combined
 
     marker = object()
-    monkeypatch.setattr(combined, "_make_mle", lambda _cfg, eos_fn=None: marker)
+    monkeypatch.setattr(combined, "_make_mle", lambda _cfg, **_kw: marker)
 
     def captured_functions(cfg):
         fn = combined.make_ocean_physics(
@@ -592,6 +594,21 @@ def test_latlon_caller_feeds_potential_density_bridge():
     T[..., 2:] = 4.0                      # sharp base below a 2-level ML
     st = st._replace(T=st.T.replace(data=jnp.asarray(T)))
     out = _make_mle(MLEConfig(ce=0.06))(st, grid, zc)
+
+    # The constants of the configuration reach the closure: the overturning goes as
+    # g/f0, so twice the gravity doubles it and twice the rotation halves it.
+    # The reference density only enters through the mean buoyancy, as 1/rho_0.
+    from legoesm.core.ocean_constants import ConstantsConfig
+    from legoesm.ocean.physics.combined import OceanPhysicsConfig, make_ocean_physics
+    off = OceanPhysicsConfig(shortwave_penetration=None, mle=MLEConfig(ce=0.06))
+    off = off._replace(vertical_mixing=off.vertical_mixing._replace(scheme="none"),
+                       lateral_mixing=off.lateral_mixing._replace(scheme="none"))
+    base = np.asarray(out.dT_dt.data)
+    for change, factor in ({"g": 2.0}, 2.0), ({"Omega": 2.0}, 0.5), ({"rho_0": 2.0}, 0.5):
+        c = ConstantsConfig()
+        c = c._replace(**{k: v * getattr(c, k) for k, v in change.items()})
+        got = np.asarray(make_ocean_physics(off._replace(constants=c))(st, grid, zc).dT_dt.data)
+        np.testing.assert_allclose(got, factor * base, rtol=1e-9, atol=1e-9 * np.abs(base).max())
     assert float(jnp.max(jnp.abs(out.dT_dt.data))) > 1e-9, (
         "bridge MLE tendency ~0: the ML collapsed — in-situ density is "
         "being fed where NEMO rhop (potential) is required")

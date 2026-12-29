@@ -621,7 +621,7 @@ class TestGrayRadiationParams:
     NOT tested here, and NOT a defect: ``S_0``, ``obliquity`` and
     ``perpetual_equinox`` are never read by ``gray_radiation`` — the TOA
     ``insolation`` is a prescribed ARGUMENT (computed upstream in
-    ``radiation/solar.py``).  Differentiating the kernel w.r.t. ``S_0``
+    ``core/solar.py``).  Differentiating the kernel w.r.t. ``S_0``
     would therefore be zero by construction, not by defect; the SW
     forcing path is covered instead by the ``insolation`` gradient in
     ``test_diff_atmosphere_physics.py``.

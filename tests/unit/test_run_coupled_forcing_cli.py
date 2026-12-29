@@ -13,7 +13,7 @@ from scripts.run.run_amip import build_arg_parser as amip_parser
 from scripts.run.run_coupled import build_parser as coupled_parser
 
 _FORCING_DESTS = (
-    "ozone_source", "ozone_forcing", "ozone_file",
+    "ozone_source", "ozone_forcing", "ozone_file", "ozone_chem_variant",
     "solar_source", "solar_file", "solar_tsi_var", "solar_spectral_var",
     "solar_spectral_band_order",
     "ghg_forcing", "ghg_file",

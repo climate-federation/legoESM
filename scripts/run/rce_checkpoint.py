@@ -41,10 +41,11 @@ def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
     return path
 
 
-# Condensate MASS slots of the plane layout (P3, which reuses 4/5 for rime
-# mass/volume, is refused on the plane lane): liquid and ice.
+# Standard liquid/ice mass slots. P3's saved declaration excludes rime 4/5.
 _LIQUID_SLOTS = (1, 2)
 _ICE_SLOTS = (3, 4, 5)
+# (species, mass slot, number slot) of the 11-slot two-moment snow/graupel layout.
+_MASS_NUMBER_SLOTS = (("snow", 4, 9), ("graupel", 5, 10))
 
 
 def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep, *, ice_slots=_ICE_SLOTS):
@@ -85,7 +86,7 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep, *, ice_slots=_
                                             hc.rho_ref + rho_p)
     p = pressure_from_eos(rho_tot, theta_tot)
     T = theta_tot * (p / constants.p_ref) ** constants.kappa
-    T_new = T - (constants.L_v * q_liq + constants.L_s * q_ice) / constants.c_vd  # latent-ok: deferred #2973
+    T_new = T - (constants.L_v * q_liq + constants.L_s * q_ice) / constants.c_vd  # latent-ok: reference energy definition
     t_floor = float(potential_temperature_from_temperature(0.0, constants.p_ref))
     if float(jnp.min(T_new)) <= t_floor:
         # The EOS helpers clip T at this floor, which would break the budget.
@@ -123,7 +124,9 @@ def load(path, state, reset_condensate: bool = False,
     into each new checkpoint; slot count alone does not establish identity.
     Restore option tracers by their slot stamps and zero-fill missing names.
     ``has_n_inact`` accepts the legacy nuclei-only template.
-    ``has_snow_number`` identifies templates that carry snow number in slot 9.
+    ``has_snow_number`` identifies templates that carry snow number in slot 9
+    and graupel number in slot 10; a checkpoint with snow or graupel mass but
+    not its number is refused there unless condensate is reset.
 
     Condensate is never deleted: whatever this loader does not carry over
     (``reset_condensate``, or checkpoint slots beyond the template's) is
@@ -168,6 +171,29 @@ def load(path, state, reset_condensate: bool = False,
             f"verified {microphysics} continuation; preserving condensate."
             if same_scheme and not reset_condensate else
             "resetting condensate to vapour with latent-heat removal."))
+    saved_scheme = d["microphysics"] if "microphysics" in d else None
+    stamped_scheme = (saved_scheme.item() if saved_scheme is not None
+                      and saved_scheme.shape == () else None)
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    saved_mass_slots = None
+    if isinstance(stamped_scheme, str):
+        try:
+            saved_mass_slots = condensate_mass_slots(stamped_scheme)
+        except ValueError:
+            pass  # Unknown identity retains the legacy interpretation except for P3 below.
+    if (microphysics == "p3" and saved_mass_slots is None
+            and np.any(np.asarray(d["tracers"])[..., 4:6] != 0)):
+        raise ValueError(
+            "rce_checkpoint.load: unstamped slots 4/5 may be P3 rime or "
+            "snow/graupel; the source microphysics identity is required.")
+    if (microphysics and saved_mass_slots is not None
+            and (stamped_scheme == "p3") != (microphysics == "p3")
+            and not reset_condensate):
+        raise ValueError(
+            "rce_checkpoint.load: P3 rime slots cannot be reinterpreted as "
+            "snow/graupel; pass reset_condensate=True to change schemes.")
+    ice_slots = (_ICE_SLOTS if saved_mass_slots is None else
+                 tuple(k for k in _ICE_SLOTS if k in saved_mass_slots))
     dtype = state.u.data.dtype
     repl = {}
     theta_p = jnp.asarray(d["theta_prime"], dtype=dtype)
@@ -202,13 +228,6 @@ def load(path, state, reset_condensate: bool = False,
                     if msg:
                         print(msg)
                 ckpt_tr = ckpt_tr[..., :N_INACT_PACKED_SLOT]
-                if (not reset_condensate and not options
-                        and has_snow_number and ckpt_tr.shape[-1] > 4
-                        and jnp.any(ckpt_tr[..., 4] != 0)):
-                    raise ValueError(
-                        "rce_checkpoint.load: the slot 9 mismatch would keep "
-                        "snow mass with no snow number. Pass "
-                        "--restart-reset-condensate to return condensate to vapour.")
             for slot in options.values():
                 tmpl = tmpl.at[..., slot].set(0)
             # reset: keep only q_v (slot 0). Either way, condensate MASS in a
@@ -216,7 +235,7 @@ def load(path, state, reset_condensate: bool = False,
             n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)
             ckpt_tr, theta_p, msg = _evaporate_dropped_condensate(
                 ckpt_tr, theta_p, jnp.asarray(d["rho_prime"], dtype=dtype),
-                hc, n_keep)
+                hc, n_keep, ice_slots=ice_slots)
             if msg:
                 print(msg)
             ckpt_tr = ckpt_tr[..., :n_keep]
@@ -240,6 +259,14 @@ def load(path, state, reset_condensate: bool = False,
                         f"--restart-reset-condensate (condensate returned to "
                         f"vapour) or --restart-seed-numbers (keep loading, "
                         f"seed N), or use a fresh output directory.")
+                for name, mass, number in _MASS_NUMBER_SLOTS:
+                    if (has_snow_number and not options and not reset_condensate
+                            and mass < n_ckpt <= number < n_tmpl
+                            and jnp.any(ckpt_tr[..., mass] != 0)):
+                        raise ValueError(
+                            f"rce_checkpoint.load: the checkpoint would keep "
+                            f"{name} mass with no {name} number. Pass "
+                            "--restart-reset-condensate to return condensate to vapour.")
                 new_tr = tmpl.at[..., :n_ckpt].set(ckpt_tr)
                 full_option_restart = (saved_full.shape[-1] == n_tmpl and options
                                        and all(name in saved_options for name in options))

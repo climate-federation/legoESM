@@ -22,14 +22,15 @@ from legoesm.driver.air_sea_consistency import validate_air_sea_consistency
 from legoesm.driver.config import ExperimentConfig
 from legoesm.driver.coupled_config import CoupledConfig
 from legoesm.diagnostics.energy_budget import area_weighted_mean
-from legoesm.driver.model_driver import ModelDriver
+from legoesm.driver.model_driver import ModelDriver, land_sunlight_of_solve
 
 from legoesm import constants
 
 logger = logging.getLogger("legoesm.driver.coupled_esm")
 
 # F38 flux handback tuple order (also the checkpoint key suffixes).
-_HANDBACK_KEYS = ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y")
+_HANDBACK_KEYS = ("shflx", "lhflx", "surface_mass_flux", "tau_x", "tau_y",
+                  "water_heat")
 
 # Exact time-unit conversion for the day-valued restoring timescales.
 _SECONDS_PER_DAY = 86400.0
@@ -44,7 +45,7 @@ def _insolation_weighted_cosine(lat, lon, doy, hour, orbit):
     intervals at sunrise and sunset. Equal endpoints also cover a zero-duration
     diagnostic call (instantaneous geometry).
     """
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
 
     mu = jax.vmap(lambda d, h: cos_zenith_angle(lat, lon, d, h, orbit=orbit))(doy, hour)
     low = jnp.minimum(mu[:-1], mu[1:])
@@ -313,13 +314,16 @@ class CoupledESMDriver:
         self._ocean_T_target = None
         self._ocean_S_target = None
         self._last_sfc_response = None
-        # F38: segment-mean (shflx, lhflx, E, tau_x, tau_y) handed back to the
+        # F38: segment-mean (shflx, lhflx, E, tau_x, tau_y, water heat) handed back to the
         # atmosphere when couple_surface_fluxes (set by _segment_hook).
         self._sfc_flux_handback = None
         # atm_owns_surface: the ice/lake handback the atmosphere reads this
         # window, and the ice/lake->ocean channels of the last exchange.
         self._surface_handback = None
         self._owned_to_ocean = None
+        # Water heat the atmosphere still owes or is owed for the last 3-D
+        # ocean step [W/m2, + up, atm grid] (set by _add_water_heat).
+        self._atm_water_heat = None
         self._coupled_diag = []
         self._sst_mean_init = None  # set on first diag — SST-drift reference
         # F2 water-conservation tripwire state (diagnostics-only, host-side).
@@ -1336,6 +1340,10 @@ class CoupledESMDriver:
                 f"geography needs f_land_mode='analytical' (the coupler's land "
                 f"fraction is the geography's, read from the atmosphere); got "
                 f"{cfg.f_land_mode!r}")
+        if cfg.land_mode == "multilayer" and self._atm.config.land_ice_sheet_firn_density_kg_m3 is not None:
+            raise ValueError(
+                "land_ice_sheet_firn_density_kg_m3 acts on the atmosphere's own multilayer "
+                "land; the coupler's land tile (land_mode='multilayer') keeps deep ice")
         if self._atm.config.geography and cfg.land_mode != "none":
             # VOTED b/b/b: the coupler's land tile cannot close water/energy
             # with the atmosphere on the MPAS column lane (no flux handback;
@@ -1500,6 +1508,11 @@ class CoupledESMDriver:
                         "(coupled diurnal model)")
 
         self._land_cfg = land_cfg  # store for diagnostics
+        if (cfg.land_mode != "none" and not cfg.atm_owns_surface
+                and not self._land_takes_given_sunlight()):
+            logger.warning(
+                "  Land: the CLM-ML canopy absorbs sunlight with its own albedo, "
+                "not what the atmosphere's radiation delivered; the two differ.")
 
         # PFT parameter provider (if requested and land is active)
         land_param_provider = None
@@ -1980,11 +1993,13 @@ class CoupledESMDriver:
         as a unit of heat into the atmosphere (and evap mass leaving the ocean
         arrives as vapour into the atmosphere).
 
-        Returns ``(shflx, lhflx, surface_mass_flux, tau_x, tau_y)``, the
+        Returns ``(shflx, lhflx, surface_mass_flux, tau_x, tau_y,
+        water_heat)`` (the last from ``_add_water_heat``, less the heat of
+        fusion of the water that left snow or ice), the
         dt-weighted MEAN of the blended response over the previous segment's
         coupling sub-steps (F38: stress included; lagged one segment, so the
         integrals match exactly when consecutive segments are equally long -- a
-        shorter final segment takes the previous segment's rate), or five
+        shorter final segment takes the previous segment's rate), or six
         ``None`` until the
         first segment has been coupled (segment 0 falls back to the
         atmosphere's own bulk fluxes, as before).  The hook being installed (or not) is fixed for the
@@ -2065,12 +2080,13 @@ class CoupledESMDriver:
             # sfc_taux_override, so they pass through unchanged.
             hb = getattr(self, "_sfc_flux_handback", None)
             if hb is None:
-                return (None,) * 5
-            # (shflx, lhflx, surface_mass_flux, tau_x, tau_y).  Physical
+                return (None,) * 6
+            # (shflx, lhflx, surface_mass_flux, tau_x, tau_y, water_heat).  Physical
             # latent heat (each tile's own L(T, phase)) for the heat consumers,
             # the tiles' WATER flux for the moisture source: the atmosphere's
             # heat lower BC adds latent_enthalpy_correction = lhflx - L_v*E to
-            # the sensible heat, so the column takes up exactly shflx + lhflx.
+            # the sensible heat, so the column takes up exactly shflx + lhflx,
+            # and water_heat takes back the L_f of what left ice.
             return hb
 
         self._atm.get_sfc_flux_override = _coupled_get_sfc_flux_override
@@ -2225,6 +2241,7 @@ class CoupledESMDriver:
         _phys = self._atm.physics
         if _dyn_sfc:
             albedo_eff = _resp.albedo
+            albedo_land = _resp.albedo_land
             T_sfc = surface_temperature_for_lw_boundary(
                 _radiation, T_rad=getattr(_resp, "T_rad", _resp.T_sfc),
                 lw_up=_resp.lw_up)
@@ -2244,14 +2261,29 @@ class CoupledESMDriver:
             # radiation brightens the land albedo by snow cover, so a deblend
             # that fell back to the bare vegetation albedo would re-open this
             # same gap over every snow-covered column.
+            _snow = snow_for_albedo_deblend(
+                aux.get("snow"), getattr(self._atm, "_ensemble_size", 1))
             albedo_eff = _phys.static_surface_albedo(
                 sic, land_active=_phys.f_land is not None,
-                lat=self._atm._grid_lat,
-                snow=snow_for_albedo_deblend(
-                    aux.get("snow"),
-                    getattr(self._atm, "_ensemble_size", 1)))
+                lat=self._atm._grid_lat, snow=_snow)
+            # an atmosphere without land lit the coupler's land as it lit the sea
+            albedo_land = (albedo_eff if _phys.f_land is None else
+                           _phys._land_albedo_eff(self._atm._grid_lat, _snow))
             T_sfc = blend_surface_temperature(sst, sic, acfg.T_ice)
         sw_down = sw_net_sfc / jnp.maximum(1.0 - albedo_eff, 0.01)
+        # What this segment's radiation let the land absorb, whether or not it was
+        # told of the coupler's albedo.  The coupler's land takes exactly that in
+        # every sub-step, however its snow melts meanwhile (RULE 0: given =
+        # taken).  In a cell shared with sea the land's part is that of the land
+        # albedo the radiation was given; the other tiles still absorb with their
+        # albedo of the moment.
+        sw_net_land = None
+        if self._land_takes_given_sunlight():
+            # by column: the helper reads a second axis as spectral bands
+            sw_net_land = land_sunlight_of_solve(*(
+                jnp.broadcast_to(x, p_s.shape).reshape(-1) for x in (
+                    sw_down, sw_net_sfc, self._tile_config.f_land, albedo_land)
+            )).reshape(p_s.shape)
         # Emissivity matching the emission:
         #   * RRTMGP/RRTMG + dynamic feedback -> the coupler's tile-blended eps_col
         #     (incl. the canopy's LAI-dependent eps_eff);
@@ -2287,7 +2319,7 @@ class CoupledESMDriver:
         doy, _ = self._atm._calendar_for_radiation(day)
         lat = self._atm._grid_lat
         if lat is not None:
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 daily_mean_insolation, earth_sun_distance_factor,
             )
             # Solar constant from legoesm.constants per CLAUDE.md.
@@ -2321,10 +2353,11 @@ class CoupledESMDriver:
             # Well-mixed box: the surface sees the global scalar everywhere.
             co2_ppmv = jnp.full_like(p_s, self._co2_box_vmr() * 1.0e6)
         else:
-            # Radiation's CO2 (GHG file / experiment trajectory, else config).
+            # Radiation's CO2 (GHG file / experiment trajectory, else the atmosphere
+            # driver's config: a fixed experiment replaces its gases at setup).
             from legoesm.core.coupling_fields import land_co2_ppmv
             co2_ppmv = jnp.full_like(p_s, land_co2_ppmv(
-                self._atm.radiation_ghg_vmr(day), self.atm_config.co2_ppmv))
+                self._atm.radiation_ghg_vmr(day), self._atm.config.co2_ppmv))
 
         from legoesm.core.coupling_fields import lowest_level_height
         return AtmToSurface(
@@ -2346,7 +2379,16 @@ class CoupledESMDriver:
             co2_ppmv=co2_ppmv,
             has_radiation=jnp.ones_like(p_s),
             has_precipitation=jnp.where(precip_total > 0, 1.0, 0.0),
+            sw_net=sw_net_land,
         )
+
+    def _land_takes_given_sunlight(self) -> bool:
+        """Whether the coupler steps a land that takes ``AtmToSurface.sw_net``:
+        every one but the CLM-ML canopy."""
+        from legoesm.land.canopy.config import CLMMLCanopyConfig
+        cfg = self.coupled_cfg
+        return not (cfg.atm_owns_surface or cfg.land_mode == "none" or isinstance(
+            self._land_cfg.surface_scheme, CLMMLCanopyConfig))
 
     def _step_ocean(self, atm_forcing, dt, q_flux=None):
         """Advance the slab ocean one coupling step.
@@ -2400,6 +2442,7 @@ class CoupledESMDriver:
         sf, fw = (self._assemble_owned_ocean_forcing()
                   if self.coupled_cfg.atm_owns_surface
                   else self._assemble_ocean_forcing(atm_forcing))
+        sf = self._add_water_heat(sf, fw, atm_forcing)
         # CEIL (not round) so the actual substep odt <= ocean_dt_s — never
         # exceed the ocean CFL for a non-divisor coupling_dt (codex MED).
         import math
@@ -2494,6 +2537,61 @@ class CoupledESMDriver:
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
         self._apply_ocean_restoring(dt)
+
+    def _add_water_heat(self, sf, fw, atm_forcing):
+        """Heat of the rain, snow and evaporation in ``fw``, in both budgets (#3157).
+
+        The ocean dilutes its temperature as if this water came and went at
+        0 degC, so its heat flux must carry the water's heat (``q_water``,
+        + into ocean): rain and snow at the lowest-level air temperature,
+        evaporation at the SST.  The atmosphere counts liquid water at zero
+        enthalpy: snow left it with ``-L_f`` (it kept the heat of freezing),
+        and nothing else of ``q_water`` is booked there.  It is therefore charged
+        ``-(q_water + L_f snow)`` [+ up], through the flux handback of the
+        next window (``_atm_water_heat``).
+
+        A run whose atmosphere keeps its own bulk fluxes (neither
+        ``atm_owns_surface`` nor ``couple_surface_fluxes``) reads no handback.
+        There the ocean pays only the melting of the snow, whose heat of
+        freezing that atmosphere has kept; rain and evaporation stay at 0 degC for both.
+        """
+        from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
+        cfg = self.coupled_cfg
+        total, frozen = atm_forcing.precip_total, atm_forcing.precip_snow
+        if cfg.atm_owns_surface:
+            # fw.precip was routed from the exports; route its frozen part alike
+            aux = self._atm._carry_aux
+            total = fw.precip
+            frozen = self._owned_exports_to_ocean(
+                aux["seg_precip_frozen_ow"] + aux["seg_precip_frozen_ice"])
+        q_water, q_dilution, q_fusion = surface_water_heat(
+            fw, precip_total=total, precip_snow=frozen,
+            T_air_K=atm_forcing.T_lowest,
+            ocean_sst_K=self._ocean_surface_KuvC()[0],
+            c_sw=ocean_heat_capacity(self._ocean_model.config))
+        if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
+            return sf._replace(q_net=sf.q_net + q_fusion)
+        up = q_fusion - q_water
+        wet = getattr(self, "_ocean_land_mask", None)
+        if wet is not None:        # the ocean takes no flux on its dry cells
+            up = jnp.where(wet > 0.0, up, 0.0)
+        self._atm_water_heat = self._ocean_flux_to_atm(up)
+        return sf._replace(q_net=sf.q_net + q_water,
+                           q_water_dilution=q_dilution)
+
+    def _ocean_flux_to_atm(self, x):
+        """An ocean-grid flux on the atmosphere grid with the same area
+        integral: the area-weighted transpose of the a2o remap, whose weights
+        sum to one for each ocean cell.  (``o2a`` averages an ocean STATE over
+        its wet cells and does not keep the integral.)"""
+        from legoesm.coupler.grid_remap import remap_field
+        rem = getattr(self, "_grid_remapper", None)
+        if rem is None or getattr(rem, "a2o", None) is None:
+            return x
+        area_a = jnp.asarray(self._atm.grid.grid_area)
+        y, transpose = jax.vjp(lambda f: remap_field(f, rem.a2o),
+                               jnp.zeros(area_a.shape, x.dtype))
+        return transpose((x * self._ocean_area_w).astype(y.dtype))[0] / area_a
 
     def _ocean_ice_concentration(self, like):
         """Sea-ice concentration [0-1] on the ocean grid, shaped like ``like``
@@ -2924,7 +3022,7 @@ class CoupledESMDriver:
         #     else the ocean gets freshwater without its energy/salt (a mass↔heat
         #     inconsistency).  These blended channels are already tile-weighted by
         #     ``blend_tiles`` on the ATM grid (ocean_heat_extraction / salt_flux =
-        #     f_water·ice, ocean_stress = f_ice·ice), matching
+        #     f_water·ice, ocean_stress = ice_stress_fraction·ice), matching
         #     ``ocean_forcing.ice_ocean_forcing_from_ice_response``; remap to the
         #     ocean grid and apply with the SAME signs.  prev is None on segment 0
         #     (fall through: no back-reaction yet); a run with no ice tile carries
@@ -2953,8 +3051,8 @@ class CoupledESMDriver:
             q_net = q_net - ohe
             # ocean_stress_* is the force ON the ocean, but the ocean consumer
             # applies external tau as (ocean force = -tau); feed -stress so the NET
-            # applied force equals the on-ocean ice stress (matches the -(f_ice·
-            # stress) sign in ice_ocean_forcing_from_ice_response).
+            # applied force equals the on-ocean ice stress (matches the sign in
+            # ice_ocean_forcing_from_ice_response).
             tau_x = tau_x - ice_tau_x
             tau_y = tau_y - ice_tau_y
             salt_flux = salt                        # real brine salt (+INTO ocean)
@@ -3200,6 +3298,9 @@ class CoupledESMDriver:
             ocean_u_sfc=remap_field(u_o, o2a),
             ocean_v_sfc=remap_field(v_o, o2a),
             dt=dt_segment, doy=float(doy), owned_forcing=owned)
+        if getattr(self, "_atm_water_heat", None) is not None:
+            self._surface_handback = self._surface_handback._replace(
+                water_heat=self._atm_water_heat)
         self._log_coupled_diag(day, dt_segment)
 
     def _segment_hook(self, driver, day, dt_segment):
@@ -3239,6 +3340,7 @@ class CoupledESMDriver:
         # sub-steps, handed back to the atmosphere for the next segment.
         _handback = self.coupled_cfg.couple_surface_fluxes
         _acc = None
+        _water_heat = 0.0      # [J/m2, + up] owed to the atmosphere
         if _handback:
             from legoesm.coupler.accumulator import (
                 accumulate, accumulator_from_flux, mean_accumulator)
@@ -3265,6 +3367,8 @@ class CoupledESMDriver:
         for _ in range(n_sub):
             # Step slab ocean (on the ocean grid)
             self._step_ocean(ocean_forcing, sub_dt, q_flux=q_flux_now)
+            if _handback and getattr(self, "_atm_water_heat", None) is not None:
+                _water_heat = _water_heat + self._atm_water_heat * sub_dt
 
             # Ocean state is on the ocean grid; remap SST / surface currents onto
             # the atmosphere grid for the coupler / surface step (identity =>
@@ -3313,7 +3417,11 @@ class CoupledESMDriver:
         if _acc is not None:
             _m = mean_accumulator(_acc)
             self._sfc_flux_handback = (
-                _m.shflx, _m.lhflx, _m.surface_mass_flux, _m.tau_x, _m.tau_y)
+                _m.shflx, _m.lhflx, _m.surface_mass_flux, _m.tau_x, _m.tau_y,
+                # Of the latent heat of ice the air gets L_v only: its store has
+                # made up for the fusion (surface_layer.latent_enthalpy_correction).
+                jnp.zeros_like(_m.shflx) + _water_heat / dt_segment
+                - constants.L_f * _m.evap_frozen)  # latent-ok: reference energy definition
 
         # Interactive carbon-radiation coupling (#3 / C4MIP): feed the prognostic
         # CO2 back to atmospheric radiation.  The next atmosphere segment's GHG
@@ -3410,7 +3518,7 @@ class CoupledESMDriver:
         if (self._last_sfc_response is not None
                 and self._last_atm_precip is not None
                 and dt_segment > 0.0):
-            from legoesm.diagnostics.column_integrals import column_water_vapor
+            from legoesm.core.column_integrals import column_water_vapor
             from legoesm.diagnostics.water_budget import atm_moisture_residual
             atm_area = getattr(self._atm.grid, "grid_area", None)
             _st = self._atm.state
@@ -3480,7 +3588,7 @@ class CoupledESMDriver:
                 and _foa is not None
                 and dt_segment > 0.0):
             try:
-                from legoesm.diagnostics.column_integrals import (
+                from legoesm.core.column_integrals import (
                     column_water_vapor,
                 )
                 from legoesm.diagnostics.water_budget import (
@@ -3497,7 +3605,9 @@ class CoupledESMDriver:
                     # (same (1/g) INT q dp mass weighting); each accessor is
                     # None when that species is not carried (dry/kessler).
                     w_atm = column_water_vapor(self._atm.current_tracer("q_v"), p_s, dsig)
-                    for _qn in ("q_c", "q_r", "q_i", "q_s", "q_g"):
+                    # condensate MASS only (the microphysics declaration;
+                    # P3's q_s/q_g hold rime mass inside q_i / rime volume)
+                    for _qn in self._atm._water_mass_names()[1:]:
                         _qx = self._atm.current_tracer(_qn)
                         if _qx is not None:
                             w_atm = w_atm + column_water_vapor(_qx, p_s, dsig)
@@ -3933,6 +4043,12 @@ class CoupledESMDriver:
             self._sfc_state, _ = _restore_pytree_from_npz(
                 self._sfc_state, data, "sfc_", coupled_path.name)
             self._sfc_state = seed_lower_soil_layer(self._sfc_state, data.files)
+            if (float(self._sfc_state.accumulator.total_dt) > 1.0
+                    and not any(k.endswith("sum_albedo_land") for k in data.files)):
+                raise ValueError(
+                    f"Coupled checkpoint {coupled_path.name}: written before "
+                    "2026-12-29 and inside a coupling window, whose mean land "
+                    "albedo cannot be completed; resume from another day.")
 
         # Coupling-lag surface response (ckpt v3): restore the one-sub-step lag
         # buffer so the first coupled sub-step after --resume delivers the SAME
@@ -3945,7 +4061,10 @@ class CoupledESMDriver:
                       for pp, _ in jax.tree_util.tree_leaves_with_path(_struct)]
             expected = set(_paths)
             saved_resp = {k for k in data.files if k.startswith("sfcresp_")}
-            if saved_resp == expected:
+            # Files from before 2026-12-29 lack two leaves.  Nothing reads
+            # evap_frozen from the buffer; for albedo_land see below.
+            _later = {"sfcresp_.evap_frozen", "sfcresp_.albedo_land"}
+            if expected - _later <= saved_resp <= expected:
                 # Every SurfaceToAtm leaf lives on the atmosphere grid with
                 # the same 2D shape as p_s (cube (6,n,n) / lat-lon
                 # (nlat,nlon)) — that pins the current-run shape the restore
@@ -3958,10 +4077,21 @@ class CoupledESMDriver:
                 _shape = self._atm.state.p_s.data.shape
                 template = jax.tree_util.tree_unflatten(
                     jax.tree_util.tree_structure(_struct),
-                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[k].dtype).dtype)
-                     for k in _paths])
+                    [jnp.zeros(_shape, dtype=jnp.zeros((), data[
+                        k if k in saved_resp else "sfcresp_.surface_mass_flux"
+                     ].dtype).dtype) for k in _paths])
                 self._last_sfc_response, _ = _restore_pytree_from_npz(
-                    template, data, "sfcresp_", coupled_path.name, strict=True)
+                    template, data, "sfcresp_", coupled_path.name,
+                    strict=saved_resp == expected)
+                if "sfcresp_.albedo_land" not in saved_resp:
+                    # The land's part of the cell's albedo is unknown.  Without
+                    # an albedo the first segment runs on the static blend, in
+                    # the radiation and here alike, so its sunlight adds up.
+                    logger.warning(
+                        f"Coupled checkpoint {coupled_path.name} has no land "
+                        "albedo of its own: the first segment uses the static "
+                        "surface albedo and temperature.")
+                    self._last_sfc_response = self._last_sfc_response._replace(albedo=None)
             else:
                 # SurfaceToAtm changed shape (field append/removal) since the
                 # save.  A PARTIAL restore would silently zero some channels;
@@ -4009,10 +4139,14 @@ class CoupledESMDriver:
                     "handback (cpl_win_hb_*); load the atmosphere first.")
             self._surface_handback = hb
 
-        # F38 flux handback: all five keys or none (saved dtype kept).
+        # F38 flux handback: all its keys or none (saved dtype kept); a
+        # checkpoint older than the water heat owes none.
         _hb = ["handback_" + k for k in _HANDBACK_KEYS]
-        if all(k in data.files for k in _hb):
-            self._sfc_flux_handback = tuple(jnp.asarray(data[k]) for k in _hb)
+        if all(k in data.files for k in _hb[:-1]):
+            _flux = [jnp.asarray(data[k]) for k in _hb[:-1]]
+            self._sfc_flux_handback = (*_flux, (
+                jnp.asarray(data[_hb[-1]]) if _hb[-1] in data.files
+                else jnp.zeros_like(_flux[0])))
         elif self.coupled_cfg.couple_surface_fluxes:
             logger.warning(
                 f"Coupled checkpoint {coupled_path.name}: no flux handback "

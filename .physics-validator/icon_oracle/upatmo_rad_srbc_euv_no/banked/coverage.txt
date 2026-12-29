@@ -1,0 +1,19 @@
+RESULT coverage srbc_heating (:48): 69 lines executed, 0 never executed, 5 executed lines with an untaken branch
+  UNCOVERED untaken-branch :49: &                     solvar_type, solvar_data, opt_sunlit_idx, opt_nsunlit,        &
+  UNCOVERED untaken-branch :105: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :111: iendlev = MIN(MAX(1, opt_iendlev), klev)
+  UNCOVERED untaken-branch :136: ALLOCATE(sunlit_idx(kbdim))
+  UNCOVERED untaken-branch :236: IF (ALLOCATED(sunlit_idx)) DEALLOCATE(sunlit_idx)
+RESULT coverage euv_heating (:153): 58 lines executed, 0 never executed, 5 executed lines with an untaken branch
+  UNCOVERED untaken-branch :155: &                    lyr_perp, yr_perp, opt_sunlit_idx, opt_nsunlit, opt_istartlev, opt_iendlev, opt_error)
+  UNCOVERED untaken-branch :219: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :225: iendlev = MIN(MAX(1, opt_iendlev), klev)
+  UNCOVERED untaken-branch :250: ALLOCATE(sunlit_idx(kbdim))
+  UNCOVERED untaken-branch :313: IF (ALLOCATED(sunlit_idx)) DEALLOCATE(sunlit_idx)
+RESULT coverage euv_flux (:321): 20 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :321: FUNCTION euv_flux(this_datetime, solvar_type, solcyc_type, opt_error) RESULT(flux)
+RESULT coverage euv_flux_sq (:399): 7 lines executed, 0 never executed, 1 executed lines with an untaken branch
+  UNCOVERED untaken-branch :399: FUNCTION euv_flux_sq(solvar_type, opt_error) RESULT(flux)
+RESULT coverage no_heating (:28): 19 lines executed, 0 never executed, 2 executed lines with an untaken branch
+  UNCOVERED untaken-branch :73: istartlev = MIN(MAX(1, opt_istartlev), klev)
+  UNCOVERED untaken-branch :79: iendlev = MIN(MAX(1, opt_iendlev), klev)

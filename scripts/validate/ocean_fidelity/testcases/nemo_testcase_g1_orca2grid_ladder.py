@@ -525,7 +525,7 @@ def rhs_term_replay(root: Path, kt: int, fe3mask, *, stage: int = 1,
         vor_v = -((1.0 / 12.0) * r1_e2v * (
             (at(ztsw, 1, 0) * at(zwx, 1, -1) + at(ztse, 1, 0) * at(zwx, 1, 0))
             + (ztnw * at(zwx, 0, -1) + ztne * zwx)))
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG as C
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG as C
     if rhd is None:
         from legoesm.ocean.eos import nemo_roquet_density_anomaly_ratio
         depth = (gdept * (1.0 + r3t))[..., None]
@@ -988,7 +988,7 @@ def eos_depth_rows(root: Path, kt: int, card) -> list[dict]:
     that frame's sea level, in its two evaluations.  T, S and the function
     are identical on both sides, so an unequal cell is the depth operand's."""
     import jax.numpy as jnp
-    from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG as C
+    from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG as C
     from legoesm.ocean.eos import (
         nemo_bn2_depth_ladders, nemo_bn2_live_ladders,
         nemo_roquet_density_anomaly_ratio)

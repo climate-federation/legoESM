@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 
 # =====================================================================
@@ -309,6 +310,17 @@ def is_woody(pft_name: str) -> bool:
     return not any(tag in pft_name for tag in _HERBACEOUS_PFT_TAGS)
 
 
+def woody_share(pft_cover) -> np.ndarray:
+    """Share of trees and shrubs among the plants of each column, by CLM5 cover ``(ncol, 17)``.
+
+    Bare ground does not count; a column without plants (or without data) has no wood: 0.
+    """
+    plants = np.nan_to_num(np.asarray(pft_cover, dtype=np.float64))[:, 1:]
+    cover = plants.sum(axis=1)
+    wood = plants[:, [is_woody(name) for name in CLM5_PFT_NAMES[1:]]].sum(axis=1)
+    return np.where(cover > 0, wood / np.where(cover > 0, cover, 1.0), 0.0)
+
+
 def is_evergreen(pft_name: str) -> bool:
     """True for evergreen PFTs (continuous leaf turnover); False otherwise
     (deciduous / grass / crop).
@@ -390,13 +402,10 @@ def is_c4_pft_id(pft_id):
     )
 
 
-# Lazy-converted to jnp array on first use to avoid import-time JAX init
-_clm5_table_cache: jnp.ndarray | None = None
-
-
 def clm5_pft_table() -> jnp.ndarray:
-    """Return the CLM5 PFT lookup table as ``(17, 12)`` jnp.ndarray."""
-    global _clm5_table_cache
-    if _clm5_table_cache is None:
-        _clm5_table_cache = jnp.array(_CLM5_PFT_TABLE_RAW)
-    return _clm5_table_cache
+    """Return the CLM5 PFT lookup table as ``(17, 12)`` jnp.ndarray.
+
+    Not cached: a cache filled inside ``jax.jit`` keeps that compilation's traced
+    array and breaks the next one (#3332).
+    """
+    return jnp.array(_CLM5_PFT_TABLE_RAW)

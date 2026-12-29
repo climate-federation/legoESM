@@ -1,15 +1,7 @@
-"""Cube ocean barotropic selection + the non-duo cube solvers (#182).
+"""Cube ocean selection, production FV3 duo, and direct C-grid solver tests.
 
-User decision: on the cubed sphere ONLY the FV3 duo core is used, so the
-cube ``OceanModel`` REFUSES the A-grid (``barotropic.barotropic_substeps``)
-and C-grid (``barotropic_cgrid.barotropic_substeps_cgrid``) barotropic
-solvers and defaults to ``"fv3_duo"``.  The two solver modules stay until a
-separate retirement step, so their own properties (stability, volume) are
-still checked by calling them DIRECTLY; the same properties of the
-production ``fv3_duo`` barotropic are checked through ``OceanModel`` on the
-inertia-gravity-wave state.
-
-Run with: JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python -m pytest tests/ocean/unit/test_barotropic_cgrid.py -v
+The callerless A-grid solver was retired in issue #3031. The standalone
+C-grid solver remains; the cube OceanModel selects only FV3 duo.
 """
 
 import pytest
@@ -22,7 +14,6 @@ from legoesm.grids.cubed_sphere import create_cubed_sphere  # noqa: E402
 from legoesm.grids.cubed_sphere_cdgrid import (  # noqa: E402
     create_cubed_sphere_cdgrid,
 )
-from legoesm.ocean.dynamics.barotropic import barotropic_substeps  # noqa: E402
 from legoesm.ocean.dynamics.barotropic_cgrid import (  # noqa: E402
     barotropic_substeps_cgrid,
 )
@@ -82,8 +73,8 @@ class TestCubeSelection:
 
 class TestDuoBarotropicIGW:
     """The production cube barotropic on the IGW state: finite, volume
-    conserved, the wave not damped away (the properties the A/C-grid tests
-    below check on their solvers)."""
+    conserved, the wave not damped away (the properties the standalone C-grid tests
+    below check on that solver)."""
 
     def test_ten_steps_finite_conserving_undamped(self, z_coord):
         grid = create_cubed_sphere(8, gnomonic="ed", dtype=jnp.float64)
@@ -110,8 +101,7 @@ class TestDuoBarotropicIGW:
 
 
 class TestRetiredSolversDirect:
-    """The A/C-grid solvers called directly (no longer reachable from the
-    cube OceanModel): stable, volume ~conserved, C-grid less damped."""
+    """The standalone C-grid solver: stable and volume approximately conserved."""
 
     @pytest.fixture(scope="class")
     def setup(self, z_coord):
@@ -125,12 +115,6 @@ class TestRetiredSolversDirect:
             s = barotropic_substeps_cgrid(s, 30.0, 10, grid, cd, z_coord, cfg)
         return s
 
-    def _run_a(self, setup, z_coord, alpha):
-        grid, _, s = setup
-        cfg = _config("a_grid", alpha)
-        for _ in range(10):
-            s = barotropic_substeps(s, 30.0, 10, grid, z_coord, cfg)
-        return s
 
     def test_cgrid_stable_and_volume(self, setup, z_coord):
         grid, _, s0 = setup
@@ -141,9 +125,3 @@ class TestRetiredSolversDirect:
         rel = abs(float(jnp.sum(s.eta.data * grid.area))
                   - float(jnp.sum(s0.eta.data * grid.area))) / vol_ref
         assert rel < 0.1
-
-    def test_cgrid_less_damped_than_agrid(self, setup, z_coord):
-        a = self._run_a(setup, z_coord, 0.05)
-        c = self._run_c(setup, z_coord, 0.01)
-        assert float(jnp.max(jnp.abs(c.eta.data))) > float(
-            jnp.max(jnp.abs(a.eta.data)))

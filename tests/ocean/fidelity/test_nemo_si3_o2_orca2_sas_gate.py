@@ -130,6 +130,7 @@ def _load_parent_commit_modules(
         ("legoesm.ice.bitz_lipscomb", parent_commit, "packages/ice/legoesm/ice/bitz_lipscomb.py"),
         ("legoesm.ice.snow", parent_commit, "packages/ice/legoesm/ice/snow.py"),
         ("legoesm.ice.itd", parent_commit, "packages/ice/legoesm/ice/itd.py"),
+        ("legoesm.ice.rheology", parent_commit, "packages/ice/legoesm/ice/rheology.py"),
         ("legoesm.ice.sea_ice", parent_commit, "packages/ice/legoesm/ice/sea_ice.py"),
         ("legoesm.ice.c1d_omip_l3", parent_commit, "packages/ice/legoesm/ice/c1d_omip_l3.py"),
         ("legoesm.ice.scm", parent_commit, "packages/ice/legoesm/ice/scm.py"),
@@ -143,6 +144,14 @@ def _load_parent_commit_modules(
                 cwd=REPO_ROOT,
                 text=True,
             )
+            # Rebase historical imports onto the verbatim shared definitions;
+            # the parent implementation and its numerical comparison stay intact.
+            for old, new in (
+                ("ocean.constants_config import ", "core.ocean_constants import "),
+                ("ocean.eos import nemo_eos_fzp\n", "core.seawater_freezing import nemo_eos_fzp\n"),
+                ("ocean.fidelity.nemo_recipe import nemo_ddpdd_", "core.source_rounding import nemo_ddpdd_"),
+            ):
+                src = src.replace(f"from legoesm.{old}", f"from legoesm.{new}")
             mod = types.ModuleType(mod_name)
             mod.__file__ = f"<git:{rev}:{rel_path}>"
             sys.modules[mod_name] = mod
@@ -396,9 +405,9 @@ def test_o2_dom_uniq_t_and_glob_2dsum_ddpdd_zero_ulp() -> None:
     assert np.all(np.asarray(smask0_i[-2:, :]) == 0.0)
     assert np.all(np.asarray(smask0_i[:, :2]) == 0.0)
     assert np.all(np.asarray(smask0_i[:, -2:]) == 0.0)
-    # On ORCA2 (184 x 152), top interior row is index 149 (1-based 150 = jpj - nn_hls);
-    # for ji >= jpi/2 + 1 = 93 (0-based 92..181), T-pivot fold points (except pivot i=91) are duplicated and zeroed.
-    assert np.all(np.asarray(smask0_i[92:182, 149]) == 0.0)
+    # On ORCA2 (184 x 152), top interior row is index 149 (1-based 150 = jpj - nn_hls); the T-pivot is ji = jpi/2 + 1 = 93
+    # (0-based 92) and stays unique; lbc_nfd_generic.h90 copies onto ji = 94..182 (0-based 93..181), which are zeroed.
+    assert np.all(np.asarray(smask0_i[93:182, 149]) == 0.0) and smask0_i[92, 149] == ssmask[92, 149]
 
     # Verify r1_rho0 multiplication vs division by rho0 = 1026.0
     # In NEMO (phycst.F90 / iceistate.F90:411): snwice_mass * r1_rho0 * e1e2t where r1_rho0 = 1.0 / 1026.0.

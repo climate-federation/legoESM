@@ -1,6 +1,6 @@
 """Sea-ice -> ocean surface-forcing mappers for forced (OMIP) and coupled runs.
 
-Three public entry points:
+Public entry points:
 
 * ``ice_ocean_forcing_from_ice_response(ice_resp, fracs)`` — the validated
   ICE-ONLY mapper (sign / conservation suite ``tests/unit/test_ice_ocean_two_way.py``)
@@ -13,6 +13,8 @@ Three public entry points:
 * ``omip_sea_ice_surface_forcing(...)`` — the forced-ocean (OMIP) driver step:
   advance a slab sea-ice tile one step and hand the partition to
   ``blend_ice_ocean_forcing``, returning the BLENDED forcing + new ice state.
+* ``add_surface_water_heat(sf, fw, ...)`` — the heat of the rain, snow and
+  evaporation the ocean receives, added to ``q_net`` after the ice blend.
 
 Promoted out of ``coupler/_future/`` (2026-06-30) for the OMIP runner's
 prognostic sea-ice tile — the first forced-ocean use of the F11 ice->ocean
@@ -22,7 +24,8 @@ back-reaction (``scripts/run/run_omip.py --jra55-sea-ice``).  Kept OUT of
 ICE-ONLY by construction: the mapper takes the RAW sea-ice ``TileResponse`` and
 the resolved ``TileFractions`` and extracts ONLY the ice tile's contribution,
 using the SAME blend weights ``blend_tiles`` applies (``f_water`` for the
-freshwater / heat EXCHANGE channels, ``f_ice`` for the back-reaction STRESS).
+freshwater / heat EXCHANGE channels, ``ice_stress_fraction`` for the back-reaction
+STRESS).
 It does NOT take the blended ``SurfaceToAtm`` (whose ``freshwater_flux`` is the
 TOTAL of ocean P-E + ice melt + land runoff + lake P-E — using that as
 ``ice_fw`` would double-count the atmospheric terms).
@@ -34,7 +37,7 @@ Sign conventions (verified against ``tests/unit/test_ice_ocean_two_way.py``):
 * ``q_net = -(f_water * ice_resp.ocean_heat_extraction)`` —
   ``ocean_heat_extraction`` is positive when the ocean LOSES heat to the ice
   base; ``q_net`` is positive INTO the ocean, so it is the negative.
-* ``tau_x/tau_y = -(f_ice * ice_resp.ocean_stress_x/ocean_stress_y)`` —
+* ``tau_x/tau_y = -(ice_stress_fraction * ice_resp.ocean_stress_x/ocean_stress_y)`` —
   ``ocean_stress_*`` is the force ON the ocean, but the ocean consumer applies
   external ``tau`` with an atmosphere-convention flip (``ocean force = -tau``),
   so the negation makes the net applied force equal the intended on-ocean ice
@@ -44,9 +47,10 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from legoesm import constants
 from legoesm.core.coupling_fields import TileResponse
-from legoesm.coupler.tile_fractions import TileFractions
-from legoesm.ocean.freshwater import FreshwaterForcing
+from legoesm.coupler.tile_fractions import TileFractions, ice_stress_fraction
+from legoesm.ocean.freshwater import FreshwaterForcing, surface_water_heat_flux
 from legoesm.ocean.state import OceanSurfaceForcing
 
 # --- under-ice shortwave transmittance (Grenfell & Maykut 1977 / NEMO
@@ -90,7 +94,8 @@ def ice_ocean_forcing_from_ice_response(
 
     * freshwater / heat EXCHANGE are per-grid-cell and weighted by
       ``f_water = f_ocean + f_ice`` (F11);
-    * the back-reaction STRESS is per-ice-tile and weighted by ``f_ice``.
+    * the back-reaction STRESS is per ice area and weighted by ``ice_stress_fraction``
+      (``f_ice``, or the cover the momentum equation of moving ice has used).
 
     ``sw_down``/``freshwater`` on ``OceanSurfaceForcing``: ``sw_down`` is left
     ``None`` (shortwave is the driver's atmospheric concern); ``freshwater`` is
@@ -99,7 +104,7 @@ def ice_ocean_forcing_from_ice_response(
     ``FreshwaterForcing.ice_fw`` — not double counting).
     """
     f_water = fracs.f_ocean + fracs.f_ice
-    f_ice = fracs.f_ice
+    f_stress = ice_stress_fraction(ice_resp, fracs)
     z = jnp.zeros_like(ice_resp.freshwater_flux)
     ice_fw = f_water * ice_resp.freshwater_flux
     freshwater = FreshwaterForcing(
@@ -110,8 +115,8 @@ def ice_ocean_forcing_from_ice_response(
     surface_forcing = OceanSurfaceForcing(
         sw_down=None,
         q_net=-(f_water * ice_resp.ocean_heat_extraction),
-        tau_x=-(f_ice * ice_resp.ocean_stress_x),
-        tau_y=-(f_ice * ice_resp.ocean_stress_y),
+        tau_x=-(f_stress * ice_resp.ocean_stress_x),
+        tau_y=-(f_stress * ice_resp.ocean_stress_y),
         # Real brine salt-mass flux (kg/m2/s, +into ocean), per-grid-cell
         # (f_water weight like the other exchange channels).  Applied to top
         # salinity as a real salt source, distinct from the freshwater
@@ -148,13 +153,15 @@ def blend_ice_ocean_forcing(
     state the ice integrated its atmospheric fluxes over, so ice + open water
     together receive exactly the incident flux (``A + (1-A) = 1``; codex r4);
     ``omip_sea_ice_surface_forcing`` keeps its original post-step contract.
+    One exception: the stress of ice with a rheology comes with the cover its momentum
+    equation has used (``TileResponse.stress_cover``) and is weighted with that.
     Partition:
 
     * open-ocean stress, evaporation, and heat/SW scale with ``f_open = 1 - A``;
     * ice basal heat, brine salt, melt/freeze freshwater, and ice stress are
       each added exactly ONCE, via :func:`ice_ocean_forcing_from_ice_response`
-      (its validated F11 sign conventions: ``tau_ice = -A*ocean_stress`` so the
-      core's ``-tau`` consumer applies ``+A*stress`` on the ocean);
+      (its validated F11 sign conventions: ``tau_ice = -cover*ocean_stress`` so the
+      core's ``-tau`` consumer applies ``+cover*stress`` on the ocean);
     * precipitation and runoff stay full-cell inputs UNLESS the ice model owns a
       snow reservoir (``ice_owns_snow_reservoir=True``, i.e. ``uses_new_physics``
       / the ``_thermo_v2`` path): a snow-reservoir ice model routes its
@@ -427,7 +434,53 @@ def omip_sea_ice_surface_forcing(
     return new_ice, fw, sf
 
 
+def ocean_heat_capacity(config):
+    """Seawater heat capacity [J/kg/K] with which an ocean model turns ``q_net``
+    into temperature: ``config.physics.constants.c_sw``, else the library value
+    (the cores' own rule)."""
+    physics = getattr(config, "physics", None)
+    return getattr(getattr(physics, "constants", None), "c_sw", constants.c_sw)
+
+
+def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
+                       T_air_K, ocean_sst_K, c_sw=constants.c_sw):
+    """Heat of the rain, snow and evaporation in ``fw``: ``(q_water, q_dilution, q_fusion)``.
+
+    ``q_water`` [W/m2, positive into ocean] is :func:`surface_water_heat_flux` of the water the
+    ocean really receives, ``q_dilution`` the part of it that changes no temperature
+    (``OceanSurfaceForcing.q_water_dilution``), ``q_fusion`` the part
+    that melts the snow (``-L_f`` times it).  ``precip_total`` and ``precip_snow`` [kg/m2/s]
+    only set the snow share of ``fw.precip``.
+    ``c_sw``: the ocean model's own (:func:`ocean_heat_capacity`).
+    """
+    raining = precip_total > 0.0
+    snow = fw.precip * jnp.where(raining, precip_snow / jnp.where(raining, precip_total, 1.0), 0.0)
+    sst_C = ocean_sst_K - constants.T_freeze
+    q_water = surface_water_heat_flux(
+        fw.precip - snow, snow, fw.evap, sst_C, T_air_K - constants.T_freeze,
+        c_sw=c_sw)
+    q_fusion = surface_water_heat_flux(0.0, snow, 0.0, 0.0, 0.0)
+    return q_water, (fw.precip - fw.evap) * c_sw * sst_C, q_fusion
+
+
+def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **water):
+    """Add the heat of the rain, snow and evaporation in ``fw`` to ``sf.q_net``
+    (``water``: the arguments of :func:`surface_water_heat`).
+
+    Call once, AFTER any sea-ice blend: ``fw`` then holds the water the ocean really receives,
+    so the heat needs no open-water weight of its own (precipitation is full-cell under ice
+    without a snow reservoir).  For a ``q_net`` made of radiation, sensible and latent heat only;
+    the CORE-II / NEMO bulk (``blk_oce_2``) contains these terms already.
+    ``sf.q_water_dilution`` tells vertical mixing which part of this heat changes no temperature.
+    """
+    q_water, q_dilution, _ = surface_water_heat(fw, **water)
+    return sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
+
+
 __all__ = [
+    "add_surface_water_heat",
+    "ocean_heat_capacity",
+    "surface_water_heat",
     "blend_ice_ocean_forcing",
     "ice_ocean_forcing_from_ice_response",
     "omip_sea_ice_surface_forcing",

@@ -405,7 +405,8 @@ def ocean_baroclinic_tendencies_cdgrid(
         # coastline + seafloor faces together.  z* path (is_partial False)
         # stays bit-exact (no masking).
         wet_cc_3d = mask_3d * active_3d
-        mask_uc, mask_vc = cgrid_wet_face_masks(wet_cc_3d, cdgrid)
+        mask_uc, mask_vc = cgrid_wet_face_masks(
+            wet_cc_3d, cdgrid, exact_halo=True)
         u_c = u_c * mask_uc
         v_c = v_c * mask_vc
 
@@ -533,7 +534,10 @@ def ocean_baroclinic_tendencies_cdgrid(
             # (sigma=0 -> c=0 there) and are gated to zero at section 18.
             _sent = jnp.max(jnp.abs(cent_anom)) + 1.0
             _ca_active = jnp.where(active_3d > 0.5, cent_anom, _sent)
-            z_ref_corner = cgrid_corner_min(_ca_active, cdgrid)
+            # True neighbour cells across a seam: an interpolated halo would
+            # blend the sentinel into the depth of an active cell.
+            z_ref_corner = cgrid_corner_min(
+                _ca_active, cdgrid, padded=pad_halo_4d(_ca_active))
             # The in-cell-k pressure reconstruction
             #   P_k(z) = P_top_k + g·(z − z_top)·[rho' + 0.5·σ·(z + z_top − 2 z_c)]
             # is QUADRATIC in z; rewrite in the centroid anomaly ẑ = z − cref as
@@ -709,7 +713,8 @@ def ocean_baroclinic_tendencies_cdgrid(
     # the z* eta stays bit-exact.
     u_c_tr, v_c_tr, div_tr = u_c, v_c, div_v
     if config.tracer_advection_constant_preserving and not is_partial:
-        mask_uc_tr, mask_vc_tr = cgrid_wet_face_masks(mask, cdgrid)
+        mask_uc_tr, mask_vc_tr = cgrid_wet_face_masks(
+            mask, cdgrid, exact_halo=True)
         u_c_tr = u_c * mask_uc_tr[..., None]
         v_c_tr = v_c * mask_vc_tr[..., None]
         div_tr = cgrid_divergence(u_c_tr, v_c_tr, cdgrid)

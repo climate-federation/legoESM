@@ -155,8 +155,8 @@ def build_duo_sw(test_num: int, n: int):
                                             scalars_fn=scalars_fn))
             st["w"] = np.zeros_like(st["delp"])
             states.append(st)
-    else:  # 8: colliding modons, tests.test_cases.colliding_modons formulas
-        from tests.test_cases.colliding_modons import (
+    else:  # 8: colliding modons
+        from legoesm.atmosphere.idealized.colliding_modons import (
             _MODON_H0, _modon_winds_geo)
 
         def wind_fn(ll):
@@ -260,7 +260,7 @@ def build_duo_cosine_bell(n: int, alpha: float, dt: float = 1800.0):
     from legoesm.core.williamson_sw_analytic import solid_body_rotation_speed
     from legoesm.grids.fv3_native_gridstruct import (
         FV3_RADIUS_M, analytic_swcore_state)
-    from tests.test_cases.cosine_bell import cosine_bell_exact
+    from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_exact
 
     ctx = build_six_face_duo_context(n, 3, use_ext_bundle=True,
                                      oracle_conventions=True)
@@ -394,7 +394,7 @@ def rotated_jw_bundle(model, *, perturbed: bool, alpha: float) -> dict:
     """
     import jax.numpy as jnp
     from legoesm.grids.fv3_native_gridstruct import analytic_swcore_state
-    from tests.test_cases.dcmip2008.jablonowski_rotated import (
+    from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
         _build_rotated_state_dense_grid)
 
     coord = _cam6_l32_coord(model, "rotated baroclinic duo IC")
@@ -513,7 +513,7 @@ def duo_shared_ic_spec(case: str, ic_kwargs: dict | None = None):
     """
     kw = dict(ic_kwargs or {})
     if case == "rest_state_topo":
-        from tests.test_cases.dcmip2012.rest_state_topography import (
+        from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
             lapse_rate_state_topography_init as init)
         h_0 = float(kw.get("h_0", 2000.0))
         return SimpleNamespace(
@@ -535,7 +535,7 @@ def duo_shared_ic_spec(case: str, ic_kwargs: dict | None = None):
     if case == "gravity_wave_3_1":
         # DCMIP 2012 test 3-1: non-rotating X = 125 small planet, App. F.3
         # L10 to a 10 km lid, u = u0 cos(lat)
-        from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw31
+        from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw31
         if kw:
             raise ValueError(f"{case}: no IC kwargs, got {sorted(kw)}")
         return SimpleNamespace(
@@ -545,18 +545,18 @@ def duo_shared_ic_spec(case: str, ic_kwargs: dict | None = None):
             label=(f"DCMIP 2012 test 3-1 ({gw31.__name__}."
                    f"gravity_wave_init), a = R_earth/{gw31.X_SCALE:g}"))
     if case in ("inertio_gravity_3_2", "mountain_rossby_5_0"):
-        from tests.test_cases.dcmip2008._shared import U0_DEFAULT
+        from legoesm.atmosphere.idealized.dcmip2008._shared import U0_DEFAULT
         if kw:
             raise ValueError(f"{case}: no IC kwargs, got {sorted(kw)}")
         wind_fn = _solid_body_winds(U0_DEFAULT)
         if case == "inertio_gravity_3_2":
             # DCMIP 2008 [6-3-0]: at rest (u0 = 0) on the rotating Earth
-            from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+            from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
                 inertio_gravity_init as init)
             phis_fn, omega, wind_fn = None, None, None
         else:
             from legoesm.grids.fv3_native_gridstruct import FV3_RADIUS_M
-            from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+            from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
                 _phis, mountain_rossby_init as init)
 
             def phis_fn(lon, lat):
@@ -568,7 +568,7 @@ def duo_shared_ic_spec(case: str, ic_kwargs: dict | None = None):
             label=f"DCMIP 2008 {case} ({init.__name__})")
     if case == "rossby_haurwitz_6_0":
         from legoesm.grids.fv3_native_gridstruct import FV3_RADIUS_M
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             _w6_winds_geo, rossby_haurwitz_init as init)
         if kw:
             raise ValueError(f"{case}: no IC kwargs, got {sorted(kw)}")
@@ -798,7 +798,7 @@ def build_duo_hydro(n: int, *, perturbed: bool = True,
     if gw31:
         from legoesm.grids.fv3_native_gridstruct import FV3_RADIUS_M
         dt = DUO_GW31_DT_ATMOS
-        from tests.test_cases.dcmip2012.gravity_wave_3_1 import check_step
+        from legoesm.atmosphere.idealized.dcmip2012.gravity_wave_3_1 import check_step
         # geometric time-step ceiling: the metrics are the deck's scaled by
         # radius/FV3_RADIUS_M, so dt <= 1920 s * radius / FV3_RADIUS_M keeps
         # the deck's dt/dx (the 3-1 wind and sound speeds, <= 20 m/s and

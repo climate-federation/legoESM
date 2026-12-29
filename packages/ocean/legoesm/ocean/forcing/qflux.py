@@ -80,7 +80,7 @@ def load_qflux_climatology(path: str, grid) -> QFluxForcing:
     finally:
         ds.close()
 
-    from legoesm.forcing.amip import regrid_monthly_latlon_to_grid
+    from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
 
     qflux = regrid_monthly_latlon_to_grid(data, lat_src, lon_src, grid)
     # Follow the active precision policy (float32 by default; float64 under
@@ -102,7 +102,7 @@ def qflux_at_time(forcing: QFluxForcing, day: float) -> jnp.ndarray:
     times = forcing.times
     if times.shape[0] == 1:
         return forcing.qflux[0]
-    from legoesm.forcing.amip import climatology_interp_indices
+    from legoesm.core.time_utils import climatology_interp_indices
 
     idx, idx_next, weight = climatology_interp_indices(times, day)
     return (1.0 - weight) * forcing.qflux[idx] + weight * forcing.qflux[idx_next]

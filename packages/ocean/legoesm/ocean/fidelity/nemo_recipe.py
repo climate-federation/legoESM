@@ -18,7 +18,7 @@ from legoesm.core.field import Field
 from legoesm.core.transcendentals import cos as precision_cos
 from legoesm.core.transcendentals import sin as precision_sin
 from legoesm.core.transcendentals import tanh as precision_tanh
-from legoesm.ocean.constants_config import (
+from legoesm.core.ocean_constants import (
     NEMO_CONSTANTS_CONFIG as _CANONICAL_NEMO_CONSTANTS,
 )
 from legoesm.ocean.physics.bottom_drag.config import BottomDragConfig
@@ -48,7 +48,7 @@ from legoesm import constants
 # THE CANONICAL NEMO PRESET, re-exported -- not a second one built here.
 #
 # This module used to define its own ConstantsConfig under the SAME NAME as
-# ocean.constants_config.NEMO_CONSTANTS_CONFIG, agreeing on g/rho_0/c_sw/R_earth
+# core.ocean_constants.NEMO_CONSTANTS_CONFIG, agreeing on g/rho_0/c_sw/R_earth
 # and differing on Omega alone: it carried legoESM's rounded constants.Omega
 # while the canonical preset carries NEMO's own 2*pi/rsiday, 1.578e-05 apart.
 # Two same-named constants blocks with one silently divergent field is exactly
@@ -884,30 +884,10 @@ def nemo_gyre_wind(lat_deg, t_seconds: float = 0.0):
     return sr((-ztaun) * sine), sr(ztaun * sine)
 
 
-def nemo_ddpdd_sum_2d(values, mask):
-    """NEMO reproducible masked sum in Fortran ``ji``-inner order."""
-    import jax
-    import jax.numpy as jnp
-    from legoesm.core.source_rounding import nemo_source_round as sr
-
-    terms = sr(jnp.ravel(values) * jnp.ravel(mask).astype(values.dtype))
-    zero = jnp.asarray(0.0, dtype=values.dtype)
-
-    def add_doublet(carry, addend):
-        high, low = carry
-        zt1 = sr(addend + high)
-        zerr = sr(zt1 - addend)
-        zt2 = sr(sr(sr(high - zerr) + sr(addend - sr(zt1 - zerr))) + low)
-        normalized = sr(zt1 + zt2)
-        return (normalized, sr(zt2 - sr(normalized - zt1))), None
-
-    (high, _), _ = jax.lax.scan(add_doublet, (zero, zero), terms)
-    return high
-
-
 def nemo_gyre_zero_mean_emp(emp_raw, wet):
     """Apply GYRE's masked DDPDD ``glob_2Dsum`` mean subtraction literally."""
     import jax.numpy as jnp
+    from legoesm.core.source_rounding import nemo_ddpdd_sum_2d
     from legoesm.core.source_rounding import nemo_source_round as sr
 
     values = jnp.asarray(emp_raw, dtype=jnp.float64)
@@ -1168,9 +1148,9 @@ def build_nemo_gyre_recipe(
         # (``dynadv.F90:144``, the ``np_VEC_c2`` arm), so the vertical piece
         # is ``dyn_zad`` -- not an upwind perturbation.  ``ln_zad_Aimp`` is
         # ``.false.`` by reference default (``SHARED/namelist_ref:1177``) and
-        # resolves ``F`` on this deck, and the adaptive-implicit path REPLACES
-        # the explicit vertical advection entirely, so the two move together
-        # or the model refuses the pair.  User decision 15C (2026-09-05).
+        # resolves ``F`` on this deck, and the rk3_ws program refuses
+        # ``nemo_advective`` with the adaptive-implicit stage, so the two move
+        # together.  User decision 15C (2026-09-05).
         vertical_momentum_scheme="nemo_advective",
         adaptive_implicit_vertadv=False,
         # NEMO has NO spatial barotropic eta-diffusion (nn_bt_flt=3 dissipation

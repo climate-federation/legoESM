@@ -154,7 +154,8 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
     from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
 
     mod = load_driver(f"run_{name}_les")
-    grid = SimpleNamespace(dx=1.0, dz=1.0, z_f=np.arange(2, dtype=float))
+    grid = SimpleNamespace(dx=1.0, dz=1.0, z_f=np.arange(2, dtype=float),
+                           cfg=SimpleNamespace(condensate_slots=(1, 2)))
     setup = (grid, None, None, {"sfc": {"sst": 1.0}})
     if name == "rico":
         monkeypatch.setattr(mod.bx, "build", lambda *_, **__: (*setup, None))
@@ -170,6 +171,7 @@ def test_run_les_seifert_beheng_variant(name, wrong_scheme, load_driver, monkeyp
             assert cfg.seifert_beheng == SeifertBehengConfig(
                 variant="icon_2mom", icon_2mom_lprogmelt=True, icon_2mom_luse_mu_Dm_rain=True)
             assert kwargs["z_f"] is grid.z_f
+        assert kwargs["condensate_slots"] is grid.cfg.condensate_slots
         raise _ConfigReached
 
     monkeypatch.setattr(mod, "make_les_microphysics_fn", check_config)
@@ -209,10 +211,12 @@ def test_aimip_factory_seifert_beheng_variant_requires_matching_scheme(monkeypat
     with pytest.raises(ValueError, match="requires microphysics='seifert_beheng'"):
         make_aimip_classical_spectral_physics(
             AIMIPClassicalParams.from_defaults(), None, 1.0,
+            convection_scheme="zhang_mcfarlane",
             microphysics_scheme="sundqvist", seifert_beheng_variant="icon_2mom")
 
 
 @pytest.mark.parametrize("lwf", [False, True])
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkeypatch, tmp_path, lwf):
     from legoesm.atmosphere.physics import combined
     from legoesm.training import aimip_spatial, neural_gcm_spectral
@@ -279,6 +283,7 @@ def test_aimip_amip_seifert_beheng_variant_requires_matching_scheme(name, load_d
 
 
 @pytest.mark.parametrize("name", ("finetune", "inference"))
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_amip_seifert_beheng_variant(name, load_driver, monkeypatch, tmp_path):
     from legoesm.atmosphere.physics import physics_state
     from legoesm.ml import checkpoint_io, training
@@ -362,6 +367,7 @@ def test_run_aimip_wb2_eval_seifert_beheng_variant(load_driver, monkeypatch):
                               None, None, None, None, None)
 
 
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_pressure_spinup_seifert_beheng_variant(load_driver, monkeypatch):
     from evaluations import wb_era5_cases
     from legoesm.ml import checkpoint_io

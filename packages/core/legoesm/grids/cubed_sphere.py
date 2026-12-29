@@ -23,7 +23,7 @@ References
 from __future__ import annotations
 
 import contextlib
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -37,6 +37,27 @@ from legoesm.grids.halo import (
     compute_halo_interp_offsets_h2,
     compute_halo_interp_offsets_h3,
 )
+
+
+class FV3DuoGridBundle(NamedTuple):
+    """The FV3 six-face duo-cube grid pair the ``fv3_duo`` dycore steps on.
+
+    Deliberately NOT a ``GLOBAL_GRID_TYPES`` entry: the driver keeps its
+    standard ``cubed_sphere`` grid for metadata (lat/lon accessors,
+    topography), and the ``fv3_duo`` DISCRETIZATION selects this bundle
+    through the component factory — discretization-keyed wiring, no new
+    driver grid dispatch (L1).
+
+    ``ctx_np`` is the NumPy ``build_six_face_duo_context`` dict (IC
+    assembly, gridstruct metadata); ``ctx_jax`` the frozen
+    ``DuoStepperContext`` the jitted ``fv_dynamics`` step consumes.  Both
+    describe the SAME grid; build once per resolution and reuse (the jax
+    context hashes by identity, so a rebuilt bundle recompiles).
+    """
+    ctx_np: dict
+    ctx_jax: Any
+    n: int
+    ng: int
 
 
 class CubedSphereGrid(NamedTuple):
@@ -104,6 +125,11 @@ class CubedSphereGrid(NamedTuple):
         Half dx on halo=2 extended grid, shape (6, n+4, n+4).
     hy_ext_h2 : jax.Array
         Half dy on halo=2 extended grid, shape (6, n+4, n+4).
+    halo_interp_offsets : jax.Array
+        Interpolation offsets for halo=1 exchange, shape (6, 4, n): the index
+        read on the neighbour's strip minus j.  On the ``ed`` grid the two ends
+        point outside the strip and select the two-point rule
+        (:func:`~legoesm.grids.halo.strip_weights`).
     halo_interp_offsets_h2 : jax.Array
         Interpolation offsets for halo=2 exchange, shape (6, 4, 2, n).
     halo_interp_offsets_h3 : jax.Array
@@ -381,7 +407,7 @@ def create_cubed_sphere(
         grid = _build_cubed_sphere(*args)
     else:
         scale = _traced((radius, omega))
-        from legoesm.runtime.backend import supports_float64
+        from legoesm.core.backend import supports_float64
         # Float64-less backends (Apple ``mps``) build on the CPU device.
         place = (contextlib.nullcontext() if supports_float64()
                  else jax.default_device(jax.devices("cpu")[0]))

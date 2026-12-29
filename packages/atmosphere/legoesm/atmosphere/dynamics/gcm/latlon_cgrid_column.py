@@ -28,7 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 
@@ -88,7 +88,7 @@ class LatLonCGridColumnModel:
     step contract (``legoesm.grids.column_mesh.ColumnModel``)."""
 
     def __init__(self, dyn: CGridLatLonPrimitiveEquationModel, *, microphysics_config=None):
-        self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
+        self._option_omega = microphysics_config is not None and needs_host_omega(microphysics_config)
         self._option_units = ({} if microphysics_config is None else
                               {t.name: t.units for t in option_tracers(microphysics_config)})
         self.dyn = dyn

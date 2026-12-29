@@ -12,7 +12,7 @@ import pytest
 
 xr = pytest.importorskip("xarray")
 
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_data.sources.hwsd2 import HWSD2_LAYER_DZ
 from legoesm.land.global_surface_data import (
     get_surfdata_preset,
@@ -38,7 +38,7 @@ def _write_complete(path, nlat=12, nlon=24, npft=5, nyear=2, area_value=2.5e8):
     soil = lambda hi: rng.uniform(0.0, hi, size=(nlev, nlat, nlon))
     write_surfdata(
         path, lat=lat, lon=lon, soil_dz=HWSD2_LAYER_DZ,
-        sand_pct=soil(60.0), clay_pct=soil(40.0), organic=soil(50.0),
+        sand_pct=soil(60.0), clay_pct=soil(40.0), organic_carbon_pct=soil(50.0),
         bulk_density=soil(1500.0),
         soil_color=rng.integers(1, 20, size=(nlat, nlon)).astype(np.float64),
         cell_area=np.full((nlat, nlon), area_value),

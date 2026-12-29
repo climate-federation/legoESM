@@ -3,7 +3,8 @@
 Cases: ``scripts/validate/cam6_ndrop_dropmixnuc_oracle_cases.txt`` (3 columns x 12
 levels, top_lev = 2, dtmicro 600 s and 112.5 s; growing, shrinking, partly-ice and
 surface-based clouds; diffusivities above the 100 m^2/s cap).  Expected
-``tendnd``: ``..._expected.txt``.  Tolerance fp64 rtol 1e-12 / atol 1e-30.
+``tendnd``: ``..._expected.txt``, and with particles inside droplets in every
+layer ``..._expected_cw.txt``.  Tolerance fp64 rtol 1e-12 / atol 1e-30.
 """
 
 from __future__ import annotations
@@ -24,9 +25,11 @@ from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (  # noqa: E
 from legoesm.atmosphere.physics.microphysics.cam6_modal_aerosol import (  # noqa: E402
     MAM4_SPECIES, Cam6ModeProps, voltonumb,
 )
+from legoesm.thermo import saturation_specific_humidity, saturation_specific_humidity_cam_table  # noqa: E402
 
 _DIR = Path(__file__).resolve().parents[4] / "scripts" / "validate"
 NL, NC = 12, 3
+CW_SHARE = np.array([0.90, 0.06, 0.03, 0.01])[:, None, None]       # cw_share of the oracle driver
 
 
 def _parse():
@@ -72,19 +75,29 @@ def test_oracle_constants_are_ours():
     assert list(consts) == [float(c) for c in ours]
 
 
+@pytest.mark.parametrize("cloudborne", [False, True])
 @pytest.mark.parametrize("k", [0, 1])
-def test_matches_gfortran_oracle(k):
+def test_matches_gfortran_oracle(k, cloudborne):
     _, top_lev, props, cases = _parse()
     dt, cols = cases[k]
     T, pmid, pdel, zm, pint, nc, wsub, cldn, cldo, liq, kvh, aer_num, aer_mass = _arrays(cols)
     n_max = nsubmix_upper_bound(T, pmid, pint, 1.0 / pdel, zm, dt, top_lev - 1)
-    got = cam6_dropmixnuc(nc, T, pmid, pint, 1.0 / pdel, zm, kvh, wsub, cldn, cldo, liq, dt,
-                          aer_num, aer_mass, props, top_lev - 1, n_max)
-    exp = np.array([[float(x) for x in l.split()]
-                    for l in (_DIR / "cam6_ndrop_dropmixnuc_oracle_expected.txt").read_text().splitlines()
+    run = lambda cw: np.asarray(cam6_dropmixnuc(  # noqa: E731
+        nc, T, pmid, pint, 1.0 / pdel, zm, kvh, wsub, cldn, cldo, liq, dt, aer_num, aer_mass, props,
+        top_lev - 1, n_max, cw))
+    got = run(CW_SHARE * (nc + 2.0e7) if cloudborne else None)
+    name = f"cam6_ndrop_dropmixnuc_oracle_expected{'_cw' if cloudborne else ''}.txt"
+    exp = np.array([[float(x) for x in l.split()] for l in (_DIR / name).read_text().splitlines()
                     if l.strip()])[3 * k:3 * k + 3]
-    np.testing.assert_allclose(np.asarray(got)[:, top_lev - 1:], exp, rtol=1e-12, atol=1e-30)
-    np.testing.assert_array_equal(np.asarray(got)[:, :top_lev - 1], 0.0)
+    np.testing.assert_allclose(got[:, top_lev - 1:], exp, rtol=1e-12, atol=1e-30)
+    np.testing.assert_array_equal(got[:, :top_lev - 1], 0.0)
+    if cloudborne:
+        ice_o, ice_n = cldo * (1 - liq), cldn * (1 - liq)
+        # shrinking ice cloud, shrinking liquid cloud, and no cloud at all below a cloud base
+        assert (ice_n < ice_o).any() and (cldn * liq < cldo * liq).any() and (cldn[0, 10:] == 0).all()
+        assert np.abs(got - run(None)).max() > 1e-3 * np.abs(got).max()
+    else:
+        np.testing.assert_array_equal(run(jnp.zeros_like(aer_num)), got)     # None = nothing inside
 
 
 def test_raises_beyond_static_substep_bound_and_grad_finite():
@@ -144,13 +157,33 @@ def test_microp_aero_npccn_is_dropmixnuc_on_the_oracle_inputs():
     st, kvh, cldn, cldo, dt, tail = _composition_args()
     assert tail[3] == top_lev - 1
     got = cam6_microp_aero_npccn(*st, ql, qi, wp2, kvh, cldn, cldo, dt, *tail)
-    ref = cam6_dropmixnuc(*st, kvh, jnp.asarray(wsub_f), cldn, cldo, jnp.asarray(liq_f), dt, *tail)
+    ref = cam6_dropmixnuc(*st, kvh, jnp.asarray(wsub_f), cldn, cldo, jnp.asarray(liq_f), dt, *tail,
+                          qsat=saturation_specific_humidity_cam_table)
     wsub, liq = cam6_microp_aero_inputs(ql, qi, wp2, top_lev - 1)
     if (np.array_equal(np.asarray(wsub), wsub_f) and np.array_equal(np.asarray(liq), liq_f)):
         np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
     else:
         np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=1e-12, atol=1e-30)
     assert np.isfinite(np.asarray(got)).all() and np.abs(np.asarray(got)).max() > 0.0
+
+
+def test_saturation_of_the_activation_is_cams_own():
+    """activate_modal calls CAM's qsat (ndrop.F90:1428): over water above freezing, over ice
+    below -20 C.  The shim behind the reference file was our curve over water, so what CAM's
+    changes is pinned here: nothing in warm cloud, 0.06 % more droplets at -10 C and 0.2 % at
+    -25 C, where the slower growth lets the supersaturation rise further."""
+    from legoesm.atmosphere.physics.microphysics.arg_activation import cam6_activate_single_updraft
+    T = jnp.array([288.15, 278.15, 263.15, 248.15])
+    p = jnp.full(4, 7.0e4)
+    rho = p / (constants.R_d * T)
+    na, vol, hyg = jnp.full((1, 4), 3.0e8), jnp.full((1, 4), 3.0e-12), jnp.full((1, 4), 0.5)
+    fn = lambda qs: np.asarray(cam6_activate_single_updraft(  # noqa: E731
+        jnp.full(4, 0.5), T, rho, na, vol, hyg, jnp.array([1.6]), 10.0, qs=qs)[0][0])
+    cam, water = saturation_specific_humidity_cam_table(T, p), saturation_specific_humidity(T, p)
+    share = fn(cam) / fn(None)
+    np.testing.assert_array_equal(fn(None), fn(water))
+    assert np.all(np.abs(share[:2] - 1.0) < 1e-4), share
+    np.testing.assert_allclose(share[2:] - 1.0, [6.29e-4, 2.111e-3], rtol=0.01)
 
 
 def test_microp_aero_npccn_gradient():

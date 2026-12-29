@@ -62,18 +62,18 @@ from legoesm.atmosphere.physics.convection._zm_dilute import LWMAX
 from legoesm.atmosphere.physics.convection.config import ZhangMcFarlaneConfig
 from legoesm.atmosphere.physics.convection.mass_flux import compute_column_geometry
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
-from legoesm.core.smooth import smooth_clamp, smooth_relu
+from legoesm.core.smooth import positive_part_c1, smooth_clamp
 
 
 __all__ = ("CONVTRAN1_TRACERS", "cam6_detrain_condensate",
            "validate_detrain_widths", "validate_trigger_width",
+           "PARCEL_HEAT_CAPACITIES", "parcel_heat_capacities",
            "zhang_mcfarlane_convection")
 
 # CAM6 constituents with ``is_convtran1`` (micro_mg_cam.F90:416-435, MG2) that
 # zm_conv_intr.F90:829-846 transports with ``convtran``, mapped to legoESM
-# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI.  CAM's
-# NUMSNO has no legoESM tracer.
-CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r")
+# tracer names: CLDLIQ, CLDICE, NUMLIQ, NUMICE, RAINQM, SNOWQM, NUMRAI, NUMSNO.
+CONVTRAN1_TRACERS = ("q_c", "q_i", "N_c", "N_i", "q_r", "q_s", "N_r", "N_s")
 
 
 # --- CAM6 detrainment of ZM condensate (clubb_intr.F90:2345-2376) ---
@@ -166,6 +166,7 @@ def zhang_mcfarlane_convection(
     pblh: jax.Array | None = None,
     pref_edge: jax.Array | None = None,
     tracers: dict | None = None,
+    height_form: str = "pressure_thickness",
 ) -> tuple[ConvectionOutput, jax.Array]:
     """CAM6 Zhang-McFarlane deep convection tendencies for one step.
 
@@ -193,8 +194,12 @@ def zhang_mcfarlane_convection(
     tracers : dict, optional
         ``{name: (ncol, nlev)}`` moist tracers to transport with ``convtran``
         (the host passes the ``CONVTRAN1_TRACERS`` it carries).
+    height_form : str
+        Hydrostatic height form for ``z``/``zf`` (``_shared.HEIGHT_FORMS``);
+        ``"cam_fv"`` is CAM finite-volume's ``geopotential_t``.
     """
     validate_trigger_width(config.trigger_width_J_kg)
+    c_liquid, c_vapour = parcel_heat_capacities(config.parcel_heat_capacities)
     ncol, nlev = T.shape
     dtype = T.dtype
     q_v, p_full, p_half, u, v = (jnp.asarray(a, dtype) for a in (q_v, p_full, p_half, u, v))
@@ -203,7 +208,8 @@ def zhang_mcfarlane_convection(
     # the host hands exact zeros, on which the Fortran itself would NaN.
     q_v = jnp.maximum(q_v, Q_MIN_VAPOR)
 
-    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v)
+    dz, _, z = compute_column_geometry(T, p_full, p_half, q_v=q_v,
+                                       height_form=height_form)
     zf = jnp.concatenate(
         [jnp.cumsum(dz[:, ::-1], axis=1)[:, ::-1], jnp.zeros((ncol, 1), dtype)], axis=1)
     if config.land_fraction == "required":
@@ -234,7 +240,8 @@ def zhang_mcfarlane_convection(
         num_cin=int(config.num_cin), dmpdz=config.dmpdz,
         tiedke_add=config.tiedke_add, lwmax=LWMAX, c0_lnd=config.c0_lnd,
         c0_ocn=config.c0_ocn, alfa=config.alfa, limcnv_p_pa=config.limcnv_p_pa,
-        trigger_width=config.trigger_width_J_kg, pref_edge=pref_edge)
+        trigger_width=config.trigger_width_J_kg, pref_edge=pref_edge,
+        c_liquid=c_liquid, c_vapour=c_vapour)
 
     # zm_conv_tend: physics_update before zm_conv_evap (zm_conv_intr.F90:686).
     T1 = T + conv.heat / cp * dt
@@ -292,6 +299,26 @@ def zhang_mcfarlane_convection(
     return out, conv_prog_profile_new
 
 
+# ZhangMcFarlaneConfig.parcel_heat_capacities -> (liquid water, vapour)
+# [J/kg/K] of the parcel entropy, the one place CAM6's physics reads cpliq and
+# cpwv.  Tendencies are built from mass fluxes with c_pd, L_v and L_f, so the
+# choice moves CAPE and the mass flux, not the closure of ZM's column budgets.
+PARCEL_HEAT_CAPACITIES = {
+    "legoesm": (constants.c_pw, constants.c_pv),
+    "cam6": (constants.c_pw_cam, constants.c_pv_cam),
+}
+
+
+def parcel_heat_capacities(name) -> tuple[float, float]:
+    """``(c_liquid, c_vapour)`` for a ``parcel_heat_capacities`` name; raises
+    on an unknown one."""
+    if not isinstance(name, str) or name not in PARCEL_HEAT_CAPACITIES:
+        raise ValueError(
+            "ZhangMcFarlaneConfig parcel_heat_capacities must be one of "
+            f"{tuple(PARCEL_HEAT_CAPACITIES)}; got {name!r}")
+    return PARCEL_HEAT_CAPACITIES[name]
+
+
 def validate_trigger_width(w) -> None:
     """The one legal range of ``trigger_width_J_kg`` (0 = CAM's hard switch):
     :func:`legoesm.core.smooth.validate_smoothing_width`."""
@@ -340,18 +367,19 @@ def cam6_detrain_condensate(T: jax.Array, dlf: jax.Array,
     smoothed by default.  The ice fraction is
     ``smooth_clamp((268.15 - T)/30, 0, 1, sharpness=30/w_T)`` with
     ``w_T = config.detrain_phase_width_K`` (0.1 K), and ``max(0, dlf)`` in the
-    number sources is ``w_n smooth_relu(dlf/w_n, 1)`` with
-    ``w_n = config.detrain_number_width_kgkg_s`` (1e-12 kg/kg/s).  A width
-    of 0 recovers CAM's hard switch exactly (oracle match 1e-10).  At the
-    default: ``dum1`` departs from CAM by up to ``ln 2 w_T/30`` (~2.3e-3) at
-    the 268.15 / 238.15 K corners; it never exceeds 1 but dips ~1e-133 below
-    0 well above 268.15 K (fp64), so ``dq_i`` can be that fraction of ``dlf``
-    negative there;
-    the number sources gain ``~ln 2 w_n`` of ``dlf`` where CAM's ``dlf`` is 0
-    (a spurious droplet source ~0.3 /kg/s).  ``dq_c + dq_i = dlf`` still
-    holds.  Measured on the 15 CAM oracle columns (max |ours - CAM| / max |CAM|
-    per field): heating and dq_c / dq_i <= 1.6e-8, dN_c 1.1e-4 and dN_i
-    1.3e-4 (the dlf = 0 levels).  Per-case gaps are stored in
+    number sources is :func:`positive_part_c1` with
+    ``w_n = config.detrain_number_width_kgkg_s`` (1e-12 kg/kg/s): exactly 0
+    where nothing detrains, exactly ``dlf`` from ``w_n`` on, at most
+    ``4 w_n/27`` below it between.  Zero at zero matters: a softplus here put
+    12.7 crystals per kg into every layer below 238 K in each sub-step, and in
+    the tops of supercooled clouds MG2 grew them by vapour deposition into ice
+    that CAM does not have.  A width of 0 recovers CAM's hard switch exactly
+    (oracle match 1e-10).  At the default ``dum1`` departs from CAM by up to
+    ``ln 2 w_T/30`` (~2.3e-3) at the 268.15 / 238.15 K corners; it never
+    exceeds 1 but dips ~1e-133 below 0 well above 268.15 K (fp64), so ``dq_i``
+    can be that fraction of ``dlf`` negative there.  ``dq_c + dq_i = dlf``
+    still holds.  Measured on the 15 CAM oracle columns (max |ours - CAM| /
+    max |CAM| per field): every field <= 1.6e-8.  Per-case gaps are stored in
     tests/atmosphere/test_zm_detrain_oracle.py.
 
     Returns ``(dT_dt [K/s], dq_c_dt, dq_i_dt [kg/kg/s], dN_c_dt, dN_i_dt
@@ -362,8 +390,7 @@ def cam6_detrain_condensate(T: jax.Array, dlf: jax.Array,
     validate_detrain_widths(w_T, w_n)
     dum1 = smooth_clamp((_DETRAIN_T_LIQ_K - T) / _DETRAIN_RAMP_K, 0.0, 1.0,
                         math.inf if w_T == 0 else _DETRAIN_RAMP_K / w_T)
-    dlf_pos = (jnp.maximum(0.0, dlf) if w_n == 0
-               else w_n * smooth_relu(dlf / w_n, 1.0))
+    dlf_pos = positive_part_c1(dlf, math.inf if w_n == 0 else 1.0 / w_n)
     dq_c = dlf * (1.0 - dum1)
     dq_i = dlf * dum1
     dN_c = 3.0 * (dlf_pos * (1.0 - dum1)) / (

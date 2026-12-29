@@ -15,6 +15,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH)
 
 
 class AMIPExperimentConfig(NamedTuple):
@@ -257,6 +259,14 @@ class AMIPExperimentConfig(NamedTuple):
     bechtold_ifs_variant: str = "openifs"  # openifs | icon
     bechtold_icon_lpi: bool = False
     bechtold_icon_lfd: bool = False
+    cam_dry_adjustment: bool = False  # CAM6 dadadj, top 3 layers, first in the physics
+    cam_dry_adjustment_gate_width_K: float = 0.1  # RULE 5 width [K]; 0 = CAM's hard test
+    cam_dew_limiter: bool = False  # CAM6 qneg4 on the land-coupled MPAS surface flux
+    cam_dew_limiter_rel_width: float = 0.01  # RULE 5 band, fraction of |limit|; 0 = CAM
+    morrison_sed_cfl_substeps_width: float = 0.1  # RULE 5 width of the fall sub-step counts; 0 = MG2
+    # Segment-tail saturation adjustment switch width (microphysics none);
+    # mirrors ExperimentConfig.sat_adjust_rh_width.
+    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH
 
 
 def config_to_dict(config) -> dict:

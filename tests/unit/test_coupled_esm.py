@@ -291,6 +291,34 @@ class TestCoupledResumeStatePersistence(unittest.TestCase):
             self.assertIsNone(resumed._last_sfc_response)
             self.assertEqual(resumed._sst_mean_init,
                              self.driver._sst_mean_init)
+            # evap_frozen is not read from the buffer: a file from before it is complete
+            arrays = {k: src[k] for k in src.files if k != "sfcresp_.evap_frozen"}
+            self.assertEqual(len(arrays), len(src.files) - 1)
+            np.savez(Path(tmp2) / "coupled_day_0001.npz", **arrays)
+            resumed = _make_driver("slab_simple", days=1)
+            resumed.load_coupled_checkpoint(1.0, checkpoint_dir=tmp2)
+            for field in ("surface_mass_flux", "river_runoff_flux", "T_rad"):
+                np.testing.assert_array_equal(
+                    np.asarray(getattr(resumed._last_sfc_response, field)),
+                    np.asarray(getattr(self.driver._last_sfc_response, field)))
+            # A file from before the land's own albedo: its part of a shared cell is
+            # unknown, so radiation and the forcing both start on the static blend.
+            arrays = {k: src[k] for k in src.files if "albedo_land" not in k}
+            self.assertEqual(len(arrays), len(src.files) - 2)
+            np.savez(Path(tmp2) / "coupled_day_0001.npz", **arrays)
+            resumed = _make_driver("slab_simple", days=1)
+            resumed.load_coupled_checkpoint(1.0, checkpoint_dir=tmp2)
+            self.assertIsNone(resumed._last_sfc_response.albedo)
+            np.testing.assert_array_equal(
+                np.asarray(resumed._last_sfc_response.river_runoff_flux),
+                np.asarray(self.driver._last_sfc_response.river_runoff_flux))
+            # ... and one written inside a coupling window is refused
+            dt_key = next(k for k in arrays if k.endswith(".total_dt"))
+            arrays[dt_key] = np.full_like(src[dt_key], 1800.0)
+            np.savez(Path(tmp2) / "coupled_day_0001.npz", **arrays)
+            with self.assertRaisesRegex(ValueError, "inside a coupling window"):
+                _make_driver("slab_simple", days=1).load_coupled_checkpoint(
+                    1.0, checkpoint_dir=tmp2)
 
     def test_pre_v3_checkpoint_keeps_fresh_lag_and_drift(self):
         """Backward compat: a pre-v3 checkpoint (no sfcresp_*/sst_mean_init
@@ -748,6 +776,16 @@ class TestLandModeDispatch(unittest.TestCase):
                                   output_dir=tempfile.mkdtemp())
         with self.assertRaisesRegex(ValueError, "(?i)unknown land_mode"):
             driver.setup()
+
+    def test_ice_sheet_firn_is_refused_for_the_couplers_own_land(self):
+        from types import SimpleNamespace
+        from legoesm.driver.coupled_config import preset_aquaplanet
+        from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+        atm = SimpleNamespace(grid=SimpleNamespace(grid_shape_2d=(2, 2)), config=SimpleNamespace(
+            geography="", land_ice_sheet_firn_density_kg_m3=400.0))
+        with self.assertRaisesRegex(ValueError, "keeps deep ice"):
+            CoupledESMDriver._init_coupler(SimpleNamespace(
+                coupled_cfg=preset_aquaplanet(land_mode="multilayer"), _atm=atm))
 
 
 if __name__ == "__main__":

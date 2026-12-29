@@ -56,6 +56,13 @@ def compute_tile_fractions(
                          f_land=f_land, f_lake=f_lake)
 
 
+def ice_stress_fraction(ice_resp: TileResponse, fracs: TileFractions) -> jax.Array:
+    """Share of the cell over which wind and ocean drag the ice: the cover the ice
+    equation has used (``TileResponse.stress_cover``), else the ice fraction."""
+    cover = ice_resp.stress_cover
+    return fracs.f_ice if cover is None else (fracs.f_ocean + fracs.f_ice) * cover
+
+
 def blend_tiles(
     ocean_resp: TileResponse,
     ice_resp: TileResponse,
@@ -66,6 +73,10 @@ def blend_tiles(
     """Area-weighted blending of tile responses into a single SurfaceToAtm.
 
     result_field = f_ocean * ocean + f_ice * ice + f_land * land + f_lake * lake
+
+    The stresses of ice with a rheology have ``ice_stress_fraction`` for ``f_ice``: a mean
+    over neighbours, at the time of the solve.  The weights of a stress then add up to 1
+    only nearly, but air, ice and water count each exchange over the same area.
 
     Fractions are continuous floats — no hard conditionals.
     """
@@ -85,6 +96,11 @@ def blend_tiles(
 
     def _blend(o, i, l, k):
         return fo * o + fi * i + fl * l + fk * k
+
+    f_stress = ice_stress_fraction(ice_resp, fracs)
+
+    def _blend_stress(o, i, l, k):
+        return fo * o + f_stress * i + fl * l + fk * k
 
     def _blend_exchange(o, i, l, k):
         # Ice term is per-grid-cell (per-water-area) -> weight by f_water; the
@@ -166,10 +182,10 @@ def blend_tiles(
         lhflx=(fo * ocean_resp.lhflx
                + f_water * _ice_lhflx_cell
                + fl * land_resp.lhflx + fk * lake_resp.lhflx),
-        tau_x=_blend(ocean_resp.tau_x, ice_resp.tau_x,
-                     land_resp.tau_x, lake_resp.tau_x),
-        tau_y=_blend(ocean_resp.tau_y, ice_resp.tau_y,
-                     land_resp.tau_y, lake_resp.tau_y),
+        tau_x=_blend_stress(ocean_resp.tau_x, ice_resp.tau_x,
+                            land_resp.tau_x, lake_resp.tau_x),
+        tau_y=_blend_stress(ocean_resp.tau_y, ice_resp.tau_y,
+                            land_resp.tau_y, lake_resp.tau_y),
         lw_up=_blend(ocean_resp.lw_up, ice_resp.lw_up,
                      land_resp.lw_up, lake_resp.lw_up),
         u_ocean_sfc=_blend(ocean_resp.u_ocean_sfc, ice_resp.u_ocean_sfc,
@@ -197,11 +213,11 @@ def blend_tiles(
             lake_resp.ocean_heat_extraction,
         ),
         # Tile-blended back-reaction stress on the ocean.  Audit F9.
-        ocean_stress_x=_blend(
+        ocean_stress_x=_blend_stress(
             ocean_resp.ocean_stress_x, ice_resp.ocean_stress_x,
             land_resp.ocean_stress_x, lake_resp.ocean_stress_x,
         ),
-        ocean_stress_y=_blend(
+        ocean_stress_y=_blend_stress(
             ocean_resp.ocean_stress_y, ice_resp.ocean_stress_y,
             land_resp.ocean_stress_y, lake_resp.ocean_stress_y,
         ),
@@ -235,4 +251,12 @@ def blend_tiles(
         ice_lake_freshwater_flux=(
             f_water * ice_resp.freshwater_flux + fk * lake_resp.freshwater_flux
         ),
+        # All the water of the ice tile, the land's own part; a frozen lake keeps
+        # its water liquid in its books.
+        evap_frozen=(
+            f_water * ice_resp.surface_mass_flux
+            + (0.0 if land_resp.frozen_mass_flux is None
+               else fl * land_resp.frozen_mass_flux)
+        ),
+        albedo_land=land_resp.albedo,
     )

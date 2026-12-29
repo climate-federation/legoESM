@@ -510,8 +510,21 @@ def apply_run_precision(args) -> None:
     point. The canonical bridge sets the global policy + x64 and installs the
     mixed-mode per-module overrides; unknown modes raise (dispatch-hardening).
     """
+    from legoesm.core.precision import resolve_dtype, set_module_override
     from legoesm.runtime.precision import apply_precision
     apply_precision(args.precision)
+    if args.precision == "fp32" and not args.no_conservation_fixer:
+        # RULE 0 (#2985): fp32 sums of the global totals (~1e19 K m^3) leak
+        # heat, so the fixer's budgets accumulate in fp64; state and kernels
+        # stay fp32.  Check the RESOLVED dtype: it is fp32 when x64 is off.
+        set_module_override("ocean_diagnostics", accumulate="fp64")
+        if resolve_dtype("ocean_diagnostics", "accumulate") != jnp.float64:
+            raise SystemExit(
+                "--precision fp32 with the conservation fixer needs fp64 "
+                "budget sums, but float64 is not available (JAX x64 is off, or "
+                "the backend has none), and fp32 sums leak heat and salt "
+                "(#2985). Enable x64 (JAX_ENABLE_X64=1), use another "
+                "--precision, or pass --no-conservation-fixer.")
 
 
 # ===========================================================================
@@ -610,7 +623,8 @@ def parse_args(argv: list[str] | None = None):
                    choices=["fp32", "fp64", "mixed"],
                    help=(
                        "Precision policy (default fp64 = prior OMIP behavior): "
-                       "fp32 (storage+compute float32), fp64 (all float64), or "
+                       "fp32 (storage+compute float32; the conservation fixer "
+                       "still sums its budgets in fp64), fp64 (all float64), or "
                        "mixed (fp32 storage/compute, fp64 accumulate/control + "
                        "fp64 overrides on the precision-sensitive ocean kernels "
                        "barotropic_solver/pressure_gradient/equation_of_state/"
@@ -794,10 +808,13 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--physics", type=str, default="full",
                    choices=["full", "minimal", "none"])
     p.add_argument("--water-type", type=str, default="II",
-                   choices=["I", "IA", "IB", "II", "III"])
+                   choices=["I", "IA", "IB", "II", "III"],
+                   help=("Jerlov water type of --sw-penetration jerlov_2band "
+                         "(no other value than II with 'auto')."))
     p.add_argument("--sw-penetration", type=str, default="auto",
                    choices=["auto", "jerlov_2band", "sweeney_2band", "ohlmann_2003"],
-                   help=("Column shortwave scheme on the JRA55 MPAS/tripole lanes: "
+                   help=("Column shortwave scheme on the JRA55 MPAS/tripole lanes "
+                         "(jerlov_2band also on lat-lon with --bathymetry): "
                          "'auto' = the lanes' historical two-band type-II with the "
                          "0.94 skin split (byte-identical); 'jerlov_2band' = two-band "
                          "with --water-type; 'sweeney_2band' = FESOM2's chlorophyll "
@@ -2004,8 +2021,16 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             from legoesm.ocean.physics.lateral_mixing.config import (
                 LateralMixingConfig,
             )
+            from legoesm.ocean.physics.surface_forcing.config import (
+                SurfaceForcingConfig,
+            )
             bathy_physics = OceanPhysicsConfig(
                 vertical_mixing=vertical_mixing,
+                # Read by the external-forcing shortwave stage, as on the
+                # tripole; the defaults equal SurfaceForcingConfig().
+                surface_forcing=SurfaceForcingConfig(
+                    shortwave_scheme=sw_scheme,
+                    shortwave_water_type=water_type),
                 convection=OceanConvectionConfig(
                     scheme="enhanced_diffusion",
                     enhanced_diffusion=EnhancedDiffusionConfig(
@@ -3090,7 +3115,8 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
       3. Build AtmToSurface from the slice + model lat/lon + day.
       4. Call ``ocean_tile_response`` with surface SST and zero ocean
          current (forced runs at 1° treat |u_o| << |u_a|).
-      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up.
+      5. Compute net heat flux into ocean from SW/LW/SH/LH + LW up; the
+         heat of rain, snow and evaporation is added after step 6.
       6. Build FreshwaterForcing with E from the latent heat flux.
       7. Step the ocean model with ``freshwater=``, ``surface_forcing=``,
          and (if enabled) ``sponge=``.
@@ -3101,6 +3127,7 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     flags in ``jra55_state`` gate each piece independently.
     """
     from legoesm.coupler.coupler import ocean_tile_response
+    from legoesm.coupler.ocean_forcing import add_surface_water_heat
     from legoesm.forcing.jra55_do import (
         jra55_to_atm_surface,
         jra55_to_freshwater,
@@ -3168,9 +3195,9 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
     slc = slc._replace(friver=_route_runoff_stack(
         slc.friver[None], jra55_state.get("runoff_map"),
         static=jra55_state.get("runoff_static"))[0])
-    fw = jra55_to_freshwater(slc, tile_resp.lhflx, evap=tile_resp.surface_mass_flux)
+    fw = jra55_to_freshwater(slc, evap=tile_resp.surface_mass_flux)
     sf = OceanSurfaceForcing(
-        sw_down=atm.sw_down,
+        sw_down=sw_net if jra55_state.get("sw_net_to_forcing", False) else atm.sw_down,
         q_net=q_net,
         tau_x=tile_resp.tau_x * ramp,
         tau_y=tile_resp.tau_y * ramp,
@@ -3179,6 +3206,9 @@ def _jra55_step(state, step_idx, dt, model, jra55_state):
         # the sea-ice blend: P - E + R + ice_fw, SSS restoring excluded.
         freshwater=net_freshwater_flux(fw._replace(restoring=None)),
     )
+    sf = add_surface_water_heat(
+        sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+        T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
 
     if jra55_state.get("enable_sponge", False):
         sponge = _build_sponge_forcing(jra55_state)
@@ -3457,7 +3487,8 @@ def _preload_jra55_full_cache(jra55_state):
     - ``cache_length_days``: float, total cache duration
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import JRA55_VARIABLES, RECORDS_PER_DAY
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ds = xr.open_zarr(str(cache_path), decode_times=False)
@@ -3531,7 +3562,7 @@ def _jra55_block_record_window(start_step_idx, n_steps, dt,
     ``legoesm.forcing.jra55_do.load_jra55_slice`` (no silent synthetic
     forcing from a clamped stale record).
     """
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_length_days = n_cache_records / RECORDS_PER_DAY
     start_day = start_step_idx * dt / 86400.0
@@ -3652,9 +3683,8 @@ def _preload_jra55_raw_records(start_step_idx, n_steps, dt, jra55_state):
       body to compute interpolation weights
     """
     import xarray as xr
-    from legoesm.forcing.jra55_do import (
-        JRA55_VARIABLES, RECORDS_PER_DAY,
-    )
+    from legoesm.forcing.jra55_do import JRA55_VARIABLES
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     cache_path = jra55_state["cache_path"]
     ref_year = jra55_state["ref_year"]
@@ -3759,7 +3789,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4002,6 +4033,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                 # freshwater=fw only.
                 sf = sf._replace(freshwater=net_freshwater_flux(
                     fw._replace(restoring=None)))
+            sf = add_surface_water_heat(
+                sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
             if zero_fluxes:
                 fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                 sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -4081,14 +4115,15 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     """
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
-    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.coupler.ocean_forcing import (
+        add_surface_water_heat, omip_sea_ice_surface_forcing)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         cos_zenith_angle, solar_declination,
     )
-    from legoesm.forcing.jra55_do import RECORDS_PER_DAY
+    from legoesm.core.jra55_schema import RECORDS_PER_DAY
 
     coupler_cfg = jra55_state["coupler_cfg"]
     co2_ppmv = float(jra55_state["co2_ppmv"])
@@ -4383,6 +4418,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     # (#2234).
                     sf = sf._replace(freshwater=net_freshwater_flux(
                         fw._replace(restoring=None)))
+                sf = add_surface_water_heat(
+                    sf, fw, precip_total=atm.precip_total, precip_snow=atm.precip_snow,
+                    T_air_K=atm.T_lowest, ocean_sst_K=sst_K)
                 if zero_fluxes:
                     fw = jax.tree_util.tree_map(jnp.zeros_like, fw)
                     sf = jax.tree_util.tree_map(jnp.zeros_like, sf)
@@ -6147,8 +6185,8 @@ def _save_output(output_dir: Path, diag, args, grid_type, wall_time, ok,
 
 def check_shortwave_options(args, grid_type: str) -> None:
     """Refuse shortwave options the selected lane would never read."""
-    tripole_jra55 = (grid_type == "tripole"
-                     and getattr(args, "forcing_mode", "restoring") == "jra55_do_tropical")
+    jra55 = getattr(args, "forcing_mode", "restoring") == "jra55_do_tropical"
+    tripole_jra55 = grid_type == "tripole" and jra55
     sw = getattr(args, "sw_penetration", "auto")
     if getattr(args, "sw_skin_fraction", None) is not None and (
             sw != "jerlov_2band" or not tripole_jra55):
@@ -6157,6 +6195,25 @@ def check_shortwave_options(args, grid_type: str) -> None:
     if sw == "ohlmann_2003" and not tripole_jra55:
         raise ValueError("--sw-penetration ohlmann_2003 is implemented on the "
                          "tripole lane with jra55_do_tropical forcing only")
+    if sw == "sweeney_2band" and not (jra55 and grid_type in ("mpas", "tripole")):
+        raise ValueError("--sw-penetration sweeney_2band is implemented on the "
+                         "MPAS and tripole lanes with jra55_do_tropical forcing only")
+    # The flat-bottom lat-lon setup ships physics=None, so it has nowhere to
+    # carry the scheme.
+    if sw == "jerlov_2band" and not (jra55 and (
+            grid_type in ("mpas", "tripole")
+            or (grid_type == "latlon"
+                and getattr(args, "bathymetry", None) is not None))):
+        raise ValueError("--sw-penetration jerlov_2band is read only with "
+                         "jra55_do_tropical forcing on the MPAS and tripole lanes "
+                         "and on the lat-lon lane with --bathymetry")
+    if sw != "jerlov_2band" and getattr(args, "water_type", "II") != "II":
+        raise ValueError(f"--water-type has no effect with --sw-penetration {sw}; "
+                         "it is read by jerlov_2band only")
+    if (getattr(args, "chl_clim", None) is not None
+            and sw not in ("sweeney_2band", "ohlmann_2003")):
+        raise ValueError("--chl-clim is read only by --sw-penetration "
+                         "sweeney_2band and ohlmann_2003")
 
 
 def run_omip_single(grid_type: str, args) -> dict:
@@ -7406,10 +7463,10 @@ def run_omip_single(grid_type: str, args) -> dict:
                 jra55_state["spmd_ice_ok"] = True   # gated above: thermo-only tile
         if _nd > 1:
             from functools import partial
+            from legoesm.ocean.mpas_config import halo_depth_for_config
             from legoesm.parallel.voronoi_spmd_ocean import (
                 build_mpas_ocean_spmd_layout,
                 gather_state_mpas_ocean_spmd,
-                halo_depth_for_config,
                 make_sharded_mpas_ocean_step,
                 n_real_cells,
                 shard_cell_stack_spmd,

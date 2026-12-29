@@ -44,6 +44,13 @@ def test_partition_and_schedule(grid, n_dev, depth):
         assert np.array_equal(lay.src["c"][d][nb], np.asarray(grid.c2e2c)[lay.src["c"][d][own]])
         e = g.c2e[d][own]
         assert np.array_equal(lay.src["e"][d][e], np.asarray(grid.c2e)[lay.src["c"][d][own]])
+        gid = lay.src["c"][d][own]
+        assert np.array_equal(g.rbf_vec_coeff_c1[d][own], np.asarray(grid.rbf_vec_coeff_c1)[gid])
+        assert np.array_equal(g.rbf_vec_coeff_c2[d][own], np.asarray(grid.rbf_vec_coeff_c2)[gid])
+        if depth >= 2:                          # the edges of the neighbour cells are local
+            e9 = g.c2e2c2e[d][own]
+            assert (e9 >= 0).all()
+            assert np.array_equal(lay.src["e"][d][e9], np.asarray(grid.c2e2c2e)[gid])
         assert np.array_equal(g.cell_area[d], np.asarray(grid.cell_area)[lay.src["c"][d]])
 
 

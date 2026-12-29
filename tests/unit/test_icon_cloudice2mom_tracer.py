@@ -278,6 +278,7 @@ def test_scm_icon_stage5(scheme, variant):
     ("seifert_beheng", "icon_2mom", True),
     ("icon_cloudice2mom", "gsam_m2005", False),
 ])
+@pytest.mark.usefixtures("float64")
 def test_scm_public_option_dispatch_and_subsidence(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
@@ -368,6 +369,7 @@ def _assert_hydrostatic_column_water(state, water, widths, out, coord, dt):
     ("seifert_beheng", "icon_2mom", True),
     ("icon_cloudice2mom", "gsam_m2005", False),
 ])
+@pytest.mark.usefixtures("float64")
 def test_scm_option_kernel_closes_host_column_water(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel, with_prescribed_w
@@ -625,6 +627,7 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, l
     ("hybrid", "thompson", "gsam_m2005", False),
 ])
 @pytest.mark.parametrize("grid_type", ["cubed_sphere", "latlon"])
+@pytest.mark.usefixtures("float64")
 def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertical_coord):
     import jax.numpy as jnp
     from legoesm import constants
@@ -672,10 +675,6 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertic
     inputs = {}
     if vertical_coord == "hybrid":
         omega = jnp.broadcast_to(-sigma.sigma_full, T.shape)
-        if scheme == "thompson":
-            with pytest.raises(ValueError, match="PURE-sigma.*hybrid"):
-                step(host_omega=omega)
-            return
         with pytest.raises(ValueError, match="native pressure velocity"):
             step()
         # Exercise the full-level Pa/s hand-off independently of dycore dispatch.
@@ -701,7 +700,7 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertic
 
     for i in range(2):
         out = step(**inputs)
-        assert set(out.option_tendencies) == set(options)
+        assert set(out.option_tendencies or ()) == set(options)
         water = {**q, **options}
         rates = {k: (out.option_tendencies[k] if k in options else getattr(out, f"d{k}_dt"))
                  for k in water_names}
@@ -811,14 +810,15 @@ def test_fv3_duo_option_uses_post_remap_full_level_omega(scheme, variant, tmp_pa
     _, kernel, kernel_cfg = get_microphysics_fn(micro_cfg)
     checked = []
 
+    # Over uniform p_s the lane's v . grad p is rounding, not an exact zero.
     def check_w(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
         w = diagnose_grid_w_from_omega(jnp.broadcast_to(omega, T.shape), T, p_full, q_v)
         if variant == "icon_2mom":
-            np.testing.assert_array_equal(kwargs["w_half"][:, 1:-1],
-                                          (w[:, :-1] + w[:, 1:]) / 2)
+            np.testing.assert_allclose(kwargs["w_half"][:, 1:-1],
+                                       (w[:, :-1] + w[:, 1:]) / 2, rtol=1e-12)
             np.testing.assert_array_equal(kwargs["w_half"][:, [0, -1]], 0)
         else:
-            np.testing.assert_array_equal(kwargs["w"], w)
+            np.testing.assert_allclose(kwargs["w"], w, rtol=1e-12)
         checked.append(True)
         return kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
 

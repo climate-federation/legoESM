@@ -1,0 +1,9 @@
+RESULT coverage mo_snow_ice_reff lines 1-99999: 51/51 executable lines executed, 0 never executed, 0 lines with an untaken branch
+  branch-counts mo_snow_ice_reff:109: [10388, 4464]  | IF (temp < tmelt) THEN
+  branch-counts mo_snow_ice_reff:123: [7778, 656]  | IF (x > 0._wp) THEN
+  branch-counts mo_snow_ice_reff:139: [5755, 2679]  | IF (x > 0._wp) THEN
+  branch-counts mo_snow_ice_reff:161: [6785, 641]  | IF (iwc > 0._wp) THEN
+RESULT coverage mo_aes_graupel lines 451-533: 20/20 executable lines executed, 0 never executed, 0 lines with an untaken branch
+  branch-counts mo_aes_graupel:485: [17646, 4632]  | IF (rho_s > qmin) THEN
+  branch-counts mo_aes_graupel:510: [17646, 4632]  | IF (rho_s > qmin) THEN
+  control mo_aes_graupel: 276 never-executed lines outside lines 451-533 (code this oracle does not call)

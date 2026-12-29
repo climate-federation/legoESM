@@ -64,7 +64,7 @@ import jax.numpy as jnp
 from jax import lax, nn
 
 from legoesm.atmosphere.physics.clouds.config import CloudConfig
-from legoesm.core.smooth import (cap_ln, floor_ln, ramp_above_ln, smooth_min,
+from legoesm.core.smooth import (cap_ln, floor_ln, ramp_above_ln, smooth_min, stable_div,
                                  validate_smoothing_width)
 from legoesm.thermo import (
     mixing_ratio_to_specific_humidity,
@@ -72,8 +72,11 @@ from legoesm.thermo import (
     saturation_mixing_ratio_goff,
     saturation_mixing_ratio_ice,
     saturation_specific_humidity,
+    saturation_specific_humidity_goff_gratch,
     saturation_vapor_pressure_goff,
+    saturation_vapor_pressure_goff_gratch,
     saturation_vapor_pressure_ice_flatau,
+    saturation_vapor_pressure_ice_goff_gratch,
 )
 from legoesm import constants
 
@@ -665,7 +668,8 @@ def _partial_coverage_factor(
     # Floor only guards the 0/0 at cf=0 AND tau_grid=0 (a cloud-free layer,
     # where the path it multiplies is itself zero); it never perturbs a real
     # cloud, since the denominator is then >= min(gamma0 cf, tau_grid) >> eps.
-    return num / jnp.maximum(num + (1.0 - cf) * tau_grid, 1.0e-30)
+    # Avoid a denominator-squared cotangent overflowing at the fp32 floor.
+    return stable_div(num, jnp.maximum(num + (1.0 - cf) * tau_grid, 1.0e-30))
 
 
 # --- LW grey absorption surrogate (geometric-optics limit) ---
@@ -772,7 +776,7 @@ def _partial_coverage_factor_lw(tau_ic: jnp.ndarray, cf: jnp.ndarray) -> jnp.nda
     # exact limit is 1; the untaken branch is finite (denominator floored).
     return jnp.where(
         tau_abs_grid > 1.0e-30,
-        tau_eff / jnp.maximum(tau_abs_grid, 1.0e-30),
+        stable_div(tau_eff, jnp.maximum(tau_abs_grid, 1.0e-30)),
         jnp.ones_like(tau_abs_grid),
     )
 
@@ -917,6 +921,7 @@ def cam6_ice_stratus_fraction(
     trop_cloud_top_press: float,
     trop_cloud_taper_lnp_width: float,
     return_qsatfac: bool = False,
+    troplev: jnp.ndarray | None = None,
 ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
     """CAM6 ice-stratus fraction ``aist`` (cldfrc2m.F90 aist_vector, iceopt=5).
 
@@ -928,7 +933,10 @@ def cam6_ice_stratus_fraction(
     TOP interface first satisfies ``tP >= pint(k)`` scanning upward
     (tropopause.F90:398-403), and ``k <= troplev`` (clubb_intr.F90) is every
     layer whose top-interface pressure ``p_top <= tP`` -- the layer that
-    straddles the tropopause counts as stratosphere.
+    straddles the tropopause counts as stratosphere.  ``troplev`` (ncol,) is that
+    layer as CAM finds it (:func:`cam_chem_tropopause_level`; an index, so no
+    gradient flows through the search); ``None`` puts ``tP`` on the fixed surface
+    :func:`cam6_tropopause_analytic` instead, up to about 100 hPa too high.
 
     ``return_qsatfac=True`` (CloudConfig.cam6_do_subgrid_growth) also returns
     the ramp term of cldfrc2m.F90:1116-1117 ``qsatfac = max(min(qv/qs, 1),
@@ -943,10 +951,12 @@ def cam6_ice_stratus_fraction(
     (clubb_intr.F90:2536); legoESM's MG2 runs on every level, so there the
     term is blended to 1 (qsfm = 1) by the same top taper as aist.
 
-    DEPARTURE (curves): CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``)
-    and ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff
-    liquid curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart
-    over 200-273 K).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
+    DEPARTURE (curves) at the default ``config.cam6_saturation_curves =
+    "legoesm"``: CAM's ``qs`` is Goff-Gratch liquid (``qsat_water``) and
+    ``esi`` Goff-Gratch ice; here ``qs``/``esl`` are the shared Goff liquid
+    curve and ``esi`` the Flatau (1992) ice polynomial (< 0.5 % apart over
+    200-273 K).  ``"goff_gratch"`` uses CAM's three curves (``qs`` with its
+    ``q = 1`` cap, smooth by the thermo default).  Shapes (ncol, nlev); ``lat_rad`` (ncol,) [rad];
     ``p_top`` (ncol, nlev) is each layer's top-interface pressure [Pa].
 
     Top cutoff: clubb_intr.F90:2535 ``aist(:,:top_lev-1) = 0`` above CLUBB's
@@ -967,11 +977,24 @@ def cam6_ice_stratus_fraction(
     the cut level can differ by one layer and a layer exactly at the top
     pressure keeps weight 0.5.
     """
-    q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
-    esl = saturation_vapor_pressure_goff(T)
-    esi = saturation_vapor_pressure_ice_flatau(T)
+    if config.cam6_saturation_curves == "goff_gratch":
+        # CAM's own: qsat_water, svp_water, svp_ice (cldfrc2m.F90:1010, :1023-1024)
+        q_s = saturation_specific_humidity_goff_gratch(T, p_full)
+        esl = saturation_vapor_pressure_goff_gratch(T)
+        esi = saturation_vapor_pressure_ice_goff_gratch(T)
+    elif config.cam6_saturation_curves == "legoesm":
+        q_s = mixing_ratio_to_specific_humidity(saturation_mixing_ratio_goff(T, p_full))
+        esl = saturation_vapor_pressure_goff(T)
+        esi = saturation_vapor_pressure_ice_flatau(T)
+    else:
+        raise ValueError(
+            "CloudConfig cam6_saturation_curves must be one of ('legoesm', "
+            f"'goff_gratch'); got {config.cam6_saturation_curves!r}")
     rhi = (q_v + q_i) / jnp.maximum(q_s, 1.0e-30) * (esl / jnp.maximum(esi, 1.0e-30))
-    strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
+    if troplev is None:
+        strat = p_top <= cam6_tropopause_analytic(lat_rad)[:, None]
+    else:
+        strat = jnp.arange(T.shape[1]) <= troplev[:, None]
     rhmini = jnp.where(strat, config.cam6_rhminis, config.cam6_rhmini)
     rhmaxi = jnp.where(strat, config.cam6_rhmaxis, config.cam6_rhmaxi)
     ramp = rhmaxi - rhmini
@@ -1050,10 +1073,17 @@ _SN_CONCLD_MAX = 0.80        # clubb_intr.F90:2512 concld cap
 _SN_QS_DES = 1.0e-7          # :2576 snow mass needed for a diameter [kg/kg]
 _MG2_RHOSN = 250.0           # micro_mg_utils rhosn, bulk snow density [kg/m3]
 _MG2_RHOWS = 917.0           # micro_mg_utils rhows, solid ice density [kg/m3]
+# Particles of a layer with hardly any stratiform cloud (micro_mg_cam.F90:1637-1639,
+# :2640-2643): its condensate is deep convection's, for which MG2 holds no sizes.
+_CONV_AST_MAX = math.nextafter(1.0e-4, 0.0)  # CAM tests cover < 1e-4: at 1e-4 the sizes are MG2's
+_CONV_DROP_MU = 5.3          # mucon, droplet shape; slope (mucon + 1)/dcon
+_CONV_DROP_D_M = 25.0e-6     # dcon [m]
+_CONV_DROP_R_M = 0.5 * (_CONV_DROP_MU + 3.0) * _CONV_DROP_D_M / (_CONV_DROP_MU + 1.0)
+_CONV_ICE_DEI_M = 50.0e-6    # deicon = 50, in micron (history dei_cloud), diameter of solid ice [m]
 
 
 def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
-                            log_width=0.0):
+                            log_width=0.0, q_snow_in=None):
     """CAM6 snow fields the radiation reads: ``(cldfsnow, icswp, des)``.
 
     micro_mg_cam.F90 (cam_cesm2_1_rel_60): cldfsnow at :2309-2319 (starts
@@ -1066,18 +1096,23 @@ def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
     CLUBB's cloud_frac still equal to alst there.  ``n_snow`` is per kg;
     ``rho = p/(R_d T)`` as CAM (it cancels in the diameter).
 
+    ``q_snow_in``: the snow mass of the fraction and the path, CAM's ``qsout``: what the last
+    MG2 sub-step started from (``qsout = qs``, micro_mg2_0.F90:1990), while the diameter
+    reads the snow that came out of it.  ``None`` = ``q_snow`` for all.
+
     One guard beyond CAM: a cell with snow mass but zero snow number (MG2
     keeps the number bounded away from zero, legoESM's tracer need not)
     gets des = 0, i.e. no snow optics, instead of an infinite diameter.
     """
     rho = p_full / (constants.R_d * T)
+    q_snow_in = q_snow if q_snow_in is None else q_snow_in
     if log_width == 0:
         concld = jnp.minimum(deepcu, _SN_CONCLD_MAX)
         cldfsnow = jnp.where((cld > _SN_MINCLD) & (concld < _SN_MINCLD)
                              & (q_liq < _SN_QLIQ_MIN), 0.0, cld)
-        cldfsnow = jnp.where((cldfsnow <= _SN_MINCLD) & (q_snow > _SN_QS_FRAC),
+        cldfsnow = jnp.where((cldfsnow <= _SN_MINCLD) & (q_snow_in > _SN_QS_FRAC),
                              _SN_FRAC_NOCLD, cldfsnow)
-        icswp = q_snow / jnp.maximum(_SN_MINCLD, cldfsnow) * dp / constants.g
+        icswp = q_snow_in / jnp.maximum(_SN_MINCLD, cldfsnow) * dp / constants.g
         on = (q_snow >= _SN_QS_DES) & (n_snow > 0.0)
         qs_on = jnp.where(on, q_snow, 1.0)
         n_on = jnp.where(on, n_snow, 1.0)
@@ -1095,9 +1130,9 @@ def cam6_snow_for_radiation(cld, deepcu, q_liq, q_snow, n_snow, T, p_full, dp,
     r = functools.partial(ramp_above_ln, log_width=w)
     zero_w = r(cld, _SN_MINCLD) * (1.0 - r(deepcu, _SN_MINCLD)) * (1.0 - r(q_liq, _SN_QLIQ_MIN))
     cldfsnow = cld * (1.0 - zero_w)
-    nocld_w = (1.0 - r(cldfsnow, _SN_MINCLD)) * r(q_snow, _SN_QS_FRAC)
+    nocld_w = (1.0 - r(cldfsnow, _SN_MINCLD)) * r(q_snow_in, _SN_QS_FRAC)
     cldfsnow = cldfsnow + nocld_w * (_SN_FRAC_NOCLD - cldfsnow)
-    icswp = q_snow / floor_ln(cldfsnow, _SN_MINCLD, w) * dp / constants.g
+    icswp = q_snow_in / floor_ln(cldfsnow, _SN_MINCLD, w) * dp / constants.g
     on = n_snow > 0.0
     qs_on = jnp.where(on, jnp.maximum(q_snow, _SN_QS_DES), 1.0)
     n_on = jnp.where(on, n_snow, 1.0)
@@ -1203,6 +1238,8 @@ def compute_cloud_properties(
     n_snow: jnp.ndarray | None = None,
     n_cloud_specified: float | None = None,
     icon_koe_clouds=None,
+    ice_stratus_fraction: jnp.ndarray | None = None,
+    q_snow_in: jnp.ndarray | None = None,
 ) -> CloudProperties:
     """Compute diagnostic cloud fraction and cloud optical properties.
 
@@ -1233,6 +1270,12 @@ def compute_cloud_properties(
         The run's CLUBB config, required by scheme ``cam6_clubb`` (raises if
         None): its ``trop_cloud_top_press`` / ``trop_cloud_taper_lnp_width``
         zero the ice-stratus fraction above CLUBB's top (clubb_intr.F90:2535).
+    ice_stratus_fraction : jnp.ndarray or None
+        CAM's AIST of the last macrophysics sub-step (ncol, nlev), read by
+        ``cam6_clubb`` with ``config.cam6_carried_cover`` in place of its own.
+    q_snow_in : jnp.ndarray or None
+        Snow mass the last MG2 sub-step started from (ncol, nlev), read by
+        ``config.cam6_snow_in_rad`` (:func:`cam6_snow_for_radiation`).
     n_cloud_in_cloud : bool
         True when ``n_cloud`` is an IN-CLOUD droplet number (the aerosol/CCN
         activated number, CAM6 MG2 ``nccons`` convention ``ncic = ncnst/rho``),
@@ -1389,10 +1432,20 @@ def compute_cloud_properties(
                 "(or neither); got one of them None.")
         q_i = jnp.zeros_like(T) if q_ice is None else jnp.maximum(q_ice, 0.0)
         alst = jnp.clip(cloud_fraction_override, 0.0, 1.0)
-        aist = cam6_ice_stratus_fraction(
-            q_v, T, p_full, q_i, lat, config, p_half[:, :-1],
-            trop_cloud_top_press=clubb_config.trop_cloud_top_press,
-            trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width)
+        if config.cam6_carried_cover != (ice_stratus_fraction is not None):
+            raise ValueError(
+                "CloudConfig.cam6_carried_cover=True reads the ice cover of the "
+                "last macrophysics sub-step (PhysicsState.ice_cloud_fraction), "
+                f"False computes it here; got cam6_carried_cover="
+                f"{config.cam6_carried_cover} and ice_stratus_fraction "
+                f"{'None' if ice_stratus_fraction is None else 'given'}.")
+        if ice_stratus_fraction is not None:
+            aist = ice_stratus_fraction
+        else:
+            aist = cam6_ice_stratus_fraction(
+                q_v, T, p_full, q_i, lat, config, p_half[:, :-1],
+                trop_cloud_top_press=clubb_config.trop_cloud_top_press,
+                trop_cloud_taper_lnp_width=clubb_config.trop_cloud_taper_lnp_width)
         if conv_mass_flux_up is None:
             # No deep-convection producer wired (a scheme that publishes no
             # updraft mass flux): deepcu = 0, exactly CAM's value when the
@@ -1675,7 +1728,8 @@ def compute_cloud_properties(
         _cldfsnow, _icswp, _des = cam6_snow_for_radiation(
             cf, _deepcu_cam6, q_c, jnp.maximum(q_snow, 0.0),
             jnp.maximum(n_snow, 0.0), T, p_full, dp,
-            log_width=config.cam6_rad_gate_log_width)
+            log_width=config.cam6_rad_gate_log_width,
+            q_snow_in=None if q_snow_in is None else jnp.maximum(q_snow_in, 0.0))
 
     # Effective radii (constant for now): ``broadcast_to`` produces a
     # zero-copy logical view, whereas ``jnp.full_like(T, scalar)``
@@ -1936,6 +1990,16 @@ def compute_cloud_properties(
         r_eff_ice = jnp.broadcast_to(
             jnp.asarray(config.r_eff_ice, dtype=_scalar_dtype), T.shape,
         )
+    if config.cam6_rad_prognostic_nc:
+        # With hardly any stratiform cloud the condensate is the cumulus': CAM
+        # gives it fixed sizes (_CONV_*).  RULE 5: ramp in ln(ast) above the
+        # threshold, the hard switch at width 0.
+        _strat = ramp_above_ln(_ast_cam6, _CONV_AST_MAX, config.cam6_rad_gate_log_width)
+        # r_eff_ice is the radius at MG2's bulk density; the optics take 2 r rhoi/rhows
+        _r_conv_ice = 0.5 * _CONV_ICE_DEI_M * _MG2_RHOWS / config.rho_cloud_ice
+        r_eff_liq = _CONV_DROP_R_M + _strat * (r_eff_liq - _CONV_DROP_R_M)
+        liq_mu = _CONV_DROP_MU + _strat * (liq_mu - _CONV_DROP_MU)
+        r_eff_ice = _r_conv_ice + _strat * (r_eff_ice - _r_conv_ice)
     if config.r_eff_scheme == "icon_nwp":
         # ICON NWP radii (mo_nwp_reff_interface, icalc_reff 1/2) on the radiative
         # condensate and cloud fraction; ICON's set_max_reff lowers the radiative

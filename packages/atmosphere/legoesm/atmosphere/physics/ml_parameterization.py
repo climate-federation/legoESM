@@ -29,7 +29,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
 )
-from legoesm.ml.normalization import denormalize, normalize
+from legoesm.core.normalization import denormalize, normalize
 from legoesm.ml.physics.io import load_physics_checkpoint, load_physics_stats
 from legoesm.ml.physics.model import (
     PhysicsParameterizationModel,
@@ -173,7 +173,7 @@ def _apply_predicted_diffusivity_turbulence(
     sflx_u = tau_x
     sflx_v = tau_y
     sflx_q = surface_moisture_flux(surface_config, lhflx, T_sfc)
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, surface_config)) / constants.c_pd
 
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, Km_half, rho, dz_layer, dz_half, dt, sflx_v)
@@ -442,10 +442,9 @@ def apply_predicted_sundqvist_rain_survival_fraction(
     )
     zeros = jnp.zeros_like(T)
     return MicrophysicsOutput(
-        # condensation heats as in the physical scheme: L_v, plus L_f on its
-        # ice-water-id share (gscond)
-        dT_dt=(constants.L_v * (rates.condensation - evaporation)
-               + constants.L_f * rates.ice_condensation) / constants.c_pd,  # latent-ok: sundqvist.py diagnose_sundqvist_process_rates uses zhaocarr_gscond.f:149-150 (eliv - elwv)
+        # L_v only: condensate is stored as liquid and all precipitation is
+        # reported as rain, so no fusion heat may stay in the column
+        dT_dt=constants.L_v * (rates.condensation - evaporation) / constants.c_pd,  # latent-ok: Zhao-Carr oracle constant (hvap)
         dq_v_dt=-rates.condensation + evaporation,
         dq_c_dt=rates.condensation - rates.autoconversion,
         dq_r_dt=dq_r_dt,

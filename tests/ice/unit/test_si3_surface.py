@@ -10,6 +10,7 @@ intermediate the model exposes (the key sets are asserted equal).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 from pathlib import Path
@@ -21,6 +22,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.core.source_rounding import nemo_source_round
 
 jax.config.update("jax_enable_x64", True)
 
@@ -29,7 +31,7 @@ from legoesm.core import bulk_flux  # noqa: E402
 from legoesm.ice import si3_surface as o7  # noqa: E402
 from legoesm.ice.config import SI3_HARD_SWITCHES  # noqa: E402
 from legoesm.ice.dynamics import SI3ORCA2FoldProgram  # noqa: E402
-from legoesm.ice.si3_orca2_state import fortran_sum_categories, si3_lbc_lnk_orca2  # noqa: E402
+from legoesm.ice.si3_orca2_state import si3_lbc_lnk_orca2  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
 DECK = DATA / "orca2_sas_ice_expref"
@@ -522,7 +524,9 @@ def test_production_path_plants_fire(plant, monkeypatch):
     elif plant == "rtt0_ulp":
         monkeypatch.setattr(constants, "T_triple_nemo", math.nextafter(constants.T_triple_nemo, 300.0))
     elif plant == "sum_first_category":
-        monkeypatch.setattr(o7, "_sum0", lambda t: fortran_sum_categories(t, axis=-1))
+        # start from the first category instead of +0, which keeps the sign of a -0 sum
+        monkeypatch.setattr(o7, "_sum0", lambda t: functools.reduce(
+            lambda acc, jl: nemo_source_round(acc + t[..., jl]), range(1, t.shape[-1]), t[..., 0]))
     elif plant == "ln10_ulp":
         monkeypatch.setattr(thermo, "_NEMO_LN10", math.nextafter(thermo._NEMO_LN10, 3.0))
     elif plant == "snwfra":

@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-from legoesm.ocean.constants_config import NEMO_CONSTANTS_CONFIG as CONSTANTS
+from legoesm.core.ocean_constants import NEMO_CONSTANTS_CONFIG as CONSTANTS
 from legoesm.ocean.fidelity import nemo_testcase_recipe as recipe
 from legoesm.ocean.fidelity.nemo_testcase_recipe import (
     TSUNAMI_DEVIATIONS,

@@ -339,13 +339,13 @@ unanimous.
   codex: rain-N0 form below f by rounding for non-dyadic f (CONFIRMED, 2.8e-17 at f 0.1;
   docstring corrected); NaN could hide behind min()/max() (fixed: finiteness asserted);
   shedding probe qc may sit below qc0 so M27 survives (REFUTED: M27 killed, qs 4.6e-3);
-  near-edge shedding case keeps warmer fixture cells (OPEN); runner counts an assertion in
-  one test as a kill while another errors (OPEN); old R1-R3 mutant M10 anchors the removed
-  relative band (OPEN, stale historical section); f32 test checks flux finiteness only via
+  near-edge shedding case keeps warmer fixture cells (resolved in #2945 maintenance below);
+  runner counts an assertion in one test as a kill while another errors (resolved below);
+  old R1-R3 mutant M10 anchors the removed relative band (updated below); f32 test checks flux finiteness only via
   the bound (fixed).  GLM: `presence_width_kg_kg` also bands densities q*rho [kg m-3]
-  (OPEN, name voted V28; question to user); dtype guard does not check t itself (OPEN);
+  (OPEN, name voted V28; question to user); dtype guard does not check t itself (resolved below);
   runner: pytest.raises kills read as ERROR, no per-mutant timeout, no positive control,
-  controls job exits 1 by design, no flake rerun (OPEN).
+  controls job exits 1 by design (resolved below); no flake rerun (still open).
 - Test stage, job 11747644 (sha 649cfc6304): "RESULT port-vs-oracle (13 graupel fixtures,
   libm_exp=True): ALL BITWISE"; "5 failed, 7878 passed, 2 skipped" -- the same 5 ratchets
   on other modules as before.  Commits 76d85fba03 .. 649cfc6304 are the pinned states the
@@ -498,3 +498,34 @@ dry-column water source (7.2e-4 kg/m^2): `dry_column_probe.py` (20 levels, 220-3
 old code, exactly 0 on the new; the dry cell alone gives 0.  R3 is closed.
 
 R14 also covers `gscp_graupel.f90:101`, the `#ifdef _OPENACC` body of `make_normalized` (flushes |v| <= 2.225073858507201e-308 to 0). The CPU build compiles the identity at :112. The OpenACC body is uncovered. Vote Q11 (Claude a / GLM a / codex a, stream small-rem 2026-12-21), precedent `gscp_ice.f90:168`.
+
+
+## #2945 maintenance (2026-12-24)
+
+Historical mutant results above remain evidence for their pinned SHAs, not fresh
+kill claims for current main. The runner is
+`scripts/cluster/icon_physics/mutants_graupel_review.sbatch`.
+
+- M7 now anchors the column-empty guard alone; the empty-level flux reset is M12.
+  M8 now anchors the static `rain_n0_variable` key check (also exercised by M11).
+- M9, M10, M16's first edit, M17, M18, and M31 target the shared
+  `icon_switches.py`, where these helpers now live. M10 anchors the absolute
+  `presence_width` band, not the removed `presence_rel_width` expression.
+  M21 removes the current C1 rain-N0 cap, rather than an obsolete `_fmin` form.
+  `test_graupel_mutant_runner.py::test_mutant_anchors` validates every current
+  R1-R4 edit in memory, including multi-edit mutants; it does not certify kills.
+- Both baseline and mutated pytest calls have a 1800-second timeout (TERM, then
+  KILL after 10 seconds). ERROR, TIMEOUT, VOID, and survivors increment BAD;
+  only assertion failures, including `pytest.raises` DID NOT RAISE, count as kills.
+  Mixed assertion/error runs are rejected. The runner explicitly selects the repository's
+  pytest short-traceback format for its classifier, excluding deeper NumPy ACTUAL/DESIRED details.
+- CTRL now requires the planted runtime exception to be ERROR, the no-op to
+  survive, and C3's wrong deposition value to be killed. A correct controls run
+  exits zero with BAD=2 and CONTROL_BAD=0; setup/edit failures remain VOID.
+- The shedding test sets every temperature exactly to the chosen offset and
+  asserts isolation. The shared one-moment dtype guard rejects non-floating t
+  before checking the other floating fields; no casts or valid-state numerics
+  change. Production configuration and smooth widths are unchanged.
+- Full worktree-creating mutant campaigns and flake reruns are not claimed here.
+  The maintenance report records SLURM validation and its limits at
+  `/scratch/b/b381103/issue_logs/campaign_2026-12-24/i2945/report.md`.

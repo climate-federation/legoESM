@@ -44,7 +44,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.fv3_acoustic_3d import build_nh_carry
+from legoesm.core.fv3_acoustic_3d import (
+    D_CON_NH_CLOSURES, build_nh_carry, validate_d_con_limiter_width_frac)
 from legoesm.core.fv3_cgrid_phase_3d import state_3d_to_jax
 from legoesm.core.fv3_dynamics import (
     make_fv_dynamics_step_jit,
@@ -54,6 +55,7 @@ from legoesm.core.fv3_dynamics import (
 from legoesm.core.fv3_native_dcmip16_ic import (
     dcmip16_bc_six_face_state,
     dcmip16_terminator_six_face,
+    make_nh_delz,
 )
 from legoesm.core.fv3_native_eta import set_eta_analytic
 from legoesm.core.fv3_native_state_3d import field_shape
@@ -214,9 +216,35 @@ class FV3DuoConfig(NamedTuple):
     #: top sponge) removes is returned to ``pt`` locally (sw_core.F90
     #: d_sw6 heat_source, dyn_core.F90:1754-1777).  0.0 (DEFAULT) = the
     #: certified oracle decks (d_con = 0), bitwise the pre-port step; GFDL
-    #: production runs 1.0.  Hydrostatic only, and needs vtdm4 > 1e-4
-    #: (dyn_core's n_con = npz arm); both checked at construction.
+    #: production runs 1.0.  Needs vtdm4 > 1e-4 (dyn_core's n_con = npz
+    #: arm), checked at construction.  With ``hydrostatic=False`` the heat
+    #: also carries the w damping's (sw_core.F90:1087) and goes through
+    #: dyn_core.F90:1779-1801, which needs ``d_con_nh_closure``.
     d_con: float = 0.0
+    #: DIAGNOSTIC (default False = the same program): keep the whole
+    #: Lagrangian state the step's last vertical remap starts from as
+    #: ``last_pre_remap`` (u, v, delp, theta_v as ``pt``, and w / delz on
+    #: the NH arm), for per-operator budgets.  Prognostic fields are
+    #: unchanged.
+    pre_remap_diag: bool = False
+    #: ATTRIBUTION SWITCH (default None = the deck's 6, the same program):
+    #: FV3's horizontal transport scheme for momentum, vorticity, mass and
+    #: heat (hord_mt / hord_vt / hord_dp / hord_tm) -- 5 = the unlimited
+    #: scheme with the weakest 2-dx filter, 6 = the deck, 8 = monotone
+    #: PPM.  Outside the certified deck; tracers keep the deck's scheme.
+    hord_dyn: int | None = None
+    #: ``d_con > 0`` with ``hydrostatic=False`` only (RULE 5): width of
+    #: the C1 form of dyn_core's heating-rate limiter (dyn_core.F90:1796)
+    #: as a fraction of the limit ``|dt/k_split|*1 K/s`` (x0.1, x0.5 on
+    #: the top two levels); 0 = the Fortran's hard limit, at most 1.  KNOWN
+    #: DIFFERENCE and the withheld-heat output: see
+    #: ``fv3_acoustic_3d.apply_dissipative_heating_3d``.
+    d_con_limiter_width_frac: float = 0.1
+    #: ``d_con > 0`` with ``hydrostatic=False`` only, NO default (the run
+    #: must choose; construction raises on None): ``"fortran"`` =
+    #: dyn_core.F90:1795-1796 verbatim, which deposits cp/cv = 1.4 times
+    #: the heat it is given; ``"energy"`` deposits exactly that heat.
+    d_con_nh_closure: str | None = None
     #: Global total-energy correction; production enablement remains an
     #: owner decision. Negative prescribed-flux and moist arms are refused.
     consv_te: float = 0.0
@@ -244,7 +272,9 @@ def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
 def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
                 sponge_del2_top_layers: int = 0,
                 sponge_del2_top_factor: float = 8.0, sponge_d2_top: float = 0.0,
-                d_con: float = 0.0):
+                d_con: float = 0.0, hord_dyn: int | None = None,
+                d_con_limiter_width_frac: float = 0.1,
+                d_con_nh_closure: str | None = None):
     """The duo's ``SWConfig`` deck with the B2 knobs applied: the union of
     the transport deck (``DUO_DECK_CFG``) and the tail deck
     (``DUO_TAIL_CFG``) -- disjoint except for the three keys they share
@@ -292,12 +322,18 @@ def duo_sw_deck(*, nord: int, d4_bg: float, vtdm4: float | None = None,
         vtdm4 = float(d4_bg) / 3.0
     if not (np.isfinite(vtdm4) and vtdm4 >= 0.0):
         raise ValueError(f"vtdm4 must be finite and >= 0, got {vtdm4}")
+    if hord_dyn not in (None, 5, 6, 8):
+        raise ValueError(f"hord_dyn must be None, 5, 6 or 8, got {hord_dyn!r}")
+    hords = ({} if hord_dyn is None else
+             {k: int(hord_dyn) for k in ("hord_mt", "hord_vt", "hord_tm", "hord_dp")})
     deck = SWConfig.from_mapping({
-        **DUO_DECK_CFG, **DUO_TAIL_CFG, "nord": int(nord), "d4_bg": float(d4_bg),
+        **DUO_DECK_CFG, **DUO_TAIL_CFG, **hords, "nord": int(nord), "d4_bg": float(d4_bg),
         "nord_v": nord_v, "damp_v": float(vtdm4),
         "sponge_del2_top_layers": int(sponge_del2_top_layers),
         "sponge_del2_top_factor": float(sponge_del2_top_factor),
-        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con)})
+        "sponge_d2_top": float(sponge_d2_top), "d_con": float(d_con),
+        "d_con_limiter_width_frac": d_con_limiter_width_frac,
+        "d_con_nh_closure": d_con_nh_closure})
     if deck.sponge_del2_top_layers > 0 and deck.sponge_d2_top > 0.0 and deck.dddmp != 0.0:
         # d_sw5 takes max(d2_bg, dddmp*|vort|): a Smagorinsky del-2 would
         # swallow the sponge increment unevenly; the duo deck runs dddmp=0.
@@ -502,13 +538,19 @@ class FV3DuoDynamicsModel:
                              f"[0, 1], got {_dc!r}")
         if float(_dc) > 1.0e-5:
             # dyn_core's n_con = npz needs vtdm4 > 1e-4 (:323-324); the
-            # d2_bg_k1/k2 arms and the NH heating are not ported
+            # d2_bg_k1/k2 arms are not ported
             _vt = (config.d4_bg / 3.0 if config.vtdm4 is None
                    else config.vtdm4)
-            if not config.hydrostatic:
-                raise NotImplementedError(
-                    "FV3DuoConfig.d_con > 0 is ported on the hydrostatic "
-                    "arm only")
+            if not config.hydrostatic and \
+                    config.d_con_nh_closure not in D_CON_NH_CLOSURES:
+                raise ValueError(
+                    f"FV3DuoConfig.d_con > 0 with hydrostatic=False needs "
+                    f"d_con_nh_closure in {D_CON_NH_CLOSURES} (no default: "
+                    f"'fortran' deposits cp/cv times the heat, 'energy' "
+                    f"exactly the heat), got {config.d_con_nh_closure!r}")
+            validate_d_con_limiter_width_frac(
+                "FV3DuoConfig.d_con_limiter_width_frac",
+                config.d_con_limiter_width_frac)
             if not _vt > 1.0e-4:
                 raise NotImplementedError(
                     f"FV3DuoConfig.d_con > 0 needs vtdm4 > 1e-4 (n_con = "
@@ -630,7 +672,10 @@ class FV3DuoDynamicsModel:
                 nord=config.nord, d4_bg=config.d4_bg, vtdm4=config.vtdm4,
                 sponge_del2_top_layers=config.sponge_del2_top_layers,
                 sponge_del2_top_factor=config.sponge_del2_top_factor,
-                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con),
+                sponge_d2_top=config.sponge_d2_top, d_con=config.d_con,
+                hord_dyn=config.hord_dyn,
+                d_con_limiter_width_frac=config.d_con_limiter_width_frac,
+                d_con_nh_closure=config.d_con_nh_closure),
             ptop=self._ptop, ak=self._ak, bk=self._bk,
             akap=FV3_KAPPA, cp_air=FV3_CP_AIR,
             kord_mt=config.kord_mt, kord_tm=config.kord_tm,
@@ -645,12 +690,16 @@ class FV3DuoDynamicsModel:
             consv_te_adiabatic=config.consv_te_adiabatic,
             consv_te_include_lid=config.consv_te_include_lid,
             fill=config.fill, omega_diag=config.omega_diag,
+            pre_remap_diag=config.pre_remap_diag,
             hydrostatic_logp=config.hydrostatic_logp,
             beta=resolve_pgrad_beta(config),
         )
         #: the D-grid ``u``/``v`` the last step handed its remap
         #: (``omega_diag`` only; None otherwise)
         self.last_pre_remap = None
+        # d_con > 0, hydrostatic=False: heat the rate limiter withheld in the
+        # last step or segment, per column (net, sum of magnitudes; Pa m2/s2)
+        self.last_heat_withheld = None
         self.step_face_batched = bool(step_face_batched)
 
     @property
@@ -735,6 +784,7 @@ class FV3DuoDynamicsModel:
         # jax.distributed it must be identical on every process)
         self.last_nsplt = np.asarray(out["nsplt"])
         self.last_pre_remap = out.get("pre_remap")
+        self.last_heat_withheld = out.get("heat_limiter_removed")
         if out["pt_units"] != "K":
             # unreachable while km in {5,10} (> REMAP_MIN_NPZ = 4), but a
             # future km table below 5 would hand back theta_v — fail loudly.
@@ -756,7 +806,10 @@ class FV3DuoDynamicsModel:
         and ``segment`` raises ``ValueError`` before returning the state.
 
         ``segment.raw(state) -> (state, nsplt_exceeded, max_nsplt, last_pre_remap)``
-        exposes the un-jitted, non-donating scan for ``jax.grad`` callers.
+        exposes the un-jitted, non-donating scan for ``jax.grad`` callers;
+        with ``d_con`` on the nonhydrostatic core the last entry also holds
+        ``heat_limiter_removed``.  The heat entries are sums over the segment,
+        the pre-remap state is the last step's.
         ``donate_state=True`` is for forward-only runs where the caller
         treats the input bundle as consumed.
         """
@@ -771,6 +824,8 @@ class FV3DuoDynamicsModel:
                 f"FV3DuoDynamicsModel.make_segment_fn: dt must be > 0, "
                 f"got {dt!r}")
 
+        diag = self.config.omega_diag or self.config.pre_remap_diag
+
         def _one_step(st):
             out = self._step_fn(
                 st["state"], st["press"], st["q"],
@@ -784,7 +839,10 @@ class FV3DuoDynamicsModel:
             nxt = {k: out[k] for k in FV3_DUO_STATE_KEYS}
             step_exc = jnp.asarray(out["nsplt_exceeded"], dtype=jnp.bool_)
             step_ns = jnp.asarray(out["nsplt"], dtype=jnp.int32)
-            pre_remap = out.get("pre_remap") if self.config.omega_diag else None
+            pre_remap = out.get("pre_remap") if diag else None
+            if "heat_limiter_removed" in out:
+                pre_remap = {**(pre_remap or {}),
+                             "heat_limiter_removed": out["heat_limiter_removed"]}
             return nxt, step_exc, step_ns, pre_remap
 
         def _raw_segment(state):
@@ -796,8 +854,11 @@ class FV3DuoDynamicsModel:
                 return st0, exc0, ns0, pre0
 
             def _scan_body(carry, _):
-                st, exceeded, max_nsplt, _prev_pre = carry
+                st, exceeded, max_nsplt, prev_pre = carry
                 nxt, step_exc, step_ns, pre = _one_step(st)
+                if pre is not None:
+                    pre = {**pre, **{k: prev_pre[k] + pre[k] for k in
+                                     ("heat_limiter_removed", "heat_budget") if k in pre}}
                 return (
                     nxt,
                     jnp.logical_or(exceeded, step_exc),
@@ -825,9 +886,10 @@ class FV3DuoDynamicsModel:
                 {"nsplt_exceeded": any_exceeded, "nsplt": max_nsplt}
             )
             # Per-level maximum nsplt across the segment; last_pre_remap is the
-            # final step's pre-remap diagnostic when omega_diag=True, else None.
+            # final step's pre-remap diagnostic when one is asked for, else None.
             self.last_nsplt = np.asarray(max_nsplt)
-            self.last_pre_remap = last_pre
+            self.last_pre_remap = last_pre if diag else None
+            self.last_heat_withheld = (last_pre or {}).get("heat_limiter_removed")
             return final_state
 
         segment.raw = _raw_segment
@@ -932,7 +994,6 @@ class FV3DuoDynamicsModel:
         temperature), then this lane's ``p_var_nonhydrostatic`` and NH
         carry.  The bundle must be built on this model's grid and ak/bk.
         """
-        from legoesm.core.fv3_native_dcmip16_ic import make_nh_delz
         cfg = self.config
         if cfg.hydrostatic:
             raise ValueError("nh_from_hydrostatic_bundle needs a "

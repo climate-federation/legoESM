@@ -47,6 +47,7 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_gr
 from legoesm.atmosphere.physics.microphysics.icon_switches import if_, tetens_vapor_pressure
 from legoesm.core.profile_metrics import safe_sqrt
 from legoesm.core.smooth import abs_tanh, max_rel, min_rel, positive_part_rel, stable_div, step_rel
+from legoesm.thermo import poisson_power
 
 __physics_contract__ = {
     "summary": "ICON TTE closure and split implicit vertical diffusion of wind, dry static energy and tracers.",
@@ -986,9 +987,9 @@ def icon_vdiff_turbulence(
     kh_tile = tiles.heat / factor[:, None]
     km = jnp.sum(tiles.fraction * km_tile, axis=-1)
     kh = jnp.sum(tiles.fraction * kh_tile, axis=-1)
-    theta_low = tv[:, -1] * (constants.p_ref / p_full[:, -1]) ** constants.kappa
+    theta_low = tv[:, -1] * poisson_power(constants.p_ref / p_full[:, -1])
     theta_sfc = (tiles.temperature * (1.0 + _VTMPC1 * tiles.humidity)
-                 * (constants.p_ref / p_s[:, None]) ** constants.kappa)
+                 * poisson_power(constants.p_ref / p_s[:, None]))
     theta_mid = 0.5 * (theta_low[:, None] + theta_sfc)
     # Prescribed AMIP surfaces are stationary. ICON guards squared relative wind.
     wind_sq = max_rel(u[:, -1]**2 + v[:, -1]**2, _SURFACE_RI_WIND_SQ_MIN,
@@ -1005,7 +1006,7 @@ def icon_vdiff_turbulence(
     down = vdiff_down(column, surface, dt, cfg, ufric=None, top_height=None,
                       iaes=False, isrfc_type=0, angular_velocity=constants.Omega)
     rhs = vdiff_update_boundary(
-        dt, mass[:, -1], -(sh + latent_enthalpy_correction(lh, evap)), -evap,
+        dt, mass[:, -1], -(sh + latent_enthalpy_correction(lh, evap, config.surface)), -evap,
         down.matrix, down.matrix_bottom, down.exchange.heat[:, -1], q_v[:, -1],
         down.rhs, uflx=-tau_x, vflx=-tau_y,
     )

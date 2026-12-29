@@ -1,0 +1,38 @@
+== __mo_aes_phy_diag_MOD_droplet_number (gfortran 10.2.0 -O0 -ffp-contract=off)
+callq  7de <__mo_aes_phy_diag_MOD_droplet_number+0x8e>
+			7da: R_X86_64_PLT32	malloc-0x4
+callq  844 <__mo_aes_phy_diag_MOD_droplet_number+0xf4>
+			840: R_X86_64_PLT32	malloc-0x4
+comisd %xmm1,%xmm0
+comisd %xmm1,%xmm0
+divsd  %xmm2,%xmm0
+minsd  %xmm1,%xmm0
+mulsd  %xmm0,%xmm0
+comisd %xmm1,%xmm0
+subsd  -0x38(%rbp),%xmm0
+subsd  -0x98(%rbp),%xmm3
+callq  cea <__mo_aes_phy_diag_MOD_droplet_number+0x59a>
+			ce6: R_X86_64_PLT32	exp-0x4
+mulsd  -0xc8(%rbp),%xmm0
+addsd  -0x38(%rbp),%xmm0
+mulsd  %xmm1,%xmm0
+mulsd  %xmm1,%xmm0
+callq  deb <__mo_aes_phy_diag_MOD_droplet_number+0x69b>
+			de7: R_X86_64_PLT32	free-0x4
+callq  df7 <__mo_aes_phy_diag_MOD_droplet_number+0x6a7>
+			df3: R_X86_64_PLT32	free-0x4
+== __mo_aes_phy_diag_MOD_get_cvair (gfortran 10.2.0 -O0 -ffp-contract=off)
+addsd  %xmm1,%xmm0
+addsd  %xmm0,%xmm1
+addsd  %xmm1,%xmm0
+addsd  -0x28(%rbp),%xmm0
+addsd  %xmm1,%xmm0
+subsd  -0x38(%rbp),%xmm0
+mulsd  %xmm0,%xmm1
+mulsd  %xmm2,%xmm0
+addsd  %xmm0,%xmm1
+mulsd  %xmm2,%xmm0
+addsd  %xmm0,%xmm1
+mulsd  %xmm2,%xmm0
+addsd  %xmm1,%xmm0
+mulsd  -0x40(%rbp),%xmm0

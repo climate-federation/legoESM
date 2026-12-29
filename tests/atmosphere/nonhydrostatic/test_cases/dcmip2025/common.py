@@ -23,59 +23,13 @@ from legoesm.grids.cubed_sphere import (
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (  # noqa: F401
     isothermal_theta_ref,
     piecewise_lapse_theta_ref,
+    schaer_mountain_profile,
 )
 
 
 # ==============================================================================
 # Topography generators
 # ==============================================================================
-
-def schaer_mountain_profile(
-    lat: jnp.ndarray,
-    lon: jnp.ndarray,
-    radius: float,
-    h0: float = 2000.0,
-    halfwidth: float = 72.0e3,
-    lat0: float = 0.349,  # ~20 deg N
-    lon0: float = 0.0,
-) -> jnp.ndarray:
-    """Compute Schaer-type mountain topography from lat/lon arrays.
-
-    z_s = h0 * exp(-((d/halfwidth)^2))
-
-    where d is the great-circle distance from (lat0, lon0).
-    Grid-agnostic: works with any lat/lon arrays of any shape.
-
-    Parameters
-    ----------
-    lat : jnp.ndarray
-        Latitude in radians, any shape.
-    lon : jnp.ndarray
-        Longitude in radians, same shape as lat.
-    radius : float
-        Sphere radius [m].
-    h0 : float
-        Mountain peak height [m].
-    halfwidth : float
-        Mountain half-width [m] (e-folding distance).
-    lat0 : float
-        Mountain center latitude [rad].
-    lon0 : float
-        Mountain center longitude [rad].
-
-    Returns
-    -------
-    jnp.ndarray
-        Surface elevation z_s, same shape as lat.
-    """
-    dlat = lat - lat0
-    dlon = lon - lon0
-    a = (jnp.sin(dlat / 2) ** 2
-         + jnp.cos(lat) * jnp.cos(lat0) * jnp.sin(dlon / 2) ** 2)
-    angular_dist = 2.0 * jnp.arcsin(jnp.sqrt(jnp.clip(a, 0.0, 1.0)))
-    dist = angular_dist * radius
-    return h0 * jnp.exp(-(dist / halfwidth) ** 2)
-
 
 def schaer_mountain(
     grid: CubedSphereGrid,
@@ -160,7 +114,7 @@ def mountain_chain_with_gap(
     lon0: float = jnp.pi,
     lat0: float = 0.0,
 ) -> jnp.ndarray:
-    """Generate a mountain chain with a gap (for DCMIP-2025 TC2a).
+    """Generate a mountain chain with a gap (our own case, not DCMIP-2025's).
 
     A north-south oriented mountain range centered at lon0 with a
     gap at lat0. The chain extends over chain_halfwidth_lat in

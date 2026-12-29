@@ -36,7 +36,7 @@ from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.vertical import create_sigma_coordinate
 
-from tests.test_cases.baroclinic_wave import baroclinic_wave_init
+from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init
 
 _N = 12
 _NLEV = 5

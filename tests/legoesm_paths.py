@@ -65,7 +65,7 @@ def legoesm_source_path(rel: str | pathlib.PurePath,
                         ) -> pathlib.Path:
     """Resolve a path *under* the ``legoesm`` package across all namespace roots.
 
-    ``rel`` is the path beneath ``legoesm/`` — e.g. ``"runtime/backend.py"`` or
+    ``rel`` is the path beneath ``legoesm/`` — e.g. ``"core/backend.py"`` or
     ``"parallel/device_config.py"``.  A leading ``legoesm/`` or ``src/legoesm/``
     is accepted and stripped, so existing hardcoded strings can be passed almost
     verbatim.  Raises ``FileNotFoundError`` if no root contains it.

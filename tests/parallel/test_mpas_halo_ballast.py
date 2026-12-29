@@ -46,7 +46,7 @@ def _build(devices: int, *, ballast: str, monkeypatch, wide: bool = False):
     )
     from legoesm.parallel.sharded_dynamics import make_voronoi_sharded_step
 
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
     monkeypatch.setenv("LEGOESM_MPAS_HALO_BALLAST", ballast)
     monkeypatch.setenv("LEGOESM_MPAS_WIDE_HALO", "1" if wide else "0")
@@ -100,7 +100,7 @@ def test_ballast_actually_grows_the_wire_payload(monkeypatch):
         out = []
         for line in txt.split("\n"):
             if "collective-permute" in line and "-done" not in line:
-                out += [int(w) for w in re.findall(r"f32\[(\d+)\]", line)]
+                out += [int(w) for w in re.findall(r"f(?:32|64)\[(\d+)\]", line)]
         return sorted(out)
 
     w1, w2 = widths("1"), widths("2")

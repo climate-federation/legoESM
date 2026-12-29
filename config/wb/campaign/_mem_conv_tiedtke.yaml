@@ -72,10 +72,6 @@ neural_gcm:
   surface_drag_confounded: builder_refuses_classical_scheme
   nn_hidden: 256
   nn_layers: 4
-sfno:
-  spatial_embedding: false
-  sfno_embed_dim: 256
-  sfno_n_blocks: 8
 classical:
   convection: tiedtke
   turbulence: clubb
@@ -118,3 +114,6 @@ classical:
       warm_rain_scheme: kk2000
       hard_saturation_adjustment: true
       homogeneous_ice_nucleation: true
+
+# Per-epoch sample shuffle, fixed seed (owner 2026-11-01).
+shuffle_seed: 0

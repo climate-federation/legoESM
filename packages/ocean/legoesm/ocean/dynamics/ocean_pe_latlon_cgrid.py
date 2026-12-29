@@ -49,6 +49,7 @@ from legoesm.core.weno import (
     weno_upwind,
 )
 from legoesm.grids.halo_latlon import (
+    refuse_split_latitude,
     get_meridionally_flat,
     pad_with_pole_bc_lat,
     pad_with_pole_bc_lat_multi,
@@ -147,6 +148,7 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     apply_sponge_tracer_relaxation,
     bbl_distributed_drag_face_column,
+    depth_mean,
     iterate_eos_and_pressure_anomaly,
     nemo_effective_bottom_drag_r,
     validate_bottom_drag_scheme,
@@ -181,6 +183,7 @@ from legoesm.ocean.vertical import (
     nemo_qco_live_face_geometry_from_operands,
     nemo_qco_r1_area_f,
     nemo_qco_resolved_mesh_operands,
+    nemo_t_fold_f_owned,
 )
 from legoesm.ocean.vertical import diagnose_w_from_flux_div as _diagnose_w_from_flux_div
 from legoesm.ocean.vertical import (
@@ -194,6 +197,9 @@ from legoesm.ocean.vertical import (
 )
 from legoesm.ocean.vertical import (
     nemo_up3_vertical_momentum_advection as _nemo_up3_vertical_momentum_advection,
+)
+from legoesm.ocean.vertical import (
+    upwind_advective_vertical_momentum_advection as _upwind_advective_vertical_momentum_advection,
 )
 from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
 
@@ -268,10 +274,12 @@ UP3_REFERENCE_SELECTOR = {
 }
 # Stage-8 VERTICAL momentum-advection scheme (config.vertical_momentum_scheme),
 # independent of the HORIZONTAL momentum_advection dispatch above:
-#   "upwind_perturbation" (default, bit-identical) — 1st-order interface
-#     upwind of the BAROCLINIC PERTURBATION u' = u - U_bar.  Carries an
-#     implicit vertical viscosity ~|w|*dz/2 that damps baroclinic shear and
-#     omits the depth-integral-zero -d/dz(w*U_bar) redistribution term.
+#   "upwind_perturbation" (default) — 1st-order interface upwind of the
+#     BAROCLINIC PERTURBATION u' = u - U_bar, in the form that belongs to the
+#     horizontal terms: -w*du'/dz next to momentum_advection="vector_invariant",
+#     the flux -d/dz(w*u') next to "flux_form".  Carries an implicit vertical
+#     viscosity ~|w|*dz/2 that damps baroclinic shear; the flux form also omits
+#     the depth-integral-zero -d/dz(w*U_bar) redistribution term.
 #   "centered_full" (Veros-faithful) — 2nd-order CENTERED (energy-conserving,
 #     unlimited, dispersive) flux of the FULL velocity u, including the
 #     w*U_bar barotropic-redistribution part.  Stability rests on dt_mom +
@@ -2442,6 +2450,11 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
+def _estimated_or_positive(coefficient) -> bool:
+    """Is this mixing term on?  A traced coefficient (parameter estimation) always is."""
+    return isinstance(coefficient, jax.core.Tracer) or coefficient > 0
+
+
 def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
@@ -2494,7 +2507,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     #
     # Skipped when ``implicit_vertical_mixing`` is enabled — the
     # K_v floor is folded into the implicit K profile in the model step.
-    if (config.K_v > 0 and nlev_t >= 2
+    if (_estimated_or_positive(config.K_v) and nlev_t >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v = jnp.maximum(J[..., jnp.newaxis], 1e-10)  # (n_lat, n_lon, 1)
         dz_actual_loc = z_coord.dz_ref * jac_v           # (n_lat, n_lon, nlev)
@@ -2682,7 +2695,6 @@ def een_e3f_h_vtx(h_k, Fu, u, grid, een_e3f_scheme, dz_ref=None):
             # native F layout, whose column ``i`` is this vertex array's
             # column ``i + 1``, so shift into that layout and back -- both
             # are exact index moves that touch no arithmetic.
-            from legoesm.ocean.vertical import nemo_t_fold_f_owned
             h_vtx = jnp.roll(
                 nemo_t_fold_f_owned(jnp.roll(h_vtx, -1, axis=1), grid),
                 1, axis=1,
@@ -3254,21 +3266,36 @@ def _bc_wall_grid_filter(du_dt, dv_dt, u, v, u_mask_3d, v_mask_3d, rate_s, _mom_
     return du_dt, dv_dt
 
 
+def refuse_weno_with_nemo_stage(config) -> None:
+    """The adaptive stage leaves the depth mean of ``"nemo_advective"`` to the
+    barotropic solver; the WENO tendency has no such term to hand over."""
+    if (getattr(config, "adaptive_implicit_vertadv", False)
+            and getattr(config, "vertical_momentum_scheme",
+                        "upwind_perturbation") == "nemo_advective"
+            and config.momentum_advection.startswith("weno")):
+        raise ValueError(
+            "vertical_momentum_scheme='nemo_advective' with "
+            "adaptive_implicit_vertadv=True needs momentum_advection="
+            "'vector_invariant' or 'flux_form': the WENO tendency builds its "
+            "own vertical term, so the depth mean the adaptive stage leaves "
+            "to the barotropic solver would be lost.")
+
+
 def _bc_vertical_momentum_advection(
     du_dt, dv_dt, u_prime, v_prime, w, h_u, h_v, u_mask_3d, v_mask_3d,
     grid, _mom_adv, _weno_order, config, diagnose_momentum=False,
     u_full=None, v_full=None,
 ):
-    """Stage 8: flux-form vertical advection of the perturbation momentum
-    (1st-order upwind, or WENO when momentum_advection is weno5/weno7). Pure
-    verbatim extraction (Q8). Returns ``(du_dt, dv_dt, diag_vertadv_u,
+    """Stage 8: vertical advection of momentum (WENO when momentum_advection is
+    weno5/weno7/weno9). Returns ``(du_dt, dv_dt, diag_vertadv_u,
     diag_vertadv_v)``.
 
     ``config.vertical_momentum_scheme`` selects the (non-WENO) explicit
     vertical-advection variant:
 
-    - ``"upwind_perturbation"`` (default, bit-identical) — 1st-order
-      interface upwind of the PERTURBATION velocity ``u_prime``/``v_prime``.
+    - ``"upwind_perturbation"`` (default) — 1st-order interface upwind of the
+      PERTURBATION velocity ``u_prime``/``v_prime``: ``-w*du/dz`` next to the
+      vector-invariant horizontal terms, a flux next to the flux-form ones.
     - ``"centered_full"`` (Veros-faithful) — 2nd-order centered,
       energy-conserving FLUX of the FULL velocity ``u_full``/``v_full``
       (restoring the ``-d/dz(w*U_bar)`` barotropic-redistribution term and
@@ -3286,10 +3313,11 @@ def _bc_vertical_momentum_advection(
 
     The ``adaptive_implicit_vertadv`` gate (Shchepetkin 2015 / NEMO
     ln_zad_Aimp) is applied here: when ``config.adaptive_implicit_vertadv``
-    is True the explicit vertadv tendency is NOT added to ``du_dt`` (it is
-    applied as a separate operator-split stage at the step level on the
-    barotropic-consistent ``w``); it is still returned as the start-of-step
-    diagnostic estimate when ``diagnose_momentum`` is True."""
+    is True only the depth mean of the advective forms (``-w*du/dz``) is
+    added to ``du_dt``; the rest is applied as a separate operator-split
+    stage at the step level on the barotropic-consistent ``w``.  The whole
+    term is still returned as the start-of-step diagnostic estimate when
+    ``diagnose_momentum`` is True."""
     # --- 8. Vertical advection of u, v (perturbation velocity) ---
     # Issue #171 Level-1 fix: use interface-upwind flux-form momentum
     # advection instead of the cell-centered upwind gradient form.
@@ -3306,46 +3334,45 @@ def _bc_vertical_momentum_advection(
     # do not pull thickness from inactive levels.
     #
     # Adaptive-implicit gate (Shchepetkin 2015 / NEMO ln_zad_Aimp): when
-    # ``config.adaptive_implicit_vertadv`` is set, the explicit vertical
-    # momentum advection here is NOT added to ``du_dt`` (the slow
-    # baroclinic forcing fed to the barotropic solver must stay
-    # vertical-advection-free, because vertadv is applied as a separate
-    # operator-split stage at the step level
-    # ``ocean_model_latlon_cgrid._step_impl`` on the barotropic-consistent
-    # ``w``).  The explicit flux-form tendency is STILL computed and
-    # stored in ``diag_vertadv_{u,v}`` as the start-of-step estimate of
-    # the (otherwise implicit) vertical-advection term, so the momentum
-    # budget reports the term being stabilised rather than a silent zero
-    # (it matches the O(dt) start-of-step semantics already documented on
-    # ``tendencies_with_diagnostics``).
+    # ``config.adaptive_implicit_vertadv`` is set, the shear part of the
+    # explicit vertical momentum advection here is NOT added to ``du_dt``: a
+    # separate operator-split stage at the step level
+    # (``ocean_model_latlon_cgrid._step_impl``) applies it on the
+    # barotropic-consistent ``w``.  The stage runs after the barotropic solve
+    # and cannot apply the depth mean of ``-w*du/dz`` (a flux has none), so
+    # ``du_dt`` keeps that part for the slow forcing, as NEMO's stp2d does
+    # with dyn_zad on the whole ``ww``.  When diagnosing, the whole explicit
+    # tendency is returned in ``diag_vertadv_{u,v}`` as the start-of-step
+    # estimate, so the momentum budget reports the term being stabilised
+    # rather than a silent zero (the O(dt) start-of-step semantics documented
+    # on ``tendencies_with_diagnostics``).
     #
     # Closure contract:
-    #   - flag OFF: ``vertadv`` is in ``du_dt``     -> Σ(terms) == du_dt.
-    #   - flag ON : ``vertadv`` is a diagnostic only -> Σ(terms) ==
-    #     du_dt + diag_vertadv (the vertadv slice is the start-of-step
-    #     estimate of the step-level implicit operator, excluded from the
-    #     slow forcing on purpose).  ``test_momentum_diagnostics_closure``
-    #     runs with the default (flag off) config, so the strict
-    #     ``Σ == du_dt`` identity it enforces is unaffected.
+    #   - flag OFF: Σ(terms) == du_dt.
+    #   - flag ON : Σ(terms) == du_dt + (vertadv - its depth mean).
+    refuse_weno_with_nemo_stage(config)
     _aimp_vertadv = getattr(config, "adaptive_implicit_vertadv", False)
+    _vert_mom_scheme = getattr(
+        config, "vertical_momentum_scheme", "upwind_perturbation")
+    _mean_to_slow = _aimp_vertadv and (
+        _vert_mom_scheme == "nemo_advective"
+        or (_vert_mom_scheme == "upwind_perturbation"
+            and _mom_adv == "vector_invariant"))
     # Default the diagnostics to zero so the (Q8-decomposed) helper's
     # ``(du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v)`` return contract
     # holds even on the flag-on / not-diagnosing fast path where the
     # explicit tendency is never built.
     diag_vertadv_u = jnp.zeros_like(du_dt)
     diag_vertadv_v = jnp.zeros_like(dv_dt)
-    if getattr(config, "vertical_momentum_scheme",
-               "upwind_perturbation") == "none":
+    if _vert_mom_scheme == "none":
         return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
-    # Compute the explicit flux-form vertadv tendency when it is either
-    # (a) part of the slow forcing (flag off), or (b) needed for the
-    # momentum budget as the start-of-step estimate (flag on AND
-    # diagnosing).  When the flag is on and we are not diagnosing, skip it
-    # entirely so the hot step path adds no extra graph nodes (the actual
-    # vertical advection is applied at the step level instead).  These are
+    # Compute the explicit vertadv tendency when it is (a) part of the slow
+    # forcing (flag off), (b) needed for its depth mean (flag on, advective
+    # forms), or (c) needed for the momentum budget (diagnosing).  Otherwise
+    # skip it so the hot step path adds no extra graph nodes.  These are
     # Python ``if`` on static (compile-time) flags -- the feature-gating
     # exception, not ``jnp.where``.
-    if (not _aimp_vertadv) or diagnose_momentum:
+    if (not _aimp_vertadv) or diagnose_momentum or _mean_to_slow:
         h_u_old = h_u
         h_v_old = h_v
         w_u = interp_cell_to_uface(w)
@@ -3385,8 +3412,6 @@ def _bc_vertical_momentum_advection(
             #
             # Python ``if`` on the static (compile-time) config literal —
             # the feature-gating exception, not ``jnp.where``.
-            _vert_mom_scheme = getattr(
-                config, "vertical_momentum_scheme", "upwind_perturbation")
             if _vert_mom_scheme == "centered_full":
                 # Veros-faithful: 2nd-order centered, energy-conserving
                 # flux of the FULL velocity (barotropic + baroclinic).
@@ -3469,20 +3494,29 @@ def _bc_vertical_momentum_advection(
                     diag_vertadv_u = jax.lax.optimization_barrier(diag_vertadv_u)
                     diag_vertadv_v = jax.lax.optimization_barrier(diag_vertadv_v)
             else:
-                # Default: 1st-order upwind of the PERTURBATION velocity.
+                # Default: 1st-order upwind of the PERTURBATION velocity in the
+                # form of the horizontal terms (a flux next to the
+                # vector-invariant ones would add u' * div_h(h v) / h).
                 # The implicit viscosity (~|w|*dz/2) damps baroclinic shear
                 # that explicit A_v=1e-5 cannot.
+                _upwind = (_upwind_advective_vertical_momentum_advection
+                           if _mom_adv == "vector_invariant"
+                           else _flux_form_vertical_momentum_advection)
                 u_face_active = jnp.broadcast_to(u_mask_3d, u_prime.shape)
                 v_face_active = jnp.broadcast_to(v_mask_3d, v_prime.shape)
-                diag_vertadv_u = _flux_form_vertical_momentum_advection(
+                diag_vertadv_u = _upwind(
                     u_prime, w_u, h_u_old, face_active=u_face_active)
-                diag_vertadv_v = _flux_form_vertical_momentum_advection(
+                diag_vertadv_v = _upwind(
                     v_prime, w_v, h_v_old, face_active=v_face_active)
         if not _aimp_vertadv:
-            # Explicit path: vertadv is part of the slow baroclinic
-            # forcing.  (Flag on: it stays a diagnostic only.)
+            # Explicit path: vertadv is part of the slow baroclinic forcing.
             du_dt = du_dt + diag_vertadv_u
             dv_dt = dv_dt + diag_vertadv_v
+        elif _mean_to_slow:
+            du_dt = du_dt + u_face_active * depth_mean(
+                diag_vertadv_u, h_u_old * u_face_active, 1e-10, keepdims=True)
+            dv_dt = dv_dt + v_face_active * depth_mean(
+                diag_vertadv_v, h_v_old * v_face_active, 1e-10, keepdims=True)
     return du_dt, dv_dt, diag_vertadv_u, diag_vertadv_v
 
 
@@ -4817,7 +4851,7 @@ def _bc_explicit_vertical_viscosity(du_dt, dv_dt, u_prime, v_prime, u, J, z_coor
     # K profile downstream and applied unconditionally-stable.  The
     # KPP / Richardson / Constant scheme branches above are already
     # ``apply_diffusion=False`` in that mode.
-    if (config.A_v > 0
+    if (_estimated_or_positive(config.A_v)
             and u.shape[-1] >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v_u = jnp.maximum(interp_cell_to_uface(J)[..., jnp.newaxis], 1e-10)
@@ -5375,6 +5409,46 @@ def _bc_external_surface_forcing(
             dS_dt = dS_dt.at[..., 0].add(dS_salt * mask)
     return (du_dt, dv_dt, dT_dt, dS_dt, dT_surf,
             diag_surface_stress_u, diag_surface_stress_v)
+
+
+def latlon_cgrid_explicit_tracer_sources(state, grid, z_coord, config,
+                                        surface_forcing=None, sponge=None, *, geometry=None):
+    """External tracer rates, using the same kernels and routing as the RHS.
+
+    Interior mixing is excluded; shortwave includes only the deposited light.
+    Withheld surface and sponge rates belong to the implicit solve instead.
+    """
+    from legoesm.ocean.physics.combined import make_ocean_physics
+
+    T, S = state.T.data, state.S.data
+    mask = state.land_mask.data
+    if geometry is None:
+        h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord,
+                                    min_water_column_m=config.min_water_column_m)
+        J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord,
+                                   min_water_column_m=config.min_water_column_m)
+    else:
+        J, h = geometry
+    dT, dS = jnp.zeros_like(T), jnp.zeros_like(S)
+    zu, zv = jnp.zeros_like(state.u.data), jnp.zeros_like(state.v.data)
+    if config.physics is not None:
+        phys = config.physics
+        if config.surface_forcing_implicit:
+            phys = phys._replace(
+                surface_forcing=phys.surface_forcing._replace(scheme="none"))
+        _, _, dT, dS, *_ = _bc_physics_tendencies(
+            zu, zv, dT, dS,
+            make_ocean_physics(phys, surface_only=True, apply_vertical_diffusion=False),
+            state, grid, z_coord, surface_forcing, state.u.data, state.v.data)
+    _, _, dT, dS, _, _, _, _ = _bc_surface_forcing_stage(
+        zu, zv, dT, dS, surface_forcing, state.u.data, state.v.data,
+        T, S, h, z_coord, J, grid, config.rho_0, mask, mask[..., None], config)
+    active = (z_coord.is_active.astype(T.dtype)
+              if isinstance(z_coord, OceanPartialCellCoordinate) else None)
+    _, _, dT, dS, _, _ = _bc_sponge_relaxation(
+        zu, zv, dT, dS, T, S, state.u.data, state.v.data, sponge, grid,
+        include_tracers=not config.sponge_forcing_implicit, active=active)
+    return dT * mask[..., None], dS * mask[..., None]
 
 
 def _bc_sponge_relaxation(du_dt, dv_dt, dT_dt, dS_dt, T, S, u, v, sponge, grid,
@@ -6904,9 +6978,8 @@ def _latlon_tendencies_outside_core(
     # the final masking is `du_dt = du_dt * u_mask_3d` and × distributes
     # over +, applying the mask uniformly to all components preserves
     # ``Σ components == total`` exactly (flag off).  With
-    # ``adaptive_implicit_vertadv`` on, ``vertadv_{u,v}`` is a
-    # diagnostic-only start-of-step estimate excluded from ``total`` /
-    # ``du_dt`` -> closure is ``Σ (components except vertadv) == total``.
+    # ``adaptive_implicit_vertadv`` on, ``total`` / ``du_dt`` holds only the
+    # depth mean of ``vertadv_{u,v}`` (see MomentumTendencyDiagnostics).
     def _mu(x):
         return Field(data=x * u_mask_3d, name="diag_u", dims=dims_u, units="m/s^2")
     def _mv(x):
@@ -7060,6 +7133,7 @@ def _een_fold_image_v_row(
     """
     if not enabled:
         return h_v, v, h_u, u, u_mask_3d, v_mask_3d
+    refuse_split_latitude("een_fold_image_v_row=True")
     fold = getattr(grid, "fold", None)
     if fold is None or not bool(fold.is_active):
         raise ValueError(

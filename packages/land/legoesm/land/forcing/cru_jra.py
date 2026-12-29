@@ -51,11 +51,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.thermo import moist_air_density
+from legoesm.thermo import (
+    moist_air_density, saturation_specific_humidity, saturation_specific_humidity_ice)
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.grids.regridding import (
     RegridWeights,
     compute_latlon_to_voronoi_weights,
+    conservative_latlon_regrid_weights,
     regrid_scalar_nan_aware,
 )
 from legoesm.land.forcing.solar import cos_solar_zenith
@@ -124,6 +126,11 @@ class LandForcing(NamedTuple):
     qbot: np.ndarray           # kg/kg   specific humidity
     wind: np.ndarray           # m/s     SCALAR wind SPEED (CRU-JRA has no u/v)
     year: int = 0
+    # True when ``prectmms`` and ``flds`` are interval means over [stamp, stamp + 6 h)
+    # on the ``time_s`` clock (TRENDY v4.10 raw files: held constant over the
+    # interval, so its 6-h water and energy totals are kept exactly); False = CLM
+    # midpoint stamping (precip held, flds linearly interpolated as instantaneous).
+    interval_start_means: bool = False
 
 
 class LandForcingColumns(NamedTuple):
@@ -143,6 +150,7 @@ class LandForcingColumns(NamedTuple):
     qbot: np.ndarray
     wind: np.ndarray
     year: int = 0
+    interval_start_means: bool = False
 
 
 def _stream_path(data_dir: Path, stream: str, year: int, prefix: str,
@@ -246,6 +254,117 @@ def read_crujra_year(
     return out
 
 
+# --- TRENDY CRU-JRA v4.10 raw files (GCB2026 bucket layout) ---
+CRUJRA_V4_SOURCE = "crujra_v4_trendy"
+_V4_MET_PATTERN = "crujra3/crujra.v4.10.5d.{var}.{year}.365d.noc.nc.gz"
+_V4_SW_PATTERN = "Radiation/Processed/tswrf_v15_{year}.nc.gz"
+# variable -> required ``units`` attribute (exact string as distributed)
+_V4_UNITS = {"tmp": "Degrees Kelvin", "spfh": "kg/kg", "pres": "Pa",
+             "pre": "mm/6h", "dlwrf": "W/m^2", "ugrd": "m/s", "vgrd": "m/s",
+             "tswrf": "W m-2"}
+_SEC_PER_6H = 6.0 * _SEC_PER_HOUR
+
+
+def _gunzip_cached(src: Path, cache_dir: Path) -> Path:
+    """Decompress ``src`` (.gz) into ``cache_dir`` once; reuse it until ``src`` is newer."""
+    import gzip
+    import os
+    import shutil
+
+    dst = cache_dir / src.name[:-len(".gz")]
+    if dst.exists() and dst.stat().st_size > 0 and dst.stat().st_mtime >= src.stat().st_mtime:
+        return dst
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp{os.getpid()}")
+    with gzip.open(src, "rb") as fi, open(tmp, "wb") as fo:
+        shutil.copyfileobj(fi, fo, length=1 << 24)  # coeff-ok: 16 MiB copy buffer
+    os.replace(tmp, dst)
+    return dst
+
+
+def _v4_time_s(ds, year: int) -> np.ndarray:
+    """Seconds since Jan 1 00:00 of ``year`` (365_day calendar) from a
+    ``<days|hours> since YYYY-01-01...`` axis; refuses anything else."""
+    t = ds["time"]
+    units = str(t.attrs.get("units", ""))
+    cal = str(t.attrs.get("calendar", ""))
+    parts = units.split()
+    if (cal not in ("365_day", "noleap") or len(parts) < 3 or parts[1] != "since"
+            or parts[0] not in ("days", "hours")
+            or not parts[2].endswith("-01-01")):
+        raise ValueError(f"unexpected v4.10 time axis units={units!r} calendar={cal!r}")
+    scale = _SEC_PER_DAY if parts[0] == "days" else _SEC_PER_HOUR
+    epoch_year = int(parts[2].split("-")[0])
+    return (np.asarray(t.values, dtype=np.float64) * scale
+            - (year - epoch_year) * _DAYS_PER_YEAR_NOLEAP * _SEC_PER_DAY)
+
+
+def read_crujra_v4_year(
+    data_dir,
+    year: int,
+    *,
+    cache_dir,
+    time_indices: Optional[Sequence[int]] = None,
+) -> LandForcing:
+    """Read one year of the raw TRENDY CRU-JRA v4.10 files into :class:`LandForcing`.
+
+    ``data_dir`` is the GCB forcing root holding ``crujra3/`` and
+    ``Radiation/Processed/``; the ``.gz`` files are decompressed once into
+    ``cache_dir``.  Timing (votes V2/N3, dlwrf revised after the conservation
+    review): tmp/spfh/pres/wind are instantaneous at the 00/06/12/18 UTC stamp
+    (``time_s``); ``pre``, ``dlwrf`` and ``tswrf`` are means over
+    [stamp, stamp + 6 h) (``interval_start_means`` and the start-stamped solar
+    clock; JRA-3Q surface radiation is a forecast-interval mean, and linear
+    interpolation of a mean would move 5/12 of the next interval's difference
+    into this one).  Wind speed = hypot(ugrd, vgrd); the diffuse
+    fraction ``fd`` is not read (the model has no diffuse-SW input).
+    """
+    import xarray as xr
+
+    data_dir, cache_dir = Path(data_dir), Path(cache_dir)
+    sel = None if time_indices is None else np.asarray(time_indices, dtype=int)
+    paths = {v: data_dir / _V4_MET_PATTERN.format(var=v, year=year)
+             for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")}
+    paths["tswrf"] = data_dir / _V4_SW_PATTERN.format(year=year)
+    missing = [str(p) for p in paths.values() if not p.exists()]
+    if missing:
+        raise FileNotFoundError(f"CRU-JRA v4.10 files missing for {year}: {missing}")
+
+    fields, t_ref, lat, lon = {}, None, None, None
+    for var, src in paths.items():
+        with xr.open_dataset(_gunzip_cached(src, cache_dir), decode_times=False) as ds:
+            da = ds[var]
+            if da.attrs.get("units") != _V4_UNITS[var]:
+                raise ValueError(f"{src.name}: {var} units {da.attrs.get('units')!r} "
+                                 f"!= {_V4_UNITS[var]!r}")
+            t = _v4_time_s(ds, year)
+            la = np.asarray(ds["lat"].values, dtype=np.float64)
+            lo = np.asarray(ds["lon"].values, dtype=np.float64)
+            if t_ref is None:
+                t_ref, lat, lon = t, la, lo
+                if (t.shape[0] != _CRUJRA_STEPS_PER_YEAR or t[0] != 0.0
+                        or not np.allclose(np.diff(t), _SEC_PER_6H)):
+                    raise ValueError(f"{src.name}: expected {_CRUJRA_STEPS_PER_YEAR} "
+                                     "6-hourly stamps from Jan 1 00 UTC")
+            elif not (np.array_equal(t, t_ref) and np.array_equal(la, lat)
+                      and np.array_equal(lo, lon)):
+                raise ValueError(f"{src.name}: time/lat/lon differ from {paths['tmp'].name}")
+            if da.dims != ("time", "lat", "lon"):
+                raise ValueError(f"{src.name}: dims {da.dims} != (time, lat, lon)")
+            fields[var] = np.asarray((da if sel is None else da.isel(time=sel)).values,
+                                     dtype=np.float32)
+    t_sel = t_ref if sel is None else t_ref[sel]
+    return LandForcing(
+        lon=lon, lat=lat, time_s=t_sel, time_s_solar=t_sel,
+        fsds=fields["tswrf"], flds=fields["dlwrf"],
+        # mm/6h -> kg m-2 s-1 in float64, so the 6-h amount survives the division.
+        prectmms=fields["pre"].astype(np.float64) / _SEC_PER_6H,
+        tbot=fields["tmp"], psrf=fields["pres"], qbot=fields["spfh"],
+        wind=np.hypot(fields["ugrd"], fields["vgrd"]),
+        year=int(year), interval_start_means=True,
+    )
+
+
 def synthetic_land_forcing(
     year: int = 0,
     *,
@@ -279,7 +398,6 @@ def synthetic_land_forcing(
     # density uses virtual_temperature(t, q)) and the real QBOT stream is
     # specific humidity, so the
     # synthetic field must be q_sat, not the mixing ratio r_sat.
-    from legoesm.thermo import saturation_specific_humidity
     qsat = np.asarray(
         saturation_specific_humidity(jnp.asarray(tbot, dtype=jnp.float64),
                                      jnp.asarray(psrf, dtype=jnp.float64))
@@ -309,12 +427,23 @@ def load_cru_jra(
     suffix: str = "",
     time_indices: Optional[Sequence[int]] = None,
     allow_synthetic: bool = True,
+    source: str = "cru_jra",
+    cache_dir=None,
 ) -> LandForcing:
     """Load one CRU-JRA year, falling back to a synthetic climatology.
 
-    Reads the CLM streams from ``data_dir`` when present; otherwise (and only
-    if ``allow_synthetic``) returns :func:`synthetic_land_forcing`.
+    ``source="cru_jra"`` reads the CLM streams from ``data_dir`` when present;
+    otherwise (and only if ``allow_synthetic``) returns
+    :func:`synthetic_land_forcing`.  ``source="crujra_v4_trendy"`` reads the raw
+    TRENDY v4.10 files (:func:`read_crujra_v4_year`, never synthetic).
     """
+    if source == CRUJRA_V4_SOURCE:
+        if data_dir is None or cache_dir is None:
+            raise ValueError(f"source={CRUJRA_V4_SOURCE!r} needs data_dir and cache_dir")
+        return read_crujra_v4_year(data_dir, year, cache_dir=cache_dir,
+                                   time_indices=time_indices)
+    if source != "cru_jra":
+        raise ValueError(f"unknown CRU-JRA source {source!r}")
     if data_dir is not None:
         data_dir = Path(data_dir)
         solr = _stream_path(data_dir, _STREAM_SOLAR, year, prefix, suffix)
@@ -338,8 +467,20 @@ def build_forcing_weights(
     tgt_lon_rad: np.ndarray,
     *,
     k_neighbors: int = 4,
+    conservative: bool = False,
 ) -> RegridWeights:
     """KD-tree / inverse-distance weights: CRU-JRA native grid -> model columns.
+
+    ``conservative=True`` (the TRENDY v4 path) uses the first-order area-overlap
+    remap instead, NaN-aware over LAND source cells, so each model column gets
+    the land-area mean of the 0.5 deg cells it overlaps and the integral over the
+    SOURCE's land is kept.  The value is a rate per land area: a column whose own
+    land fraction differs from the source's takes it over its own land, so the
+    model's global totals differ by that area.  The model columns must be a regular
+    lat-lon grid in row-major (lat, lon) order.  A column whose overlap holds no
+    land source cell (a coastal mask mismatch) keeps the nearest-land
+    inverse-distance weights below, and the count is printed (vote 2026-12-12,
+    codex/GLM/author A/A/A).
 
     Reuses the shared regridding machinery (the same path surfdata uses), so the
     coarse-target regrid is consistent with the boundary-data regrid.
@@ -352,7 +493,7 @@ def build_forcing_weights(
     forcing, so no land column is ever unforced.
     """
     src_land = np.isfinite(np.asarray(forcing.tbot, dtype=np.float64)).any(axis=0)
-    return compute_latlon_to_voronoi_weights(
+    idw = compute_latlon_to_voronoi_weights(
         np.radians(np.asarray(forcing.lat, dtype=np.float64)),
         np.radians(np.asarray(forcing.lon, dtype=np.float64)),
         np.asarray(tgt_lat_rad, dtype=np.float64),
@@ -360,6 +501,48 @@ def build_forcing_weights(
         k_neighbors=k_neighbors,
         src_valid=src_land,
     )
+    if not conservative:
+        return idw
+    lat = np.rad2deg(np.asarray(tgt_lat_rad, dtype=np.float64))
+    lon = np.rad2deg(np.asarray(tgt_lon_rad, dtype=np.float64))
+    lat_c, lon_c = np.unique(lat), np.unique(lon)
+    if not (lat.size == lat_c.size * lon_c.size
+            and np.array_equal(lat.reshape(lat_c.size, lon_c.size),
+                               np.broadcast_to(lat_c[:, None], (lat_c.size, lon_c.size)))
+            and np.array_equal(lon.reshape(lat_c.size, lon_c.size),
+                               np.broadcast_to(lon_c[None, :], (lat_c.size, lon_c.size)))):
+        raise ValueError("conservative forcing regrid needs model columns on a "
+                         "regular lat-lon grid in row-major (lat, lon) order")
+    # The columns arrive in float32 (-84.99999 for -85): exact centres, else
+    # ~1e-7 sliver overlaps give 21x21 source cells per column instead of 4x4
+    # (vote 2026-12-12, codex/GLM/author A/A/A).
+    exact_lat = -90.0 + (np.arange(lat_c.size) + 0.5) * 180.0 / lat_c.size  # coeff-ok: latitude span of a global grid, degrees
+    exact_lon = np.arange(lon_c.size) * 360.0 / lon_c.size
+    if not (np.allclose(lat_c, exact_lat, rtol=0.0, atol=_CENTRE_SNAP_DEG)
+            and np.allclose(lon_c, exact_lon, rtol=0.0, atol=_CENTRE_SNAP_DEG)):
+        raise ValueError("conservative forcing regrid: model columns are not the "
+                         "regular grid -90+(i+1/2)*180/nlat, j*360/nlon")
+    lat_c, lon_c = exact_lat, exact_lon
+    cons = conservative_latlon_regrid_weights(
+        np.asarray(forcing.lat, dtype=np.float64), np.asarray(forcing.lon, dtype=np.float64),
+        lat_c, lon_c)
+    idx, w = np.asarray(cons.src_indices), np.asarray(cons.weights)
+    i_idw, w_idw = np.asarray(idw.src_indices), np.asarray(idw.weights)
+    k = max(idx.shape[1], i_idw.shape[1])
+    pad = lambda a, k: np.pad(a, ((0, 0), (0, k - a.shape[1])))   # zero weight, index 0
+    idx, w, i_idw, w_idw = pad(idx, k), pad(w, k), pad(i_idw, k), pad(w_idw, k)
+    no_land = (w * src_land.reshape(-1)[idx]).sum(axis=1) <= 0.0
+    idx = np.where(no_land[:, None], i_idw, idx)
+    w = np.where(no_land[:, None], w_idw, w)
+    print(f"forcing regrid: conservative area overlap; {int(no_land.sum())} of "
+          f"{no_land.size} columns overlap no land source cell and use the "
+          f"nearest-land inverse-distance weights")
+    return RegridWeights(src_indices=jnp.asarray(idx), weights=jnp.asarray(w),
+                         target_shape=idw.target_shape, src_flat_size=idw.src_flat_size)
+
+
+_REGRID_TIME_CHUNK = 64
+_CENTRE_SNAP_DEG = 1e-4
 
 
 def _regrid_series(field_txy: np.ndarray, weights: RegridWeights) -> np.ndarray:
@@ -373,9 +556,16 @@ def _regrid_series(field_txy: np.ndarray, weights: RegridWeights) -> np.ndarray:
     spatial dims and preserves trailing dims, so move time to the trailing axis,
     regrid, move back.
     """
-    src = np.moveaxis(np.asarray(field_txy), 0, -1)        # (nlat, nlon, n_time)
-    out = np.asarray(regrid_scalar_nan_aware(jnp.asarray(src), weights))  # (ncol, n_time)
-    return np.moveaxis(out, -1, 0)                          # (n_time, ncol)
+    field_txy = np.asarray(field_txy)
+    # Time chunks bound the (ncol, k, n_time) gather: the conservative weights
+    # carry ~16-25 source cells per column, not 4.
+    out = []
+    for i in range(0, field_txy.shape[0], _REGRID_TIME_CHUNK):
+        src = np.moveaxis(field_txy[i:i + _REGRID_TIME_CHUNK], 0, -1)   # (nlat, nlon, nt)
+        cols = np.asarray(regrid_scalar_nan_aware(jnp.asarray(src), weights))
+        # A one-slice chunk comes back without its time axis: restore it.
+        out.append(cols.reshape(-1, src.shape[-1]).T)                   # (nt, ncol)
+    return np.concatenate(out, axis=0)
 
 
 def regrid_forcing(
@@ -393,6 +583,7 @@ def regrid_forcing(
         qbot=_regrid_series(forcing.qbot, weights),
         wind=_regrid_series(forcing.wind, weights),
         year=forcing.year,
+        interval_start_means=forcing.interval_start_means,
     )
 
 
@@ -435,6 +626,13 @@ def _assemble_atm_surface(
     q_air = jnp.asarray(q_air, dtype=dtype)
     wind = jnp.asarray(wind, dtype=dtype)
     cos_z = jnp.asarray(cos_z, dtype=dtype)
+
+    # No more vapour than saturation, over ice below freezing, as CLM's data atmosphere limits
+    # the same files (ESCOMP/CDEPS datm_datamode_clmncep_mod.F90).  North of 55N they hold more
+    # in a third of the winter hours, which would settle on the snow as frost.
+    q_air = jnp.minimum(q_air, jnp.where(
+        t_air < constants.T_freeze,
+        saturation_specific_humidity_ice(t_air, p_sfc), saturation_specific_humidity(t_air, p_sfc)))
 
     # Moist-air density rho = p / (R_d * T_v) via the shared thermo helper.
     rho = moist_air_density(t_air, p_sfc, q_air)
@@ -568,15 +766,27 @@ def disaggregate_forcing(
     p_sfc = _linterp_series(cols.time_s, cols.psrf, tq)
     q_air = _linterp_series(cols.time_s, cols.qbot, tq)
     wind = _linterp_series(cols.time_s, cols.wind, tq)
-    lw = _linterp_series(cols.time_s, cols.flds, tq)
 
-    # precip -> constant hold over the containing 6-h interval (round to the
-    # nearest midpoint stamp, which IS the interval the model time falls in)
+    if cols.interval_start_means and tq.size > 1:
+        # A mean held from the start of a step keeps its 6-h total only if the
+        # steps tile the intervals.
+        dt = tq[1] - tq[0]
+        tiles = np.array([step_s / dt, (tq[0] - cols.time_s[0]) / dt])
+        if np.abs(tiles - np.round(tiles)).max() > 1e-6:
+            raise ValueError(f"model steps of {dt:g} s from {tq[0]:g} s do not tile the "
+                             f"{freq_hours}-hour means of this forcing")
+    # precip -> constant hold over the containing 6-h interval: round to the
+    # nearest midpoint stamp (CLM), or floor to the interval-start stamp (v4.10)
+    _k = (tq - cols.time_s[0]) / step_s
     k_pr = np.clip(
-        np.round((tq - cols.time_s[0]) / step_s).astype(int),
+        (np.floor(_k) if cols.interval_start_means else np.round(_k)).astype(int),
         0, cols.prectmms.shape[0] - 1,
     )
     precip = np.asarray(cols.prectmms)[k_pr]                  # (n_steps, ncol)
+    # LW: an interval mean (v4.10) is held like precip, so each 6-h interval keeps
+    # its energy; the CLM stream's instantaneous FLDS is linearly interpolated.
+    lw = (np.asarray(cols.flds)[k_pr] if cols.interval_start_means
+          else _linterp_series(cols.time_s, cols.flds, tq))
 
     # per-step solar zenith (also the AtmToSurface cos_zenith)
     doy = tq / _SEC_PER_DAY
@@ -627,6 +837,9 @@ def stage_forcing(
     freq_hours: int = CRUJRA_FREQ_HOURS,
     allow_synthetic: bool = True,
     dtype=jnp.float64,
+    source: str = "cru_jra",
+    cache_dir=None,
+    columns=None,
 ) -> AtmToSurface:
     """High-level entry: load -> regrid -> disaggregate into scan-ready forcing.
 
@@ -638,6 +851,9 @@ def stage_forcing(
 
     Synthetic fallback (no ``data_dir``) starts its clock at 0, so callers using
     synthetic forcing should set ``model_times_s`` to start at 0.
+
+    ``columns`` (numbers into ``lat_rad``) stages only these; ``lat_rad`` and
+    ``lon_rad`` still give the whole grid, which the conservative regrid needs.
     """
     tq = np.asarray(model_times_s, dtype=np.float64)
     step_s = float(freq_hours) * _SEC_PER_HOUR
@@ -647,8 +863,14 @@ def stage_forcing(
     forcing = load_cru_jra(
         year, data_dir=data_dir, prefix=prefix, suffix=suffix,
         time_indices=idx, allow_synthetic=allow_synthetic,
+        source=source, cache_dir=cache_dir,
     )
-    weights = build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors)
+    weights = build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors,
+                                    conservative=(source == CRUJRA_V4_SOURCE))
+    if columns is not None:
+        lat_rad, lon_rad = np.asarray(lat_rad)[columns], np.asarray(lon_rad)[columns]
+        weights = weights._replace(src_indices=weights.src_indices[columns], weights=weights.weights[columns],
+                                   target_shape=(len(columns),))
     cols = regrid_forcing(forcing, weights)
     return disaggregate_forcing(
         cols, lat_rad, lon_rad, tq, co2_ppmv=co2_ppmv,
@@ -672,6 +894,8 @@ def stage_forcing_years(
     freq_hours: int = CRUJRA_FREQ_HOURS,
     allow_synthetic: bool = True,
     dtype=jnp.float64,
+    source: str = "cru_jra",
+    cache_dir=None,
 ) -> AtmToSurface:
     """Contiguous multi-year forcing (year_start .. year_end, inclusive).
 
@@ -714,6 +938,7 @@ def stage_forcing_years(
             k_neighbors=k_neighbors, co2_ppmv=co2_ppmv,
             snow_ramp_k=snow_ramp_k, freq_hours=freq_hours,
             allow_synthetic=allow_synthetic, dtype=dtype,
+            source=source, cache_dir=cache_dir,
         )
         per_year_atm.append(atm_local)
 
@@ -727,11 +952,35 @@ def stage_forcing_years(
     return jax.tree.map(lambda *xs: jnp.concatenate(xs, axis=0), *per_year_atm)
 
 
+def load_annual_co2(path, years: Sequence[int]) -> dict[int, float]:
+    """Annual global-mean CO2 [ppmv] for ``years`` from a two-column ``year value`` text file.
+
+    The TRENDY protocol prescribes one value per calendar year (e.g. GCB2026's
+    ``global_co2_ann_1700_2025.txt``); the driver holds it constant over that year.
+    Raises if any requested year is absent, so a run never borrows a neighbouring year.
+    """
+    table = np.loadtxt(path, ndmin=2)
+    yr, ppm = table[:, 0], table[:, 1]
+    if not np.array_equal(yr, np.round(yr)):
+        raise ValueError(f"{path}: non-integer years {yr[yr != np.round(yr)].tolist()}")
+    if not np.all(np.isfinite(ppm) & (ppm > 0.0)):
+        raise ValueError(f"{path}: CO2 must be finite and positive")
+    co2 = {int(y): float(v) for y, v in zip(yr, ppm)}
+    if len(co2) != len(yr):
+        raise ValueError(f"{path}: duplicate years")
+    missing = [y for y in years if y not in co2]
+    if missing:
+        raise ValueError(f"{path}: no CO2 value for years {missing}")
+    return {y: co2[y] for y in years}
+
+
 __all__ = [
     "CRUJRA_NLON",
     "CRUJRA_NLAT",
     "CRUJRA_FREQ_HOURS",
     "CRUJRA_FILE_PREFIX",
+    "CRUJRA_V4_SOURCE",
+    "read_crujra_v4_year",
     "LandForcing",
     "LandForcingColumns",
     "read_crujra_year",
@@ -743,4 +992,5 @@ __all__ = [
     "disaggregate_forcing",
     "stage_forcing",
     "stage_forcing_years",
+    "load_annual_co2",
 ]

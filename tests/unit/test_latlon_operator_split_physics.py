@@ -18,8 +18,8 @@ are between NEW-code paths, and the discriminating test is the budget):
     the rain, p_s down by g*rain; a pure phase change moves nothing
   * a wind-tendency physics: the applied increment is dt times the
     face-interpolated tendency away from the poles (filter identity
-    there), and damped at the polar rows exactly as the RK filter damps
-    a dynamics tendency (same operator)
+    there); at the polar rows it holds the zonal waves the filter keeps and
+    no other, also over terrain, and each row keeps its momentum and heat
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_vface_halo,
 )
 from legoesm.core.conservation import dry_surface_pressure  # noqa: E402
+from legoesm.core.field import Field  # noqa: E402
 from legoesm.core.state import HydrostaticTendencies  # noqa: E402
 from legoesm.grids.latlon import create_latlon_grid  # noqa: E402
 from legoesm.grids.vertical import create_sigma_coordinate  # noqa: E402
@@ -103,6 +104,14 @@ def _counting(inner):
         out = inner(hs)
         return (out, phys_state) if phys_state is not None else out
     return fn, calls
+
+
+def _kept_waves(x, dp, mask):
+    """The zonal waves of ``x`` (lat, lon, lev) that ``mask`` keeps, plus the row
+    constant that keeps ``sum(dp x)`` of every row and level (numpy)."""
+    x, dp = np.asarray(x), np.asarray(dp)
+    kept = np.fft.irfft(np.fft.rfft(x, axis=1) * np.asarray(mask)[..., None], n=x.shape[1], axis=1)
+    return kept + (dp * (x - kept)).sum(1, keepdims=True) / dp.sum(1, keepdims=True)
 
 
 def _budgets(state, sigma, grid):
@@ -243,21 +252,125 @@ def test_wind_increment_is_dt_times_face_interpolated_tendency(setup):
     assert np.abs(got_du[0]).max() < np.abs(exp_du[0]).max()
     assert np.abs(got_du[0]).max() > 0.0
     assert np.abs(got_dv[0]).max() == 0.0 and np.abs(got_dv[-1]).max() == 0.0
-    # and the SAME filter that the dynamics tendency gets: filter the
-    # expected increment with the model's own operator and compare bitwise
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        fourier_filter_3d, pad_lon_cgrid)   # the module's own names
-    # (the filter acts on the face MOMENTUM avg(du dp), #2862)
-    m_u = jnp.asarray(exp_du) * dp_u
-    f_int = fourier_filter_3d(m_u[:, :-1, :], grid, model._polar_mask)
-    f_du = np.asarray(jnp.concatenate([f_int, pad_lon_cgrid(f_int, halo=1)[:, -1:, :]], axis=1) / dp_u)
+    # the waves the model's own mask keeps, of the VELOCITY increment, with
+    # each row's momentum: on every row, the shared east face included
+    f_int = _kept_waves(exp_du[:, :-1], dp_u[:, :-1], model._polar_mask)
+    f_du = np.concatenate([f_int, f_int[:, :1]], axis=1)
     np.testing.assert_allclose(got_du, f_du, rtol=1e-11, atol=1e-15)
     # v: the v-face mask on every INTERIOR face row (codex: equator +
     # walled endpoints alone pass with the wrong mask or no filter)
-    f_dv = np.asarray(fourier_filter_3d(jnp.asarray(exp_dv) * dp_v, grid,
-                                        model._polar_mask_v) / dp_v)
+    f_dv = _kept_waves(exp_dv, dp_v, model._polar_mask_v)
     assert model._polar_mask_v is not None and np.abs(f_dv[1:-1] - exp_dv[1:-1]).max() > 0.0
     np.testing.assert_allclose(got_dv[1:-1], f_dv[1:-1], rtol=1e-11, atol=1e-15)
+
+
+def test_physics_increments_add_no_wave_the_polar_filter_removes(setup):
+    """Dynamics and physics increments are both filtered at the polar rows, so a
+    wave above a row's cutoff that reaches the winds or the temperature stays
+    there and grows with every physics step: the coupled 24x48 run held 38 m/s of
+    such waves on day 3 and blew up on day 6.  Over terrain the lift used to make
+    them by dividing the filtered momentum by the layer mass.  Momentum and heat
+    of each row and the total energy stay closed."""
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import latlon_trisk_kinetic_energy
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        face_to_cell_winds, latlon_face_ke_weights)
+    grid, sigma, state = setup
+    n_lat, n_lon = grid.n_lat, grid.n_lon
+    rng = np.random.default_rng(7)
+    # layer masses with power in every zonal wave, as beside an ice sheet
+    state = state._replace(p_s=jnp.asarray(1.0e5 * rng.uniform(0.7, 1.0, (n_lat, n_lon))))
+    model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
+    du_c, dv_c, dT_c = (jnp.asarray(1e-4 * rng.standard_normal((n_lat, n_lon, NLEV))) for _ in range(3))
+
+    def inner(hs):
+        f = lambda d, n: hs.T.replace(data=d, name=n)  # noqa: E731
+        return _zeros(hs)._replace(du_dt=f(du_c, "du_dt"), dv_dt=f(dv_c, "dv_dt"), dT_dt=f(dT_c, "dT_dt"))
+    ref, out = model.step(state, DT), model.step(state, DT, physics_fn=_counting(inner)[0])
+    np.testing.assert_array_equal(np.asarray(out.p_s), np.asarray(ref.p_s))
+    dp = np.asarray(sigma.layer_thickness_dp(ref.p_s))
+    dp_u, dp_v = np.asarray(interp_cell_to_uface(jnp.asarray(dp))), np.asarray(interp_cell_to_vface_halo(jnp.asarray(dp)))
+    mask, mask_v = np.asarray(model._polar_mask), np.asarray(model._polar_mask_v)
+    assert min((mask == 0).sum(), (mask_v[1:-1] == 0).sum()) > n_lon // 4      # both masks remove waves
+    got = {"u": np.asarray(out.u - ref.u)[:, :-1], "v": np.asarray(out.v - ref.v), "T": np.asarray(out.T - ref.T)}
+    for name, x in got.items():
+        hat = np.fft.rfft(x, axis=1) * (1.0 - (mask_v if name == "v" else mask))[..., None]
+        removed = np.abs(np.fft.irfft(hat, n=n_lon, axis=1)).max()
+        assert removed < 1e-11 * np.abs(x).max(), (name, removed, np.abs(x).max())
+    # each row and level keeps the momentum of the physics
+    for x, m, want in ((got["u"], dp_u[:, :-1], interp_cell_to_uface(du_c * dp)[:, :-1]),
+                       (got["v"][1:-1], dp_v[1:-1], interp_cell_to_vface_halo(dv_c * dp)[1:-1])):
+        np.testing.assert_allclose((x * m).sum(1), DT * np.asarray(want).sum(1),
+                                   rtol=0, atol=1e-12 * DT * np.abs(np.asarray(want)).sum(1).max())
+    # total energy: what the physics gave (heat + work on the cell winds) is what
+    # the model took up (heat + kinetic energy of the faces)
+    A_u, A_v = latlon_face_ke_weights(grid)
+    ke = lambda s: np.asarray(latlon_trisk_kinetic_energy(s.u, s.v, A_u, A_v, jnp.asarray(grid.area)))  # noqa: E731
+    w = np.asarray(grid.area)[..., None] * dp / constants.g
+    u_c, v_c = (np.asarray(x) for x in face_to_cell_winds(ref.u, ref.v))
+    du, dv, dT = (DT * np.asarray(x) for x in (du_c, dv_c, dT_c))
+    given = w * (constants.c_pd * dT + (u_c + 0.5 * du) * du + (v_c + 0.5 * dv) * dv)
+    taken = w * (constants.c_pd * got["T"] + ke(out) - ke(ref))
+    assert abs(taken.sum() - given.sum()) < 1e-11 * np.abs(given).sum()
+
+
+def test_heat_of_the_water_stage_adds_no_wave_the_polar_filter_removes(setup):
+    """A column left with negative condensate is paid from its vapour with latent
+    heat after the physics.  That heat goes through the polar filter as well: no
+    wave above the cutoff stays in T, and each row and level keeps its heat."""
+    grid, sigma, state = setup
+    model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
+    rng = np.random.default_rng(13)
+    q_c = np.zeros(state.T.shape)
+    q_c[0, 3], q_c[1, 7], q_c[8, 5] = -1e-5, -2e-5, -3e-5      # two filtered rows, one not
+    st = state._replace(p_s=jnp.asarray(1.0e5 * rng.uniform(0.7, 1.0, (grid.n_lat, grid.n_lon))),
+                        tracers={**state.tracers, "q_c": jnp.asarray(q_c)})
+    mask = np.asarray(model._polar_mask)
+    assert (mask[:2] == 0).any(axis=1).all() and (mask[8] == 1).all()
+
+    def removed(x):
+        hat = np.fft.rfft(np.asarray(x), axis=1) * (1.0 - mask)[..., None]
+        return np.abs(np.fft.irfft(hat, n=grid.n_lon, axis=1)).max()
+    column, row = (model._apply_safety_rails(st, polar_mask=m) for m in (None, model._polar_mask))
+    dT_c, dT_r = np.asarray(column.T - st.T), np.asarray(row.T - st.T)
+    assert removed(dT_c) > 0.1 * np.abs(dT_c[0]).max() > 1e-3      # the stage's own heat has them
+    assert removed(dT_r) < 1e-12 * 280.0
+    m = np.asarray(grid.area)[..., None] * np.asarray(sigma.layer_thickness_dp(st.p_s))
+    np.testing.assert_allclose((m * dT_r).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
+    np.testing.assert_allclose(dT_r[8], dT_c[8], rtol=0, atol=1e-12)
+    # heat outranks the guard T_min: a row already at T_min ends a little below it
+    # beside the heated cell, and no energy is created
+    cold = st._replace(T=jnp.full_like(st.T, model.config.T_min))
+    dT = np.asarray(model._apply_safety_rails(cold, polar_mask=model._polar_mask).T - cold.T)
+    assert -0.1 * dT_c.max() < dT.min() < 0.0
+    np.testing.assert_allclose((m * dT).sum(1), (m * dT_c).sum(1), rtol=0, atol=1e-11 * np.abs(m * dT_c).sum(1).max())
+    # the step hands its own mask to the stage
+    out = model.step(st, DT, physics_fn=_counting(_zeros)[0])
+    ref = model.step(st._replace(tracers={**st.tracers, "q_c": jnp.zeros_like(st.T)}), DT, physics_fn=_counting(_zeros)[0])
+    assert removed(out.T - ref.T) < 1e-11 * np.abs(np.asarray(out.T - ref.T)).max()
+
+
+def test_physics_heat_of_a_row_counts_the_cell_area(setup):
+    """The filtered heating keeps ``sum(area dp dT)`` of every row and level, also
+    where the cell area varies along the row, as on a stored-metric grid (codex)."""
+    grid, sigma, state = setup
+    model = _model(grid, sigma, fix_mass=False, use_polar_filter=True)
+    rng = np.random.default_rng(11)
+    area, p_s = (jnp.asarray(x * rng.uniform(0.6, 1.0, (grid.n_lat, grid.n_lon)))
+                 for x in (np.asarray(grid.area), 1.0e5))
+    heating = jnp.asarray(1e-4 * rng.standard_normal(state.T.shape))
+    state = state._replace(u=jnp.zeros_like(state.u), p_s=p_s)
+    f = lambda x: Field(data=x, name="x", units="1")  # noqa: E731
+    out = model._apply_physics_increment(
+        state, HydrostaticTendencies(
+            du_dt=f(jnp.zeros_like(heating)), dv_dt=f(jnp.zeros_like(heating)), dT_dt=f(heating),
+            dp_s_dt=f(jnp.zeros_like(p_s)), dphis_dt=f(jnp.zeros_like(p_s))),
+        DT, grid=grid._replace(area=area), sigma_coord=sigma,
+        polar_mask=model._polar_mask, polar_mask_v=model._polar_mask_v)
+    m = np.asarray(area)[..., None] * np.asarray(sigma.layer_thickness_dp(p_s))
+    given = m * DT * np.asarray(heating)
+    assert np.abs(np.asarray(out.T - state.T) * m - given)[0].max() > 0.1 * np.abs(given[0]).max()   # filtered
+    np.testing.assert_allclose((m * np.asarray(out.T - state.T)).sum(1), given.sum(1),
+                               rtol=0, atol=1e-11 * np.abs(given).sum(1).max())
 
 
 def test_scalar_increments_are_dt_times_tendency_through_the_polar_filter(setup):
@@ -275,9 +388,9 @@ def test_scalar_increments_are_dt_times_tendency_through_the_polar_filter(setup)
     fn, _ = _counting(inner)
     ref = model.step(state, DT)
     out = model.step(state, DT, physics_fn=fn)
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
-        fourier_filter, fourier_filter_3d)
-    exp_dT = np.asarray(fourier_filter_3d(DT * dT_c, grid, model._polar_mask))
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import fourier_filter
+    # the kept waves of the heating, with each row's heat
+    exp_dT = _kept_waves(DT * dT_c, sigma.layer_thickness_dp(ref.p_s), model._polar_mask)
     exp_dps = np.asarray(fourier_filter(DT * dps_c, grid, model._polar_mask))
     # non-vacuity: the filter moved the polar rows, and the sign is the field's
     assert np.abs(exp_dT[0] - DT * np.asarray(dT_c)[0]).max() > 0.0

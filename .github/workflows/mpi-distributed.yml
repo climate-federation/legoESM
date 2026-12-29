@@ -43,6 +43,9 @@ jobs:
           # jaxlib rejects (API 0.5 vs 0.3).
           pip install -r requirements_mpi.txt --build-constraint requirements_mpi.txt
 
+      - name: Run single-rank coupled lat-lon conservation benchmark
+        run: python -m pytest -q tests/unit/test_bench_coupled_latlon.py
+
       - name: Run MPI Distributed Halo Tests (np=2,3,6)
         env:
           # mpi4jax 0.8's own version self-check predates jax 0.9 and warns
@@ -91,3 +94,11 @@ jobs:
             mpirun --oversubscribe -np "${n}" \
               python -m pytest -q tests/distributed/test_latlon_transpose_ad_mpi.py
           done
+
+      - name: Run MPAS hand-built layout MPI Test (np=2)
+        # Two turbulence steps against the serial run on the partition cut (#3093).
+        env:
+          MPI4JAX_NO_WARN_JAX_VERSION: "1"
+        run: |
+          mpirun --oversubscribe -np 2 \
+            python -m pytest -q tests/distributed/test_voronoi_projection_layout_mpi.py

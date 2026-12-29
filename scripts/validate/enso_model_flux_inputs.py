@@ -60,7 +60,7 @@ def extract(run_dir, sst_nc, out):
     import xarray as xr
     from legoesm import constants
     from legoesm.atmosphere.physics._shared import compute_heights_from_sigma
-    from legoesm.forcing.amip import regrid_monthly_latlon_to_grid
+    from legoesm.grids.regridding import regrid_monthly_latlon_to_grid
     files = sorted(glob.glob(os.path.join(run_dir, "checkpoint_day_*.npz")))
     assert files, run_dir
     shas = {str(np.load(f)["_git_sha"]) for f in files}

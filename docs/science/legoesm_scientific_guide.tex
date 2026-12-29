@@ -18,6 +18,26 @@
 \usepackage{natbib}
 \usepackage{multirow}
 \usepackage{tabularx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+
+% --- Schematics: same colours as the technical documentation ---
+\definecolor{legoatm}{RGB}{30,136,229}
+\definecolor{legoocn}{RGB}{0,137,123}
+\definecolor{legolnd}{RGB}{85,139,47}
+\definecolor{legoice}{RGB}{0,131,143}
+\definecolor{legoorc}{RGB}{142,36,170}
+\colorlet{legogrey}{black!60}
+\tikzset{
+  brick/.style={draw=#1,thick,rounded corners=2pt,fill=#1!8,align=center,
+                font=\small,inner sep=5pt,minimum height=9mm},
+  brick/.default=legogrey,
+  ask/.style={draw=black!60,thick,rounded corners=8pt,align=center,font=\small\itshape,
+              inner sep=5pt,fill=black!4},
+  go/.style={-{Stealth[length=2mm]},draw=black!60,thick},
+  both/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]},draw=black!60,thick},
+  tag/.style={font=\scriptsize,text=black!75,align=center},
+}
 
 % --- Page style ---
 \pagestyle{fancy}
@@ -126,6 +146,28 @@ The model features:
   \item A \textbf{Spherical Fourier Neural Operator} (SFNO) for
     learned dynamics and physics emulation.
 \end{itemize}
+Figure~\ref{fig:components} shows how the components fit together.  Which kind
+of run, grid and scheme suits a question, and what to type, is in
+\texttt{docs/user-guide/choosing\_options.md}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=9mm and 12mm]
+\node[brick=legoatm,text width=6.4cm] (atm) {\textbf{Atmosphere}\\ dynamical core (Ch.~\ref{ch:dynamics}) and physics (Ch.~\ref{ch:physics})};
+\node[brick=legoorc,text width=6.4cm,below=of atm] (cpl) {\textbf{Coupler}\\ fluxes over ocean, ice, land and lake tiles};
+\node[brick=legoice,text width=3.2cm,below=of cpl] (ice) {\textbf{Sea ice}};
+\node[brick=legoocn,text width=3.2cm,left=of ice] (ocn) {\textbf{Ocean}\\ with biogeochemistry};
+\node[brick=legolnd,text width=3.2cm,right=of ice] (lnd) {\textbf{Land and lakes}\\ soil, snow, canopy, carbon};
+\node[brick,text width=2.7cm,left=14mm of atm] (frc) {\textbf{Forcing}\\ SST, gases, ozone, aerosol, ERA5};
+\node[brick,text width=2.7cm,right=14mm of atm] (out) {\textbf{Output}\\ fields, budgets, run manifest};
+\draw[go] (frc) -- (atm); \draw[go] (atm) -- (out);
+\draw[both] (atm) -- node[tag,right]{fluxes $\downarrow$ \quad surface state $\uparrow$} (cpl);
+\draw[both] (cpl) -- (ocn); \draw[both] (cpl) -- (ice); \draw[both] (cpl) -- (lnd);
+\end{tikzpicture}
+\caption{Components of legoESM.  Each model component can be
+swapped for another implementation or run alone, and \texttt{jax.grad} passes through all of them.}
+\label{fig:components}
+\end{figure}
 
 \section{What Is New in legoESM 1.0}
 \label{sec:whats-new}
@@ -707,12 +749,18 @@ atmosphere core \citep{Lin2004}.
 
 The \texttt{PhysicsPipeline} class composes all physical parameterisations
 into a single callable that is invoked once per physics step (every
-dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).  The ordering
-is not arbitrary: each parameterisation operates on the state already updated by
-the preceding ones, so radiation sets the column heating that drives convection,
-convection conditions the moisture field seen by the microphysics, and the
-boundary layer mixes the resulting profiles before the surface fluxes close the
-column energy and water budgets.  The calling sequence within a single step is:
+dynamics step unless a physics cadence is set; Section~\ref{sec:physics-cadence}).
+By default the parameterisations read one common state and their tendencies are
+added (Figure~\ref{fig:physics-step}); a process meets the changes of the others
+in the next step.  On the finite-volume and MPAS cores the common state is the one
+the dynamics left; the spectral core evaluates the physics inside its own time
+step, with leapfrog at the previous time level.  Four choices bring an order of
+their own: with two or more macro/microphysics sub-steps
+(Section~\ref{sec:physics-cadence}) the processes follow one another as in CAM;
+IFS CLOUDSC reads the state after the convection; the ICON cloud cover reads the
+increments of convection and turbulence; and the turbulent orographic form drag
+of Beljaars acts after turbulence and microphysics.  In the default order the
+calling sequence within a single step is:
 
 \begin{enumerate}[nosep]
   \item \textbf{Dynamics step}: Update winds, temperature, surface pressure,
@@ -730,6 +778,26 @@ column energy and water budgets.  The calling sequence within a single step is:
   \item \textbf{Conservation fixers}: Mass, moisture, and optionally energy.
   \item \textbf{Diagnostics}: Energy budget, monthly means, snapshots.
 \end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=3mm]
+\node[brick=legoatm,text width=2.4cm] (dyn) {\textbf{Dynamics}\\ winds, $T$, $p_s$, tracers};
+\node[brick,text width=3.6cm,right=16mm of dyn,yshift=24mm] (rad) {Radiation};
+\node[brick,text width=3.6cm,below=of rad] (cnv) {Convection};
+\node[brick,text width=3.6cm,below=of cnv] (mic) {Microphysics};
+\node[brick,text width=3.6cm,below=of mic] (tur) {Turbulence, surface fluxes};
+\node[brick,text width=3.6cm,below=of tur] (gwd) {Gravity-wave drag};
+\node[draw=black!60,thick,circle,right=50mm of dyn.east,xshift=20mm,font=\large] (sum) {$+$};
+\node[brick=legoorc,text width=2.5cm,right=9mm of sum] (fix) {\textbf{Fixers}\\ mass, water,\\ energy};
+\foreach \p in {rad,cnv,mic,tur,gwd} {\draw[go] (dyn.east) -- (\p.west); \draw[go] (\p.east) -- (sum);}
+\draw[go] (sum) -- (fix);
+\draw[go] (fix.south) -- ++(0,-30mm) -| node[tag,pos=0.25,below]{next step} (dyn.south);
+\end{tikzpicture}
+\caption{One step of the atmosphere in the default order: all processes read the
+same state and their tendencies are added.  The text names the exceptions.  \texttt{none} switches a process off.}
+\label{fig:physics-step}
+\end{figure}
 
 \section{Radiation Sub-Cycling}
 
@@ -782,14 +850,15 @@ discretisation.
 
 \section{Time-Split vs Process-Split}
 
-legoESM uses \textbf{time-split} coupling: dynamics and physics operate
+Between dynamics and physics, legoESM uses \textbf{time-split} coupling on every
+core but the spectral one: the two operate
 sequentially within each timestep, so the physics sees the fully advected state
 rather than a partial tendency.  Physics tendencies are computed from
 the dynamics-updated state and applied as a forward-Euler update.  In
-process-split coupling, by contrast, dynamics and physics tendencies are
-evaluated from the same time-level state and summed; the sequential update
-chosen here keeps each parameterisation consistent with the column the previous
-one produced, and is natural for the finite-volume dycores that remap onto a
+process-split coupling, by contrast, the tendencies of the dynamics and of the
+physics are evaluated from the same time-level state and summed; the sequential update
+chosen here hands the physics a column the dynamics has finished with, and is
+natural for the finite-volume dycores that remap onto a
 Lagrangian vertical coordinate internally before physics is applied.
 
 
@@ -1151,8 +1220,11 @@ alternative).  Paired with the continuity that defines $\dot m$, the column
 integral of $q\,\Delta p$ telescopes to the zero boundary fluxes, so the
 vertical transport neither creates nor destroys water; a constant field has
 zero tendency.  The earlier advective upwind operator lacked this property.
-The horizontal MPAS tracer operator is advective (centred,
-neither conservative nor positive) by default; a flux-form alternative on the
+The horizontal MPAS tracer operator is advective (centred) by default. Paired
+with the continuity's mean-of-cells edge layer mass, its semi-discrete form
+conserves each layer's tracer mass to round-off, but it is not positive and has
+no intrinsic damping: the area-weighted integral of $q^2$ changes only through
+a $\tfrac12 q^2\,\nabla\cdot\mathbf{u}$ term; a flux-form alternative on the
 continuity's layer mass flux with upwind fluxes and \citet{Zalesak1979}
 flux-corrected limiting is selectable on the shared primitive-equation core.
 
@@ -1213,7 +1285,9 @@ while the acoustically active terms are sub-cycled on short forward--backward
 substeps.
 
 \paragraph{Slow modes} (SSP-RK3): advection, Coriolis, horizontal pressure
-gradient force, and diffusion.
+gradient force, and diffusion.  (The MPAS core uses the Wicker--Skamarock RK3
+of MPAS-A by default, adds the slow tendencies in every acoustic substep, and
+treats the horizontal pressure gradient as a fast mode.)
 
 \paragraph{Fast modes} (forward--backward acoustic substeps):
 vertical sound/gravity waves.  Typically $N_s=6$ substeps per RK stage. The
@@ -2302,17 +2376,63 @@ The \texttt{thompson} scheme \citep{Thompson2008} is a port of WRF v4.8.0
 \texttt{module\_mp\_thompson.F} in the \texttt{mp\_physics=8} configuration:
 one-moment cloud water with the prescribed droplet number
 $N_{t,c}=10^{8}$\,m$^{-3}$, two-moment rain and cloud ice, one-moment snow and
-graupel, not aerosol-aware.  It is matched to the running WRF code by an
-oracle test.  Unlike the other ported schemes it keeps WRF's hard switches
-(each Fortran \texttt{IF} is a \texttt{jnp.where} on the same condition), so
-it is piecewise differentiable.  The host adapter converts specific
+graupel, not aerosol-aware.  By default the freezing tables are interpolated,
+ice nucleation starts and cloud evaporation ends smoothly, the column water
+closes, and rain meeting graupel reads the collision tables at its own size
+distribution.  Other switches stay hard, among them the whole entries of the
+collision tables (list in \texttt{thompson\_wrf\_smooth.py}).
+\texttt{smoothing: wrf} selects the
+Fortran's own switches, which an oracle test matches to the running WRF code;
+that form creates water where rain meets snow or cloud ice below $0\,^\circ$C,
+and a wrong index makes it read the rain--graupel tables four rows too far.
+The host adapter converts specific
 humidities to mixing ratios per kg of dry air and back with the input total
-water, so the host's water budget equals the scheme's.  One departure from
+water, so the host's water budget equals the scheme's.  One more departure from
 WRF is on by default: cloud water settling out of the lowest level is counted
 as surface rain (\texttt{cloud\_sedimentation\_to\_precip}); WRF removes it
 from the column without booking it.
 
+\paragraph{Aerosol-aware variant.}
+\texttt{thompson\_aerosol} \citep{ThompsonEidhammer2014} runs the same port in
+the \texttt{mp\_physics=28} configuration, with its own oracle test.  The
+numbers of cloud droplets $N_c$, water-friendly aerosols
+(\texttt{nwfa}) and ice-friendly aerosols (\texttt{nifa}) are carried per kg of
+moist air, transported, and changed by droplet activation, ice nucleation,
+collection by precipitation and evaporation.  The aerosols start from WRF's
+default profiles; \texttt{nwfa} has WRF's surface emission, and \texttt{nifa}
+an optional source at the surface or between two pressures for seeding
+experiments (\texttt{docs/user-guide/ice\_nuclei\_seeding.md}).  By default the
+table look-ups and thresholds on the paths of the aerosols are smooth, so that
+derivatives with respect to them exist, and the column water closes;
+\texttt{smoothing: wrf} selects
+the Fortran's own switches, which the oracle test certifies.  The scheme runs in
+the single column and on the hydrostatic MPAS lane.  Black carbon and the hail
+variant are not ported.
+
 \subsection{Summary of Microphysics Schemes}
+\label{sec:micro-summary}
+
+Figure~\ref{fig:micro-choice} is a guide to the choice; the option is
+\texttt{microphysics}, and its value the name in typewriter font.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 9mm]
+\node[ask,text width=2.4cm] (q) {How much cloud detail?};
+\node[ask,text width=3.1cm,right=of q,yshift=32mm] (a) {simple and cheap};
+\node[ask,text width=3.1cm,right=of q] (b) {bulk scheme with ice};
+\node[ask,text width=3.1cm,right=of q,yshift=-38mm] (c) {drops resolved by size};
+\node[brick=legoatm,text width=7.2cm,right=of a] (a1) {\texttt{kessler} (warm rain)\\ \texttt{sundqvist} (large-scale condensation)};
+\node[brick=legoatm,text width=7.2cm,right=of b,yshift=14mm] (b1) {\texttt{morrison}: CAM6 MG2, used in production};
+\node[brick=legoatm,text width=7.2cm,below=3mm of b1] (b2) {\texttt{thompson}: WRF \texttt{mp\_physics=8}\\ \texttt{thompson\_aerosol}: \texttt{mp\_physics=28}, prognostic aerosols, for seeding and dust};
+\node[brick=legoatm,text width=7.2cm,below=3mm of b2] (b3) {\texttt{p3}: one free ice category\\ \texttt{ifs\_cloudsc}, \texttt{icon\_graupel}, \ldots: IFS and ICON};
+\node[brick=legoatm,text width=7.2cm,right=of c] (c1) {\texttt{sdm}: super-droplets\\ \texttt{fast\_sbm}: size bins};
+\foreach \x in {a,b,c} \draw[go] (q.east) -- (\x.west);
+\draw[go] (a) -- (a1); \foreach \x in {b1,b2,b3} \draw[go] (b.east) -- (\x.west); \draw[go] (c) -- (c1);
+\end{tikzpicture}
+\caption{Choosing a microphysics scheme.}
+\label{fig:micro-choice}
+\end{figure}
 
 \begin{center}
 \begin{tabular}{lllp{5cm}}
@@ -2322,7 +2442,8 @@ Scheme & Moments & Species & Key features \\
 Kessler & 1 & $q_c,q_r$ & Warm rain only; ESCOMP port \\
 Seifert--Beheng & 2 (rain) & $q_c,q_r,N_r$ & gSAM M2005 liquid, SB2001 warm rain, specified $N_c$ \\
 Morrison & 2 & $q_c,q_r,q_i,q_s,q_g,N_c,N_r,N_i$ & Full mixed-phase; MG2 or M2005 flavour \\
-Thompson & Hybrid & $q_c,q_r,q_i,q_s,q_g,N_r,N_i$ & WRF v4.8.0, \texttt{mp\_physics=8} \\
+Thompson & Hybrid & $q_c,q_r,q_i,q_s,q_g,N_r,N_i$ & WRF v4.8.0, \texttt{mp\_physics=8}; not aerosol-aware \\
+Thompson, aerosol-aware & Hybrid & as Thompson, and $N_c$, \texttt{nwfa}, \texttt{nifa} & WRF v4.8.0, \texttt{mp\_physics=28}; seeding source of \texttt{nifa} \\
 Sundqvist & 1 & cloud condensate & Zhao--Carr condensation and precipitation \citep{ZhaoCarr1997} \\
 P3 & 2 (ice) & $q_c,q_r,N_r$, one free ice category & WRF v4.8.0 P3 v4.5.2, \texttt{mp\_physics=50} \\
 IFS CLOUDSC & 1 & cloud fraction, $q_l,q_i,q_r,q_s$ & OpenIFS cycle 49r1 \\
@@ -2860,9 +2981,13 @@ boundary-layer parcel trigger at the lifting condensation level and blends
 deep and shallow branches with sigmoids.  It is not a smoothed form of the
 reference, and its gap to WRF is recorded in the code (no rain on the WRF
 fixture columns).  The opt-in \texttt{wrf\_kfeta} variant ports WRF v4.8.0
-KF-Eta and reproduces the compiled Fortran to round-off at the hard limit; a
+KF-Eta and reproduces the compiled Fortran to round-off at the hard limit with
+the energy correction below switched off; a
 subset of its state-dependent switches has smooth widths, the rest are still
-hard.
+hard.  WRF's scheme does not conserve column energy (open by
+up to 3.6\,kW\,m$^{-2}$ in the test columns); by default the port keeps its water
+tendencies and adds the missing heat in proportion to the updraft mass flux, so
+$\sum(c_{pd}\,\partial_tT+L_v\,\partial_tq_v)\,\Delta p/g=0$ in every column.
 
 The Emanuel scheme ports CONVECT version 4.3c \citep{Emanuel1991}: the parcel
 source is the level of maximum moist static energy, the cloud-base mass flux
@@ -5900,6 +6025,12 @@ Thompson, G., P.R.~Field, R.M.~Rasmussen, and W.D.~Hall, 2008:
 Explicit forecasts of winter precipitation using an improved bulk
 microphysics scheme. Part~II: Implementation of a new snow parameterization.
 \textit{Mon.\ Wea.\ Rev.}, \textbf{136}, 5095--5115.
+
+\bibitem[Thompson and Eidhammer(2014)]{ThompsonEidhammer2014}
+Thompson, G., and T.~Eidhammer, 2014:
+A study of aerosol impacts on clouds and precipitation development in a large
+winter cyclone.
+\textit{J.\ Atmos.\ Sci.}, \textbf{71}, 3636--3658.
 
 \bibitem[Thorndike et al.(1975)]{Thorndike1975}
 Thorndike, A.S., D.A.~Rothrock, G.A.~Maykut, and R.~Colony, 1975:

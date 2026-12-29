@@ -31,7 +31,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.radiation import integration
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
 from legoesm.atmosphere.physics.radiation.rrtmgp import rrtmgp as rrtmgp_mod
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     cos_zenith_angle, earth_orbit, earth_sun_distance_factor,
 )
 from legoesm.driver import physics_pipeline as pp

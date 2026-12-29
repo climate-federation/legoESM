@@ -72,8 +72,9 @@ A fully-coupled NPP feedback would require the slow grad-through-spin-up forward
 scope -- this forward is single-step by design).
 
 Fidelity.  This is an ANNUAL-MEAN equilibrium approximation of the stepped live pools, NOT
-an exact closed form of their periodic fixed point.  It is EXACT for the non-seasonal wood
-and (near-non-seasonal) root pools; the ~annual foliage pool carries a small within-year
+an exact closed form of their periodic fixed point.  Wood and roots lack the respiration they
+pay at night and in dry or cold seasons (the deficit draw of the step, about a tenth of the
+wood growth in warm forests), so both come out somewhat large; the ~annual foliage pool carries a small within-year
 COVARIANCE residual (the deciduous leaf-fall pulse sheds when the canopy is full, so the
 realised annual leaf turnover exceeds ``1/leaf_lifespan`` slightly) -- the SAME class of
 residual the fast SOC forward documents for its active pool, NOT a sign/unit error.  The

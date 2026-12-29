@@ -1,6 +1,6 @@
 """Compare the JAX port (legoesm ... turbulence/icon_turb_utilities.py) with the banked oracle.
 
-    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran|turbdiff|vertdiff]
+    python compare_port.py BANK_DIR [--libm] [--routine pure|turbtran|turbdiff|vertdiff|vert_smooth]
 
 --libm swaps the port's ``_exp``/``_log`` hooks for glibc's (the AES port's glibc_hook);
 run with XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
@@ -14,11 +14,12 @@ invalid bank or comparison (turbtran: reference not finite float64, iini 1/0/-1 
 banked, dumped selectors != icon_turb_transfer.FIXED_SELECTORS, port dtype/shape != the
 reference; vote F1/F2), so a mutant reaches exit 10 only through value differences.
 --routine turbdiff compares icon_turb_diffusion.turbdiff with every banked turbdiff call;
-exit 11 also when a dumped turbdiff_config value differs from IconTurbConfig or
+exit 11 also when a dumped turbdiff_config value differs from IconTurbConfig (with explicit --frcsmot and --imode-frcsmot overrides) or
 PORTED_PATH, or iini 1/0 are not both banked (vote T2).  Banked outputs the port does not
 return must equal its input (ICON left them unchanged); elements ICON leaves undefined
 (run_oracle._undefined_ok sentinels) are not compared.  --mutant c_diff: cfg.c_diff +1 ULP
 (must exit 10).
+--routine vert_smooth compares the standalone smoother fixture arrays.
 --routine vertdiff compares icon_turb_vertdiff.vertdiff with every banked vertdiff call;
 exit 11 also when the banked config leaves the ported path (impl_s/impl_t, lexpcor,
 lcirflx, lfreeslip, lsflcnd, ilow_def_cond, ldoexpcor/ldocirflx per call).  --mutant
@@ -105,14 +106,14 @@ def compare_turbtran(bank, mutant=None):
 # INOUT arguments the ported path leaves unchanged (vote X4)
 _PASSTHROUGH = {"u", "v", "t", "epr", "rhoh", "tfm", "tfh", "tfv", "u_tens", "v_tens",
                 "t_tens", "tprn"}
-def compare_turbdiff(bank, mutant=None):
+def compare_turbdiff(bank, mutant=None, **smoothing):
     from oracle import SENTINEL_BITS
     from run_oracle import _undefined_ok
     manifest = json.loads((bank / "calls" / "calls.json").read_text())
     calls = [c for c in manifest["calls"] if c["routine"] == "turbdiff"]
     if {c["linit"] for c in calls} != {1, 0}:
         raise InvalidBankError("turbdiff calls must cover iini 1 and 0")
-    cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT)   # RULE 5 hard limit
+    cfg = it.IconTurbConfig()._replace(**it.ICON_TURB_HARD_LIMIT, **smoothing)
     turb = manifest["cfg"]["turb"]
     want = {**{k: float(getattr(cfg, k)) for k in cfg._fields if k not in it.WIDTH_FIELDS},
             **{k: float(v) for k, v in td.PORTED_PATH.items()},
@@ -162,6 +163,31 @@ def compare_turbdiff(bank, mutant=None):
                 got, ref = np.where(skip, 0.0, got), np.where(skip, 0.0, ref)
             _diff(got, ref, f"{c['file']}:{k}", bad)
     return _verdict(bad, "turbdiff")
+
+
+def compare_vert_smooth(bank):
+    calls = json.loads((bank / "vert_smooth.json").read_text())
+    if not calls or {c["file"] for c in calls} != {p.name for p in bank.glob("*.npz")}:
+        raise InvalidBankError("vert_smooth manifest and fixture files disagree")
+    bad = []
+    for c in calls:
+        with np.load(bank / c["file"]) as d:
+            tend = d["in_cur_tend"]
+            active = slice(c["i_st"] - 1, c["i_en"])
+            mass = d["in_disc_mom"]
+            mask = d["in_smotfac"][active] if c["has_mask"] else None
+            use_mask = None if c["use_mask"] < 0 else bool(c["use_mask"])
+            smooth = jax.jit(lambda t, m, mask: it.vert_smooth(
+                t, m, c["factor"], k_tp=c["k_tp"], k_sf=c["k_sf"], smotfac=mask,
+                luse_mask=use_mask))
+            got = tend.copy()
+            got[active] = np.asarray(smooth(tend[active], mass[active], mask))
+            _diff(got, d["out_cur_tend"], c["file"], bad)
+            if c["file"] == "full_no_optionals.npz":
+                # Factor and masses are powers of two, so the fixture sums exactly.
+                _diff((got * mass).sum(axis=1), (tend * mass).sum(axis=1),
+                      "discretised-momentum-weighted forcing", bad)
+    return _verdict(bad, "vert_smooth")
 
 
 # INOUT arguments vertdiff leaves unchanged on the ported path (lsfluse = lsflcnd = T)
@@ -224,10 +250,21 @@ def main():
         sys.exit(10 if bad else 0)
     if routine == "turbdiff":
         m = sys.argv[sys.argv.index("--mutant") + 1] if "--mutant" in sys.argv else None
+        smoothing = {}
+        for flag, parse in (("--frcsmot", float), ("--imode-frcsmot", int)):
+            if flag in sys.argv:
+                smoothing[flag[2:].replace("-", "_")] = parse(sys.argv[sys.argv.index(flag) + 1])
         try:
-            bad = compare_turbdiff(bank, m)
+            bad = compare_turbdiff(bank, m, **smoothing)
         except InvalidBankError as e:
             print(f"RESULT turbdiff: INVALID {e}")
+            sys.exit(11)
+        sys.exit(10 if bad else 0)
+    if routine == "vert_smooth":
+        try:
+            bad = compare_vert_smooth(bank)
+        except InvalidBankError as e:
+            print(f"RESULT vert_smooth: INVALID {e}")
             sys.exit(11)
         sys.exit(10 if bad else 0)
     if routine == "vertdiff":

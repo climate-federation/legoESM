@@ -1,0 +1,369 @@
+# CAM-FAITHFUL BASELINE on current main (user rulings 2026-12-02 and
+# 2026-12-05): the control deck plus every CAM6-matching choice whose code and
+# input files exist on this branch, switched on TOGETHER.  A labelled new
+# baseline, not a one-variable arm: compare it with
+# amip_production_cam6_control.yaml as a whole, never row by row.
+# Smooth switches keep their smooth defaults (differentiability rule).
+# Parameters are the deck's CAM values; run it without a --params file.
+#
+# ADDED 2026-12-15 (user decision "1"): CAM6 CMIP6 classical-nucleation droplet
+#   freezing (hetfrz_classnuc) on CESM2 AMIP dust/BC and CAM6 modal droplet
+#   activation, the rows of arm deck cmip6_audit/cnt/deck_dcntmod.yaml (run
+#   control_30d/<season>_dcntmod).
+#
+# PORTED 2026-12-24 to main from the local campaign branch (December runs
+#   control_30d/<season>_camtopo).  Rows that differ from the December deck:
+#   sfc_emissivity replaces rrtmgp_ocean_emissivity (same open-ocean value).
+#   dynamics_virtual_temperature is gone: main's dynamics are always moist (see
+#   the control deck for the condensate-loading difference).
+#   cirrus_aerosol_file and hetfrz_aerosol_file: the same files at their new
+#   location (the campaign directory moved to bb1596/b381103; the December path
+#   is a link to it).
+#   Production rows main changed since then apply here too: sea-ice and land
+#   emissivity, smooth MG2 slope floor, balanced surface-pressure filter,
+#   aerosol delta scaling.
+#
+# CHANGED 2026-12-27 (user: "as close as possible to CAM6"): every particle input
+#   (droplet activation, droplet freezing, cirrus, radiation) comes from the year
+#   1979 of our own unchanged CESM 2.1 run instead of climatologies, and the sea
+#   surface from CAM6's own file (see the launcher).  Measured gains: commit
+#   messages of the pull request that added these rows.
+#
+# LAUNCHER: source config/amip/amip_production_cam6_faithful.sh (NOT
+# amip_production.sh): it names CAM6's own greenhouse-gas set (CFC-11
+# equivalent; CFC-22, CCl4, CF4, CO, NO2 zero), CAM6's WACCM ozone and CAM6's
+# sea surface temperature and sea ice.  File paths are launcher flags, which
+# override deck keys.
+include: amip_production_cam6_control.yaml
+
+# ---- sea surface: variables of CAM6's own file (path in the launcher) --------
+sst_var: SST_cpl
+sic_var: ice_cov
+sic_scale: 1.0                         # a fraction already
+
+# ---- heights, saturation curves, parcel heat capacities ---------------------
+physics_height_form: cam_fv            # CAM finite-volume geopotential heights
+cam_saturation_curves: goff_gratch     # CLUBB + ice-stratus fraction
+zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel entropy
+
+# ---- terrain ----------------------------------------------------------------
+# The cam6 launcher names CESM2's own surface height (ETOPO); CAM's tool has
+# already smoothed it, so it is not smoothed again, and it does not end at the coast of
+# the land share (up to 630 m high beside steep coasts, 90 cells above 50 m).
+topo_smoothing: 0
+topo_zero_over_sea: false
+
+# ---- smoothing of the resolved fields ---------------------------------------
+# Production's explicit smoothers of heat, wind and water are off.  Chosen
+# 2026-12-25 from 30-day January and July pairs on 120 km (mean map error over
+# eight fields, CESM2 = 1): 1.43 / 1.19 with them, 1.27 / 1.18 with these rows.
+# The up-down filter on temperature stays: without it the two top layers drift
+# apart by about 12 K in 30 days.  CAM has no such filter; a tenth of production's
+# strength is enough, because the parabolic transport below damps layer-to-layer
+# noise itself.
+k_h_scale: 0.0                         # no sideways temperature diffusion (the transport damps, below)
+a_h_scale: 0.0                         # no background wind viscosity ...
+mpas_sponge_del2_base_scale: 0.375     # ... but the top sponge keeps its strength
+mpas_qv_smooth_del4_m4s: 0.0           # no vapour smoother ...
+mpas_nu_vert4_t: 2.0e-7                # up-down filter on temperature, a tenth of production's
+mpas_nu_vert4_tracer: 0.0              # no up-down filter on water: it carried condensate into the stratosphere
+
+# ---- sideways transport by the resolved flow: CAM's setting for its MPAS core --
+# Third-order edge values with the full upwind part for heat and water (CAM's
+# namelist defaults: mpas_scalar_adv_order and mpas_theta_adv_order 3,
+# mpas_coef_3rd_order 1.0, mpas_monotonic), water limited by flux-corrected
+# transport.  Against second order (1-10 January 1979, 120 km, states of days
+# 4-10): variance of vapour at 300-570 km, 300 hPa, 2.0 -> 1.2 times CAM6's;
+# tropical cloud ice at -60 to -50 C 4.7 -> 3.7 mg/kg (CAM6, twelve states of
+# 1979: 4.3 +- 0.7); on day 10 the tropics at 200 hPa are 1.0 K colder and 14 %
+# drier.  KNOWN COST: the variance of temperature at the same scales and level falls
+# from 0.6 to 0.3 times that of the CAM6 run (finite-volume core).
+mpas_tracer_horizontal_scheme: flux_fct3
+mpas_tracer_coef_3rd_order: 1.0        # the upwind part, for water and heat
+mpas_theta_horizontal_scheme: mpas3
+
+# ---- vertical transport by the resolved flow: CAM-FV's parabolas --------------
+# Limited parabolas as in CAM-FV (te_map.F90), in place of the centred form for
+# heat and van Leer's limiter for water, which wear down the humidity step on top
+# of low cloud.  30-day pairs, January 1979 / July 1979, 120 km: the three
+# subtropical low-cloud decks reflect 12.5 / 16.5 W/m2 more sunlight and reach
+# CESM2's range.  KNOWN COST: the mean map error rises by 0.02 / 0.05 (CESM2 = 1),
+# from more cold cloud over the tropical seas.
+mpas_vert_advection_scheme: ppm        # heat; the energy fixer closes the global budget
+tracer_vertical_scheme: ppm            # water, ice, rain, snow and their numbers
+# The centred vertical transport damps nothing: the wind over tropical seas
+# zigzags from layer to layer 3 to 4 times as much as in CAM6 (-75 to -45 C).
+mpas_wind_vertical_scheme: ppm         # CAM-FV's parabolas for winds (te_map.F90, kord 4)
+
+# ---- CLUBB host interface ---------------------------------------------------
+clubb_mixing_length_thvm: clubb        # mixing length from CLUBB's own thvm
+clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation by the closure becomes cloud water
+# CESM 2.1's liquid-water potential temperature and its friction heat, both closed
+# by the column's energy fixer as in CAM.  On the 2.1 run's own states over land the
+# rms error of one CLUBB call's heating in the two lowest layers is then 0.2-0.5 W/m2
+# (0.5-1.2 where the ground heats the air), with the CESM 2.2 form 1.1-3.0; that form
+# also makes 3 to 5 % more cloud water.  The price, CAM's own: up to 19 W/m2 of
+# latent heat go through the fixer in winter storms.
+clubb_host_thetal_form: cam21
+clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
+clubb_surface_stress: implicit          # CLUBB's own drag on the new wind; the explicit form blew up over British Columbia
+clubb_host_omega: true                 # host vertical velocity handed to CLUBB
+clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
+clubb_levels: cesm                     # as in CESM's CLUBB: heat flux in stable air, fog water, trace of cloud under a base
+
+# ---- deep convection --------------------------------------------------------
+positivity_after_zm: true              # conservative positivity where CAM runs qneg3
+
+# ---- microphysics -----------------------------------------------------------
+morrison_melt_sharpness: 40.0          # 0.1 K melt/freeze ramp (user ruling 2026-12-03)
+morrison_mg2_snow_accretes_ice: true   # prai / nprai
+morrison_mg2_snow_accretes_rain: true  # pracs / npracs
+morrison_mg2_cam_inputs: true          # density p/(R_d T); new crystals keep their number where the vapour limits their mass
+cloud_cam6_do_subgrid_growth: true     # ice super-saturation factor passed to MG2
+
+# ---- cloud covers -----------------------------------------------------------
+# As CAM's physics buffer carries them: one ice cover per turbulence sub-step, its
+# stratosphere above the tropopause found in the column; radiation reads the last
+# one, and convective rain evaporates outside the total cover of the step before.
+cloud_cam6_carried_cover: true
+
+# ---- what radiation sees ----------------------------------------------------
+cloud_cam6_conv_water_in_rad: 1
+cloud_cam6_conv_water_frac_limit: 0.01 # NAMED, equals the code default (CAM6 namelist)
+cloud_cam6_snow_in_rad: true
+cloud_cam6_snow_optics_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+cloud_cam6_rad_gate_log_width: 0.01    # NAMED, equals the code default (RULE 5 width)
+
+# ---- RADIATION rows of the departures table (branch fix/cam6-fm-rad) --------
+# CAM6 cloud optics tables, open-ocean emissivity, in-cloud fraction floor and
+# the mass-rescaled held heating.  Each is off in amip_production.yaml.
+rrtmgp_ice_optics: cam6_mitchell       # cloud ice on CAM's Mitchell table (LW depth capped at 50)
+rrtmgp_mitchell_ice_file: /work/bb1596/b309178/diffESM/data_cam_physprops/iceoptics_c080917.nc
+rrtmgp_ice_lw_cap_width: 0.25          # NAMED, equals the code default (RULE 5 width; 0 = CAM's hard min)
+rrtmgp_liquid_optics: cam6_gammadist   # cloud liquid on CAM's gamma-distribution table (MG2 mu, lambda)
+rrtmgp_cam6_liquid_file: /work/bb1596/b309178/diffESM/data_cam_physprops/F_nwvl200_mu20_lam50_res64_t298_c080428.nc
+sfc_emissivity: 1.0                    # open ocean emits sigma*T^4 (shr_flux_mod.F90:445); production 0.98
+cloud_rad_incloud_cf_floor: 1.0e-4     # cloud_diagnostics.F90:391 (default 1e-3)
+rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp held, /pdel each step
+# ---- end RADIATION rows ------------------------------------------------------
+
+# ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_gas_tables: rrtmg_sw            # sunlight as in CAM's RRTMG_SW: gases, scaling of haze and cloud; longwave: full RRTMGP tables
+cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
+orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
+rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
+rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
+# MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
+# validator ceiling.  Inert so far: at most 41 sub-steps were needed in the
+# control and faithful 30-day pairs (cap 256 never reached).
+morrison_sed_cfl_substeps_max: 1024
+# CAM6 h2o_ch4ox_ext_file (build-namelist "for cam6 add h2o source from methane
+# oxidation"), adapted by scripts/data/adapt_cesm_forcing.py h2o_ch4ox
+# (zonal mean, fixed plev, CAM fill_in_months; votes V1-V6).
+cam6_h2o_ch4ox_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing/h2o_ch4ox_cam6_plev_zm_1978-2015.nc
+
+
+# ---- orographic gravity waves: CAM6 ridge scheme ----------------------------
+# use_gw_oro = .false., use_gw_rdg_beta = .true.; mcfarlane_effgw_oro is inert.
+gravity_wave_drag: cam6_ridge
+oro_ridge_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_topo/cam6_ridges_f09_c170103.npz
+cam6_ridge_n_rdg: 10            # n_rdg_beta
+cam6_ridge_effgw_rdg: 1.0       # effgw_rdg_beta
+cam6_ridge_effgw_rdg_max: 1.0   # effgw_rdg_beta_max
+cam6_ridge_cd_llb: 1.0          # rdg_beta_cd_llb
+cam6_ridge_c_gammamax: 2.0      # gw_rdg_C_GammaMax
+cam6_ridge_frx0: 2.0            # gw_rdg_Frx0
+cam6_ridge_frx1: 3.0            # gw_rdg_Frx1
+cam6_ridge_fr_c: 1.0            # gw_rdg_Fr_c (do_divstream)
+cam6_ridge_orohmin_m: 0.01      # gw_rdg_orohmin [m]
+cam6_ridge_orostratmin: 0.002   # gw_rdg_orostratmin [1/s]
+cam6_ridge_orom2min: 0.1        # gw_rdg_orom2min
+cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
+
+# ==== AEROSOL AND CLOUD NUMBER (fix/cam6-fm-aer) =============================
+# All four particle inputs are monthly fields of the year 1979 of our unchanged
+# CESM 2.1 run (0.9 x 1.25 degrees, MAM4; twelve one-month reruns with the passive
+# output of scripts/data/cam6_particle_output.patch), mapped to the 40962 cells by
+# scripts/data/build_cam6_hetfrz_aerosol.py.  They repeat every year: a run that
+# reaches a large eruption (El Chichon 1982, Pinatubo 1991) needs its own optics.
+# Built 2026-12-27; sha256: particles 6bc9e103...16b5d, cirrus ca3aad41...e9299,
+# optics c0007106...6f9bd (column optical depth within 3 % of the original's in
+# every belt).
+# ---- radiation aerosol: CAM6's own particle optics replace the external one --
+# Optical depth, scattering, asymmetry and forward scattering in RRTMG's 14
+# shortwave and absorption in its 16 longwave bands, with the humidity growth and
+# the volcanic aerosol already in them: the external aerosol AND the external
+# volcanic file are dropped from radiation.  The droplet-number proxy is off
+# below, so nothing else reads the external aerosol.  Replaces CAM's bulk
+# climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
+# 2 to 6 times CAM6's optical depth over polar seas.
+cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
+cam6_radiation_aerosol_delta_scale: false        # unscaled: RRTMG_SW scales air and haze together (rrtmgp_gas_tables)
+
+# ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------
+# as CAM6 runs with modal aerosol.  User decision 2026-12-15 (arm dcntmod); was
+# BULK activation (ndrop_bam, user ruling 2026-12-05).  The particles are means
+# over the cloudy part of each layer (clouds wash the air clean), and the droplets
+# present count as particles already used; cam6_aerosol_dir gives the size
+# distributions only.  Replaces the PPE climatology with nothing inside droplets
+# (decision of 2026-10-16).  Replaces the specified-number droplet
+# sedimentation switch of the microphysics block (MG2 nccons).  The two bulk
+# activation widths below are kept (read only by the bulk branch).
+aerosol_ccn: false
+morrison_prognostic_droplet_number: true
+morrison_droplet_activation: cam6_modal
+cam6_activation_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
+cam6_activation_cloudborne: droplets
+cloud_cam6_rad_prognostic_nc: true             # radiation REL/effi from N_c in cloud (micro_mg_cam.F90:2539), convective cloud's fixed sizes (:2640)
+morrison_bulk_activation_qc_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
+morrison_bulk_activation_cf_log_width: 0.01    # NAMED, code default (RULE 5; 0 = CAM; vote B)
+morrison_mg2_drop_readjust_log_width: 0.01     # NAMED, code default (RULE 5)
+morrison_mg2_drop_early_reset_log_width: 0.01  # NAMED, code default (RULE 5)
+morrison_mg2_drop_sed_reset_log_width: 0.01    # NAMED, code default (RULE 5)
+
+# ---- cirrus ice nucleation: CAM6 Liu-Penner with pre-existing ice -----------
+# Aerosol = means of the logarithm over the calls in which crystals form: earlier
+# crystals have used up most of the dust there.  CAM's MAM3 climatology of 2000
+# (until 2026-12-27) made 7 times CAM6's crystals over the northern seas in July.
+morrison_cirrus_nucleation: cam6_liu_penner
+cirrus_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_cirrus_mpas6.npz
+morrison_cirrus_T_width_K: 0.1    # NAMED, code default (RULE 5)
+morrison_cirrus_rel_width: 0.01   # NAMED, code default (RULE 5)
+# MG2's cap of the ice-number process tendency at the CAM6 nuclei limit
+# (micro_mg2_0.F90:1117-1136, :1974-1976); needs the Liu-Penner nuclei above.
+# Joined 2026-12-08 with the gas rows (vote: author A, GLM A).
+morrison_cirrus_number_cap: mg2_nimax
+# CAM6 CMIP6 mixed-phase freezing: classical-nucleation droplet freezing
+# (hetfrz_classnuc, use_hetfrz_classnuc true), in place of Meyers + MG2
+# Bigg/contact.  User decision 2026-12-15 (arm
+# dcnt/dcntmod, branch fix/cam6-fm-hetfrz); was the bulk-aerosol freezing
+# (cam6_bulk, ADDED 2026-12-09).  Widths: RULE 5 smooth defaults (0 = CAM).
+morrison_cirrus_mixed_phase_standin: cam6_hetfrz
+# Dust and soot inside droplets are CAM6's own numbers per cloudy air.  The CESM2
+# AMIP dust with 0.12 of it inside droplets (until 2026-12-27) froze 2 to 48 times
+# CAM6's droplet water on particles.
+hetfrz_aerosol_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_particles_mpas6.npz
+morrison_hetfrz_T_width_K: 0.1
+morrison_hetfrz_rel_width: 0.01
+# New-crystal seed radius: CAM6 MG2 mi0 = 4/3 pi rhoi (1 um)^3 (micro_mg_utils.F90:126,150),
+# for Cooper/Liu-Penner/homogeneous seeds; CNT deposition is separately fixed at 1 um.
+# User decision 2026-12-15 ("1"); was
+# the code default 10 um.
+morrison_ice_nuc_radius: 1.0e-6
+
+# ---- physics driver (tphysbc): dry adjustment of the top 3 layers -----------
+# ADDED 2026-12-05 (branch fix/cam6-fm-adj).  CAM dadadj, nlvdry = 3, niter = 15.
+cam_dry_adjustment: true
+cam_dry_adjustment_gate_width_K: 0.1   # NAMED, equals the code default (RULE 5 width; 0 = CAM)
+# ---- dew limiter (tphysac qneg4) on the land-coupled surface flux ------------
+# ADDED 2026-12-07 (user ruling: build per vote, water routed to the non-land
+# share only).  Measured: binds in 0 of 4096 July columns.
+cam_dew_limiter: true
+cam_dew_limiter_rel_width: 0.01        # NAMED, equals the code default (RULE 5 band; 0 = CAM)
+
+# ---- air of the surface laws (CESM's coupler) ---------------------------------
+# Sea, sea ice and land take the lowest layer as the radiation of the step before left
+# it and keep it through the turbulence sub-steps; the form drag follows radiation.
+# On the original's own states the current air gave 8 % too much wind stress on the
+# sea and 2 % too much evaporation (2026-12-28).
+surface_coupler_air: true
+
+# ---- snow and trees (CLM5) ----------------------------------------------------
+land_canopy_snow_masking: true         # trees hide the snow on the ground
+# Leaves count in the land's brightness (CLM5 two-stream, all plant types of a cell).
+# Without this line snow-free land is as bright as its wet soil (on the original's
+# own July land 8 W/m2 too much reflected at 30-45 N, 3.5 too little at 60-80 N; with
+# it -0.6 and -0.2), and a snowy cell as dark as its dominant tree (January, plant
+# area 1.5 to 3: 26 % reflected against the original's 35; with it 37).
+land_canopy_two_stream_albedo: true
+land_canopy_snow: true                 # snow held on leaves and branches brightens them
+land_canopy_interception: true         # rain held on leaves evaporates first (CLM5; approved by the owner 2026-10-07)
+# Soil heat as CLM5's, and a snowpack that insulates; use them together: CLM5's soil
+# without one makes the frozen ground of Alaska lose 42 W/m2 on January nights against
+# the original's 10.  Our land alone under the original's own weather, error of the 2 m
+# temperature over 18 regions, with one snow layer: July 0.47 -> 0.16 K, January 0.44 ->
+# 0.16 K.  Ice sheets keep a pack without heat of its own: their ground already stands
+# for snow and firn (land_ice_sheet_firn_density_kg_m3 below).
+# Five layers with CLM5's thin upper ones, conductivity and store of meltwater, because
+# one layer melts too early and keeps the winter ground too warm.  438 columns north of
+# 33 N under the original's weather, original | one layer (land_snow_insulation) | five:
+# snow 60-75 N in April, from the original's own snow of 1 February 1979, 196 | 167 |
+# 185 kg/m2; January ground 0.28 m deep, 60-75 N, 263.0 | 268.0 | 266.3 K.
+# KNOWN DIFFERENCES: always five layers (CLM5 1 to 12), and a layer never holds more
+# meltwater than ice.
+land_soil_heat_scheme: clm5
+land_snow_scheme: layered
+land_snow_layers: clm5
+# Brightness of the snow as CLM5's (SNICAR), by band, from the size of its grains and the
+# soot and dust on it, which the surface file of the launcher brings.  Our land alone under
+# the original's weather, February to June 1979, error of the monthly means over 438 snowy
+# columns, brightness by age -> this: snow 11.6 -> 10.3 kg/m2, absorbed sunlight 9.7 -> 8.5,
+# sensible heat 10.1 -> 9.1, evaporation 9.4 -> 9.5 W/m2, 2 m temperature 0.28 -> 0.20 K
+# (with the original's own brightness: 9.5, 7.6, 9.0, 9.5, 0.21).
+land_snow_albedo_scheme: snicar
+# Water on the ground as CLM5's: a saturated part of the ground sheds rain and meltwater,
+# ice in the top 12 cm holds back what may enter the soil, the rest stands on a part of the
+# cell, runs off from a depth set by the slope (up to 75 mm) and freezes into the snow.
+# The surface file of the launcher brings the original's saturated area by month and its slope.
+land_surface_water_scheme: clm5
+land_snow_insulation: false            # the one-layer alternative; refused with layers
+# Plants and ground evaporation as CLM5's; use the three together, with the original's
+# plants (AMIP_SURFDATA in the launcher) and a start file whose soil water was spun up
+# with them.  Land alone for July 1979 under the original's own hourly weather, rms error
+# over 18 regions, before and after: latent heat 8.8 and 5.6 W/m2, photosynthesis 2.2 and
+# 1.1 gC/m2/day, surface temperature 0.50 and 0.33 K; worse: sensible heat 7.0 and
+# 8.8 W/m2, mean latent heat 2.5 and 3.0 W/m2 too low.  Whole model: 4 % more time.
+# KNOWN DIFFERENCE: the original irrigates its crops (up to 30 W/m2 of evaporation over
+# northwest India in May 1979, 1 W/m2 over all land), this land does not.
+land_ground_exchange: clm5
+land_canopy_plant_types: 5             # 99 % of the plant area
+land_canopy_plant_constants: clm5
+# Sunlight shared between sunlit leaves, shaded leaves and ground by the same two-stream
+# that gives the brightness (CLM5), instead of a clumped canopy that lets most of it
+# through.  Land alone under the original's own weather, mean difference over 18 belts in
+# January, April, July and October 1979, before and after: sunlight on the ground 24 and
+# 3 W/m2, sensible heat of the ground 7.7 and 2.3 W/m2, surface temperature 0.57 and
+# 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
+# (our leaves' capacity is higher than the original's, which dim leaves had hidden).
+land_canopy_sw_scheme: clm5
+# Leaves: ten iterations of our solver as in production, five over all columns and the rest
+# in batches; those still without a solution then take 40 steps as CLM5's leaf iteration
+# does (its limit) and try again.  Land alone, ten July days under the original's own
+# weather, ten iterations alone | 60 | this: solves without a solution 3.5 | 0.6 | 0.07 %,
+# solves giving off more than 800 W/m2 13906 | 538 | 33 of 2.25 million, sensible heat
+# against the original's over 715 pure land cells rms 13.4 | 13.0 | 13.0 W/m2.
+land_canopy_max_iters: 10
+land_canopy_compact_initial_passes: 5
+land_canopy_compact_batch_size: 1024
+land_canopy_retry_steps: 40
+# Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
+# temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
+# air there got 1.5 W/m2 less latent heat than the original's.
+land_constant_latent_heat: true
+# ---- sea ice (CICE 5) ---------------------------------------------------------
+# Air-ice fluxes by CESM2's own ice law: one roughness of 0.5 mm, saturation over
+# ice, heat of sublimation.  Without this line the open-sea law runs on the ice
+# skin and gives half of the original's evaporation from Arctic sea ice in July
+# (4.5 against 9.5 W/m2 for the same air and skin).
+sea_ice_tile_law: cice
+# CESM's AMIP runs prescribe where the ice is and how thick (2 m north, 1 m south);
+# snow and melt ponds on it evolve and set its brightness.  Driven by the original's
+# own weather of 1979, the melt ramp of the other decks misses the sunlight the ice
+# reflects by -26 (June, Arctic) to +25 W/m2 (January, Antarctic), this rule by -5
+# (June) to +3.  The file holds the original's snow and ponds at each month's start
+# (scripts/data/build_sea_ice_snow_init.py); a checkpoint carries them.
+sea_ice_albedo_scheme: snow_ponds
+sea_ice_snow_init_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_icesnow_mpas6.npz
+emissivity_ice: 0.95                   # ice_constants.F90:44 (default 0.97)
+# The radiation gets the brightness of land and sea ice for visible and near-infrared,
+# beam and diffuse light apart, as CAM6's does (leaves 4, 5, 23 and 28 %; snow on ice
+# sheets 97, 97, 63 and 71 %).  With one value for all light, clear-sky sunlight
+# reflected to space is 3 to 4 W/m2 too much over rain forest and 2 to 4 too little
+# over deserts and ice sheets (daytime means).
+surface_albedo_by_band: true
+# ---- ice sheets (CLM5) --------------------------------------------------------
+# CLM5 has a snow and firn pack there.  Without this line the ice sheets take up
+# and release heat like deep ice: under the original's skin temperature of 1979
+# the ground's heat flux swings by +-12 instead of +-4 W/m2 over the year on the
+# Antarctic plateau.
+land_ice_sheet_firn_density_kg_m3: 400.0

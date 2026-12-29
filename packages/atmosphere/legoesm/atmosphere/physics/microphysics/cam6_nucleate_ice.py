@@ -4,7 +4,10 @@ Port of ``nucleate_ice.F90`` (``nucleati``, ``hf``, ``hetero``, ``Vpreice``, ``f
 per-level part of ``nucleate_ice_cam.F90::nucleate_ice_cam_calc`` with the modal-aerosol branch, at
 ESCOMP/CAM ``cam_cesm2_1_rel_60``, under CAM6's namelist (namelist_defaults_cam.xml:1262-1279, phys=cam6,
 microphys=mg2): ``use_preexisting_ice`` true, ``use_hetfrz_classnuc`` true (so the Meyers deposition term is
-off; mixed-phase heterogeneous freezing is a separate scheme), ``nucleate_ice_incloud`` false,
+off; mixed-phase heterogeneous freezing is a separate scheme) unless ``meyers=True``, which is CAM's
+prescribed bulk-aerosol configuration (``use_hetfrz_classnuc`` false: Meyers et al. 1992 deposition
+nucleation for -37 C < T < 0 C where ``qc > 1e-12`` is added to ``nuci``, nucleate_ice.F90:275-290;
+cesm-jax nucleate_ice.py), ``nucleate_ice_incloud`` false,
 ``nucleate_ice_subgrid`` = ``nucleate_ice_subgrid_strat`` = 1.2, ``nucleate_ice_strat`` 1.0 with
 ``nucleate_ice_use_troplev`` true; ``mincld`` 1e-4 (microp_aero.F90:73).  The sub-grid ice updraft is
 ``microp_aero.F90``'s ``wsubi`` from CLUBB ``tke = 1.5 wp2`` (:517, :532-547).
@@ -73,6 +76,8 @@ W_HOM_ONLY = 1.0
 NIHF_OCCUR = 1.0e-3            # hom occurs (:212)
 REGM_RAMP = 5.0                # (:229, :260)
 NUCI_MAX = 9999.0              # (:288)
+# Meyers et al. (1992), use_hetfrz_classnuc false (:277-285): nimey = 1e-3 exp(12.96 (esl-esi)/esi - 0.639) #/cm3
+MEYERS = (1.0e-3, 12.96, 0.639)
 PER_CM3 = 1.0e6                # #/cm3 -> #/m3
 # hetero (:316-341)
 HET = dict(A11=0.0263, A12=-0.0185, A21=2.758, A22=1.3221, B11=-0.008, B12=-0.0468, B21=-0.2667, B22=-1.4588)
@@ -205,7 +210,7 @@ def _frachom(Tmean, RHimean, detaT, wr):
 
 
 def nucleati(wbar, tair, pmid, relhum, cldn, qc, qi, ni_in, rhoair, so4_num, dst_num, soot_num, subgrid,
-             wT=0.0, wr=0.0):
+             wT=0.0, wr=0.0, meyers=False):
     """``nucleati`` for CAM6 settings.  Returns ``(nuci [1/kg], nihf, niimm, oso4_num)`` with nihf and niimm in
     #/cm3 (CAM's per-volume outputs before the final unit change) and oso4_num in #/cm3."""
     esl, esi = _svp(tair)
@@ -286,8 +291,13 @@ def nucleati(wbar, tair, pmid, relhum, cldn, qc, qi, ni_in, rhoair, so4_num, dst
     nihf = active * nihf
     niimm = active * niimm
     oso4 = active * oso4
-    # ni >= 0 always; the cap at 9999/cm3 zeroes (nimey = 0 under use_hetfrz_classnuc)
-    nuci = ni * (1.0 - ge_ramp(ni, NUCI_MAX, wr, NUCI_MAX, strict=True))
+    # nuci >= 0 always; above 9999/cm3 the Fortran zeroes it
+    nuci = ni
+    if meyers:   # static: CAM's bulk-aerosol configuration (use_hetfrz_classnuc false)
+        mey = (le_ramp(tc, TC_MIXED_MAX, wT, strict=True) * ge_ramp(tc, TC_HOM, wT, strict=True)
+               * ge_ramp(qc, QC_SMALL, wr, QC_SMALL, strict=True))
+        nuci = nuci + mey * MEYERS[0] * jnp.exp(MEYERS[1] * (esl - esi) / esi - MEYERS[2])
+    nuci = nuci * (1.0 - ge_ramp(nuci, NUCI_MAX, wr, NUCI_MAX, strict=True))
     return nuci * PER_CM3 / rhoair, nihf, niimm, oso4
 
 
@@ -303,7 +313,7 @@ def wsubi_from_wp2(wp2_iface, top_lev):
 
 
 def cam6_naai(T, q_v, pmid, q_c, q_i, N_i, ast, wsubi, num_accum, num_aitken, num_coarse,
-              coarse_dust, coarse_nacl, coarse_so4, troplev, top_lev, wT=0.0, wr=0.0):
+              coarse_dust, coarse_nacl, coarse_so4, troplev, top_lev, wT=0.0, wr=0.0, meyers=False):
     """``nucleate_ice_cam_calc`` per level for the modal aerosol (separate_dust false: the coarse mode holds
     dust, sea salt and sulfate).  All fields (ncol, nlev), top first; aerosol numbers [1/kg], masses [kg/kg];
     ``troplev`` (ncol,) 0-based CAM tropopause layer; ``top_lev`` 0-based.  Returns naai [1/kg]."""
@@ -320,7 +330,7 @@ def cam6_naai(T, q_v, pmid, q_c, q_i, N_i, ast, wsubi, num_accum, num_aitken, nu
     so4_num_cr = jnp.where(so4mc > 0.0, so4mc / jnp.where(so4mc > 0.0, tot, 1.0) * num_coarse * to_cm3, 0.0)
     so4_num = num_aitken * to_cm3
     naai, _, _, oso4 = nucleati(wsubi, T, pmid, relhum, icldm, q_c, q_i, N_i, rho,
-                                so4_num, dst_num, jnp.zeros_like(T), SUBGRID, wT, wr)
+                                so4_num, dst_num, jnp.zeros_like(T), SUBGRID, wT, wr, meyers)
     k = jnp.arange(T.shape[1])
     so4_num_ac = num_accum * to_cm3
     so4_strat = STRAT * (so4_num_cr + so4_num_ac)
@@ -331,3 +341,26 @@ def cam6_naai(T, q_v, pmid, q_c, q_i, N_i, ast, wsubi, num_accum, num_aitken, nu
     naai = naai + strat * dso4
     on = (k[None, :] >= top_lev) * le_ramp(T, constants.T_freeze - T_NUC_MAX_OFFSET, wT, strict=True)
     return on * naai
+
+
+def mg2_ice_number_cap(ni, tendency, nimax, dt, width):
+    """MG2's cap of the ice-number PROCESS tendency (micro_mg2_0.F90:1974-1976).
+
+    Where the tendency [1/kg/s] is positive and would take ``ni`` past ``nimax``,
+    MG2 replaces it by ``max(0, (nimax - ni)/dt)``.  Returns ``(capped, sink)``
+    with ``capped + sink == tendency`` and ``sink >= 0``: the crystals the cap
+    removes are an explicit term of the number budget (no mass term, as in MG2).
+
+    KNOWN DIFFERENCE (RULE 5): with ``width > 0`` the factor on the positive
+    tendency is the smooth minimum of 1 and ``(nimax - ni)/(tendency dt)``
+    (:func:`_warm_rain.mg2_qi_conservation_ratio`); it never exceeds the hard
+    factor, so the cap is never looser than MG2's, and trims up to
+    ``width ln 2`` of the tendency where the ratio is near 1 (measured gaps:
+    test_mg2_ice_number_cap.py).  ``width = 0`` is MG2 exactly.
+    """
+    from legoesm.atmosphere.physics.microphysics._warm_rain import mg2_qi_conservation_ratio
+    pos = jnp.maximum(tendency, 0.0)
+    room = jnp.maximum(nimax - ni, 0.0)
+    ratio = mg2_qi_conservation_ratio(room, jnp.zeros_like(pos), pos, dt, 1.0, width=width)
+    # both parts from the factor (tendency - sink would cancel where the cap bites)
+    return jnp.minimum(tendency, 0.0) + pos * ratio, pos * (1.0 - ratio)

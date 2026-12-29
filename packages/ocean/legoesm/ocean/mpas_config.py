@@ -592,9 +592,9 @@ class MPASOceanConfig(NamedTuple):
     # and the mesh spacing it was tuned at.  ``1e14`` is the OMIP NEMO-match
     # MPAS recipe's coefficient, tuned on the ico6 mesh (SST RMSE 0.84 vs
     # NEMO).  The spacing is that mesh's mean ``dcEdge`` at the DEFAULT 50
-    # Lloyd iterations, to full float precision, so an ico6 run reproduces
-    # ``K_zeta_bih_ref`` EXACTLY rather than to 0.1 % (measured: the ico6 mesh
-    # built by ``create_voronoi_mesh(6)`` derives 1.0e14 bit-identically).
+    # Lloyd iterations, so an ico6 run reproduces ``K_zeta_bih_ref`` to 3e-9
+    # (another machine builds the mesh 1e-9 wider in the mean) rather than to
+    # 0.1 %.
     # The same mesh at Lloyd 0 measures 120324.32 m, which the cubed law turns
     # into 0.3 % on the coefficient.
     K_zeta_bih_ref: float = 1.0e14                 # [m⁴/s] at the reference spacing
@@ -626,8 +626,10 @@ class MPASOceanConfig(NamedTuple):
     runoff_temperature_floor_sharpness: float = 100.0
 
     # Vertical momentum advection (appended at the END: positional callers stay
-    # valid). "upwind_perturbation" (default, bit-identical) = 1st-order upwind
-    # flux form of u' = u - u_bar; "nemo_advective" = NEMO dynzad, centered
+    # valid). "upwind_perturbation" (default) = 1st-order upwind -w*du'/dz of
+    # u' = u - u_bar, the partner of the vector-invariant horizontal form (until
+    # 2026-12 a flux, which added the source +u' * div_h(h v) / h);
+    # "nemo_advective" = NEMO dynzad, centered
     # advective form w*du/dz on the FULL velocity with the cell-area-weighted w
     # at the edge (NEMO ln_dynadv_vec; explicit, as NEMO is below Aimp's Courant
     # threshold).
@@ -777,6 +779,24 @@ def resolve_barotropic_pcg_defaults(config: "MPASOceanConfig",
             f"also pin {', '.join(k for k in unset)} (a bundle's count and "
             "recurrence belong to its preconditioner)")
     return config._replace(**{k: bundle[k] for k in unset})
+
+
+def halo_depth_for_config(config) -> int:
+    """Cell-halo depth the MPAS ocean SPMD layout needs for ``config``.
+
+    The global-polynomial barotropic preconditioner ("gpoly", K terms)
+    evaluates K-1 sweeps of the one-ring Helmholtz redundantly on the halo.
+    The partition closes the nominal ``halo_depth`` rings under cellsOnEdge
+    twice (``_close_halo_under_cellsOnEdge(n_passes=2)``), so the local block
+    holds depth+2 rings and the sweeps need depth >= K-2 (measured exact at
+    K=4/6/8 with depth 2/4/6, wrong one ring shallower). K=4 fits the
+    historical 2."""
+    from legoesm.parallel.voronoi_spmd_ocean import DEFAULT_HALO_DEPTH
+    config = resolve_barotropic_pcg_defaults(config)
+    if str(getattr(config, "barotropic_implicit_pcg_precond", "")) == "gpoly":
+        return max(DEFAULT_HALO_DEPTH,
+                   int(config.barotropic_implicit_pcg_poly_sweeps) - 2)
+    return DEFAULT_HALO_DEPTH
 
 
 def resolution_scaled_k_zeta_bih(dx_mean_m: float, config: "MPASOceanConfig") -> float:

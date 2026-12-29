@@ -56,18 +56,11 @@ _ENTRY_X64 = jax.config.read("jax_enable_x64")
 @pytest.fixture(autouse=True)
 def _force_x64():
     """Per-test float64 for the conservation/reference pins; restore the
-    process-entry state in finally.  ``category_bounds`` is lru_cached and its
-    result dtype follows the x64 flag, so clear it both on entry (a prior float32
-    run must not leak float32 bounds into these x64 pins) and on teardown
-    (float32 AD checks must not inherit float64 bounds).  ``upper_bounds`` has no
-    separate cache — it delegates to ``category_bounds``."""
-    from legoesm.ice.itd import category_bounds
+    process-entry state in finally."""
     jax.config.update("jax_enable_x64", True)
-    category_bounds.cache_clear()
     try:
         yield
     finally:
-        category_bounds.cache_clear()
         jax.config.update("jax_enable_x64", _ENTRY_X64)
 
 
@@ -399,6 +392,5 @@ def test_lipscomb_remap_grad_finite_x64_and_float32():
         assert float(jnp.sum(jnp.abs(g))) > 0.0    # non-trivial dependence
 
     _check(jnp.float64)
-    category_bounds.cache_clear()
     jax.config.update("jax_enable_x64", False)
-    _check(jnp.float32)   # autouse fixture clears the cache + restores x64 afterwards
+    _check(jnp.float32)   # autouse fixture restores x64 afterwards

@@ -8,7 +8,7 @@
   the post-step filter via the model class's shared correction;
 * the WB scale trainer (``scale_build``: spectral ``_spectral_pe_config``,
   lat-lon ``build_latlon_config``), ``run_aimip`` (spectral suite key),
-  ``run_aimip_latlon`` (CLI) and ``train_neural_gcm_spectral`` (CLI).
+  ``run_aimip_latlon`` (CLI).
 
 Default OFF everywhere, each refused on the core that does not honour it.
 """
@@ -309,7 +309,10 @@ def _wb_cfg():
 def test_wb_latlon_core_key():
     from legoesm.training.scale_build import build_latlon_config
     cfg = _wb_cfg()
-    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray"}
+    # The lat-lon lane needs a named convection scheme (user decision
+    # 2026-11-06); sbm as in the sibling WB smoke deck (vote 2026-12-09, 3-0).
+    base = {"n_lat": 32, "n_lon": 64, "nlev": 8, "dt": 300.0, "radiation": "gray",
+            "convection": "sbm"}
     off = build_latlon_config(cfg, dict(base))
     on = build_latlon_config(cfg, dict(base, **{_LL: True}))
     assert off.dycore.latlon_ah_pressure_surfaces is False
@@ -382,7 +385,7 @@ def test_aimip_amip_consumers_honour_the_suite_key(script):
 
 
 # --------------------------------------------------------------------------
-# run_aimip_latlon + train_neural_gcm_spectral (CLI)
+# run_aimip_latlon (CLI)
 # --------------------------------------------------------------------------
 
 def test_run_aimip_latlon_cli():
@@ -404,51 +407,6 @@ def test_run_aimip_latlon_cli():
         mod.build_parser().parse_args(["--spectral-t-damping-pressure-surfaces"])
 
 
-@pytest.mark.parametrize("argv, expect", [
-    ([], False),
-    (["--spectral-t-damping-pressure-surfaces"], True),
-    (["--no-spectral-t-damping-pressure-surfaces"], False),
-])
-def test_train_neural_gcm_spectral_cli(monkeypatch, tmp_path, argv, expect):
-    import legoesm.training.neural_gcm_spectral as ngs
-    mod = _load("_tngs_ps_probe", "scripts/run/train_neural_gcm_spectral.py")
-    seen = {}
-
-    def _fake_train(config, cache_dir, seed):
-        seen["cfg"] = config
-        return None, [0.0]
-    monkeypatch.setattr(ngs, "train_neural_gcm_spectral", _fake_train)
-    monkeypatch.setattr(sys, "argv", ["prog", *argv, "--checkpoint-dir",
-                                      str(tmp_path / "ck")])
-    mod.main()
-    import json
-    rec = json.loads((tmp_path / "ck" / "last_launch_dycore_options.json").read_text())
-    assert rec == {_SP: expect}
-    pe = seen["cfg"].pe_config
-    assert pe.T_damping_pressure_surfaces is expect
-    from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
-    assert pe._replace(T_damping_pressure_surfaces=False) == SpectralPEConfig(
-        hyperdiff_coeff=2.5e15, hyperdiff_order=2, time_integrator="ssp_rk3",
-        spectral_filter_strength=0.01, spectral_filter_order=8,
-        dealiasing_fraction=0.667)   # trained-model 2/3 pin (2026-11-27)
-    # a refused invocation leaves an existing record untouched
-    monkeypatch.setattr(sys, "argv", [
-        "prog", "--spectral-t-damping-pressure-surfaces", "--hyperdiff", "0",
-        "--checkpoint-dir", str(tmp_path / "ck")])
-    with pytest.raises(ValueError, match="hyperdiff"):
-        mod.main()
-    assert json.loads((tmp_path / "ck" / "last_launch_dycore_options.json").read_text()) == rec
-    monkeypatch.setattr(sys, "argv", [   # valid flag, CFL-violating dt
-        "prog", "--spectral-t-damping-pressure-surfaces", "--dt", "7200",
-        "--checkpoint-dir", str(tmp_path / "ck")])
-    with pytest.raises(ValueError):
-        mod.main()
-    assert json.loads((tmp_path / "ck" / "last_launch_dycore_options.json").read_text()) == rec
-    with pytest.raises(SystemExit):
-        monkeypatch.setattr(sys, "argv", ["prog", "--latlon-ah-pressure-surfaces"])
-        mod.main()
-
-
 def test_latlon_gradient_through_the_corrected_tendency():
     """AD through the lat-lon A_h pressure-surface correction (the operator the
     lat-lon training models step with when the flag is on): d/d(terrain
@@ -463,7 +421,7 @@ def test_latlon_gradient_through_the_corrected_tendency():
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import create_sigma_coordinate
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     prev = get_policy()
     set_policy(PrecisionPolicy.fp64())

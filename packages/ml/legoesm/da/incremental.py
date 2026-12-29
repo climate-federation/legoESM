@@ -19,7 +19,12 @@ from legoesm.da.control_vector import (
     control_to_state,
     state_to_control,
 )
-from legoesm.da.cost_function import build_cost_fn, build_vspace_cost_fn
+from legoesm.da.cost_function import (
+    assert_params_active,
+    build_cost_fn,
+    build_vspace_cost_fn,
+    check_ocean_control,
+)
 from legoesm.da.minimizer import minimize_cg, minimize_lbfgs
 from legoesm.da.preconditioning import preconditioned_cost_fn
 
@@ -106,6 +111,13 @@ def incremental_4dvar(
     -------
     (analysis_state, IncrementalDiagnostics)
     """
+    if n_steps == 0:
+        # The innovation-RMS rollout below would scan zero steps and report 0.
+        raise ValueError(
+            "incremental_4dvar needs n_steps >= 1; for 3D-Var (n_steps=0) use "
+            "build_cost_and_grad_fn(..., n_steps=0) with minimize_lbfgs/minimize_cg."
+        )
+    check_ocean_control(control_spec, background_state, model)  # the builders below see a traced state
     vspace = _uses_vspace_background(B)
     if vspace and not config.use_preconditioning:
         raise ValueError(
@@ -245,6 +257,10 @@ def incremental_4dvar(
 
         innovation_rms_list.append(float(_innovation_rms(x_k)))
 
+    unchanged = [e.field_name for e in control_spec.entries if e.field_name.startswith("params.")
+                 and bool(jnp.all((x_k == x_b)[e.offset:e.offset + e.size]))]
+    if unchanged:  # an estimate that confirms the first guess, or a parameter nothing reads?
+        assert_params_active(model, x_k, observations, control_spec, background_state, dt, n_steps)
     analysis_state = control_to_state(x_k, control_spec, background_state)
 
     diagnostics = IncrementalDiagnostics(

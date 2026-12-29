@@ -28,11 +28,13 @@ class TestAMIPValidation:
 
     @pytest.fixture(scope="class")
     def amip_output(self, tmp_path_factory):
-        """Run a 10-day C8/L5 AMIP and return the output directory."""
+        """Run a 10-day 16x32/L10 AMIP and return the output directory."""
         out = tmp_path_factory.mktemp("amip_validation")
         cfg = ExperimentConfig(
-            grid=GridConfig(resolution=8, nlev=5),
-            dycore=DycoreConfig(energy_fixer=False, dt=600.0, fix_mass=True),
+            # Since e137cbf996 the cube has no segment dry-mass fixer; the lat-lon grid has.
+            grid=GridConfig(grid_type="latlon", resolution=16, nlev=10),
+            dycore=DycoreConfig(discretization="latlon_cgrid", energy_fixer=False,
+                                dt=600.0, fix_mass=True),
             output=OutputConfig(diag_days=2, output_dir=str(out)),
             days=10,
             dataset="analytical",
@@ -76,7 +78,7 @@ class TestAMIPValidation:
     def test_energy_budget_checked(self, amip_output):
         """Energy budget residual is validated."""
         report = validate_amip_diagnostics(amip_output)
-        energy_checks = [r for r in report.results if "Energy" in r.name]
+        energy_checks = [r for r in report.results if "dE/dt" in r.name]  # named so since 898956e1d5
         assert len(energy_checks) >= 1
 
     def test_moisture_budget_checked(self, amip_output):

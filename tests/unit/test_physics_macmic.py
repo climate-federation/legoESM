@@ -163,6 +163,7 @@ def test_macmic_matches_the_sequential_reference_and_is_not_a_rescaling():
     assert bool(jnp.isfinite(t3.dT_dt.data).all())
 
 
+@pytest.mark.usefixtures("float64")
 def test_jit_parity_and_finite_gradient():
     from legoesm.atmosphere.physics.combined import make_physics
     mesh, sigma, state = _moist_setup()
@@ -189,13 +190,13 @@ def test_jit_parity_and_finite_gradient():
     assert p_np is None and bool(jnp.isfinite(t_np.dT_dt.data).all())
 
 
-def test_held_radiation_cache_and_ledger_route_through_the_loop():
+def test_held_radiation_cache_and_ledger_route_through_the_loop(record_property):
     from legoesm.atmosphere.physics.combined import (
         held_physics_variant,
         make_physics,
         physics_cache_seed,
     )
-    from legoesm.diagnostics.process_ledger import ROW_RADIATION
+    from legoesm.core.process_ledger import ROW_RADIATION
     mesh, sigma, state = _moist_setup()
     cfg = _cfg(rad="gray")
     ps = init_physics_state(*state.T.data.shape, cfg)
@@ -204,13 +205,26 @@ def test_held_radiation_cache_and_ledger_route_through_the_loop():
     f_norad = make_physics(cfg, need_rad=False, **kw)
     t_full, p_full = f_full(state, mesh, sigma, phys_state=ps)
     assert p_full.rad_heating is not None
-    t_held, _ = f_norad(state, mesh, sigma, phys_state=p_full)
+    # Hold the non-radiative carries fixed when comparing the cache path.
+    ps_held = ps._replace(rad_heating=p_full.rad_heating)
+    t_held, _ = f_norad(state, mesh, sigma, phys_state=ps_held)
+    cache_scale = float(jnp.abs(ps_held.rad_heating).max())
+    record_property("radiation_cache_maxabs_K_per_s", cache_scale)
+    assert cache_scale > 0.0 and bool(jnp.isfinite(ps_held.rad_heating).all())
+    t_changed, _ = f_norad(
+        state, mesh, sigma,
+        phys_state=ps_held._replace(rad_heating=2.0 * ps_held.rad_heating))
+    assert bool(jnp.isfinite(t_held.dT_dt.data).all())
+    assert bool(jnp.isfinite(t_changed.dT_dt.data).all())
+    assert not np.array_equal(np.asarray(t_changed.dT_dt.data),
+                              np.asarray(t_held.dT_dt.data)), (
+        "held output must respond to its nonzero radiation cache")
     # held: same physics except the cached heating replaces the fresh solve
     _scale = float(jnp.abs(t_full.dT_dt.data).max())
     np.testing.assert_allclose(np.asarray(t_held.dT_dt.data),
                                np.asarray(t_full.dT_dt.data), rtol=_RTOL, atol=_RTOL * _scale)
     # ledger rows sum to the applied column totals on both variants
-    from legoesm.diagnostics.process_ledger import ledger_entry_column
+    from legoesm.core.process_ledger import ledger_entry_column
     for t in (t_full, t_held):
         rows = t.ledger_rows
         assert rows is not None

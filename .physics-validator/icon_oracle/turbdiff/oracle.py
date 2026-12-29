@@ -51,6 +51,9 @@ def _argtypes(spec):
 # Order of oracle_cfg's vals(5:): IconTurbConfig fields, then selectors the port fixes (V22).
 TURB_CFG = ('akt', 'a_heat', 'a_mom', 'd_heat', 'd_mom', 'epsi', 'frcsecu', 'tkesecu', 'stbsecu', 'prfsecu', 'tkesmot', 'vel_min', 'len_min', 'tur_len', 'rlam_heat', 'rat_lam', 'rat_sea', 'rat_glac', 'alpha0', 'alpha0_max', 'alpha0_pert', 'alpha1', 'z0_ice', 'z0m_dia', 'clc_diag', 'q_crit', 'c_scld', 'icldm_tran', 'ilow_def_cond', 'imode_charpar', 'imode_lamdiff', 'imode_suradap', 'imode_tkemini', 'imode_tran', 'imode_trancnf', 'imode_vel_min', 'it_end', 'itype_2m_diag', 'itype_sher', 'itype_wcld', 'imode_stadlim', 'imode_stbcalc', 'imode_nsf_wind', 'rsur_sher', 'rlam_mom', 'ditsmot', 'a_stab', 'lcpfluc', 'lexpcor', 'ltmpcor', 'lfreeslip')
 TURB_CFG += tuple(['pat_len', 'a_hshr', 'c_diff', 'tkhmin', 'tkmmin', 'tkhmin_strat', 'tkmmin_strat', 'impl_s', 'impl_t', 'vel_max', 'frcsmot', 'imode_tkesso', 'imode_shshear', 'imode_tkediff', 'imode_tkvmini', 'imode_adshear', 'imode_turb', 'icldm_turb', 'ltkesso', 'ltkecon', 'ltkeshs', 'ltkenst', 'loutshs', 'lcirflx'])  # turbdiff (votes T1, T4)
+TURB_CFG += ("imode_frcsmot",)
+
+SMOOTH = [("cur_tend", "io"), ("disc_mom", "in"), ("smotfac", "in")]
 
 
 class Oracle:
@@ -63,6 +66,8 @@ class Oracle:
         self.ndim = self.lib.oracle_ndim()
         self.lib.oracle_setup.argtypes = [_I, _I]
         self.lib.oracle_cfg.argtypes = [_P]
+        self.lib.oracle_forcing_smoothing.argtypes = [_D, _I]
+        self.lib.oracle_vert_smooth.argtypes = [_I] * 6 + [_D, _I, _I] + _argtypes(SMOOTH)
         self.lib.oracle_turbtran.argtypes = [_I] * 6 + [_D] + _argtypes(TRAN)
         self.lib.oracle_turbdiff.argtypes = [_I] * 8 + [_D] + _argtypes(DIFF) + [_PI]
         self.lib.oracle_vertdiff.argtypes = [_I] * 7 + [_D] + _argtypes(VERT)
@@ -70,12 +75,25 @@ class Oracle:
 
     def setup(self, ke, k1500m):
         self.lib.oracle_setup(ke, k1500m)
+        return self.config()
+
+    def config(self):
         v = np.full(4 + len(TURB_CFG), SENTINEL, order="F")
         self.lib.oracle_cfg(v)
         if not np.isfinite(v).all():
             raise RuntimeError("oracle_cfg left a value unset")
         return {"rsur_sher": v[0], "lsflcnd": bool(v[1]), "ilow_def_cond": int(v[2]),
                 "z0_ice": v[3], "turb": dict(zip(TURB_CFG, v[4:].tolist()))}
+
+    def forcing_smoothing(self, factor, mode):
+        self.lib.oracle_forcing_smoothing(factor, mode)
+        return self.config()
+
+    def vert_smooth(self, a, i_st, i_en, k_tp, k_sf, factor, has_mask, use_mask):
+        nvec, nlev = a["cur_tend"].shape
+        return self._call(self.lib.oracle_vert_smooth,
+                          (nvec, nlev, i_st, i_en, k_tp, k_sf, factor, has_mask, use_mask),
+                          a, SMOOTH)
 
     @staticmethod
     def _call(fn, scalars, arrays, spec, extra=()):

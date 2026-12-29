@@ -28,7 +28,7 @@ def _gw31_level_mean_drift(scheme, monkeypatch, n_steps=300):
         hydrostatic_to_cgrid)
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import make_dcmip2012_gw31_levels
-    from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw
+    from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw
 
     # small bell (0.01 K): near the linear regime, where the conservative
     # form's level means cancel and the upwind |F| bias dominates

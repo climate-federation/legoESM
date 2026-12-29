@@ -21,9 +21,9 @@ import pytest
 from tests.unit.test_column_lane_restart_digest import (
     _drive, _mismatch, _mpas_continuous, _parts, _digests, _require,
     _restarted_vs_continuous)
+from scripts.validate.shared.mpas_land import _patch_land_loaders
 from tests.unit.test_mpas_multilayer_land_port import (
-    _LS_KW, ONE_STEP_DAYS, THREE_STEPS_DAYS, TWO_STEPS_DAYS, _build_driver,
-    _patch_land_loaders)
+    _LS_KW, ONE_STEP_DAYS, THREE_STEPS_DAYS, TWO_STEPS_DAYS, _build_driver)
 
 mpi4py = pytest.importorskip("mpi4py")
 from mpi4py import MPI  # noqa: E402

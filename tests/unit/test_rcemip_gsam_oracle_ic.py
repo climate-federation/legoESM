@@ -45,6 +45,7 @@ import json
 import os
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 
@@ -52,6 +53,8 @@ from legoesm import constants
 from legoesm.atmosphere.forcing.sam_case_forcing import SAMSounding, read_sam_snd
 from legoesm.atmosphere.idealized import rcemip_initial_conditions as ic
 from legoesm.thermo import saturation_mixing_ratio
+
+jax.config.update("jax_enable_x64", True)
 
 BASELINE = (Path(__file__).resolve().parents[1] / "oracle_baselines"
             / "gsam_rcemip300_snd.json")
@@ -569,6 +572,7 @@ def test_run_rcemip_plane_exposes_the_sounding_flag():
     assert not hasattr(parse_args([]), "sounding_grd")
 
 
+@pytest.mark.usefixtures("float64")
 def test_driver_sounding_path_builds_the_column(tmp_path):
     """THE WIRING TEST: the driver's own sounding path builds the column.
 

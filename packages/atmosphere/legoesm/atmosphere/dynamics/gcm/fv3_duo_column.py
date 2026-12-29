@@ -45,7 +45,7 @@ import numpy as np
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.core.field import Field
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.core.fv3_native_physics_coupling import (
     FV3_WATER_SPECIES, apply_column_increments_sixface_jax,
     column_view_sixface_jax, stack_held_suarez_metrics)
@@ -136,7 +136,7 @@ class FV3DuoColumnModel:
             icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
         self.icon_2mom_lwf_bound_width_rel = icon_2mom_lwf_bound_width_rel
         self.option_units = {t.name: t.units for t in options}
-        self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
+        self._option_omega = microphysics_config is not None and needs_host_omega(microphysics_config)
         self.water_mass_slots = water_mass_slots
         self.grid = dyn.grid
         self.n, self.ng, self.km = dyn.grid.n, dyn.grid.ng, dyn.config.km
@@ -213,7 +213,10 @@ class FV3DuoColumnModel:
         self._phis = (np.zeros(self.mesh.nCells) if hs6 is None else
                       self._columns(np.stack([np.asarray(hs6[t])[ci, ci]
                                               for t in range(6)])))
-        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref
+        # FV3 p = ak + bk*ps [Pa]; the coordinate's A is ak/p_ref.  Its
+        # layer pressure is the arithmetic mean of the interfaces (CAM's
+        # pmid), not FV3's delp/dln(p): KNOWN DIFFERENCE from the closed
+        # lane's Kessler, see kessler_tendencies_sixface_jax
         self.sigma_coord = create_hybrid_coordinate(
             self.km, np.asarray(dyn.ak) / constants.p_ref, np.asarray(dyn.bk),
             p_ref=constants.p_ref, dtype=jnp.float64)
@@ -721,22 +724,32 @@ class FV3DuoColumnModel:
 
     def apply_column_physics(self, bundle, dt, physics_fn):
         """Apply stateless microphysics to the closed lane's stepped bundle."""
-        fn = self._post_fns.get(physics_fn)
+        key = (physics_fn, "bundle")     # step() keeps its own under physics_fn
+        fn = self._post_fns.get(key)
         if fn is None:
             fn = jax.jit(lambda b, step: self._physics_and_apply(
                 b, step, physics_fn, None, None)[0].native)
-            self._post_fns[physics_fn] = fn
+            self._post_fns[key] = fn
         return fn(bundle, dt)
 
-    def _option_pressure_velocity(self, faces):
+    def _option_pressure_velocity(self, faces, cols):
         """KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
 
         V139 passes post-remap ``omga`` at full levels (fv_mapz.F90:504-523)
         directly to the shared omega-to-w conversion. For icon_2mom, V114
         then averages w to interior interfaces and sets both endpoints to zero.
+        ``omga`` is the pressure tendency of the Lagrangian surfaces; FV3's
+        ``adv_pe`` part, v . grad p, is added here as B v . grad p_s.
         """
+        from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
         ci = slice(self.ng, self.ng + self.n)
-        omega = faces["omga"][:, ci, ci, :].reshape(self.mesh.nCells, self.km)
+        p_s = self._faces(cols.p_s.data[:, None])
+        u, v = self._faces(cols.u.data), self._faces(cols.v.data)
+        v_grad_ps = (horizontal_deformation_divergence(p_s * u, p_s * v, self.grid)[1]
+                     - p_s * horizontal_deformation_divergence(u, v, self.grid)[1])
+        coord = self.sigma_coord
+        b = coord.B_full if hasattr(coord, "B_full") else coord.sigma_full
+        omega = (faces["omga"][:, ci, ci, :] + b * v_grad_ps).reshape(self.mesh.nCells, self.km)
         return self._pin(omega, self._col_sharding)
 
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
@@ -760,7 +773,7 @@ class FV3DuoColumnModel:
         if self._option_omega:
             from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
             forcing = {**(forcing or {}), HOST_OMEGA_FORCING_KEY:
-                       self._option_pressure_velocity(faces)}
+                       self._option_pressure_velocity(faces, cols)}
         pr = physics_fn(cols, self.mesh, self.sigma_coord,
                         phys_state=phys_state, forcing=forcing)
         tend, phys_out = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)

@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.precision import PrecisionPolicy, set_policy
 
 jax.config.update("jax_enable_x64", True)
 
@@ -208,6 +209,8 @@ class TestCDGridConstruction(unittest.TestCase):
         full-suite run can toggle the global flag off before this
         test executes, so re-check the runtime config here.
         """
+        # This historical residual fingerprint uses fp32 geometry with x64 on.
+        set_policy(PrecisionPolicy.fp32())
         if not jax.config.read("jax_enable_x64"):
             self.skipTest(
                 "polar mass-rate machine-precision-zero invariant "
@@ -320,7 +323,10 @@ class TestCDGridConstruction(unittest.TestCase):
         except Exception:
             self.skipTest("backend does not support float64")
         from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        cdgrid = create_cubed_sphere_cdgrid(self.grid, metric_dtype=jnp.float64)
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        set_policy(PrecisionPolicy.fp32())
+        grid = create_cubed_sphere(self.n)
+        cdgrid = create_cubed_sphere_cdgrid(grid, metric_dtype=jnp.float64)
         self.assertEqual(cdgrid.grad_c00.dtype, jnp.float64)
         self.assertEqual(cdgrid.rarea_c.dtype, jnp.float64)
         self.assertEqual(cdgrid.rdxc.dtype, jnp.float64)
@@ -329,9 +335,13 @@ class TestCDGridConstruction(unittest.TestCase):
         self.assertEqual(cdgrid.lon_corner.dtype, jnp.float32)
 
     def test_metric_dtype_defaults_float32(self):
-        """Default metric_dtype is float32 for backward compatibility."""
-        self.assertEqual(self.cdgrid.grad_c00.dtype, jnp.float32)
-        self.assertEqual(self.cdgrid.rarea_c.dtype, jnp.float32)
+        """Default metric_dtype follows an explicit fp32 policy."""
+        from legoesm.grids.cubed_sphere import create_cubed_sphere
+        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+        set_policy(PrecisionPolicy.fp32())
+        cdgrid = create_cubed_sphere_cdgrid(create_cubed_sphere(self.n))
+        self.assertEqual(cdgrid.grad_c00.dtype, jnp.float32)
+        self.assertEqual(cdgrid.rarea_c.dtype, jnp.float32)
 
 
 class TestCDGridOperators(unittest.TestCase):
@@ -1545,6 +1555,7 @@ class TestCgridDivergenceBehavior(unittest.TestCase):
         Uses float32 matching reproduction so production output
         is compared BIT-FOR-BIT against the expected formula.
         """
+        set_policy(PrecisionPolicy.fp32())
         import numpy as np
         from legoesm.core.operators_cdgrid import cgrid_divergence
         n, cdgrid = self._build(n=6)
@@ -1846,6 +1857,7 @@ class TestArakawaLambGradient(unittest.TestCase):
         is isolated — we don't need to match the halo-interp
         operations bit-for-bit.
         """
+        set_policy(PrecisionPolicy.fp32())
         import numpy as np
         from legoesm.core.operators_cdgrid import (
             arakawa_lamb_gradient, pad_halo_auto)
@@ -3598,6 +3610,38 @@ def test_polar_gradient_matrix_built_in_float64_with_x64_off(n):
         err = np.abs(np.asarray(getattr(got, k), np.float64)[4:6, c, c]
                      - np.asarray(getattr(ref, k), np.float64)[4:6, c, c]).max()
         assert err <= 1e-5 * diag, (k, err / diag)
+
+
+@pytest.mark.parametrize("gnomonic", ["ed", "equiangular"])
+def test_gradient_at_the_poles_has_the_right_direction(gnomonic):
+    """The gradient of the coordinates x and y at both pole nodes.
+
+    There the longitude is arbitrary; the stored one and the one behind the
+    corner angle came from two lattices.  On the ed grid (the cube ocean) they
+    were half a turn apart at the north pole, so the pressure gradient there
+    had the wrong sign (#2976).  C24 also hits it on the equiangular grid.
+    """
+    import numpy as np
+    from legoesm.core.operators_cdgrid import arakawa_lamb_gradient
+    from legoesm.grids.cubed_sphere import create_cubed_sphere, lonlat_to_cartesian
+    from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
+
+    n = 24
+    grid = create_cubed_sphere(n, gnomonic=gnomonic, dtype=jnp.float64)
+    cd = create_cubed_sphere_cdgrid(grid, metric_dtype=jnp.float64)
+    nodes = np.stack(lonlat_to_cartesian(cd.lon_corner, cd.lat_corner), -1)
+    c = n // 2
+    for face in (4, 5):
+        pole = nodes[face, c, c]
+        assert abs(pole[2]) == 1.0
+        # directions of the two grid axes at the pole, from the nodes beside it
+        e_x = nodes[face, c + 1, c] - nodes[face, c - 1, c]
+        e_x /= np.linalg.norm(e_x)
+        e_y = np.cross(pole, e_x)
+        for k, coordinate in enumerate(lonlat_to_cartesian(grid.lon, grid.lat)[:2]):
+            got = [float(g[face, c, c]) * float(grid.radius)
+                   for g in arakawa_lamb_gradient(coordinate, cd)]
+            np.testing.assert_allclose(got, [e_x[k], e_y[k]], atol=2e-3)
 
 
 def test_nonstandard_base_refused_with_x64_off():

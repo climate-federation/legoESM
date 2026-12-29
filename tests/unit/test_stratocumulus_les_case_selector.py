@@ -17,7 +17,9 @@ own values.
 from __future__ import annotations
 
 import importlib.util
+import math
 import sys
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -216,6 +218,7 @@ def test_lagrangian_refuses_ignored_options(drv, flags):
 def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     import jax.numpy as jnp
     from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics.sdm.particles import represented_water_mass
 
     args = _args(drv, ["--case", "rf02", "--nx", "4", "--ny", "4", "--nz", "24",
                        "--sdm-sd-per-cell", "2", "--perturb", perturb])
@@ -224,15 +227,38 @@ def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     h0 = constants.c_pd * ref.exner_c * st.theta + constants.L_v * st.tracers[..., 0]
     st1, sdm, cfg = drv._initialize_sdm_cloud(args, jnp.float64, g, st, ref)
     volume = g.dx * g.dy * g.dz
-    water0 = float(jnp.sum(qt0 * ref.rho_c) * volume)
+
+    def water_mass(tracers, sdm):
+        """Vapour + particles + rain on the ground [kg], summed exactly."""
+        return math.fsum(chain(
+            np.asarray(tracers[..., 0] * ref.rho_c * volume).flat,
+            np.asarray(represented_water_mass(sdm.droplets)).flat,
+            np.asarray(sdm.surface_precip * g.dx * g.dy).flat))
+
+    water0 = math.fsum(np.asarray(qt0 * ref.rho_c * volume).flat)
+    vapor = np.asarray(st1.tracers[..., 0] * ref.rho_c * volume)
+    liquid = np.asarray(represented_water_mass(sdm.droplets))
+    assert np.all(np.asarray(sdm.surface_precip) == 0)
+    inventory = water_mass(st1.tracers, sdm)
     water1 = float(drv.total_water_mass(sdm, st1.tracers, g, ref.rho_c))
-    print(f"{perturb} init water residual={water1 - water0:.17e} kg")
+    print(f"{perturb} init water residual={inventory - water0:.17e} kg, "
+          f"reduction error={water1 - inventory:.17e} kg")
     ql, qr_all = drv.diagnose_liquid_mixing_ratios(
         sdm, g, ref.rho_c, cfg.r_rain, r_cloud=0.0,
         assignment=cfg.lagrangian_diagnostic_assignment)
     np.testing.assert_allclose(st1.tracers[..., 0] + ql + qr_all,
                                qt0, rtol=0, atol=4e-18)
-    assert abs(water1 - water0) <= 4 * np.spacing(water0)
+    # Keep the four-spacing conservation gate on accurately summed masses.
+    assert abs(inventory - water0) <= 4 * np.spacing(water0)
+    # lagrangian.total_water_mass uses separate jnp.sum reductions with
+    # backend-dependent trees. Even sequential addition takes at most n-1
+    # additions per branch, then one to combine (zero precip is exact).
+    # Include the final rounding of the independent fsum reference.
+    u = np.finfo(np.float64).eps / 2
+    depth = max(vapor.size, liquid.size) + 1
+    gamma = depth * u / (1 - depth * u)
+    assert abs(water1 - inventory) <= gamma * (
+        math.fsum(np.abs(vapor).flat) + math.fsum(np.abs(liquid).flat))
     np.testing.assert_allclose(constants.c_pd * ref.exner_c * st1.theta
                                + constants.L_v * st1.tracers[..., 0], h0,
                                rtol=0, atol=2e-10)
@@ -245,9 +271,12 @@ def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     st1 = st1._replace(u=jnp.zeros_like(st1.u), v=jnp.zeros_like(st1.v),
                       w=jnp.zeros_like(st1.w))
     out, sdm1, diag = apply_lagrangian_sdm_to_les_state(st1, sdm, g, ref, 0.1, cfg)
-    water2 = float(drv.total_water_mass(sdm1, out.tracers, g, ref.rho_c))
-    print(f"{perturb} SDM step water residual={water2 - water1:.17e} kg")
-    assert abs(water2 - water1) <= 4 * np.spacing(water1)
+    change = water_mass(out.tracers, sdm1) - inventory
+    print(f"{perturb} SDM step water residual={change:.17e} kg")
+    assert abs(change) <= 4 * np.spacing(inventory)
+    # the driver's own diagnostic counts the same water, up to its summation error
+    np.testing.assert_allclose(drv.total_water_mass(sdm1, out.tracers, g, ref.rho_c),
+                               inventory, rtol=1e-12)
     # Radiation's input must be freshly binned after each particle update.
     qc, qr = drv.diagnose_liquid_mixing_ratios(
         sdm1, g, ref.rho_c, cfg.r_rain, r_cloud=cfg.r_cloud,

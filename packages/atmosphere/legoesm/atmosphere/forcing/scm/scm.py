@@ -50,7 +50,12 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.conservation import apply_water_positivity
-from legoesm.core.tracers import N_INACT_INFO, make_full_moisture_registry, option_tracers
+from legoesm.core.tracers import (
+    N_INACT_INFO,
+    THOMPSON_AEROSOL_SCHEME,
+    make_full_moisture_registry,
+    option_tracers,
+)
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState, HydrostaticTendencies
 from legoesm.core.column_stepping import (
@@ -64,6 +69,12 @@ from legoesm.atmosphere.physics.turbulence.config import refuse_retired_turbulen
 from legoesm.atmosphere.physics.microphysics.integration import (
     make_microphysics_physics,
     min_tracer_slots,
+)
+from legoesm.atmosphere.physics._shared import compute_rho
+from legoesm.atmosphere.physics.microphysics.thompson import (
+    initial_aerosol_numbers,
+    initial_droplet_number,
+    require_aerosols,
 )
 from legoesm.atmosphere.physics.physics_state import (
     PhysicsState,
@@ -275,6 +286,28 @@ def _apply_tendencies(
         u=new_u, T=new_T, p_s=new_p_s, phis=state.phis,
         v=new_v, tracers=new_tracers,
     )
+
+
+def _start_aerosol_numbers(state, sigma_coord, config, profiles):
+    """The state with its first ``nwfa``, ``nifa`` and ``N_c`` [1/kg]: the
+    caller's ``(nlev,)`` profiles, else WRF's own start values."""
+    p_s = state.p_s.data.reshape(1)
+    T, q_v, q_c = (x.data.reshape(1, -1) for x in (
+        state.T, state.tracers["q_v"], state.tracers["q_c"]))
+    p_full = sigma_coord.pressure_at_full(p_s)
+    start = initial_aerosol_numbers(
+        T, q_v, q_c, p_full, sigma_coord.pressure_at_half(p_s),
+        state.phis.data.reshape(1) / constants.g, config)
+    unknown = set(profiles).difference({*start, "N_c"})
+    if unknown:
+        raise ValueError(f"number_profiles has unknown tracers {sorted(unknown)}; "
+                         "microphysics='thompson_aerosol' starts nwfa, nifa and N_c")
+    given = {k: jnp.broadcast_to(jnp.asarray(v, T.dtype), T.shape) for k, v in profiles.items()}
+    start.update(given)
+    require_aerosols(start["nwfa"])
+    start.setdefault("N_c", initial_droplet_number(q_c, start["nwfa"], compute_rho(T, p_full, q_v)))
+    return state._replace(tracers={**state.tracers, **{
+        k: state.tracers[k].replace(data=v.reshape(state.T.data.shape)) for k, v in start.items()}})
 
 
 def apply_tendencies(
@@ -990,6 +1023,7 @@ class SingleColumnModel:
         forcing: SCMForcing | None = None,
         t0_seconds: float = 0.0,
         microphysics_substeps: int = DEFAULT_MICROPHYSICS_SUBSTEPS,
+        number_profiles: dict[str, jax.Array] | None = None,
     ) -> "SingleColumnModel":
         """Build a single-column model with sensible defaults.
 
@@ -1050,9 +1084,16 @@ class SingleColumnModel:
             ``dt / microphysics_substeps``.  This is available for
             ``time_integrator="forward_euler"`` and does not affect the
             plane/CRM path.
+        number_profiles
+            ``microphysics="thompson_aerosol"`` only: start values of
+            ``nwfa``, ``nifa`` and ``N_c`` [1/kg of moist air], each a
+            ``(nlev,)`` profile (top to bottom) or a number.  What is left
+            out starts as in WRF: its default aerosol profiles and, where
+            there is cloud water, its droplet number.
         """
         options = option_tracers(physics_config.microphysics)
-        if options == (N_INACT_INFO,) and (forcing is None or forcing.subsidence_w is None):
+        if (options == (N_INACT_INFO,) or physics_config.microphysics.scheme == THOMPSON_AEROSOL_SCHEME
+                ) and (forcing is None or forcing.subsidence_w is None):
             raise ValueError(
                 f"{physics_config.microphysics.scheme!r} on the SCM requires "
                 "a resolved w profile via SCMForcing.subsidence_w.")
@@ -1171,6 +1212,12 @@ class SingleColumnModel:
                     dims=_DIMS_3D, units=units[name],
                 )
             state = state._replace(tracers=new_tracers)
+        if physics_config.microphysics.scheme == THOMPSON_AEROSOL_SCHEME:
+            state = _start_aerosol_numbers(
+                state, sigma_coord, physics_config.microphysics.thompson_aerosol,
+                number_profiles or {})
+        elif number_profiles is not None:
+            raise ValueError("number_profiles requires microphysics='thompson_aerosol'")
         # The bulk surface exchange needs a surface temperature: the SCM's
         # prescribed skin (prescribe="T_s").  Prescribed fluxes are the
         # surface exchange already, and a case with no surface forcing has

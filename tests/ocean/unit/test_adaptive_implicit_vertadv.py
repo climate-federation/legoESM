@@ -238,10 +238,49 @@ class TestAdaptiveWrapper:
             _column_integral(out, h), _column_integral(field, h),
             rtol=0, atol=1e-9)
 
-    def test_differentiable(self):
+    @pytest.mark.parametrize("scale", [1.0e-5, 1.0e-3, 1.0])   # explicit, mixed, implicit share
+    def test_advective_form_leaves_a_uniform_current_alone(self, scale):
+        # The flux form changes it by -u dt dw/dz: a source next to the
+        # vector-invariant horizontal terms.
+        field, w_half, h = _column(20, seed=8)
+        u = jnp.full_like(h, 0.7)
+
+        def run(form, v):
+            nemo = (dict(w_area_half=2.0 * scale * w_half, face_area=jnp.full((1, 1), 2.0))
+                    if form == "nemo_advective" else {})
+            return np.asarray(adaptive_implicit_vertical_momentum_advection(
+                v, scale * w_half, h, 600.0, explicit_scheme=form, **nemo))
+
+        np.testing.assert_allclose(run("upwind_advective", u), 0.7, rtol=1e-9)
+        np.testing.assert_allclose(run("nemo_advective", u), 0.7, rtol=1e-9)
+        assert np.abs(run("upwind", u) - 0.7).max() > 1e-3
+        out, old = run("upwind_advective", field), np.asarray(field)
+        assert old.min() - 1e-9 <= out.min() and out.max() <= old.max() + 1e-9   # no new extremum
+
+    def test_advective_split_counts_the_incoming_water(self):
+        # A thin level that receives water from both sides (Courant number 6)
+        # and loses none: with the outflow number the step stays explicit and
+        # turns 1 m/s into -5 m/s (upwind) or -2 m/s (centred).
+        w = jnp.asarray([[0.0, -0.1, 0.1, 0.0]])
+        nemo = dict(w_area_half=w, face_area=jnp.ones((1, 1)))
+        for form, area, floor in (("upwind_advective", {}, 0.0),
+                                  ("nemo_advective", nemo, -1.0e-3)):   # centred: not monotone
+            out = np.asarray(adaptive_implicit_vertical_momentum_advection(
+                jnp.asarray([[0.0, 1.0, 0.0]]), w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
+                explicit_scheme=form, **area))
+            assert out.min() >= floor and 0.0 < out[0, 1] < 1.0, form
+        # The centred share also uses the interfaces the water leaves through:
+        # explicit, they turn 1 m/s into 4 m/s.
+        out = np.asarray(adaptive_implicit_vertical_momentum_advection(
+            jnp.asarray([[0.0, 1.0, 0.0]]), -w, jnp.asarray([[100.0, 1.0, 100.0]]), 30.0,
+            explicit_scheme="nemo_advective", w_area_half=-w, face_area=jnp.ones((1, 1))))
+        assert 1.0 <= out[0, 1] < 1.2
+
+    @pytest.mark.parametrize("form", ["upwind", "upwind_advective"])
+    def test_differentiable(self, form):
         field, w_half, h = _column(10, seed=7)
-        loss = lambda f: jnp.sum(
-            adaptive_implicit_vertical_momentum_advection(f, w_half * 6.0, h, 600.0) ** 2)
+        loss = lambda f: jnp.sum(adaptive_implicit_vertical_momentum_advection(
+            f, w_half * 6.0, h, 600.0, explicit_scheme=form) ** 2)
         g = jax.grad(loss)(field)
         assert np.all(np.isfinite(np.asarray(g)))
 
@@ -308,15 +347,15 @@ def test_flag_off_bit_exact_regression(small_model_pieces):
 
 # ---------------------------------------------------------------------------
 # 5. Momentum-diagnostics observability (flag on: vertadv reported as the
-#    start-of-step estimate, NOT silently zero; excluded from du_dt slow
-#    forcing so the barotropic split is untouched).
+#    start-of-step estimate, NOT silently zero; only its depth mean is in the
+#    du_dt slow forcing, because the stage runs after the barotropic solve).
 # ---------------------------------------------------------------------------
 
-def _diag_state(grid, z_coord):
+def _diag_state(grid, z_coord, **sea_floor):
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     state = rest_state_latlon_cgrid_ocean(
         grid, z_coord,
-        T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0, H_max=4000.0,
+        T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0, H_max=4000.0, **sea_floor,
     )
     rng = np.random.default_rng(7)
     n_lat, n_lon = grid.n_lat, grid.n_lon
@@ -334,29 +373,35 @@ def _diag_state(grid, z_coord):
     )
 
 
-def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_flag_on_reports_vertadv_but_keeps_only_its_depth_mean_in_du_dt(scheme):
     # Finding-1 fix: with the flag ON, the PE momentum budget must report
     # a NON-zero vertadv term (the start-of-step explicit estimate of the
-    # step-level implicit operator) AND that term must NOT be in du_dt
-    # (the slow forcing fed to the barotropic solver stays vertadv-free).
-    from legoesm.grids.latlon import create_latlon_grid
+    # step-level implicit operator) AND only its depth mean may be in du_dt:
+    # the stage runs after the barotropic solve and cannot apply that part.
+    from legoesm.grids.latlon import create_latlon_geometry
     from legoesm.ocean.vertical import create_ocean_z_star
     from legoesm.ocean.state import LatLonCGridOceanConfig
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
         latlon_cgrid_ocean_baroclinic_tendencies,
     )
 
-    grid = create_latlon_grid(n_lat=24, n_lon=48)
+    grid = create_latlon_geometry(24, 48)
     z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
     state = _diag_state(grid, z_coord)
 
-    cfg_off = LatLonCGridOceanConfig.from_flat(A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0)
+    cfg_off = LatLonCGridOceanConfig.from_flat(
+        A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0, vertical_momentum_scheme=scheme)
     cfg_on = cfg_off._replace(adaptive_implicit_vertadv=True)
 
     tend_off, diag_off = latlon_cgrid_ocean_baroclinic_tendencies(
         state, grid, z_coord, cfg_off, diagnose_momentum=True)
     tend_on, diag_on = latlon_cgrid_ocean_baroclinic_tendencies(
         state, grid, z_coord, cfg_on, diagnose_momentum=True)
+
+    def shear(x):
+        dz = np.asarray(z_coord.dz_ref)
+        return x - (x @ dz / dz.sum())[..., None]
 
     for side in ("u", "v"):
         va_on = np.asarray(getattr(diag_on, f"vertadv_{side}").data)
@@ -367,13 +412,14 @@ def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
             f"vertadv_{side} must not be silently zero"
         np.testing.assert_allclose(va_on, va_off, rtol=0, atol=1e-12)
 
-        # d{u,v}_dt EXCLUDES vertadv when the flag is on; INCLUDES it off.
+        # d{u,v}_dt holds the depth mean of vertadv when the flag is on, all
+        # of it when off.
         d_on = np.asarray(getattr(tend_on, f"d{side}_dt").data)
         d_off = np.asarray(getattr(tend_off, f"d{side}_dt").data)
-        np.testing.assert_allclose(d_off - d_on, va_off, rtol=0, atol=1e-12)
+        assert np.max(np.abs(va_off - shear(va_off))) > 1e-10
+        np.testing.assert_allclose(d_off - d_on, shear(va_off), rtol=0, atol=1e-12)
 
-    # Direct flag-on closure: Σ(all terms) == du_dt + vertadv (i.e.
-    # Σ(terms except vertadv) == du_dt).
+    # Direct flag-on closure: Σ(all terms) == du_dt + (vertadv - its depth mean).
     for side in ("u", "v"):
         s = None
         for name in diag_on._fields:
@@ -383,9 +429,49 @@ def test_flag_on_reports_vertadv_but_excludes_it_from_du_dt():
         total = np.asarray(getattr(diag_on, f"total_{side}").data)
         va = np.asarray(getattr(diag_on, f"vertadv_{side}").data)
         d_dt = np.asarray(getattr(tend_on, f"d{side}_dt").data)
-        # total_* mirrors du_dt (the slow forcing, vertadv-free).
+        # total_* mirrors du_dt (the slow forcing).
         np.testing.assert_allclose(total, d_dt, rtol=0, atol=1e-12)
-        np.testing.assert_allclose(s, total + va, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(s, total + shear(va), rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_stage_keeps_exactly_the_depth_mean_over_a_stepped_sea_floor(scheme):
+    """With the stage du_dt holds, instead of the whole term, its depth mean at every wet level, to
+    round-off: the part the stage cannot apply is handed over exactly once."""
+    from legoesm.grids.latlon import create_latlon_geometry
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import min_cell_to_uface, min_cell_to_vface
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
+    from legoesm.ocean.init_latlon_cgrid import make_partial_cell_latlon
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+
+    grid = create_latlon_geometry(24, 48)
+    wet = np.ones((24, 48))
+    wet[[0, -1]] = wet[8:14, 10:20] = 0.0
+    depth = wet * (1000.0 + 3000.0 * np.random.default_rng(3).random(wet.shape))
+    z_coord, depth, wet = make_partial_cell_latlon(
+        create_ocean_z_star(n_levels=10, H_max=4000.0), depth, wet, smoothing_passes=0)
+    state = _diag_state(grid, z_coord, land_mask_override=jnp.asarray(wet),
+                        H_bathy_override=jnp.asarray(depth))
+    h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord)
+    h = {"u": np.asarray(min_cell_to_uface(h)), "v": np.asarray(min_cell_to_vface(h, grid))}
+    state = state._replace(**{k: getattr(state, k).replace(
+        data=getattr(state, k).data * (h[k] > 0)) for k in h})
+    cfg = LatLonCGridOceanConfig.from_flat(
+        A_h=1.0e4, A_v=0.0, bottom_drag_r=0.0, vertical_momentum_scheme=scheme)
+    whole, diag = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, cfg, diagnose_momentum=True)
+    stage = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, cfg._replace(adaptive_implicit_vertadv=True))
+    for k in h:
+        term, with_stage, without = (np.asarray(f.data) for f in (
+            getattr(diag, f"vertadv_{k}"), getattr(stage, f"d{k}_dt"), getattr(whole, f"d{k}_dt")))
+        mean = (term * h[k]).sum(-1, keepdims=True) / np.maximum(h[k].sum(-1, keepdims=True), 1e-10)
+        assert np.abs(mean).max() > 1e-9
+        kept = with_stage - without + term
+        assert np.abs((kept - mean) * (h[k] > 0)).max() < 1e-9 * np.abs(mean).max()
 
 
 def test_flag_off_pe_closure_bit_exact_after_refactor():
@@ -441,6 +527,70 @@ def test_nemo_advective_low_courant_is_explicit_dynzad():
     assert float(jnp.max(jnp.abs(out - up))) > 1e-8   # it is NOT the upwind default
 
 
+def test_nemo_advective_column_sum_counts_the_area_weighted_w_once():
+    """sum(h du) = -dt sum(w (u_above - u_below)) over the interfaces for both shares, with the old
+    current in the explicit one and the new current in the implicit one; w is the area-weighted w,
+    also in the split."""
+    u, w, h = _column(20, seed=9)
+    w, dt = 1.0e-3 * w.at[:, :8].multiply(1.0e-2), 600.0          # weak flow above, strong below
+    new = np.asarray(adaptive_implicit_vertical_momentum_advection(
+        u, 0.0 * w, h, dt, explicit_scheme="nemo_advective",      # a plain mean of w that cancels
+        w_area_half=3.0 * w, face_area=jnp.full((1, 1), 3.0)))
+    u, h, w = np.asarray(u), np.asarray(h), np.asarray(w)
+    up, down = np.maximum(w, 0.0), np.maximum(-w, 0.0)
+    cu = dt * np.maximum(up[:, 1:] + down[:, :-1], up[:, :-1] + down[:, 1:]) / h      # in, out
+    share = np.asarray(shchepetkin_implicit_fraction(np.maximum(cu[:, :-1], cu[:, 1:])))
+    assert (share == 0.0).any() and share.max() > 0.5          # explicit, mixed and implicit interfaces
+    want = dt * (w[:, 1:-1] * ((1.0 - share) * np.diff(u) + share * np.diff(new))).sum()
+    assert abs(want) > 1e-2
+    np.testing.assert_allclose((h * (new - u)).sum(), want, rtol=1e-10)
+
+
+def _dynzdf_rows(w, h, dt):
+    """NEMO 5 dynzdf.F90:233-251 (ln_zad_Aimp, ln_dynadv_vec) for one column: what the implicit
+    vertical advection adds to zwi and zws; zwd gets 1 - zwi - zws.  ``w``: implicit e1e2t-weighted
+    w on the face per e1e2u; e3uw = distance of the layer centres."""
+    zwi, zws = np.zeros(len(h)), np.zeros(len(h))
+    for jk in range(len(h)):
+        zWu = 0.5 * dt * (w[jk] + w[jk + 1])
+        if jk > 0:                                      # row 1 has none: wi(jk=1) is always 0
+            zwi[jk] = min(zWu, 0.0) / (0.5 * (h[jk - 1] + h[jk]))
+        if jk < len(h) - 1:                             # NEMO keeps it in the last row, towards the rock's 0
+            zws[jk] = -max(zWu, 0.0) / (0.5 * (h[jk] + h[jk + 1]))
+    return zwi, zws
+
+
+@pytest.mark.parametrize("sign, growing", [     # w > 0 comes from below (zws), w < 0 from above (zwi)
+    (1.0, [2.1, 1.4, 1.26, 1.2, 1.1666666667, 1.1454545455, 1.1307692308]),
+    (-1.0, [0.6363636364, 0.7636363636, 0.8181818182, 0.8484848485, 0.867768595, 0.8811188811, 1.9090909091]),
+])
+def test_nemo_advective_implicit_rows_against_dynzdf(monkeypatch, sign, growing):
+    """KNOWN DIFFERENCE, ours / NEMO's coefficient (docstring of the scheme).  Equal layers and
+    constant w: 1, and 2 in the end level the water enters.  Layers growing by 10 % and w growing
+    linearly with depth: the stored ratios."""
+    n, dt = 8, 600.0
+    monkeypatch.setattr("legoesm.ocean.vertical.shchepetkin_implicit_fraction",
+                        lambda cu, *_: jnp.ones_like(cu))       # all of w implicit
+
+    def ratio(w, h):
+        w = np.r_[0.0, sign * w, 0.0]
+        solve = lambda e: adaptive_implicit_vertical_momentum_advection(
+            jnp.asarray(e), jnp.asarray(w), jnp.asarray(h), dt, explicit_scheme="nemo_advective",
+            w_area_half=jnp.asarray(4.0 * w), face_area=jnp.asarray([4.0]))
+        rows = np.linalg.inv(np.stack([np.asarray(solve(e)) for e in np.eye(n)], axis=1))
+        np.testing.assert_allclose(rows.sum(1), 1.0, rtol=1e-11)
+        zwi, zws = _dynzdf_rows(w, h, dt)
+        ours, nemo, none = ((np.diag(rows, 1), zws[:-1], np.diag(rows, -1)) if sign > 0 else
+                            (np.diag(rows, -1), zwi[1:], np.diag(rows, 1)))
+        np.testing.assert_allclose(none, 0.0, atol=1e-11)
+        return ours / nemo
+
+    equal = np.where(np.arange(n - 1) == (0 if sign > 0 else n - 2), 2.0, 1.0)
+    np.testing.assert_allclose(ratio(np.full(n - 1, 0.02), np.full(n, 10.0)), equal, rtol=1e-9)
+    np.testing.assert_allclose(
+        ratio(0.002 * np.arange(1.0, n), 10.0 * 1.1 ** np.arange(n)), growing, rtol=1e-9)
+
+
 def test_nemo_advective_needs_area_inputs():
     u, w, h = _col()
     with pytest.raises(ValueError, match="w_area_half"):
@@ -466,24 +616,65 @@ def test_step_nemo_advective_with_aimp_runs_and_differs(small_model_pieces):
     assert float(jnp.max(jnp.abs(s_na.u.data - s_up.u.data))) > 0.0
 
 
-def test_step_nemo_advective_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces):
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_step_leaves_depth_mean_to_the_barotropic_solver(small_model_pieces, scheme):
     """The stage runs after the barotropic solve, so it must not move the
     column-mean velocity: after ONE step (the only difference between the two
     models is this stage) the thickness-weighted depth means must agree."""
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _NEMOWSRK3TestHooks
     grid, z_coord, state, Config, Model = small_model_pieces
     u0 = np.asarray(state.u.data)
     jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
-    u0 = 0.1 * np.sin(2 * np.pi * ii / u0.shape[1]) * np.cos(np.pi * kk / u0.shape[2])
+    u0 = 0.1 * np.sin(2 * np.pi * ii / (u0.shape[1] - 1)) * np.cos(np.pi * kk / u0.shape[2])
     state = state._replace(u=state.u.replace(data=jnp.asarray(u0, state.u.data.dtype)))
-    up = Model(grid, z_coord, Config(adaptive_implicit_vertadv=True)).step(state, dt=600.0)
-    na = Model(grid, z_coord, Config(adaptive_implicit_vertadv=True,
-                                     vertical_momentum_scheme="nemo_advective")).step(state, dt=600.0)
+    cfg = Config(adaptive_implicit_vertadv=True, vertical_momentum_scheme=scheme)
+    on, off = (Model(grid, z_coord, cfg, _nemo_ws_test_hooks=_NEMOWSRK3TestHooks(
+        disable_adaptive_implicit_momentum=skip)).step(state, dt=600.0) for skip in (False, True))
     h = np.asarray(z_coord.dz_ref)[None, None, :]
     def dmean(x):
         x = np.asarray(x, float)
         return (x * h).sum(-1) / h.sum()
-    assert np.max(np.abs(np.asarray(na.u.data) - np.asarray(up.u.data))) > 1e-9
-    np.testing.assert_allclose(dmean(na.u.data), dmean(up.u.data), rtol=0, atol=1e-7)
+    assert np.max(np.abs(np.asarray(on.u.data) - np.asarray(off.u.data))) > 1e-9
+    np.testing.assert_allclose(dmean(on.u.data), dmean(off.u.data), rtol=0, atol=1e-7)
+
+
+# momentum settings of the tripole production card (orca1_faithful_card.sbatch)
+_TRIPOLE_CARD = dict(vertical_momentum_scheme="nemo_advective", momentum_time_integrator="rk3",
+                     ke_gradient_scheme="hollingsworth", barotropic_solver="implicit_cn",
+                     barotropic_slow_forcing_depth_evaluation="min_rule_live")
+
+
+@pytest.mark.parametrize("tripole, options", [
+    (False, {}), (False, {"vertical_momentum_scheme": "nemo_advective"}), (True, _TRIPOLE_CARD),
+], ids=["default", "nemo_advective", "tripole_card"])
+def test_step_stage_is_the_explicit_term_at_small_courant_numbers(
+        small_model_pieces, tripole, options):
+    """One 60-s step with the stage and with the in-tendency term: the same change of the current,
+    shear and depth mean, to a small part of the vertical term itself."""
+    from legoesm.grids.latlon import create_latlon_geometry
+    from legoesm.grids.tripole import create_synthetic_tripole
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
+    _, z_coord, state, Config, Model = small_model_pieces
+    grid = (create_synthetic_tripole if tripole else create_latlon_geometry)(20, 40)
+    config = Config().replace_flat(**options)
+    u0 = np.asarray(state.u.data)
+    jj, ii, kk = np.meshgrid(*(np.arange(n) for n in u0.shape), indexing="ij")
+    u0 = (0.5 * np.sin(2 * np.pi * ii / (u0.shape[1] - 1)) * np.cos(np.pi * kk / u0.shape[2])
+          * (jj < u0.shape[0] - 4) * np.asarray(state.u_mask.data)[..., None])
+    state, dt = state._replace(u=state.u.replace(data=jnp.asarray(u0))), 60.0
+    stage, explicit = (np.asarray(Model(
+        grid, z_coord, config.replace_flat(adaptive_implicit_vertadv=on)).step(
+            state, dt=dt).u.data) for on in (True, False))
+    _, diag = latlon_cgrid_ocean_baroclinic_tendencies(
+        state, grid, z_coord, config, dt=dt, momentum_only=True, diagnose_momentum=True)
+    h = np.asarray(z_coord.dz_ref) / np.sum(np.asarray(z_coord.dz_ref))
+
+    for name, part in (("depth mean", lambda x: x @ h), ("shear", lambda x: x - (x @ h)[..., None])):
+        term = np.abs(dt * part(np.asarray(diag.vertadv_u.data))).max()
+        assert term > 1e-8, (name, term)
+        assert np.abs(part(stage) - part(explicit)).max() < 0.05 * term, name
 
 
 def test_nemo_advective_threads_the_bottom_face_mask_mode():
@@ -500,11 +691,25 @@ def test_nemo_advective_threads_the_bottom_face_mask_mode():
         np.testing.assert_allclose(np.asarray(out), np.asarray(want), rtol=0, atol=1e-15)
 
 
-def test_nemo_advective_aimp_refused_with_implicit_unsplit(small_model_pieces):
+@pytest.mark.parametrize("scheme", ["upwind_perturbation", "nemo_advective"])
+def test_aimp_refused_with_implicit_unsplit(small_model_pieces, scheme):
     grid, z_coord, state, Config, Model = small_model_pieces
     base = Config()
     cfg = base.replace_flat(adaptive_implicit_vertadv=True,
-                            vertical_momentum_scheme="nemo_advective",
+                            vertical_momentum_scheme=scheme,
                             barotropic_solver="implicit_unsplit")
     with pytest.raises(ValueError, match="implicit_unsplit"):
         Model(grid, z_coord, cfg)
+
+
+def test_aimp_refused_with_weno_and_the_nemo_form(small_model_pieces):
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        latlon_cgrid_ocean_baroclinic_tendencies,
+    )
+    grid, z_coord, state, Config, Model = small_model_pieces
+    cfg = Config().replace_flat(adaptive_implicit_vertadv=True, momentum_advection="weno5",
+                                vertical_momentum_scheme="nemo_advective")
+    with pytest.raises(ValueError, match="WENO tendency builds"):
+        Model(grid, z_coord, cfg)
+    with pytest.raises(ValueError, match="WENO tendency builds"):
+        latlon_cgrid_ocean_baroclinic_tendencies(state, grid, z_coord, cfg)

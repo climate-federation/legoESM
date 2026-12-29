@@ -221,7 +221,7 @@ def test_icon_variant_hardens_dispatch():
 
 
 def test_icon_mpas_uses_traced_pressure_and_step_daylight(mpas):
-    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+    from legoesm.core.solar import cos_zenith_angle
 
     mesh, coord, state, k = mpas
     with np.load(oc.CARIOLLE_FILE) as table:

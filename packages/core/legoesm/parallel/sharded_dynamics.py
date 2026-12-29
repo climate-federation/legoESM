@@ -94,7 +94,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
 from legoesm.core.state import MPASHydrostaticState, with_dyn_tendencies
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 from legoesm.parallel.mesh import N_FACES, DeviceConfig, multiprocess_safe_device_put
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -1053,9 +1053,10 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
 
     Ghost cells have ``areaCell=1``, zero signs/weights, and connectivity
     pointing to index 0.  Ghost edges have ``dvEdge=0`` (zero flux),
-    ``dcEdge=1``, and ``cellsOnEdge=[0,0]``.
+    ``dcEdge=1``, and ``cellsOnEdge=[0,0]``.  The mark of one MPI rank's part
+    is dropped: devices exchange inside the sharded step.
     """
-
+    mesh = mesh._replace(mpi_rank=None)
     pad_c = target_nCells - mesh.nCells
     pad_e = target_nEdges - mesh.nEdges
     pad_v = target_nVertices - mesh.nVertices
@@ -1132,6 +1133,11 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
                    else pad1(mesh.land_frac, pad_c, fill=0.0)),
         subgrid_topo_filt_stddev=(None if mesh.subgrid_topo_filt_stddev is None
                                   else pad1(mesh.subgrid_topo_filt_stddev, pad_c, fill=0.0)),
+        sso=(None if mesh.sso is None else type(mesh.sso)(
+            *(pad1(a, pad_c, fill=f) for a, f in zip(mesh.sso, SSO_PAD_FILL)))),
+        # zero rows = no ridge (mxdis 0)
+        oro_ridges=(None if mesh.oro_ridges is None else jnp.pad(
+            mesh.oro_ridges, ((0, max(pad_c, 0)), (0, 0), (0, 0)))),
     )
 
 
@@ -3790,11 +3796,11 @@ def make_voronoi_sharded_step(
                 "ModelDriver loop, which threads the carry."
             )
         return model.step
-    if getattr(model.config, "tracer_horizontal_scheme", "advective") == "flux_fct":
+    if getattr(model.config, "tracer_horizontal_scheme", "advective") in ("flux_fct", "flux_fct3"):
         # Serial-vs-partition parity of the FCT limiter (two complete halo
         # rings) is certified on the MPI cell-partition step only.
         raise ValueError(
-            "make_voronoi_sharded_step: tracer_horizontal_scheme='flux_fct' is "
+            "make_voronoi_sharded_step: tracer_horizontal_scheme='flux_fct' / 'flux_fct3' is "
             "not certified on the multi-device SPMD Voronoi step; use the MPI "
             "cell-partition step or the serial step.")
     if getattr(model.config, "energy_fixer", False):

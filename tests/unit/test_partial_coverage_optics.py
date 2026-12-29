@@ -98,6 +98,7 @@ def test_bounded_in_zero_one_and_monotone():
     assert np.all(np.diff(w) < 0.0), "must decrease as cover falls"
 
 
+@pytest.mark.usefixtures("float64")
 def test_reproduces_the_ica_reflectance_it_inverts():
     """The defining identity: R(chi*tau_grid) == cf*R(tau_ic) + (1-cf)*R(0)."""
     for cf in (0.15, 0.3, 0.5, 0.75, 0.9):
@@ -364,6 +365,7 @@ def _abs_ratio():
     return _LW_ABS_TO_EXT_RATIO
 
 
+@pytest.mark.usefixtures("float64")
 def test_lw_factor_reproduces_the_ica_emissivity_it_inverts():
     """Defining identity, in ABSORPTION space (tau_abs = ratio * tau_ext):
     1-e^{-chi_lw*cf*tau_abs} == cf*(1-e^{-tau_abs})."""
@@ -376,6 +378,7 @@ def test_lw_factor_reproduces_the_ica_emissivity_it_inverts():
             assert e_eff == pytest.approx(e_ica, rel=1e-9)
 
 
+@pytest.mark.usefixtures("float64")
 def test_lw_factor_limits_and_sign():
     # overcast: chi_lw = 1 exactly (nothing to correct)
     assert _chi_lw(5.0, 1.0) == pytest.approx(1.0, abs=1e-6)

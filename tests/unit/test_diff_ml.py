@@ -780,7 +780,7 @@ class TestLatitudeWeightedMetrics:
 
 
 # ============================================================================
-# 5. ml/channel_packing.py — state <-> dense tensor round trip
+# 5. atmosphere/dynamics/neural/channel_packing.py — state <-> dense tensor round trip
 # ============================================================================
 
 def _pe_state(grid=GRID_T8, with_qv=True):
@@ -813,7 +813,7 @@ def _sw_state(grid=GRID_T8, seed=40):
 class TestChannelPackingPE:
 
     def test_pack_gradient_reaches_T_hat_and_is_structured(self):
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state()
         spec = PE3DChannelSpec(nlev=NLEV)
         Th = st.T_hat.data
@@ -828,7 +828,7 @@ class TestChannelPackingPE:
 
     def test_pack_gradient_reaches_the_qv_tracer(self):
         """Regression gate: the q channel used to be hard zeros."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state(with_qv=True)
         spec = PE3DChannelSpec(nlev=NLEV)
         qv = st.tracers["q_v"].data
@@ -845,7 +845,7 @@ class TestChannelPackingPE:
     def test_dry_state_q_channel_is_structurally_zero(self):
         """No q_v tracer => the q channel is ``zeros_like(T)``; the packed
         channel must therefore be exactly zero (not silently reusing T)."""
-        from legoesm.ml.channel_packing import pack_pe_state, PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, PE3DChannelSpec
         st = _pe_state(with_qv=False)
         spec = PE3DChannelSpec(nlev=NLEV)
         packed = pack_pe_state(st, GRID_T8)
@@ -855,7 +855,7 @@ class TestChannelPackingPE:
         """``sh_analysis(sh_synthesis(x)) == x`` within the truncation, so
         the round-trip gradient of a linear functional must return the
         cotangent itself.  Catches a transposed/renormalised transform."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         Th = st.T_hat.data
         w = jax.random.normal(jax.random.PRNGKey(41), Th.shape,
@@ -875,7 +875,7 @@ class TestChannelPackingPE:
         """pack -> unpack must be idempotent on vor/div, including the
         n = n_max row: an identity network run for several state_update
         steps may not amplify the wind field (Bourke analysis did)."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         k = jax.random.split(jax.random.PRNGKey(7), 4)
         shp = st.vor_hat.data.shape
@@ -897,7 +897,7 @@ class TestChannelPackingPE:
             assert rel < 1e-9, rel
 
     def test_round_trip_preserves_values(self):
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         back = unpack_pe_output(pack_pe_state(st, GRID_T8), st, GRID_T8,
                                 mode="state_update")
@@ -911,7 +911,7 @@ class TestChannelPackingPE:
         """Structural branch check: ``mode='tendencies'`` replaces phis_hat
         with ``zeros_like`` (gradient EXACTLY zero); ``mode='state_update'``
         passes it through (gradient == cotangent)."""
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         packed = pack_pe_state(st, GRID_T8)
         ph = st.phis_hat.data
@@ -933,7 +933,7 @@ class TestChannelPackingPE:
     def test_unpack_gradient_reaches_wind_and_qv_channels(self):
         """u/v enter through vor/div; q enters through the tracer dict.
         Each output channel slice must be reachable from the dense tensor."""
-        from legoesm.ml.channel_packing import (
+        from legoesm.atmosphere.dynamics.neural.channel_packing import (
             pack_pe_state, unpack_pe_output, PE3DChannelSpec,
         )
         st = _pe_state()
@@ -955,7 +955,7 @@ class TestChannelPackingPE:
         _finite_and_nonzero(g[..., spec.lnps_idx], "unpack_pe_output dL/dlnps")
 
     def test_unpack_rejects_unknown_mode(self):
-        from legoesm.ml.channel_packing import pack_pe_state, unpack_pe_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_pe_state, unpack_pe_output
         st = _pe_state()
         with pytest.raises(ValueError, match="Unknown unpack mode"):
             unpack_pe_output(pack_pe_state(st, GRID_T8), st, GRID_T8,
@@ -965,7 +965,7 @@ class TestChannelPackingPE:
 class TestChannelPackingSW:
 
     def test_pack_gradient_reaches_every_prognostic(self):
-        from legoesm.ml.channel_packing import pack_sw_state
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state
         st = _sw_state()
 
         def loss(vr, dr, pr, sr):
@@ -985,7 +985,7 @@ class TestChannelPackingSW:
             _finite_and_nonzero(g, f"pack_sw_state dL/d{name}_hat")
 
     def test_unpack_phis_branch_structure(self):
-        from legoesm.ml.channel_packing import pack_sw_state, unpack_sw_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state, unpack_sw_output
         st = _sw_state()
         packed = pack_sw_state(st, GRID_T8)
         w = jax.random.normal(jax.random.PRNGKey(43), st.phis_hat.data.shape,
@@ -1005,7 +1005,7 @@ class TestChannelPackingSW:
         assert float(jnp.max(jnp.abs(g_tend))) == 0.0
 
     def test_sw_round_trip_gradient_is_identity(self):
-        from legoesm.ml.channel_packing import pack_sw_state, unpack_sw_output
+        from legoesm.atmosphere.dynamics.neural.channel_packing import pack_sw_state, unpack_sw_output
         st = _sw_state()
         vr = jnp.real(st.vor_hat.data)
         w = jax.random.normal(jax.random.PRNGKey(44), vr.shape, dtype=jnp.float64)
@@ -1027,7 +1027,7 @@ class TestChannelPackingSW:
 class TestNormalization:
 
     def test_normalize_denormalize_round_trip_gradient_is_one(self):
-        from legoesm.ml.normalization import (
+        from legoesm.core.normalization import (
             NormalizationStats, normalize, denormalize,
         )
         stats = NormalizationStats(mean=jnp.array([2.0, -1.0]),
@@ -1039,7 +1039,7 @@ class TestNormalization:
         np.testing.assert_allclose(np.asarray(g), np.asarray(w), rtol=1e-12)
 
     def test_normalize_gradient_scales_as_one_over_std(self):
-        from legoesm.ml.normalization import NormalizationStats, normalize
+        from legoesm.core.normalization import NormalizationStats, normalize
         stats = NormalizationStats(mean=jnp.array([0.0, 0.0]),
                                    std=jnp.array([4.0, 0.25]))
         x = jnp.zeros((3, 2))
@@ -1053,7 +1053,7 @@ class TestNormalization:
         would give a NaN backward pass.  The module floors the VARIANCE
         instead — this pins that the gradient stays finite AND that the
         floored branch contributes exactly zero std-sensitivity."""
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jnp.ones((4, 3, 2), dtype=jnp.float64)
 
         g_std = jax.grad(
@@ -1072,7 +1072,7 @@ class TestNormalization:
                                    rtol=1e-12)
 
     def test_variable_channel_std_gradient_is_nonzero(self):
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jax.random.normal(jax.random.PRNGKey(52), (6, 3, 2),
                                  dtype=jnp.float64)
         g = jax.grad(
@@ -1082,7 +1082,7 @@ class TestNormalization:
     def test_weighted_stats_gradient_finite_and_lat_dependent(self):
         """The weight must land on the LATITUDE axis, so the gradient must
         vary across latitude rows by the weight ratio."""
-        from legoesm.ml.normalization import compute_normalization_stats
+        from legoesm.core.normalization import compute_normalization_stats
         data = jnp.ones((2, _NLAT, _NLON, 2), dtype=jnp.float64)
         g = jax.grad(
             lambda d: jnp.sum(compute_normalization_stats(
@@ -1104,7 +1104,7 @@ class TestConservationCorrectors:
         gradient of that mean w.r.t. the *uncorrected* field must be ZERO
         (to round-off).  A dropped/double-counted longitude factor (the
         historical n_lon bug) breaks this exactly."""
-        from legoesm.ml.conservation import correct_dry_air_mass
+        from legoesm.grids.neural_conservation import correct_dry_air_mass
         p_old = jnp.full((_NLAT, _NLON), constants.p_ref)
         p_new = p_old + jax.random.normal(
             jax.random.PRNGKey(60), p_old.shape, dtype=jnp.float64) * 100.0
@@ -1122,7 +1122,7 @@ class TestConservationCorrectors:
 
     def test_dry_air_mass_local_gradient_is_identity_minus_weight(self):
         """d out_ij / d in_kl = delta - w_k / (sum(w) * n_lon)."""
-        from legoesm.ml.conservation import correct_dry_air_mass
+        from legoesm.grids.neural_conservation import correct_dry_air_mass
         p_old = jnp.full((_NLAT, _NLON), constants.p_ref)
         p_new = p_old + 1.0
         probe = jnp.zeros((_NLAT, _NLON)).at[0, 0].set(1.0)
@@ -1134,7 +1134,7 @@ class TestConservationCorrectors:
         np.testing.assert_allclose(np.asarray(g), np.asarray(expect), rtol=1e-11)
 
     def test_moisture_corrector_pins_the_global_integral(self):
-        from legoesm.ml.conservation import correct_moisture
+        from legoesm.grids.neural_conservation import correct_moisture
         dsig = jnp.asarray(SIGMA.dsigma)
         p_s = jnp.full((_NLAT, _NLON), constants.p_ref)
         q_old = jnp.full((_NLAT, _NLON, NLEV), 5.0e-3)
@@ -1159,13 +1159,13 @@ class TestConservationCorrectors:
         _finite_and_nonzero(g_local, "correct_moisture local dL/dq_new")
 
     def test_clip_humidity_gradient_is_exactly_zero_below_zero(self):
-        from legoesm.ml.conservation import clip_humidity
+        from legoesm.grids.neural_conservation import clip_humidity
         q = jnp.array([-2.0, -1e-12, 1e-12, 3.0])
-        g = jax.grad(lambda x: jnp.sum(clip_humidity(x)))(q)
+        g = jax.grad(lambda x: jnp.sum(clip_humidity(x, width_kg_kg=0.0)))(q)
         np.testing.assert_allclose(np.asarray(g), np.array([0.0, 0.0, 1.0, 1.0]))
 
     def test_ocean_volume_corrector_pins_masked_volume(self):
-        from legoesm.ml.conservation import correct_ocean_volume
+        from legoesm.grids.neural_conservation import correct_ocean_volume
         mask = jnp.zeros((_NLAT, _NLON)).at[2:, :].set(1.0)
         eta_old = jnp.zeros((_NLAT, _NLON))
         eta_new = jax.random.normal(jax.random.PRNGKey(62), eta_old.shape,
@@ -1187,7 +1187,7 @@ class TestConservationCorrectors:
             "ocean cells influence land-cell eta — the mask gate leaked")
 
     def test_ocean_tracer_corrector_pins_the_volume_integral(self):
-        from legoesm.ml.conservation import correct_ocean_tracer as fn
+        from legoesm.grids.neural_conservation import correct_ocean_tracer as fn
         mask = jnp.ones((_NLAT, _NLON))
         h_old = jnp.full((_NLAT, _NLON, NLEV), 50.0)
         h_new = h_old

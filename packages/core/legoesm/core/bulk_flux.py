@@ -1553,6 +1553,57 @@ def _first_guess_coare(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, charnock,
     return us, ts, qs, t_zu, q_zu, Ub, z0
 
 
+def _coare_body(c, *, W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, log_zu, log_zt, log_10, nu,
+                charnock, zi, beta, stability_scheme, denom_floor, neutral_width,
+                charnock_ramp_width, gust_onset_width, unstable_scheme,
+                gfs_unstable_join_width, zeta_cap_width):
+    """One TURB_COARE3P0 iteration (names as in ``_turb_coare3p0``)."""
+    def _floor(d):
+        return d if denom_floor is None else jnp.maximum(d, denom_floor)
+
+    us, ts, qs, t_zu, q_zu, dt, dq, log_z0, _z0t, _Ub, _inv_L, _resid = c
+    us2 = us * us
+    inv_L = _one_on_l_aerobulk(t_zu, q_zu, us, ts, qs)
+    if zi > 0.0:
+        gust2 = beta * beta * us2 * _gust_factor(-zi * inv_L / KAPPA, gust_onset_width)
+        Ub = jnp.maximum(_safe_sqrt(W2 + gust2), _COARE_UB_FLOOR)
+    else:
+        Ub = jnp.maximum(_safe_sqrt(W2), _COARE_UB_FLOOR)
+    zeta_u = _zeta_cap(z_u * inv_L, zeta_cap_width, _AB_COARE_ZETA_ABS_MAX)
+    un10 = us / KAPPA * (log_10 - log_z0)
+    z0 = (_coare3p0_charnock(un10, charnock, charnock_ramp_width) * us2 / _AB_GRAV
+          + _AB_COARE_SMOOTH * nu / us)
+    z0 = jnp.clip(jnp.abs(z0), _AB_COARE_Z_MIN, 1.0)
+    log_z0 = jnp.log(z0)
+    z0t = jnp.minimum(_AB_COARE_Z0T_MAX,
+                      _AB_COARE_Z0T_COEF * (nu / (z0 * us)) ** _AB_COARE_Z0T_EXP)
+    z0t = jnp.clip(jnp.abs(z0t), _AB_COARE_Z_MIN, 1.0)
+    psih_u = psi_h_coare(zeta_u, stability_scheme, neutral_width,
+                         unstable_scheme=unstable_scheme,
+                         gfs_unstable_join_width=gfs_unstable_join_width)
+    tmp = KAPPA / _floor(log_zu - jnp.log(z0t) - psih_u)
+    ts = dt * tmp
+    qs = dq * tmp
+    us_new = jnp.maximum(
+        Ub * KAPPA / _floor(log_zu - log_z0 - psi_m_coare(
+            zeta_u, stability_scheme, neutral_width, unstable_scheme=unstable_scheme,
+            gfs_unstable_join_width=gfs_unstable_join_width)),
+        _AB_COARE_USTAR_MIN)
+    if equal is not True:
+        zeta_t = _zeta_cap(z_t * inv_L, zeta_cap_width, _AB_COARE_ZETA_ABS_MAX)
+        prf = log_zt - log_zu + psih_u - psi_h_coare(
+            zeta_t, stability_scheme, neutral_width, unstable_scheme=unstable_scheme,
+            gfs_unstable_join_width=gfs_unstable_join_width)
+        t_new = t_zt - ts / KAPPA * prf
+        q_new = q_zt - qs / KAPPA * prf
+        t_zu = jnp.where(equal, t_zu, t_new)
+        q_zu = jnp.where(equal, q_zu, q_new)
+        dt = jnp.where(equal, dt, _sign_floor(t_zu - T_s, _AB_DT_MIN))
+        dq = jnp.where(equal, dq, _sign_floor(q_zu - q_s, _AB_DQ_MIN))
+    resid = jnp.abs(us_new - us) / jnp.maximum(jnp.abs(us_new), 1e-6)
+    return (us_new, ts, qs, t_zu, q_zu, dt, dq, log_z0, z0t, Ub, inv_L, resid)
+
+
 def _turb_coare3p0(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, charnock,
                    zi, beta, stability_scheme, denom_floor, neutral_width,
                    charnock_ramp_width=COARE_CHARNOCK_RAMP_WIDTH,
@@ -1589,64 +1640,18 @@ def _turb_coare3p0(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, charnock,
     z0t = jnp.zeros_like(us)
     inv_L = jnp.zeros_like(us)
     resid = jnp.ones_like(us)
-    if equal is not True:
-        log_zt = jnp.log(z_t)
-
-    def _floor(d):
-        return d if denom_floor is None else jnp.maximum(d, denom_floor)
-
-    def body(_, c):
-        us, ts, qs, t_zu, q_zu, dt, dq, log_z0, _z0t, _Ub, _inv_L, _resid = c
-        us2 = us * us
-        inv_L = _one_on_l_aerobulk(t_zu, q_zu, us, ts, qs)
-        if zi > 0.0:
-            gust2 = beta * beta * us2 * _gust_factor(-zi * inv_L / KAPPA, gust_onset_width)
-            Ub = jnp.maximum(_safe_sqrt(W2 + gust2), _COARE_UB_FLOOR)
-        else:
-            Ub = jnp.maximum(_safe_sqrt(W2), _COARE_UB_FLOOR)
-        zeta_u = _zeta_cap(z_u * inv_L, zeta_cap_width, _AB_COARE_ZETA_ABS_MAX)
-        un10 = us / KAPPA * (log_10 - log_z0)
-        z0 = (_coare3p0_charnock(un10, charnock, charnock_ramp_width) * us2 / _AB_GRAV
-              + _AB_COARE_SMOOTH * nu / us)
-        z0 = jnp.clip(jnp.abs(z0), _AB_COARE_Z_MIN, 1.0)
-        log_z0 = jnp.log(z0)
-        z0t = jnp.minimum(_AB_COARE_Z0T_MAX,
-                          _AB_COARE_Z0T_COEF * (nu / (z0 * us)) ** _AB_COARE_Z0T_EXP)
-        z0t = jnp.clip(jnp.abs(z0t), _AB_COARE_Z_MIN, 1.0)
-        psih_u = psi_h_coare(zeta_u, stability_scheme, neutral_width,
-                             unstable_scheme=unstable_scheme,
-                             gfs_unstable_join_width=gfs_unstable_join_width)
-        tmp = KAPPA / _floor(log_zu - jnp.log(z0t) - psih_u)
-        ts = dt * tmp
-        qs = dq * tmp
-        us_new = jnp.maximum(
-            Ub * KAPPA / _floor(log_zu - log_z0 - psi_m_coare(
-                zeta_u, stability_scheme, neutral_width, unstable_scheme=unstable_scheme,
-                gfs_unstable_join_width=gfs_unstable_join_width)),
-            _AB_COARE_USTAR_MIN)
-        if equal is not True:
-            zeta_t = _zeta_cap(z_t * inv_L, zeta_cap_width, _AB_COARE_ZETA_ABS_MAX)
-            prf = log_zt - log_zu + psih_u - psi_h_coare(
-                zeta_t, stability_scheme, neutral_width, unstable_scheme=unstable_scheme,
-                gfs_unstable_join_width=gfs_unstable_join_width)
-            t_new = t_zt - ts / KAPPA * prf
-            q_new = q_zt - qs / KAPPA * prf
-            t_zu = jnp.where(equal, t_zu, t_new)
-            q_zu = jnp.where(equal, q_zu, q_new)
-            dt = jnp.where(equal, dt, _sign_floor(t_zu - T_s, _AB_DT_MIN))
-            dq = jnp.where(equal, dq, _sign_floor(q_zu - q_s, _AB_DQ_MIN))
-        resid = jnp.abs(us_new - us) / jnp.maximum(jnp.abs(us_new), 1e-6)
-        return (us_new, ts, qs, t_zu, q_zu, dt, dq, log_z0, z0t, Ub, inv_L, resid)
+    log_zt = None if equal is True else jnp.log(z_t)
 
     carry = (us, ts, qs, t_zu, q_zu, dt, dq, log_z0, z0t, Ub, inv_L, resid)
-    dtypes = tuple(jnp.result_type(c) for c in carry)
-
-    def body_pinned(i, c):
-        return tuple(jnp.asarray(o).astype(d) for o, d in zip(body(i, c), dtypes))
-
-    carry = tuple(jnp.asarray(c).astype(d) for c, d in zip(carry, dtypes))
-    us, ts, qs, t_zu, q_zu, dt, dq, _log_z0, z0t, Ub, inv_L, resid = jax.lax.fori_loop(
-        0, n_iter, body_pinned, carry)
+    carry = tuple(jnp.asarray(c).astype(jnp.result_type(c)) for c in carry)
+    us, ts, qs, t_zu, q_zu, dt, dq, _log_z0, z0t, Ub, inv_L, resid = _iterate_once(
+        _coare_body, n_iter, carry, dict(
+            W2=W2, t_zt=t_zt, q_zt=q_zt, T_s=T_s, q_s=q_s, z_u=z_u, z_t=z_t, equal=equal,
+            log_zu=log_zu, log_zt=log_zt, log_10=log_10, nu=nu, charnock=charnock, zi=zi,
+            beta=beta, stability_scheme=stability_scheme, denom_floor=denom_floor,
+            neutral_width=neutral_width, charnock_ramp_width=charnock_ramp_width,
+            gust_onset_width=gust_onset_width, unstable_scheme=unstable_scheme,
+            gfs_unstable_join_width=gfs_unstable_join_width, zeta_cap_width=zeta_cap_width))
     r = us / Ub
     Cd = jnp.maximum(r * r, _AB_CX_MIN)
     Ch = jnp.maximum(r * ts / dt, _AB_CX_MIN)
@@ -1790,33 +1795,49 @@ def _turb_ncar(W2, t_zt, q_zt, T_s, q_s, z_u, z_t, equal, n_iter, stability_sche
              unstable_scheme=unstable_scheme,
              gfs_unstable_join_width=gfs_unstable_join_width,
              zeta_cap_width=zeta_cap_width)
-    # Key on type and repr too: 5.0 vs np.float64(5.0) promote differently,
-    # and 0.0 == -0.0, so equality alone could reuse the wrong literal.
-    static = tuple((n, type(v), repr(v), v) for n, v in k.items() if _is_static_value(v))
-    dyn = {n: v for n, v in k.items() if not _is_static_value(v)}
-    Cd, Ch, Ce, _sqrt_Cd, t_zu, q_zu, us, ts, qs, inv_L, resid = _ncar_iterate(
-        carry, dyn, n_iter=n_iter, static=static)
+    static, dyn = _split_static(k)
+    Cd, Ch, Ce, _sqrt_Cd, t_zu, q_zu, us, ts, qs, inv_L, resid = _iterate(
+        carry, dyn, body=_ncar_body, n_iter=n_iter, static=static)
     return dict(Cd=Cd, Ch=Ch, Ce=Ce, t_zu=t_zu, q_zu=q_zu, Ub=Ub, us=us, ts=ts, qs=qs,
                 inv_L=inv_L, resid=resid)
 
 
 def _is_static_value(v):
-    return v is None or isinstance(v, (str, bool, numbers.Number))
+    return v is None or isinstance(v, (str, bool, np.bool_, numbers.Number))
 
 
-# One module-level jit, keyed on the Python scalars, so an eager caller (the 2 m
-# temperature diagnostic) reuses the compiled loop; a per-call closure body made
-# the eager fori_loop retrace and recompile on every call.
-@functools.partial(jax.jit, static_argnames=("n_iter", "static"))
-def _ncar_iterate(carry, dyn, *, n_iter, static):
+# One module-level jit, keyed on the body and the Python scalars, so an eager
+# caller (the 2 m temperature diagnostic, the coupled driver's hourly surface
+# step) reuses the compiled loop; a per-call closure body made the eager
+# fori_loop retrace and recompile on every call, and keep each executable mapped
+# until the process had no memory maps left (#3356).
+@functools.partial(jax.jit, static_argnames=("body", "n_iter", "static"))
+def _iterate(carry, dyn, *, body, n_iter, static):
     k = {**{n: v for n, _, _, v in static}, **dyn}
     dtypes = tuple(jnp.result_type(c) for c in carry)
 
     def body_pinned(i, c):
         return tuple(jnp.asarray(o).astype(d)
-                     for o, d in zip(_ncar_body(c, **k), dtypes))
+                     for o, d in zip(body(c, **k), dtypes))
 
     return jax.lax.fori_loop(0, n_iter, body_pinned, carry)
+
+
+def _split_static(k):
+    # Key on type and repr too: 5.0 vs np.float64(5.0) promote differently,
+    # and 0.0 == -0.0, so equality alone could reuse the wrong literal.
+    static = tuple((n, type(v), repr(v), v) for n, v in k.items() if _is_static_value(v))
+    return static, {n: v for n, v in k.items() if not _is_static_value(v)}
+
+
+def _iterate_once(body, n_iter, carry, k):
+    """``n_iter`` steps of ``body(carry, **k)``: an eager call through the shared
+    jit, a traced one as a plain loop in the caller's own trace."""
+    static, dyn = _split_static(k)
+    traced = (not isinstance(n_iter, numbers.Integral)
+              or any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves((carry, dyn))))
+    run = _iterate.__wrapped__ if traced else _iterate
+    return run(carry, dyn, body=body, n_iter=n_iter, static=static)
 
 
 def _ncar_body(c, *, T_s, q_s, Ub, t_zt, q_zt, z_u, z_t, equal, log_zt_zu,
@@ -1875,6 +1896,119 @@ def _ncar_body(c, *, T_s, q_s, Ub, t_zt, q_zt, z_u, z_t, equal, log_zt_zu,
         Ce = jnp.minimum(Ce, coeff_cap * sqrt_Cd)
     resid = jnp.abs(sqrt_Cd * Ub - us) / jnp.maximum(jnp.abs(sqrt_Cd * Ub), 1e-6)
     return (Cd, Ch, Ce, sqrt_Cd, t_zu, q_zu, us, ts, qs, inv_L, resid)
+
+
+def _most_body(carry, *, wind_speed, T_atm, T_v, dT, dq, z_u, z_t, z_q, vT_coef,
+               gustiness_w_zi, gustiness_beta, stability_scheme, unstable_gamma,
+               stable_beta, unstable_scheme, most_zeta_cap_width, gfs_unstable_join_width,
+               denom_floor, return_exchange):
+    """One fixed-roughness MOST iteration (names as in ``compute_most_fluxes``)."""
+    u_star, z0, z0_t, z0_q, theta_star, q_star_val, _U_eff_prev, _resid = carry[:8]
+    u_star_safe = jnp.maximum(u_star, 1e-6)
+
+    # Virtual potential temperature scale (1/ε − 1 ≈ 0.6078)
+    theta_v_star = theta_star + vT_coef * T_atm * q_star_val
+
+    # Optional convective gustiness on the non-COARE paths (OFF unless
+    # an explicit gustiness_w_zi > 0 is passed; coare3 uses AeroBulk's
+    # own gustiness in _turb_coare3p0).  Over
+    # a calm but convectively-unstable warm ocean the mean wind alone gives
+    # an anemic flux (the tropical hfls ~45 vs ~120 W/m² bias); the
+    # free-convection velocity scale w* = (g·z_i·<w'θv'>/θv)^(1/3) adds a
+    # sub-grid gust U_eff = sqrt(|U|² + (β·w*)²) (Fairall et al. 2003,
+    # β~1.25, z_i = BL depth ~600 m).  <w'θv'> = u*·θv* (kinematic, upward
+    # +; unstable only).
+    if gustiness_w_zi > 0.0:
+        wpthvp = jnp.maximum(u_star_safe * theta_v_star, 0.0)
+        # cbrt(0) has an infinite derivative, so a stable column (buoyancy
+        # flux floored to exactly 0) would inject a NaN reverse-mode
+        # gradient into every trainable upstream (charnock, state).  Floor
+        # the cbrt argument at a tiny positive constant: the max() kink
+        # clamps the stable-side gradient to 0 (physically correct — no
+        # free convection when stable) and the primal offset is w* ~ 1e-8
+        # m/s, negligible next to the resolved wind.  (1e-24 <= 1e-6 safety
+        # floor, exempt from the inline-coeff ratchet.)
+        wstar = jnp.cbrt(
+            jnp.maximum(G * gustiness_w_zi * wpthvp / T_v, 1e-24)
+        )
+        U_eff = jnp.sqrt(wind_speed ** 2 + (gustiness_beta * wstar) ** 2)
+    else:
+        U_eff = wind_speed
+
+    # Inverse Obukhov length: 1/L = −κ g θ_v* / (u*² T_v).
+    #
+    # The stability parameter ζ = z/L is the *only* way L enters this
+    # solver, so we carry the reciprocal directly.  The reciprocal form
+    # is singularity-free: the denominator u*² T_v is strictly positive
+    # (u_star_safe ≥ 1e-6, T_v > 0), so there is no divide-by-zero and
+    # no need for a sentinel or ``safe_divide``.  Crucially it gives the
+    # correct neutral limit *and* its derivative: at exact neutral
+    # (θ_v* = 0) ⇒ 1/L = 0 ⇒ ζ = 0 with the true finite sensitivity
+    # dζ/dθ_v* = −z κ g /(u*² T_v).  Forming L = −u*²T_v/(κgθ_v*) first
+    # and then z/L would instead either inject a NaN gradient (0·∞ from
+    # the dead branch of a neutral-limit ``where``) or, if masked with a
+    # constant ±1e6 sentinel, flatten dζ/dθ_v* to zero across the
+    # neutral band and jump at the mask threshold.  Away from neutral ζ
+    # equals the textbook z/L to round-off.
+    inv_L = -KAPPA * G * theta_v_star / (u_star_safe ** 2 * T_v)
+
+    # Stability parameters and ψ functions evaluated at each
+    # measurement height. When z_t == z_q == z_u (single-height),
+    # zeta_t == zeta_q == zeta_u and psi_h_t == psi_h_q.
+    # |zeta| is capped inside psi_m/psi_h (``most_zeta_cap_width``;
+    # 0 = the former hard clip to +-10, applied once).
+    zeta_u = z_u * inv_L
+    zeta_t = z_t * inv_L
+    zeta_q = z_q * inv_L
+    # Businger-Dyer with the ``stability_scheme``-selectable stable
+    # branch ("dyer1974" default = the -5*zeta that LY09/NEMO ncar use).
+    psi_m_u = psi_m(zeta_u, stability_scheme,
+                    unstable_gamma=unstable_gamma, stable_beta=stable_beta,
+                    unstable_scheme=unstable_scheme,
+                    zeta_cap_width=most_zeta_cap_width,
+                    gfs_unstable_join_width=gfs_unstable_join_width)
+    psi_h_t = psi_h(zeta_t, stability_scheme,
+                    unstable_gamma=unstable_gamma, stable_beta=stable_beta,
+                    unstable_scheme=unstable_scheme,
+                    zeta_cap_width=most_zeta_cap_width,
+                    gfs_unstable_join_width=gfs_unstable_join_width)
+    psi_h_q = psi_h(zeta_q, stability_scheme,
+                    unstable_gamma=unstable_gamma, stable_beta=stable_beta,
+                    unstable_scheme=unstable_scheme,
+                    zeta_cap_width=most_zeta_cap_width,
+                    gfs_unstable_join_width=gfs_unstable_join_width)
+
+    # Fixed roughness ("constant"/"most").
+    z0_new = z0
+    z0_t_new = z0_t
+    z0_q_new = z0_q
+
+    # Transfer coefficients via log-law + stability,
+    # with each variable referenced to its own measurement height.
+    ln_zu_z0 = jnp.log(z_u / jnp.maximum(z0_new, 1e-12))
+    ln_zt_z0t = jnp.log(z_t / jnp.maximum(z0_t_new, 1e-12))
+    ln_zq_z0q = jnp.log(z_q / jnp.maximum(z0_q_new, 1e-12))
+
+    denom_m = jnp.maximum(ln_zu_z0 - psi_m_u, denom_floor)
+    denom_h = jnp.maximum(ln_zt_z0t - psi_h_t, denom_floor)
+    denom_q = jnp.maximum(ln_zq_z0q - psi_h_q, denom_floor)
+
+    u_star_new = KAPPA * U_eff / denom_m
+    theta_star_new = KAPPA * dT / denom_h
+    q_star_new = KAPPA * dq / denom_q
+
+    # MOST fixed-point convergence residual: the relative change in u*
+    # over this iteration (small = converged).  DIAGNOSTIC ONLY — it does
+    # not feed the fluxes, so the default (return_convergence=False) path
+    # is byte-identical; it lets callers/tests detect columns where the
+    # fixed n_iter under-converges (strong stability), the gap vs a
+    # tolerance-based root solve (CliMA SurfaceFluxes.jl).
+    resid_new = jnp.abs(u_star_new - u_star) / jnp.maximum(
+        jnp.abs(u_star_new), 1e-6)
+
+    exchange = (KAPPA / denom_h,) if return_exchange else ()
+    return (u_star_new, z0_new, z0_t_new, z0_q_new,
+            theta_star_new, q_star_new, U_eff, resid_new) + exchange
 
 
 # ============================================================================
@@ -2327,123 +2461,15 @@ def compute_most_fluxes(
         # carry leaf would silently promote float32 -> float64 mid-loop and trip
         # ``fori_loop``'s equal-types invariant.  This only bites the float32
         # atmosphere coupled path; the OMIP ocean path runs float64 so the re-casts
-        # below are no-ops (byte-identical).  Pin each leaf back to its input dtype.
-        _carry_dtypes = tuple(c.dtype for c in carry)
-
-        def body_fn(i, carry):
-            u_star, z0, z0_t, z0_q, theta_star, q_star_val, _U_eff_prev, _resid = carry[:8]
-            u_star_safe = jnp.maximum(u_star, 1e-6)
-
-            # Virtual potential temperature scale (1/ε − 1 ≈ 0.6078)
-            theta_v_star = theta_star + _vT_coef * T_atm * q_star_val
-
-            # Optional convective gustiness on the non-COARE paths (OFF unless
-            # an explicit gustiness_w_zi > 0 is passed; coare3 uses AeroBulk's
-            # own gustiness in _turb_coare3p0).  Over
-            # a calm but convectively-unstable warm ocean the mean wind alone gives
-            # an anemic flux (the tropical hfls ~45 vs ~120 W/m² bias); the
-            # free-convection velocity scale w* = (g·z_i·<w'θv'>/θv)^(1/3) adds a
-            # sub-grid gust U_eff = sqrt(|U|² + (β·w*)²) (Fairall et al. 2003,
-            # β~1.25, z_i = BL depth ~600 m).  <w'θv'> = u*·θv* (kinematic, upward
-            # +; unstable only).
-            if gustiness_w_zi > 0.0:
-                wpthvp = jnp.maximum(u_star_safe * theta_v_star, 0.0)
-                # cbrt(0) has an infinite derivative, so a stable column (buoyancy
-                # flux floored to exactly 0) would inject a NaN reverse-mode
-                # gradient into every trainable upstream (charnock, state).  Floor
-                # the cbrt argument at a tiny positive constant: the max() kink
-                # clamps the stable-side gradient to 0 (physically correct — no
-                # free convection when stable) and the primal offset is w* ~ 1e-8
-                # m/s, negligible next to the resolved wind.  (1e-24 <= 1e-6 safety
-                # floor, exempt from the inline-coeff ratchet.)
-                wstar = jnp.cbrt(
-                    jnp.maximum(G * gustiness_w_zi * wpthvp / T_v, 1e-24)
-                )
-                U_eff = jnp.sqrt(wind_speed ** 2 + (gustiness_beta * wstar) ** 2)
-            else:
-                U_eff = wind_speed
-
-            # Inverse Obukhov length: 1/L = −κ g θ_v* / (u*² T_v).
-            #
-            # The stability parameter ζ = z/L is the *only* way L enters this
-            # solver, so we carry the reciprocal directly.  The reciprocal form
-            # is singularity-free: the denominator u*² T_v is strictly positive
-            # (u_star_safe ≥ 1e-6, T_v > 0), so there is no divide-by-zero and
-            # no need for a sentinel or ``safe_divide``.  Crucially it gives the
-            # correct neutral limit *and* its derivative: at exact neutral
-            # (θ_v* = 0) ⇒ 1/L = 0 ⇒ ζ = 0 with the true finite sensitivity
-            # dζ/dθ_v* = −z κ g /(u*² T_v).  Forming L = −u*²T_v/(κgθ_v*) first
-            # and then z/L would instead either inject a NaN gradient (0·∞ from
-            # the dead branch of a neutral-limit ``where``) or, if masked with a
-            # constant ±1e6 sentinel, flatten dζ/dθ_v* to zero across the
-            # neutral band and jump at the mask threshold.  Away from neutral ζ
-            # equals the textbook z/L to round-off.
-            inv_L = -KAPPA * G * theta_v_star / (u_star_safe ** 2 * T_v)
-
-            # Stability parameters and ψ functions evaluated at each
-            # measurement height. When z_t == z_q == z_u (single-height),
-            # zeta_t == zeta_q == zeta_u and psi_h_t == psi_h_q.
-            # |zeta| is capped inside psi_m/psi_h (``most_zeta_cap_width``;
-            # 0 = the former hard clip to +-10, applied once).
-            zeta_u = z_u * inv_L
-            zeta_t = z_t * inv_L
-            zeta_q = z_q * inv_L
-            # Businger-Dyer with the ``stability_scheme``-selectable stable
-            # branch ("dyer1974" default = the -5*zeta that LY09/NEMO ncar use).
-            psi_m_u = psi_m(zeta_u, stability_scheme,
-                            unstable_gamma=unstable_gamma, stable_beta=stable_beta,
-                            unstable_scheme=unstable_scheme,
-                            zeta_cap_width=most_zeta_cap_width,
-                            gfs_unstable_join_width=gfs_unstable_join_width)
-            psi_h_t = psi_h(zeta_t, stability_scheme,
-                            unstable_gamma=unstable_gamma, stable_beta=stable_beta,
-                            unstable_scheme=unstable_scheme,
-                            zeta_cap_width=most_zeta_cap_width,
-                            gfs_unstable_join_width=gfs_unstable_join_width)
-            psi_h_q = psi_h(zeta_q, stability_scheme,
-                            unstable_gamma=unstable_gamma, stable_beta=stable_beta,
-                            unstable_scheme=unstable_scheme,
-                            zeta_cap_width=most_zeta_cap_width,
-                            gfs_unstable_join_width=gfs_unstable_join_width)
-
-            # Fixed roughness ("constant"/"most").
-            z0_new = z0
-            z0_t_new = z0_t
-            z0_q_new = z0_q
-
-            # Transfer coefficients via log-law + stability,
-            # with each variable referenced to its own measurement height.
-            ln_zu_z0 = jnp.log(z_u / jnp.maximum(z0_new, 1e-12))
-            ln_zt_z0t = jnp.log(z_t / jnp.maximum(z0_t_new, 1e-12))
-            ln_zq_z0q = jnp.log(z_q / jnp.maximum(z0_q_new, 1e-12))
-
-            denom_m = jnp.maximum(ln_zu_z0 - psi_m_u, _denom_floor)
-            denom_h = jnp.maximum(ln_zt_z0t - psi_h_t, _denom_floor)
-            denom_q = jnp.maximum(ln_zq_z0q - psi_h_q, _denom_floor)
-
-            u_star_new = KAPPA * U_eff / denom_m
-            theta_star_new = KAPPA * dT / denom_h
-            q_star_new = KAPPA * dq / denom_q
-
-            # MOST fixed-point convergence residual: the relative change in u*
-            # over this iteration (small = converged).  DIAGNOSTIC ONLY — it does
-            # not feed the fluxes, so the default (return_convergence=False) path
-            # is byte-identical; it lets callers/tests detect columns where the
-            # fixed n_iter under-converges (strong stability), the gap vs a
-            # tolerance-based root solve (CliMA SurfaceFluxes.jl).
-            resid_new = jnp.abs(u_star_new - u_star) / jnp.maximum(
-                jnp.abs(u_star_new), 1e-6)
-
-            exchange = (KAPPA / denom_h,) if return_exchange else ()
-            return (u_star_new, z0_new, z0_t_new, z0_q_new,
-                    theta_star_new, q_star_new, U_eff, resid_new) + exchange
-
-        def _body_fn_dtype_stable(i, carry):
-            out = body_fn(i, carry)
-            return tuple(jnp.asarray(o).astype(d)
-                         for o, d in zip(out, _carry_dtypes))
-
-        carry = jax.lax.fori_loop(0, n_iter, _body_fn_dtype_stable, carry)
+        # are no-ops (byte-identical).  ``_iterate`` pins each leaf to its input dtype.
+        carry = _iterate_once(_most_body, n_iter, carry, dict(
+            wind_speed=wind_speed, T_atm=T_atm, T_v=T_v, dT=dT, dq=dq, z_u=z_u, z_t=z_t,
+            z_q=z_q, vT_coef=_vT_coef, gustiness_w_zi=gustiness_w_zi,
+            gustiness_beta=gustiness_beta, stability_scheme=stability_scheme,
+            unstable_gamma=unstable_gamma, stable_beta=stable_beta,
+            unstable_scheme=unstable_scheme, most_zeta_cap_width=most_zeta_cap_width,
+            gfs_unstable_join_width=gfs_unstable_join_width, denom_floor=_denom_floor,
+            return_exchange=return_exchange))
         u_star, z0, z0_t, z0_q, theta_star, q_star_val, U_eff_final, most_residual = carry[:8]
 
     # Fluxes from scaling parameters.  Stress normalization: tau =
@@ -2637,6 +2663,22 @@ def ocean_surface_q_sat(
     return saline_factor * _sat(T_sfc, p_sfc)
 
 
+# --- humidity of the air at the surface in CESM's flux laws: a [kg/m3] and b [K] of
+# q = f * a * exp(-b / T) / rho, f the salinity factor over water ---
+_CESM_QSAT_WATER = (640380.0, 5107.4)        # shr_flux_mod.F90:253 qsat(Tk)
+_CESM_QSAT_ICE = (11637800.0, 5897.8)        # ice_constants_colpkg qqqice, TTTice
+_CESM_SALINE_FACTOR = 0.98                   # shr_flux_mod.F90:336
+
+
+def cesm_surface_humidity(T_sfc, rho, *, ice=False):
+    """Specific humidity [kg/kg] at a water or ice surface as CESM's coupler and CICE
+    take it: a vapour density from an exponential fit over the density ``rho``
+    [kg/m3] of the lowest layer's air, ``p / (R_d T)`` without its vapour
+    (cam_out%rho).  ``ice``: CICE's fit, without the salinity factor of sea water."""
+    a, b = _CESM_QSAT_ICE if ice else _CESM_QSAT_WATER
+    return (1.0 if ice else _CESM_SALINE_FACTOR) * a * jnp.exp(-b / T_sfc) / rho
+
+
 # --- CESM coupler air-sea flux law (cime5.6.47 shr_flux_mod.F90) ---
 # ``seq_flux_atmocn_minwind`` namelist default (CESM2 namelist_defaults_cam.xml).
 _CESM_MINWIND = 0.5
@@ -2653,6 +2695,24 @@ _CESM_FLUX_MAX_ITER = 5
 _CESM_COA_ALPHA = 1.4      # wind-scaling slope [K^-1/2 m/s]
 _CESM_COA_MAXSCL = 2.0     # maximum wind scaling factor [-]
 _CESM_COA_TD0 = -10.0      # tbot - ts at which the scaling starts [K]
+# --- CICE 5 sea-ice law (ice_atmo.F90 atmo_boundary_layer, tag
+# cice5_cesm2_1_1_20231220) ---
+# Jordan et al. (1999, JGR) stable psi, momentum and heat alike:
+# -(a z + b (z - c) exp(-d z) + e).  The source's rounding leaves +0.025 at z = 0.
+_CICE_STABLE_PSI = (0.7, 0.75, 14.3, 0.35, 10.7)
+_CICE_WINDLESS_SH = 1.0    # windless sensible-heat coefficient [W/m^2/K], same reference
+# RULE 5 half-width in zeta of the blend across neutral, where the stable form
+# starts at +0.025 and the unstable one at 0; 0.0 = the source's hard switch.
+CICE_NEUTRAL_WIDTH = 1.0e-2
+# RULE 5 width [K] of the outbreak onset: sqrt(x) of the excess x below -10 K is
+# ramped on by a quintic smoothstep (exact for x >= width); 0.0 = the source,
+# whose slope is infinite at the onset.
+CICE_OUTBREAK_WIDTH = 0.1
+
+
+def _cice_stable_psi(zeta):
+    a, b, c, d, e = _CICE_STABLE_PSI
+    return -(a * zeta + b * (zeta - c) * jnp.exp(-d * zeta) + e)
 
 
 def _sam_cdn(u10: jnp.ndarray) -> jnp.ndarray:
@@ -2693,6 +2753,8 @@ def compute_sam_oceflx_fluxes(
     return_wind_speed: bool = False,
     return_exchange: bool = False,
     zeta_cap_width: float | None = None,
+    neutral_width: float = CICE_NEUTRAL_WIDTH,
+    outbreak_width: float = CICE_OUTBREAK_WIDTH,
 ) -> tuple[jnp.ndarray, ...]:
     """SAM ocean surface fluxes — faithful port of ``oceflx.f90`` (CESM1).
 
@@ -2716,6 +2778,17 @@ def compute_sam_oceflx_fluxes(
       factor; CESM's own ``0.98 * 640380/exp(5107.4/T)`` fit is NOT
       re-derived here).  With ``return_2m=True`` the CESM ``tref`` 2 m
       temperature diagnostic (potential-to-temperature corrected) is appended.
+    * ``"cice"``: CESM2's law over SEA ICE, CICE 5 ``ice_atmo.F90::
+      atmo_boundary_layer`` with ``highfreq = .true.`` and the ice at rest.
+      Unlike ``"cesm"``: one fixed neutral coefficient ``k / ln(10 m /
+      z0_ice)`` for momentum, heat and water; the Jordan et al. (1999) stable
+      psi; theta_v in the Obukhov ratio; the outbreak block reads the
+      potential-temperature difference; all ``n_iter`` = 5 passes run; the
+      sensible heat gains the windless ``1 W/m^2/K`` after the iteration; the
+      latent heat is the CONSTANT heat of sublimation; the stress is
+      ``rho rd^2 |U| U`` on the actual wind, without the floor and the outbreak
+      scaling.  ``q_sfc`` is the caller's saturation over ice (the source's fit
+      ``11637800 exp(-5897.8/T)/rho`` is not re-derived).
 
     Iterative Monin–Obukhov bulk scheme with SAM's exact neutral transfer
     coefficients and Businger–Dyer stability functions:
@@ -2795,10 +2868,35 @@ def compute_sam_oceflx_fluxes(
     and 5.5 % in latent heat, 2.8 % in u* (3 m/s, dT +8 K).  Per-state gaps on
     the fixture: tests/core/oracle_fixtures/shr_flux_atmocn_hol_cap_gap.npz.
     The SAM lane keeps the source clamp unless a width is passed.
+
+    KNOWN DIFFERENCE (RULE 5), ``variant="cice"``: that same cap; the source's
+    hard switch between the stable and the unstable psi, which jumps by 0.025 at
+    neutral, is a C2 blend over ``|hol| < neutral_width``; the outbreak's square
+    root starts over ``outbreak_width`` kelvin instead of with an infinite slope
+    (0 = the source for each).  On 1010 polar states the cap moves 33 (winds
+    <= 6.2 m/s) by at most 0.7 % in the heat fluxes, the blend 29 by at most
+    0.2 %, the onset 3 (air 10.0-10.1 K colder than the skin) by at most 1.9 %;
+    stress by at most 0.8 %.  The gaps are pinned state by state in
+    tests/core/test_cice_atmo_boundary_layer_oracle.py.
     """
-    if variant not in ("sam", "cesm"):
+    if variant not in ("sam", "cesm", "cice"):
         raise ValueError(
-            f"Unknown oceflx variant {variant!r}; expected 'sam' or 'cesm'.")
+            f"Unknown oceflx variant {variant!r}; expected 'sam', 'cesm' or 'cice'.")
+    cice = variant == "cice"
+    if cice and (return_2m or return_exchange):
+        raise ValueError(
+            "variant='cice' returns no 2 m temperature and no exchange "
+            "conductances (its windless heat term has no conductance form).")
+    if cice and not (isinstance(exner_sfc, float) and exner_sfc == 1.0
+                     and isinstance(wd, float) and wd == 0.0):
+        raise ValueError(
+            "variant='cice' reads potT - Tskin and the actual wind; it takes no "
+            "exner_sfc and no wd.")
+    if cice and not (0.0 <= neutral_width < 1.0 / 16.0 and outbreak_width >= 0.0):
+        raise ValueError(
+            "variant='cice' needs 0 <= neutral_width < 1/16 (its unstable psi "
+            "reads (1 - 16 zeta)**0.25 up to that zeta) and outbreak_width >= 0; "
+            f"got {neutral_width!r} and {outbreak_width!r}.")
     karman = KAPPA
     eps_v = 1.0 / constants.epsilon - 1.0
     z_ref = 10.0
@@ -2825,10 +2923,11 @@ def compute_sam_oceflx_fluxes(
     # eps moved ustar by up to 1.5e-12 relative at ~1 m/s winds vs CESM.
     wind2 = u_atm ** 2 + v_atm ** 2 + wd ** 2
     windy = wind2 != 0.0   # NaN stays NaN (GLM review)
-    vmag = jnp.maximum(
-        umin, jnp.where(windy, jnp.sqrt(jnp.where(windy, wind2, 1.0)), 0.0)
-    )
-    if variant == "cesm":
+    speed = jnp.where(windy, jnp.sqrt(jnp.where(windy, wind2, 1.0)), 0.0)
+    vmag = jnp.maximum(umin, speed)
+    theta_sfc = T_sfc / exner_sfc             # surface potential temperature
+    delt = theta_atm - theta_sfc             # SAM thbot - ts (pot-T diff)
+    if variant != "sam":
         # shr_flux_atmOcn cold-air-outbreak block (use_coldair_outbreak_mod):
         # tdiff = tbot - ts; where tdiff < td0 both vmag and vmag_old (the
         # stress denominator, the same array here since gust_fac = 0) are
@@ -2838,15 +2937,16 @@ def compute_sam_oceflx_fluxes(
         # branch's d sqrt(x)/dx = inf at tdiff == td0 cannot turn the zero
         # cotangent into a NaN gradient.  Forward value unchanged: the
         # substituted branch is never selected.
-        tdiff = t_bot - T_sfc
+        tdiff = delt if cice else t_bot - T_sfc
         coa_on = tdiff < _CESM_COA_TD0
         radicand = jnp.where(coa_on, jnp.abs(tdiff - _CESM_COA_TD0), 1.0)
+        onset = radicand ** 0.5
+        if cice and outbreak_width > 0.0:
+            onset = onset * smoothstep_quintic(radicand / outbreak_width)
         vscl = jnp.minimum(
-            1.0 + _CESM_COA_ALPHA * (radicand ** 0.5 / jnp.abs(vmag)),
+            1.0 + _CESM_COA_ALPHA * (onset / jnp.abs(vmag)),
             _CESM_COA_MAXSCL)
         vmag = jnp.where(coa_on, vmag * vscl, vmag)
-    theta_sfc = T_sfc / exner_sfc             # surface potential temperature
-    delt = theta_atm - theta_sfc             # SAM thbot - ts (pot-T diff)
     delq = q_atm - q_sfc                      # spec-humidity diff
     alz = jnp.log(z_bot / z_ref)
 
@@ -2854,7 +2954,7 @@ def compute_sam_oceflx_fluxes(
     def psimhu(xd):
         return (
             jnp.log((1.0 + xd * (2.0 + xd)) * (1.0 + xd * xd) / 8.0)
-            - 2.0 * jnp.arctan(xd) + 1.571
+            - 2.0 * jnp.arctan(xd) + (0.5 * jnp.pi if cice else 1.571)
         )
 
     def psixhu(xd):
@@ -2868,6 +2968,11 @@ def compute_sam_oceflx_fluxes(
     rdn = jnp.sqrt(_cdn(vmag))
     rhn = (1.0 - stable) * 0.0327 + stable * 0.018
     ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
+    theta_ref = theta_atm
+    if cice:
+        rdn = rhn = ren = jnp.full_like(
+            rdn, karman / math.log(z_ref / constants.z0_ice_default))
+        theta_ref = theta_atm * (1.0 + eps_v * q_atm)
     u_star = rdn * vmag
     t_star = rhn * delt
     q_star = ren * delq
@@ -2888,24 +2993,31 @@ def compute_sam_oceflx_fluxes(
             old = (rdn, u_star, t_star, q_star, hol, stable, rh, psixh)
         hol = (
             karman * G * z_bot
-            * (t_star / theta_atm + q_star / (1.0 / eps_v + q_atm))
+            * (t_star / theta_ref + q_star / (1.0 / eps_v + q_atm))
             / jnp.maximum(u_star ** 2, 1e-12)
         )
         # The source clamps hol to [-10, 10]; here that is the smooth C2 cap
         # (width 0 = the clamp, as jnp.clip: no zero-gradient flat spot at
         # hol = 0 unlike sign*min(abs)).
         hol = _zeta_cap(hol, cap_width, _MOST_ZETA_CAP)
-        stable = jnp.where(hol >= 0.0, 1.0, 0.0)
-        xsq = jnp.maximum(jnp.sqrt(jnp.abs(1.0 - 16.0 * hol)), 1.0)
-        xqq = jnp.sqrt(xsq)
-        psimh = -5.0 * hol * stable + (1.0 - stable) * psimhu(xqq)
-        psixh = -5.0 * hol * stable + (1.0 - stable) * psixhu(xqq)
-        # Shift wind, recompute neutral coeffs at u10n, then shift all.
-        rd = rdn / (1.0 + rdn / karman * (alz - psimh))
-        u10n = vmag * rd / rdn
-        rdn = jnp.sqrt(_cdn(u10n))
-        rhn = (1.0 - stable) * 0.0327 + stable * 0.018
-        ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
+        if cice:
+            psimh, psixh = (
+                _coare_neutral_select(
+                    hol, neutral_width, _cice_stable_psi,
+                    lambda z, psi=psi: psi((1.0 - 16.0 * z) ** 0.25))
+                for psi in (psimhu, psixhu))
+        else:
+            stable = jnp.where(hol >= 0.0, 1.0, 0.0)
+            xsq = jnp.maximum(jnp.sqrt(jnp.abs(1.0 - 16.0 * hol)), 1.0)
+            xqq = jnp.sqrt(xsq)
+            psimh = -5.0 * hol * stable + (1.0 - stable) * psimhu(xqq)
+            psixh = -5.0 * hol * stable + (1.0 - stable) * psixhu(xqq)
+            # Shift wind, recompute neutral coeffs at u10n, then shift all.
+            rd = rdn / (1.0 + rdn / karman * (alz - psimh))
+            u10n = vmag * rd / rdn
+            rdn = jnp.sqrt(_cdn(u10n))
+            rhn = (1.0 - stable) * 0.0327 + stable * 0.018
+            ren = jnp.full_like(jnp.asarray(rdn), 0.0346)
         rd = rdn / (1.0 + rdn / karman * (alz - psimh))
         rh = rhn / (1.0 + rhn / karman * (alz - psixh))
         re = ren / (1.0 + ren / karman * (alz - psixh))
@@ -2923,9 +3035,14 @@ def compute_sam_oceflx_fluxes(
     tau_y = -tau * v_atm / vmag
     # CESM: cp = cpdair*(1 + cpvir*ssq), cpvir = cpwv/cpdair - 1.
     cp = (constants.c_pd + (constants.c_pv - constants.c_pd) * q_sfc
-          if variant == "cesm" else constants.c_pd)
+          if variant != "sam" else constants.c_pd)
     shflx = -rho * cp * u_star * t_star
     lhflx = -rho * constants.L_v * u_star * q_star
+    if cice:
+        drag = rho * (u_star / vmag) ** 2 * speed
+        tau_x, tau_y = -drag * u_atm, -drag * v_atm
+        shflx = shflx - _CICE_WINDLESS_SH * delt
+        lhflx = -rho * constants.L_s * u_star * q_star  # latent-ok: CICE oracle constant (Lsub)
     # ``return_wind_speed``: the floored speed these fluxes used (vmag),
     # appended LAST, for a closure pairing it with this u* (WRF MYNN drag).
     _wind_out = (vmag,) if return_wind_speed else ()
@@ -3063,7 +3180,7 @@ def nemo_si3_constant_fluxes(
     """
     from legoesm.thermo import nemo_si3_saturation_over_ice
 
-    wind = jnp.sqrt(u_air * u_air + v_air * v_air)
+    wind = _safe_sqrt(u_air * u_air + v_air * v_air)
     theta_ice = T_ice * (
         constants.p_ref / p_surface
     ) ** (constants.R_gas_molar / (constants.M_dry_air * constants.c_p_dry_air_nemo))
@@ -3138,3 +3255,54 @@ def simple_bulk_fluxes(
     shflx = rho * constants.c_pd * Ch * wind_speed * (T_sfc - T_lowest)
     lhflx = rho * _L * Ch * wind_speed * (q_sfc - q_lowest)
     return tau_x, tau_y, shflx, lhflx
+
+
+def beta_limited_surface_humidity(
+    q_sat_sfc: jax.Array,
+    q_air: jax.Array,
+    f_land: jax.Array,
+    beta_land: float | jax.Array,
+) -> jax.Array:
+    """Soil-moisture-limited effective surface humidity for a BLENDED surface.
+
+    ``beta_land`` may be a scalar (the static ``land_beta`` knob) or a
+    per-column array of shape ``(ncol,)`` (the traced root-zone ``beta_soil``
+    from the interactive multilayer land, #1312 phase 2b) — the formula below
+    is elementwise either way.
+
+    On a non-tiled surface the bulk latent flux is
+    ``LH ∝ (q_sfc - q_air)``.  Using the saturated ``q_sat_sfc`` everywhere
+    makes every land cell an infinite swamp (beta = 1).  This throttles the
+    LAND fraction's humidity gradient by ``beta_land`` while leaving the
+    ocean/ice fraction saturated::
+
+        q_sfc = q_air + (1 - f_land * (1 - beta_land)) * (q_sat_sfc - q_air)
+
+    so the land-fraction latent flux is ``beta_land`` times its wet-surface
+    potential — a first-order analogue of the tiled pipeline's per-tile
+    alpha method (``physics_pipeline._tiled_surface_flux``).  The
+    decomposition is exact only for a fixed shared transfer coefficient; a
+    stability-dependent MOST/COARE bulk scheme recomputes ``C_E`` from the
+    throttled ``q_sfc``, so this is approximate, not a true mosaic.
+    ``beta_land = 1``
+    returns ``q_sat_sfc`` exactly (byte-identical wet surface);
+    ``beta_land = 0`` zeroes the land-fraction humidity gradient in both
+    directions (no land evaporation and no land dew — a closed surface).
+
+    Parameters
+    ----------
+    q_sat_sfc : array
+        Saturation mixing ratio at the surface anchor [kg/kg], shape (ncol,).
+    q_air : array
+        Lowest-level vapor mixing ratio [kg/kg], shape (ncol,).
+    f_land : array
+        Land fraction in [0, 1], shape (ncol,).
+    beta_land : float
+        Land evaporation efficiency in [0, 1].
+
+    Returns
+    -------
+    q_sfc : array
+        Effective surface humidity for the bulk latent flux [kg/kg].
+    """
+    return q_air + (1.0 - f_land * (1.0 - beta_land)) * (q_sat_sfc - q_air)

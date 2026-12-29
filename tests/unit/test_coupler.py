@@ -40,6 +40,8 @@ from legoesm.coupler.lake.config import LakeConfig
 from legoesm.coupler.lake.state import LakeState
 from legoesm.coupler.lake.two_layer_lake import step_lake
 
+jax.config.update("jax_enable_x64", True)
+
 
 @pytest.fixture(autouse=True)
 def _release_eager_compiles():
@@ -113,7 +115,8 @@ def _make_lake_state(shape=SHAPE, T_epi=285.0, T_hypo=278.0):
 def test_coupling_fields_shapes():
     """AtmToSurface and SurfaceToAtm have correct number of fields."""
     forcing = _make_forcing()
-    assert len(forcing) == 15
+    assert len(forcing) == 17
+    assert forcing.z_lowest is None and forcing.sw_net is None
     assert forcing.sw_down.shape == SHAPE
 
     z = jnp.zeros(SHAPE)
@@ -125,14 +128,13 @@ def test_coupling_fields_shapes():
     sfc = SurfaceToAtm(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
     # merged union: T_rad (HEAD, radiative-equiv skin T) + river_runoff_flux +
     # ice_lake_freshwater_flux (origin/main) → 22 fields (salt_flux is #20).
-    assert len(sfc) == 22
+    assert len(sfc) == 24 and np.isnan(sfc.albedo_land)
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
-    # 19 required + T_rad (optional emission-equiv skin T) +
-    # ice_concentration_thermo (optional thermo-time ice area for the
-    # forced-ocean open-water partition) — both trailing None-defaults, so the
-    # 19-positional construction above stays valid.
-    assert len(tile) == 21
+    assert len(tile) == 26 and tile.frozen_mass_flux is None
+    assert tile.T_rad is None and tile.ice_concentration_thermo is None
+    assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
+    assert tile.albedo_bands is None and tile.stress_cover is None
 
 
 # ==============================================================================
@@ -522,17 +524,10 @@ def test_sea_ice_ocean_stress_opposes_ocean_ice_drag():
         config, U_min=1.0, dt=DT,
     )
 
-    # Ice velocity from Zubov-style drag-balance free drift (iter-86):
-    #   u_i = U_w + alpha * (U_a - U_w),
-    #   alpha = sqrt(rho_air * C_ai / (rho_ocean * C_oi)).
-    # With ocean at rest, u_i = alpha * U_a.
-    import math
-    alpha = math.sqrt(
-        config.rho_air_ref * config.drag_atm
-        / (config.rho_ocean_ref * config.drag_ocean)
-    )
-    u_ice_expected = alpha * 5.0
-    v_ice_expected = alpha * (-3.0)
+    # Free drift: the water drag at the ice velocity balances the wind stress that the
+    # atmosphere loses (#3339).
+    u_ice_expected, v_ice_expected = float(resp.u_ocean_sfc.mean()), float(resp.v_ocean_sfc.mean())
+    assert u_ice_expected > 0.0 > v_ice_expected
     # Relative velocity ocean - ice = -u_ice (ocean at rest)
     du_oi = -u_ice_expected
     dv_oi = -v_ice_expected
@@ -542,6 +537,7 @@ def test_sea_ice_ocean_stress_opposes_ocean_ice_drag():
     expected_stress_x = -tau_oi_x
 
     assert jnp.allclose(resp.ocean_stress_x, expected_stress_x, rtol=1e-2)
+    np.testing.assert_allclose(resp.ocean_stress_x, -resp.tau_x, rtol=1e-5)
     # Wind is eastward → ice moves east → ocean→ice drag pulls ice
     # westward (tau_oi_x < 0) → reaction on ocean is +tau_oi (eastward),
     # so ocean_stress_x is POSITIVE.
@@ -1682,11 +1678,13 @@ def test_ocean_albedo_constant_honoured():
 
 def test_land_q_surface_uses_updated_temperature():
     """Slab land q_surface should be consistent with updated T_sfc."""
+    from legoesm.land.surface_scheme import SimpleSEBConfig
     from legoesm.thermo import saturation_mixing_ratio
 
     state = _make_land_state(T=280.0, W=75.0)
     forcing = _make_forcing(T_lowest=300.0, sw=400.0)  # strong warming
-    config = LandConfig()
+    # The bucket beta times saturation law belongs to SimpleSEB.
+    config = LandConfig(surface_scheme=SimpleSEBConfig())
 
     new_state, resp, _ = step_land(state, forcing, config, U_min=1.0, dt=DT)
 

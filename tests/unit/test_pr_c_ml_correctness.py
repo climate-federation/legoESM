@@ -36,7 +36,7 @@ def test_weighted_mae_is_resolution_independent():
 
 
 def test_normalization_weights_align_to_latitude_axis():
-    from legoesm.ml.normalization import compute_normalization_stats
+    from legoesm.core.normalization import compute_normalization_stats
 
     # data layout (n_samples, n_lat, n_lon, n_channels) with n_channels != n_lat
     # so a weight misaligned onto the channel axis would BROADCAST-ERROR.

@@ -267,3 +267,31 @@ class TestADUnderMPI:
         g = jax.grad(loss)(local)
         assert g.shape == local.shape
         assert bool(jnp.all(jnp.isfinite(g)))
+
+
+def test_limited_ice_transport_matches_serial():
+    """``fv_flux_divergence_latlon`` with its outflow limit: the factor of a
+    cell must reach the rank on the other side of a cut."""
+    from legoesm.core.operators_fv_latlon import fv_flux_divergence_latlon
+    from legoesm.grids.halo import set_halo_backend
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.parallel.latlon_mpi import slice_latlon_grid_to_band
+
+    n_lat, n_lon = 16, 24
+    grid = create_latlon_grid(n_lat, n_lon, dtype=jnp.float64)
+    rng = np.random.default_rng(3319)
+    ice = jnp.asarray(np.where(rng.random((n_lat, n_lon)) < 0.5, 0.0, rng.random((n_lat, n_lon))))
+    u, v = (jnp.asarray(rng.uniform(-1.0, 1.0, (n_lat, n_lon))) for _ in range(2))
+    ref = np.asarray(fv_flux_divergence_latlon(ice, u, v, grid, dt=1e6))
+    free = np.asarray(fv_flux_divergence_latlon(ice, u, v, grid))
+    assert np.abs(ref - free).max() > 0.01 * np.abs(ref).max()  # the limit acts
+    layout = _layout_for_this_rank(n_lat, n_lon)
+    band = slice_latlon_grid_to_band(grid, layout, skip_total_area_reduce=True)
+    rows = slice(layout.lat_start, layout.lat_end)
+    set_halo_backend("mpi", layout)
+    try:
+        got = fv_flux_divergence_latlon(ice[rows], u[rows], v[rows], band, dt=1e6)
+    finally:
+        set_halo_backend("local")
+    np.testing.assert_allclose(
+        np.asarray(got) / np.abs(ref).max(), ref[rows] / np.abs(ref).max(), rtol=0, atol=1e-13)

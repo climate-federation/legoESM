@@ -122,6 +122,12 @@ class AtmToSurface(NamedTuple):
     # Appended for positional compatibility. None denotes observed forcing
     # at the land config reference height; model-level producers supply metres.
     z_lowest: jax.Array | None = None
+    # Sunlight the radiation solve let this surface absorb [W/m2 of the surface].
+    # The surface then absorbs exactly that, whatever its own albedo has become
+    # since the solve.  None: it absorbs (1 - its albedo) * sw_down.
+    # CoupledESMDriver fills it for its land tile alone; the other tiles of the
+    # cell get the same forcing and keep to sw_down.
+    sw_net: jax.Array | None = None
 
 
 class TileResponse(NamedTuple):
@@ -245,6 +251,22 @@ class TileResponse(NamedTuple):
     # the open water the rest, ``(1 - this) * rain``, so the two sum to the
     # incident precip.  ``None`` for every other tile and the slab-ice paths.
     ice_concentration_precip: jax.Array | None = None
+    # Albedo [-] for visible beam, visible diffuse, near-infrared beam and
+    # near-infrared diffuse light, (ncol, 4), beside the broadband ``albedo``.
+    # Land tile with ``MultiLayerLandConfig.albedo_by_band`` only.
+    albedo_bands: jax.Array | None = None
+    # Part of ``surface_mass_flux`` that leaves the tile's ICE (snow or ice that
+    # sublimates; frost negative) [kg/m2/s, positive up].  The tile charged it L_s and
+    # its own store gives up ``-L_f`` per kilogram, so of the latent heat the air
+    # receives only ``L_v``.  None: the tile does not tell, nothing counts as ice.
+    frozen_mass_flux: jax.Array | None = None
+    # Sea-ice tile with a rheology only (EVP, mEVP): share of the water area [0-1]
+    # over which the ice equation has taken the wind stress and the drag of the ocean,
+    # the cover averaged to the velocity point at the time of the solve
+    # (``ice_velocity_cover``).  ``f_water * this`` weights ``tau_x/y`` and
+    # ``ocean_stress_x/y`` of the tile, so both sides of an exchange count the same
+    # area, whatever the ice cover has become since.  None: the ice fraction.
+    stress_cover: jax.Array | None = None
 
 
 class SurfaceToAtm(NamedTuple):
@@ -312,3 +334,9 @@ class SurfaceToAtm(NamedTuple):
     # freshwater = ``freshwater_flux - f_ocean*(ocean P-E)``; both are zero for an
     # aquaplanet (no land/ice/lake tile).
     ice_lake_freshwater_flux: jax.Array
+    # Part of ``surface_mass_flux`` that left snow or ice, charged L_s there
+    # [kg/m²/s, positive up].  See ``TileResponse.frozen_mass_flux``.
+    evap_frozen: jax.Array | float = 0.0
+    # The land tile's part of ``albedo``: a radiation solve given ``albedo`` lets
+    # the land absorb (1 - this) of the downward sunlight.
+    albedo_land: jax.Array | float = float("nan")

@@ -10,7 +10,8 @@ and AD-safe.
 Pins: the (m,n,lat) layout transform is a strided re-index of the flat SH
 matrix; analysis + synthesis GEMM match the default to fp round-off; the
 truncation round-trip holds; jax.grad flows.  Correctness is validated here
-on CPU (the Ginsburg default backend); the SPEEDUP is Ampere-only.
+on CPU, where the GEMM form is the default as well (scripts/bench/
+bench_spectral_transform_micro.py times both).
 """
 from __future__ import annotations
 
@@ -24,18 +25,24 @@ import pytest
 
 from legoesm.grids.gaussian import (
     create_gaussian_grid,
+    sh_analysis,
     sh_analysis_3d,
+    sh_synthesis,
     sh_synthesis_3d,
+    sh_synthesis_H,
     sh_synthesis_H_3d,
     sh_analysis_oc2_3d,
     sh_analysis_dmu_3d,
     sh_analysis_oc2_dmu_3d,
     uv_from_vordiv_3d,
     vordiv_from_uv_3d,
+    vordiv_from_uv_exact_3d,
+    _analysis_legendre_gemm,
     _flat_to_bym,
     _sh_idx,
     _sh_gemm_enabled,
     _sh_gemm_bf16_enabled,
+    _synthesis_legendre_gemm,
 )
 
 
@@ -388,16 +395,118 @@ def test_hemisphere_gemm_all_variants_and_grad_parity(monkeypatch, n_max):
     assert float(jnp.max(jnp.abs(f_wrong - f_right))) > 1e-1
 
 
-def test_sh_gemm_auto_enabled_on_gpu_tpu(monkeypatch):
-    """Unset LEGOESM_SH_GEMM defaults to True on GPU/TPU and False on CPU/MPS."""
+def test_sh_gemm_default_by_backend(monkeypatch):
+    """Unset LEGOESM_SH_GEMM defaults to True on GPU/TPU/CPU and False on MPS."""
     from unittest import mock
 
     monkeypatch.delenv("LEGOESM_SH_GEMM", raising=False)
-    for b, expected in (("gpu", True), ("tpu", True), ("cpu", False), ("mps", False)):
-        with mock.patch("legoesm.runtime.backend.get_backend", return_value=b):
+    for b, expected in (("gpu", True), ("tpu", True), ("cpu", True), ("mps", False)):
+        with mock.patch("legoesm.core.backend.get_backend", return_value=b):
             assert _sh_gemm_enabled() is expected, b
 
     # Explicit env override wins even on GPU/TPU.
     monkeypatch.setenv("LEGOESM_SH_GEMM", "0")
-    with mock.patch("legoesm.runtime.backend.get_backend", return_value="tpu"):
+    with mock.patch("legoesm.core.backend.get_backend", return_value="tpu"):
         assert _sh_gemm_enabled() is False
+
+
+def test_2d_transforms_gemm_match_default(monkeypatch):
+    """With the GEMM path the 2-D transforms are one level of the 3-D ones."""
+    grid = _grid()
+    f, c = _rand_field(grid)[..., 0], _rand_coeffs(grid)[:, 0]
+    for name, fn, x in (("synthesis", sh_synthesis, c), ("synthesis H", sh_synthesis_H, c),
+                        ("analysis", sh_analysis, f)):
+        off, on = _parity_off_on(monkeypatch, lambda fn=fn, x=x: fn(grid, x))
+        assert off.shape == on.shape and off.dtype == on.dtype, name
+        _assert_close(off, on, label=name)
+        off, on = _parity_off_on(monkeypatch, lambda fn=fn, x=x: jax.grad(
+            lambda a: jnp.sum(jnp.abs(fn(grid, a)) ** 2))(x))
+        _assert_close(off, on, label=name + " gradient")
+
+
+def _equations(fn, *args):
+    """Every equation in the trace of ``fn``, those of inner functions included."""
+    from jax.extend.core import jaxprs_in_params
+
+    def walk(jaxpr):
+        for eqn in jaxpr.eqns:
+            yield eqn
+            for sub in jaxprs_in_params(eqn.params):
+                yield from walk(sub)
+
+    return list(walk(jax.make_jaxpr(fn)(*args).jaxpr))
+
+
+def _looped_scatters(fn, *args):
+    """complex128 scatters with several indices anywhere in the trace of ``fn``."""
+    found = []
+    for eqn in _equations(fn, *args):
+        if eqn.primitive.name.startswith("scatter"):
+            operand, index = eqn.invars[0].aval, eqn.invars[1].aval
+            if operand.dtype == jnp.complex128 and np.prod(index.shape[:-1]) > 1:
+                found.append((eqn.primitive.name, operand.shape, index.shape))
+    return found
+
+
+def test_legendre_matrix_stays_real(monkeypatch):
+    """The Legendre matrices are real.  A product with the complex field must not make
+    them complex, in forward or in reverse mode: that doubles its operations."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", "1")
+    grid = _grid()
+    f, c = _rand_field(grid), _rand_coeffs(grid)
+    f_m = jnp.fft.rfft(f, axis=1)[:-1, :grid.n_max + 1]
+    modes = grid.ms, grid.ls, grid.n_max
+    cases = {
+        "synthesis": (lambda a: sh_synthesis_3d(grid, a), c),
+        "synthesis H": (lambda a: sh_synthesis_H_3d(grid, a), c),
+        "analysis": (lambda a: sh_analysis_3d(grid, a), f),
+        "analysis oc2 + dmu": (lambda a: sh_analysis_oc2_dmu_3d(grid, a), f),
+        "winds": (lambda a: uv_from_vordiv_3d(grid, a, 2.0 * a), c),
+        "vorticity, divergence": (lambda a: vordiv_from_uv_3d(grid, a, 2.0 * a), f),
+        "odd n_lat, synthesis": (
+            lambda a: _synthesis_legendre_gemm(grid.Pnm[:-1], a, *modes), c),
+        "odd n_lat, analysis": (
+            lambda a: _analysis_legendre_gemm(grid.wPnm[:-1], a, *modes), f_m),
+    }
+
+    def dot_types(fn, *args):
+        return {v.aval.dtype for eqn in _equations(fn, *args)
+                if eqn.primitive.name == "dot_general" for v in eqn.invars}
+
+    for name, (fn, x) in cases.items():
+        assert dot_types(fn, x) == {jnp.dtype(jnp.float64)}, name
+        ct = jax.tree.map(lambda s: jnp.ones(s.shape, s.dtype), jax.eval_shape(fn, x))
+        assert dot_types(lambda a, b: jax.vjp(fn, a)[1](b), x, ct) == {jnp.dtype(jnp.float64)}, name
+
+
+@pytest.mark.parametrize("gemm", ["0", "1"])
+def test_no_transform_scatters_complex128(monkeypatch, gemm):
+    """XLA's GPU backend runs a complex128 scatter as a loop with one kernel
+    launch per index (T239 synthesis on an A100: 335 ms instead of 3 ms), so no
+    transform may contain one, in forward or in reverse mode."""
+    monkeypatch.setenv("LEGOESM_SH_GEMM", gemm)
+    grid = _grid()
+    f, c = _rand_field(grid), _rand_coeffs(grid)
+    f_m = jnp.fft.rfft(f, axis=1)[:-1, :grid.n_max + 1]
+    modes = grid.ms, grid.ls, grid.n_max
+    cases = {
+        "synthesis": (lambda a: sh_synthesis_3d(grid, a), c),
+        "synthesis H": (lambda a: sh_synthesis_H_3d(grid, a), c),
+        "synthesis 2-D": (lambda a: sh_synthesis(grid, a), c[:, 0]),
+        "synthesis H 2-D": (lambda a: sh_synthesis_H(grid, a), c[:, 0]),
+        "analysis": (lambda a: sh_analysis_3d(grid, a), f),
+        "analysis 2-D": (lambda a: sh_analysis(grid, a), f[..., 0]),
+        "analysis oc2 + dmu": (lambda a: sh_analysis_oc2_dmu_3d(grid, a), f),
+        "winds": (lambda a: uv_from_vordiv_3d(grid, a, 2.0 * a), c),
+        "vorticity, divergence": (lambda a: vordiv_from_uv_3d(grid, a, 2.0 * a), f),
+        "exact vorticity, divergence": (lambda a: vordiv_from_uv_exact_3d(grid, a, 2.0 * a), f),
+        "odd n_lat, synthesis": (
+            lambda a: _synthesis_legendre_gemm(grid.Pnm[:-1], a, *modes), c),
+        "odd n_lat, analysis": (
+            lambda a: _analysis_legendre_gemm(grid.wPnm[:-1], a, *modes), f_m),
+    }
+    for name, (fn, x) in cases.items():
+        assert not _looped_scatters(fn, x), name
+        out = jax.eval_shape(fn, x)
+        ct = jax.tree.map(lambda s: jnp.ones(s.shape, s.dtype), out)
+        assert not _looped_scatters(lambda a, b: jax.vjp(fn, a)[1](b), x, ct), name

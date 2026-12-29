@@ -42,7 +42,7 @@ from legoesm.ocean.dynamics.barotropic_common import (
     compute_filter_weights,
     maxvel_clip,
 )
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import fill_land_cells_mpas
 
 
 def barotropic_substeps_mpas(

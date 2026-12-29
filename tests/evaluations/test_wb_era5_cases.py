@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
-from legoesm.ml.channel_packing import WB2_PRESSURE_LEVELS
+from legoesm.atmosphere.dynamics.neural.channel_packing import WB2_PRESSURE_LEVELS
 from legoesm.training.era5_to_state import TrainingERA5Config
 
 from evaluations.wb_era5_cases import (
@@ -101,6 +101,35 @@ def test_headline_mapping():
     assert all(cases[0].verif_by_lead[6]["valid"][k].all() for k in HEADLINE_FIELD_KEYS)
 
 
+def test_surface_pressure_opt_in_is_not_sea_level_pressure():
+    from evaluations.wb_forecast import diagnose_headline_fields
+    ds = _synthetic_era5()
+    grid, sigma = _grid_sigma()
+    kw = dict(leads_hours=[6], eval_year=2020, n_inits=1,
+              init_stride_hours=6, resolution_deg=6.0, ds=ds)
+    old = build_forecast_cases(_cfg(), grid, sigma, **kw)
+    cases = build_forecast_cases(_cfg(), grid, sigma,
+                                 include_surface_pressure=True, **kw)
+    assert 'ps' not in old[0].verif_by_lead[6]['fields']
+    verif = cases[0].verif_by_lead[6]['fields']
+    np.testing.assert_allclose(verif['ps'], 1e5, rtol=1e-12)
+    assert not np.array_equal(verif['ps'], verif['mslp'])
+    # Nonzero terrain makes the MODEL's surface and sea-level pressure
+    # distinct too; a flat-surface model fixture could not catch that swap.
+    import jax.numpy as jnp
+    from legoesm.grids.gaussian import sh_analysis
+    initial = cases[0].init_state
+    elevated = initial._replace(phis_hat=initial.phis_hat.replace(
+        data=sh_analysis(grid, jnp.full((grid.n_lat, grid.n_lon), 1500.*constants.g))))
+    diag = diagnose_headline_fields(elevated, grid, sigma,
+                                    include_surface_pressure=True)
+    np.testing.assert_allclose(diag.fields['ps'], 1e5, rtol=1e-12)
+    assert bool(np.all(diag.valid['ps']))
+    assert not np.array_equal(diag.fields['ps'], diag.fields['mslp'])
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(verif['ps'], verif['mslp'], rtol=1e-12)
+
+
 def _ic_leaves(state):
     import jax
     return [np.asarray(x) for x in jax.tree_util.tree_leaves(state)]
@@ -111,6 +140,7 @@ def test_init_state_follows_the_training_ic_recipe():
     requested diffusion passes, carry seeded for the deck's microphysics.
     Non-flat terrain and a multi-species scheme so dropping either argument
     changes the state."""
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.training.era5_to_state import (
         era5_terrain_product, era5_to_spectral_carry, load_era5_slice)
     from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -125,7 +155,8 @@ def test_init_state_follows_the_training_ic_recipe():
     case = build_forecast_cases(
         _cfg(), grid, sigma, leads_hours=[6], eval_year=2020, n_inits=1,
         init_stride_hours=6, resolution_deg=6.0, ds=ds,
-        smoothing_passes=2, microphysics="morrison")[0]
+        smoothing_passes=2, microphysics="morrison",
+        microphysics_config=MorrisonConfig())[0]
 
     sl = load_era5_slice(_cfg(), 0, ds=ds)
 
@@ -141,6 +172,26 @@ def test_init_state_follows_the_training_ic_recipe():
     other_passes = ref(4, "morrison")
     assert not all(np.array_equal(g, w) for g, w in zip(got, other_passes))
     assert len(ref(2, "none")) != len(got)
+
+
+def test_init_state_carries_the_snow_number_of_cam6_microphysics():
+    """The scheme config reaches the IC: CAM6 MG2 mode carries N_s, as the
+    training loader's state does; a Morrison run without a config is refused."""
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+
+    grid, sigma = _grid_sigma()
+
+    def names(config):
+        return set(build_forecast_cases(
+            _cfg(), grid, sigma, leads_hours=[6], eval_year=2020, n_inits=1,
+            init_stride_hours=6, resolution_deg=6.0, ds=_synthetic_era5(),
+            microphysics="morrison",
+            microphysics_config=config)[0].init_state.tracers)
+
+    assert names(MorrisonConfig(warm_rain_incloud=True)) - names(
+        MorrisonConfig()) == {"N_s"}
+    with pytest.raises(ValueError, match="snow number"):
+        names(None)
 
 
 def test_climatology_is_mean_of_verifs():
@@ -227,28 +278,33 @@ def test_end_to_end_finite_scorecard(tmp_path):
     import json
     import types
 
-    import equinox as eqx
     import yaml
-    from legoesm.training.scale_build import build_mode_components
+    from legoesm.ml.training import save_checkpoint
+    from legoesm.training.scale_build import build_mode_components, deck_digest
 
     yml = {
         "n_lat": 32, "n_lon": 64, "nlev": 4,
         "era5_zarr": "synthetic", "eval_years": [2020], "era5_cadence_hours": 6,
         "mode": "physics",
+        "era5_flux_zarr": "",   # the land mask from the same (synthetic) store
         "spectral": {"n_max": 10, "dt": 3600.0, "semi_implicit": True},
         "loss": {},
     }
     yaml_path = tmp_path / "tiny.yaml"
     yaml_path.write_text(yaml.safe_dump(yml))
 
-    # Build the components + serialize the params skeleton as the checkpoint the
-    # driver will deserialize (same structure -> round-trips exactly).
+    # Build the components + save the params as the trainer does (weights with
+    # their record, and the epoch's record of the deck).
     mode_cfg = types.SimpleNamespace(mode="physics", training_core="spectral")
     _, _grid, _sigma, params, _mrs, _lc, _dt = build_mode_components(mode_cfg, yml)
     ckpt = tmp_path / "epoch_0000.eqx"
-    eqx.tree_serialise_leaves(str(ckpt), params)
+    save_checkpoint(params, ckpt)
+    (tmp_path / "epoch_0000.frozen.json").write_text(json.dumps(
+        {"fingerprint": {"config_sha256": deck_digest(yml), "mode": "physics",
+                         "training_core": "spectral"}}))
 
-    ds = _synthetic_era5(n_time=3, n_lat=24, n_lon=48)
+    ds = _synthetic_era5(n_time=3, n_lat=24, n_lon=48).assign(
+        land_sea_mask=(("lat", "lon"), np.zeros((24, 48))))
     out_path = tmp_path / "scorecard.json"
     cli = _load_cli()
     result = cli.main(
@@ -261,6 +317,7 @@ def test_end_to_end_finite_scorecard(tmp_path):
     on_disk = json.loads(out_path.read_text())
     assert set(on_disk) == {"meta", "model", "persistence", "climatology"}
     assert on_disk["meta"]["mode"] == "physics"
+    assert on_disk["meta"]["training_setup"] == "trained with this deck, mode and core"
     assert "NOT comparable" in on_disk["meta"]["climatology_note"]
 
     from evaluations.wb_forecast import HEADLINE_FIELD_KEYS

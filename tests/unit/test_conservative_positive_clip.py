@@ -209,13 +209,16 @@ def test_cli_round_trip_and_factory_wiring():
     # Conserving form is the DEFAULT (owner decision 2026-08-16); the
     # legacy mass-creating clamp is the explicit opt-out for
     # bit-comparison against older runs.
-    on = build_config_from_args(_postprocess_args(
-        parser.parse_args(["--dataset", "analytical"]), parser))
+    # The default (cubed-sphere) lane has no convection default (user decision
+    # 2026-11-06): name main's former default, tiedtke (vote 2026-12-09, 3-0).
+    on = build_config_from_args(_postprocess_args(parser.parse_args(
+        ["--dataset", "analytical", "--convection", "tiedtke"]), parser))
     assert on.dycore.mpas_conservative_tracer_clamp is True
     on.validate_strict()
 
     off = build_config_from_args(_postprocess_args(parser.parse_args(
-        ["--dataset", "analytical", "--no-mpas-conservative-tracer-clamp"]),
+        ["--dataset", "analytical", "--convection", "tiedtke",
+         "--no-mpas-conservative-tracer-clamp"]),
         parser))
     assert off.dycore.mpas_conservative_tracer_clamp is False
 
@@ -523,6 +526,33 @@ class TestGlobalResidualRedistribution:
         np.testing.assert_allclose(t_out, t_in, rtol=1e-12)
         assert float(out["q_v"].min()) >= 0.0
 
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_non_finite_cell_does_not_delete_the_rest_of_the_field(self, bad):
+        """Budget: with a non-finite global total nothing is rescaled, so
+        every other column leaves exactly as the column borrow left it (its
+        column integrals conserved).  The old factor was 0 here: the whole
+        finite field was deleted (measured 2026-12-01)."""
+        from legoesm.core.conservation import (
+            conservative_positive_clip, conservative_positive_clip_global,
+        )
+        q, w = self._spiky(seed=3)
+        q = q.at[5, 2].set(bad)
+        col, _ = conservative_positive_clip(q, w)
+        out, _ = conservative_positive_clip_global(q, w)
+        keep = np.arange(q.shape[0]) != 5
+        assert float(np.asarray(col)[keep].sum()) > 0.0
+        np.testing.assert_array_equal(np.asarray(out)[keep],
+                                      np.asarray(col)[keep])
+        # the bad cell itself stays visible to the finite guard (-inf too)
+        assert not np.isfinite(float(out[5, 2]))
+        # and a finite field is returned exactly as before the change
+        q0, _ = self._spiky(seed=3)
+        ref = conservative_positive_clip_global(q0, w)[0]
+        resid = jnp.maximum(jnp.sum(conservative_positive_clip(q0, w)[0] * w)
+                            - jnp.sum(q0 * w), 0.0)
+        assert float(resid) > 0.0 and float(jnp.sum(ref * w)) == pytest.approx(
+            float(jnp.sum(q0 * w)), rel=1e-12)
+
     def test_identical_to_column_variant_when_no_negative_columns(self):
         from legoesm.core.conservation import (
             conservative_positive_clip, conservative_positive_clip_global,
@@ -721,6 +751,54 @@ class TestConservingFormAlways:
         created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
         np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
 
+    @pytest.mark.parametrize("rh_width", [0.0, 1.0 / 300.0])   # hard, default
+    def test_per_step_saturation_adjustment_closes_energy_and_water(self, rh_width):
+        """Condensing the excess keeps c_pd*T + L_v*q_v of every cell (constant
+        L_v, the energy the driver budgets) while the rain is still in it.  The
+        rain then leaves with its mass: the column loses exactly that water and,
+        p_s being lower, c_pd times its mean temperature per kg of rain."""
+        from types import SimpleNamespace
+
+        from legoesm import constants
+        from legoesm.core.conservation import WATER_MASS_SPECIES
+        from legoesm.driver.model_driver import ModelDriver
+        from legoesm.grids.vertical import create_sigma_coordinate
+
+        raw, T, p_s, _ = self._raw_columns()
+        sigma = create_sigma_coordinate(5)
+        raw = {k: jnp.abs(v) for k, v in raw.items()}
+        T, dt = jnp.full_like(T, 235.0), 300.0
+        out = {}
+        driver = SimpleNamespace(
+            sigma=sigma, state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True,
+                                   sat_adjust_rh_width=rh_width),
+            grid=None, _qv_smooth_coeff=0.0,
+            _water_mass_names=lambda: WATER_MASS_SPECIES,
+            _per_step_moist=lambda: raw,
+            _set_per_step_moist=lambda moist, ps: out.update(moist, p_s=ps),
+        )
+        physics = SimpleNamespace(**{f"d{k}_dt": jnp.zeros_like(v) for k, v in raw.items()})
+        T_out, rain = ModelDriver._per_step_moisture_update(
+            driver, physics, T, dt, sigma.dsigma, sat_adjust=True,
+            hyperdiffusion_3d=lambda q, grid, coeff: jnp.zeros_like(q))
+        assert float(jnp.min(rain)) > 0.0
+        q_left = out["q_v"] * (out["p_s"] / p_s)[:, None]      # per old layer mass
+        np.testing.assert_allclose(
+            constants.c_pd * T_out + constants.L_v * q_left,
+            constants.c_pd * T + constants.L_v * raw["q_v"], rtol=1e-13)
+        np.testing.assert_allclose(p_s - out["p_s"], rain * constants.g * dt, rtol=1e-10)
+
+        def energy(temp, q_v, ps):      # column total on its own layer mass [J/m2]
+            return jnp.sum((constants.c_pd * temp + constants.L_v * q_v)
+                           * sigma.dsigma, axis=-1) * ps / constants.g
+
+        with_rain = rain * dt * constants.c_pd * jnp.sum(T_out * sigma.dsigma, axis=-1)
+        before = energy(T, raw["q_v"], p_s)
+        assert float(jnp.min(with_rain / before)) > 1e-6      # a sink the check can see
+        np.testing.assert_allclose(
+            energy(T_out, out["q_v"], out["p_s"]) + with_rain, before, rtol=1e-13)
+
     @pytest.mark.parametrize("energy_consistent", [False, True])
     def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):
         """A net-negative vapour column has nothing to borrow from: it is
@@ -904,3 +982,74 @@ def test_area_ref_is_a_pure_scale_and_must_be_partition_independent():
     wrong = np.asarray(conservative_positive_clip_global(
         q, w, area=per_rank, area_ref=1.0)[0])
     assert not np.allclose(wrong, full, rtol=1e-9)
+
+
+class TestSmoothClipFn:
+    """``clip_fn``: a smooth positive part (the sfno_full clip) that returns
+    LESS than q inside its band; the column factor may then exceed 1, and the
+    column integral is still exact."""
+
+    @staticmethod
+    def _smooth(q):
+        from legoesm.grids.neural_conservation import clip_humidity
+        return clip_humidity(q, width_kg_kg=1e-3)
+
+    def test_column_integral_exact_with_band_values(self):
+        # positive column with values inside the band and no negatives: the
+        # smooth clip alone loses mass; the rescale must restore it (factor>1)
+        q = jnp.array([[5e-4, 2e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        assert float(jnp.sum(self._smooth(q) * w)) < float(jnp.sum(q * w))
+        np.testing.assert_allclose(float(jnp.sum(out * w)),
+                                   float(jnp.sum(q * w)), rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_with_negatives(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-3, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(jnp.sum(out * w, axis=-1)),
+                                   np.asarray(jnp.sum(q * w, axis=-1)),
+                                   rtol=1e-13)
+        assert float(out.min()) >= 0.0
+
+    def test_default_is_the_hard_clip_unchanged(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        a, _ = conservative_positive_clip(q, w)
+        b, _ = conservative_positive_clip(q, w, clip_fn=lambda x: jnp.maximum(x, 0.0))
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    def test_global_variant_passes_it_through(self):
+        from legoesm.core.conservation import conservative_positive_clip_global
+        # no net-negative column: the global step is a no-op, so the global
+        # result must equal the column result WITH the smooth clip, and differ
+        # from the hard-clip one (fails if clip_fn is not forwarded)
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2], [1e-3, -1e-4, 2e-5, 4e-3]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        out = conservative_positive_clip_global(q, w, clip_fn=self._smooth)[0]
+        col = conservative_positive_clip(q, w, clip_fn=self._smooth)[0]
+        hard = conservative_positive_clip_global(q, w)[0]
+        np.testing.assert_allclose(np.asarray(out), np.asarray(col), rtol=1e-13)
+        assert float(jnp.max(jnp.abs(out - hard))) > 1e-6
+        # with a net-negative column the global total is still exact
+        q2 = q.at[0].set(jnp.array([-5e-3, 1e-4, 2e-4, -1e-3]))
+        out2 = conservative_positive_clip_global(q2, w, clip_fn=self._smooth)[0]
+        np.testing.assert_allclose(float(jnp.sum(out2 * w)),
+                                   float(jnp.sum(q2 * w)), rtol=1e-13)
+        assert float(out2.min()) >= 0.0
+
+    def test_gradient_finite_through_the_smooth_rescale(self):
+        q = jnp.array([[-2e-4, 5e-4, 3e-3, 1e-2]])
+        w = jnp.array([0.1, 0.2, 0.3, 0.4])
+        g = jax.grad(lambda x: jnp.sum(
+            conservative_positive_clip(x, w, clip_fn=self._smooth)[0] ** 2))(q)
+        assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.abs(g).sum()) > 0
+
+    def test_degenerate_tiny_column_keeps_its_water(self):
+        # codex 2026-12-07: q=1e-22 all-positive columns kept clip_fn(q)~1e-37
+        q = jnp.array([[1e-22], [1e-22]])
+        w = jnp.array([1e5])
+        out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
+        np.testing.assert_allclose(np.asarray(out), np.asarray(q), rtol=1e-13)

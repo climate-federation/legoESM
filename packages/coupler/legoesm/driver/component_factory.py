@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
-from legoesm.core.tracers import needs_n_inact, option_tracers
+from legoesm.core.tracers import needs_host_omega, option_tracers
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -451,7 +451,7 @@ def _ledger_level_weight(config, sigma):
             "budget_ledger_sigma_band needs a sigma vertical coordinate; this "
             "run's coordinate has no sigma_half, so a single band does not "
             "select one pressure range.")
-    from legoesm.diagnostics.process_ledger import sigma_band_weight
+    from legoesm.core.process_ledger import sigma_band_weight
     return sigma_band_weight(sigma.sigma_half, float(band[0]), float(band[1]))
 
 
@@ -642,7 +642,7 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
-                     omega_diag=(config.output.momentum_budget_diag or needs_n_inact(config))))
+                     omega_diag=(config.output.momentum_budget_diag or needs_host_omega(config))))
     return fv3_duo_physics_columns(config, dyn, registry.names)
 
 
@@ -820,6 +820,7 @@ def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
     """Whether the dycore ``solver_name`` runs ``DycoreConfig.energy_fixer``
     (the CAM-style global total-energy fixer, review 2026-10-10 F15): the
     MPAS hydrostatic core (serial ``_step_jit`` + MPI ``voronoi_mpi._step``),
+    the MPAS non-hydrostatic core,
     the FV3-duo COLUMN lane, the lat-lon C-grid hydrostatic core (every lane
     runs ``_step_cgrid_impl``). Every other solver does not run it."""
     return (solver_name in _ENERGY_FIXER_SOLVERS
@@ -831,6 +832,7 @@ def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
 _ENERGY_FIXER_SOLVERS = frozenset({
     "mpas_primitive_equations",
     "latlon_cgrid_primitive_equations",
+    "mpas_compressible_euler",
 })
 
 
@@ -843,7 +845,7 @@ def refuse_unwired_energy_fixer(config: ExperimentConfig,
                                                              solver_name):
         raise ValueError(
             f"DycoreConfig.energy_fixer=True, but the dycore total-energy "
-            f"fixer is wired only on the MPAS, lat-lon C-grid "
+            f"fixer is wired only on the MPAS (both cores), lat-lon C-grid "
             f"hydrostatic and FV3-duo / spectral column lanes; {solver_name!r} would run WITHOUT it and leave the "
             f"damping/numerical energy sink open.  Set energy_fixer=False "
             f"(run_amip/run_coupled --no-energy-fixer) to accept that sink "
@@ -884,7 +886,9 @@ def _icon_moist_refusals(config) -> None:
     scheme capability (static config, never traced values):
 
     * convection / turbulence: they move water between layers without
-      reporting those fluxes (the winds would keep that water's momentum);
+      reporting those fluxes (the winds would keep that water's momentum).
+      ``icon_tmx`` alone is exempt (user decision 2026-12-22): it mixes water,
+      wind and energy together on the native state;
     * a microphysics scheme whose driver config does not report them
       (``conserving_sedimentation`` is the reporting switch; Kessler's is on).
 
@@ -902,7 +906,7 @@ def _icon_moist_refusals(config) -> None:
     if not moist:
         return
     bad = [f"{k}={getattr(config, k)!r}" for k in ("convection", "turbulence")
-           if getattr(config, k) != "none"]
+           if getattr(config, k) not in ("none", "icon_tmx")]
     if config.physics_update_steps != 1:
         # the cadence scales the water tendencies, not the sedimentation
         # fluxes (vote A: author, codex, GLM)
@@ -1180,8 +1184,11 @@ def create_atmosphere_dycore(
                     f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
                     f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
         from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
-            SpeedyPrimitiveEquationModel)
-        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
+            SpeedyDycoreConfig, SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(
+            grid=grid, sigma_coord=sigma, config=SpeedyDycoreConfig(
+                condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                    t.name for t in option_tracers(config) if t.name == "q_h")))
 
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")
@@ -1255,6 +1262,8 @@ def create_atmosphere_dycore(
             nu_vert4_tracer=dc.mpas_nu_vert4_tracer,
             vert_ppm_limiter_sharpness=float(dc.mpas_vert_ppm_limiter_sharpness),
             tracer_horizontal_scheme=dc.mpas_tracer_horizontal_scheme,
+            tracer_coef_3rd_order=float(dc.mpas_tracer_coef_3rd_order),
+            theta_horizontal_scheme=dc.mpas_theta_horizontal_scheme,
             fct_smoothing_width=float(dc.mpas_fct_smoothing_width),
             fct_upwind_width_ms=float(dc.mpas_fct_upwind_width_ms),
             K_h_pressure_surfaces=bool(dc.mpas_kh_pressure_surfaces),
@@ -1270,6 +1279,7 @@ def create_atmosphere_dycore(
             positivity_condensate_from_vapour=dc.positivity_condensate_from_vapour,
             # Sigma-lane vertical advection scheme (see DycoreConfig).
             vert_advection_scheme=dc.mpas_vert_advection_scheme,
+            wind_vertical_scheme=dc.mpas_wind_vertical_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
             vertical_form=resolve_vertical_form(config),
@@ -1338,6 +1348,7 @@ def create_atmosphere_dycore(
             K_h=diff.K_h_A,
             fix_mass=dc.fix_mass and dc.conservation_fixer,
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
+            energy_fixer=dc.energy_fixer,
         )
         return MPASCompressibleEulerModel(grid, height_coord, terrain_metric, nh_cfg)
 
@@ -1405,8 +1416,13 @@ def create_atmosphere_dycore(
         metrics = build_icon_metrics(icon_native_grid,
                                      ICONVerticalConfig(num_levels=int(nlev)),
                                      topography=icon_topography)
-        return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
-                               sigma, grid, T_init=float(config.T_init))
+        model = ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
+                                sigma, grid, T_init=float(config.T_init))
+        if config.turbulence == "icon_tmx":
+            from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
+            from legoesm.driver.physics_pipeline import turbulence_config_for
+            model.tmx = materialize_sub_config(turbulence_config_for(config)).icon_tmx.kernel
+        return model
 
     # ----- FV3 six-face duo cube (certified fv_dynamics JAX lane) -----
     if solver_name == "fv3_duo_primitive_equations":
@@ -1644,6 +1660,13 @@ def create_atmosphere_dycore(
             hyperdiff_rho_coeff=0.0,
             hyperdiff_w_coeff=0.0,
             semi_implicit_acoustic=False,
+            # Full Klemp-Wilhelmson split (horizontal + vertical acoustics
+            # on the substep, explicit vertical): the vertical-only split
+            # (flag False) is unstable at every dt tested for modes with both
+            # horizontal and vertical structure (#82, nh_plane probe).
+            # Acoustic bound (explicit vertical, flat): combined substep
+            # Courant c_s*(dt/n_acoustic_substeps)*sqrt(dx^-2+dy^-2+dz^-2) < 1.
+            substep_horizontal_acoustic=True,
             use_coriolis=False,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2).
@@ -1846,17 +1869,25 @@ def create_atmosphere_dycore(
             SFNOPrimitiveEquationConfig,
             SFNOPrimitiveEquationModel,
         )
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
+
         # Do NOT take the bare config default here: it leaves
         # spectral_filter_strength at 0.0, and an undamped state_update rollout
         # is known-divergent (|u850| 33 -> 969 m/s by macro step 4, NaN by step
         # 12 on a trained T63 checkpoint; measured 2026-07-28). A user picking
         # this solver from a config must not get the divergent variant by
         # default. 0.01 / order 8 are the dycore's own filter settings, verified
-        # to hold a 240 h rollout physical.
+        # to hold a 240 h rollout physical.  The network is sized to the
+        # experiment's nlev (the default is the 13-level 54-channel set), as
+        # for U-Cast below; the model ctor refuses any other width.
+        base = SFNOPrimitiveEquationConfig(
+            spectral_filter_strength=0.01, spectral_filter_order=8,
+            filter_lnps=False)
+        n_ch = PE3DChannelSpec(nlev=sigma.n_levels).n_channels
         return SFNOPrimitiveEquationModel(
             grid=grid, sigma_coord=sigma,
-            config=SFNOPrimitiveEquationConfig(
-                spectral_filter_strength=0.01, spectral_filter_order=8),
+            config=base._replace(sfno_config=base.sfno_config._replace(
+                in_channels=n_ch, out_channels=n_ch)),
         )
 
     # ----- U-Cast data-driven (convolutional U-Net emulator) -----
@@ -1866,7 +1897,7 @@ def create_atmosphere_dycore(
             UCastPrimitiveEquationConfig,
             UCastPrimitiveEquationModel,
         )
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         # The default UCastConfig is sized for the 13-level ERA5 pressure
         # set (4*13+2 = 54 channels).  The driver knows the experiment's

@@ -145,3 +145,70 @@ Confirmed fine by the reviewer: forward bitwise in fp32/fp64, eager and jit;
 first order under vmap/jit/scan/remat/jacfwd with a boolean `live`; no
 non-finite leak from a gated cell; the species mapping; the limiter tests'
 non-vacuity; no new constants or private imports.
+
+## 6. 2026-12-26: the hold starts at 1e-7 kg/kg, at the scheme's own entry
+
+Sections 2 and 3 describe the first version (hold below `MG2_QSMALL` = 1e-18, in the
+hydrostatic/MPAS wrapper only).  Since then `mg2_absent_gradient_gate` holds below
+`MG2_TRACE_GRADIENT_FLOOR` = 1e-7 (grid-mean mass) and `morrison_microphysics` applies
+it itself, so every lane has it.  It also holds the droplet, rain, snow and ice
+sedimentation slopes where the layer's mass after its sources is a trace, the ice cloud
+fraction of a trace, and the ice number the CAM6 cirrus activation reads.  Reason:
+between the two values the size slope `(N/q)^(1/3)` of a trace sets the fall speed of
+the inflow from above, with one-call gains up to 1e13.
+Exception: the droplet number keeps `MG2_QSMALL`.  The CAM6 activation returns
+`rho (target - N_c)/dt` and the scheme adds `rho N_c`; holding only the latter leaves
+`-N_c drho`.  The two limiter gates still use `MG2_QSMALL`.
+Tests: `tests/atmosphere/microphysics/unit/test_mg2_trace_size_gradient.py`.
+
+## 7. Ice-number limiter: the factor gate replaced by a product rule (2026-12-14)
+
+Section 3 noted that gating a limiter's FACTOR drops half of the
+`sink * (stock / sink)` cancellation and that "a product-level rule would be
+the robust form (not done)".  The ice-number limiter's gate keyed on the
+stock `N_i`, said to "practically never close"; it closes at `N_i = 0`
+exactly with `q_i > 0`, a state the classical WeatherBench lane produces
+every step (number cleared by the post-step limiter or clipped at the
+scheme input, mass brought back by transport).
+
+Measured (T63 L32 ERA5 start, classical WB deck, forward mode, fp64; one
+column, model step 6, Morrison call 3 of the macmic cycle, level 27,
+`q_i = 1.04e-6`, `N_i = 0`; single-column replay reproducing the saved call
+to 1e-11):
+
+| d(dN_i/dt at level 27) / d(input at level 27) | central FD (converged over 6 decades of step) | AD, gated factor |
+|---|---|---|
+| q_i | -3.106e4 | -3.106e9 |
+| cloud fraction | -0.2355 | -2.393e4 |
+| q_c | 1.048e4 | 1.048e9 |
+| T | 0.0277 | 2763 |
+| N_i (one-sided) | 0.036 | 3763 |
+
+AD was `1/(1 - omsm) = 1e5` too large in every entry: the limiter binds
+(`r << 1`), the true post-process number is `(1 - omsm)(N_i + src dt)`, the
+gated tangent kept `F d(sink)` alone.  That number sizes the ice fall speed
+(`mg2_ice_sedimentation`), which multiplies the number arriving from the
+level above, and 20 calls compounded to tangent/primal 1e13 within one model
+step; the training gradient norm over 8 optimizer steps was 43, 30, 5.1e18,
+4.5e15, 3.3e4, 5.8e4, 2.2e9, 4.6e5 (clip norm 1).
+
+Fix: `mg2_limited_sink` (`_warm_rain.py`), the limited sink with the exact
+derivative of the product, `d(s F(r)) = F ds + (s/snk) F'(r) (omsm dx - r
+d snk)`; forward bitwise.  Used at the ice-number limiter only (votes: form
+A product rule, scope A this limiter only; author A/A, codex A/A, GLM
+unavailable, HTTP 429 twice).  The ice-mass and deposition limiters keep
+their gates (measured benign, section 3).  Tests:
+`tests/atmosphere/microphysics/unit/test_mg2_limited_sink_product_rule.py`
+(the saved column is its fixture).
+
+After the fix, same replay (single column, fp64): AD d(dN_i/dt at 27)/d(q_i,
+cloud fraction, q_c, T at 27) = -31059.107, -0.2354762, 10482.378, 0.0277125
+against the central differences -31059.112, -0.2354762, 10482.379, 0.0277126;
+a second call of the same step (call 6) agrees likewise.
+
+Open (measured, not changed): with respect to `N_i` ITSELF at `N_i = 0`
+exactly, AD gives 1881.6 against a one-sided (upward) difference of 0.036.
+The stock enters as `jnp.clip(N_i, 0.0)`, whose derivative at the tie is 0.5,
+so the residue's derivative is `1 - 0.5 omsm = 0.5` instead of the right-hand
+`1 - omsm = 1e-5` (the left-hand one is 1).  In the saved call the incoming
+`N_i` tangent at that level was exactly 0, so this path carried nothing.

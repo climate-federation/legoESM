@@ -115,7 +115,7 @@ def test_column_physics_is_the_native_operator_split_bitwise(setup):
 def test_column_step_publishes_the_physics_ledger_rows(setup):
     """The physics' per-process ledger rows (budget_ledger on) reach the
     driver through the step, as on the MPAS lane."""
-    from legoesm.diagnostics.process_ledger import N_LEDGER
+    from legoesm.core.process_ledger import N_LEDGER
     g, s, nat = setup
     n = g.n_lat * g.n_lon
     rows = jnp.arange(n * N_LEDGER * 2, dtype=jnp.float64).reshape(
@@ -217,8 +217,10 @@ def test_driver_column_lane_steps_the_native_dycore(tmp_path):
     its native state equals the bare dycore stepped from the same IC.  The
     loop calls its (all-"none") physics package every step, so the two
     programs differ by zero increments through the polar filter and rails:
-    equal to 1e-10 absolute (measured 1.2e-12 m/s, 7e-13 K after 36 steps)."""
-    drv = _driver(tmp_path)
+    equal to 1e-10 absolute (measured 1.2e-12 m/s, 7e-13 K after 36 steps).
+    Without a surface scheme: the default one ("constant") heats the lowest
+    layer from the SST also under turbulence="none"."""
+    drv = _driver(tmp_path, surface_bulk_scheme="none")
     assert isinstance(drv.model, LatLonCGridColumnModel)
     assert isinstance(drv.state, LatLonColumnState)
     assert drv.grid is drv.model.mesh and drv.sigma is drv.model.sigma_coord
@@ -345,7 +347,7 @@ def test_driver_calibrated_land_and_prognostic_clubb_run(tmp_path, monkeypatch):
     moments in the physics state."""
     from legoesm.land.config import biophysics_lmip_two_leaf_setup
     from tests._land_surfdata import require_surfdata
-    from tests.unit.test_mpas_multilayer_land_port import _patch_land_loaders
+    from scripts.validate.shared.mpas_land import _patch_land_loaders
     _patch_land_loaders(monkeypatch)
     cal = biophysics_lmip_two_leaf_setup()["soil_grid"]
     over = dict(
@@ -415,7 +417,7 @@ def test_driver_restart_carries_clubb_moments_and_land(tmp_path, monkeypatch):
     from legoesm.driver.model_driver import ModelDriver
     from legoesm.land.config import biophysics_lmip_two_leaf_setup
     from tests._land_surfdata import require_surfdata
-    from tests.unit.test_mpas_multilayer_land_port import _patch_land_loaders
+    from scripts.validate.shared.mpas_land import _patch_land_loaders
     _patch_land_loaders(monkeypatch)
     cal = biophysics_lmip_two_leaf_setup()["soil_grid"]
     over = dict(

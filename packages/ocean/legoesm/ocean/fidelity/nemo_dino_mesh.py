@@ -67,7 +67,7 @@ import math
 from typing import NamedTuple
 
 import numpy as np
-from legoesm.ocean.constants_config import NEMO_OMEGA
+from legoesm.core.ocean_constants import NEMO_OMEGA
 from legoesm.ocean.fidelity.nemo_io import NemoGrid
 
 # --- phycst.F90:25-37, 86-92 (the DINO build is not key_cice, so omega is the

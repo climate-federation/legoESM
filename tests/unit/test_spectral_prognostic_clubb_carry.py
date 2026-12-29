@@ -149,14 +149,9 @@ def test_a_markerless_caller_is_refused_rather_than_silently_reseeded(setup):
         fn(state, grid, sigma)
 
 
-def test_the_production_factory_attaches_the_markers(setup):
-    """The load-bearing fact for the training lane (GLM).
-
-    The rollout threads the carry only for a physics_fn carrying the markers.
-    The tests above bolt them on by hand; this one asserts the REAL classical
-    factory attaches them, and that its seeded state has the prognostic slot
-    at the right shape.
-    """
+@pytest.fixture(scope="module")
+def production_physics(setup):
+    """The non-radiative physics the REAL classical factory builds."""
     from legoesm.training.aimip_params import (
         AIMIPTrainableBundle,
         make_aimip_classical_spectral_physics,
@@ -189,6 +184,19 @@ def test_the_production_factory_attaches_the_markers(setup):
         turbulence_scheme=schemes["turbulence"], gwd_scheme=schemes["gwd"],
         microphysics_scheme=schemes["microphysics"],
         cloud_scheme=schemes["cloud"], surface_bulk_scheme="constant")
+    return non_rad
+
+
+def test_the_production_factory_attaches_the_markers(setup, production_physics):
+    """The load-bearing fact for the training lane (GLM).
+
+    The rollout threads the carry only for a physics_fn carrying the markers.
+    The tests above bolt them on by hand; this one asserts the REAL classical
+    factory attaches them, and that its seeded state has the prognostic slot
+    at the right shape.
+    """
+    grid, _sigma, _state = setup
+    non_rad = production_physics
     assert hasattr(non_rad, "with_phys_state")
     assert hasattr(non_rad, "init_phys_state")
     ncol = int(grid.n_lat) * int(grid.n_lon)
@@ -197,8 +205,86 @@ def test_the_production_factory_attaches_the_markers(setup):
     assert tuple(ps.clubb_moments.shape) == (ncol, 15, _N_LEV + 1)
 
 
+@pytest.fixture(scope="module")
+def sheared_start(setup, production_physics):
+    """A wind that shears only at the ground, and the seeded physics state."""
+    grid, sigma, state = setup
+    vor = state.vor_hat.data
+    state = state._replace(vor_hat=state.vor_hat.replace(
+        data=vor.at[..., -1].multiply(3.0)))
+    return state, production_physics.seed_phys_state(state, grid, sigma)
+
+
+def test_the_start_up_seed_is_in_the_moments_the_scheme_reads(
+        setup, production_physics, sheared_start):
+    """The wind-shear seed must land in the packed moments.
+
+    It used to go to ``tke``, which prognostic CLUBB never reads: every
+    training sample and every forecast then started its turbulence from rest,
+    and no test looked at the slot.  The shear here sits only between the two
+    lowest levels, so a seed put in upside down fails as well.
+    """
+    from legoesm.atmosphere.physics.turbulence.clubb import unpack_clubb_moments
+    from legoesm.training.aimip_params import _apply_wp2_seed
+
+    grid, sigma, _ = setup
+    state, seeded = sheared_start
+    rest = production_physics.init_phys_state(
+        int(grid.n_lat) * int(grid.n_lon), _N_LEV)
+    old, new = (unpack_clubb_moments(p.clubb_moments) for p in (rest, seeded))
+
+    # The same seed as the one-equation schemes get, level by level (top down).
+    c_k = production_physics.physics_config.turbulence.clubb.params.c_K
+    full = np.asarray(_apply_wp2_seed(
+        rest, state, grid, sigma, "tke", c_k=c_k).tke)
+    wp2 = np.asarray(new.wp2)[:, ::-1]                 # now top down as well
+    assert wp2[:, -1].max() > 100 * wp2[:, 0].max()    # turbulent at the ground only
+    np.testing.assert_allclose(wp2[:, 0], full[:, 0], rtol=1e-6)
+    np.testing.assert_allclose(wp2[:, -1], full[:, -1], rtol=1e-6)
+    s_full, s_half = np.asarray(sigma.sigma_full), np.asarray(sigma.sigma_half)
+    a = (s_half[1:-1] - s_full[:-1]) / (s_full[1:] - s_full[:-1])
+    np.testing.assert_allclose(
+        wp2[:, 1:-1], (1 - a) * full[:, :-1] + a * full[:, 1:], rtol=1e-6)
+
+    np.testing.assert_array_equal(new.up2, new.wp2)
+    np.testing.assert_array_equal(new.vp2, new.wp2)
+    for name in set(old._fields) - {"wp2", "up2", "vp2"}:
+        np.testing.assert_array_equal(getattr(new, name), getattr(old, name))
+
+
+@pytest.mark.parametrize("case", ["ground_shear_warm_surface", "stable_shear_aloft"])
+def test_the_scheme_advances_from_the_seed(
+        setup, production_physics, sheared_start, case):
+    """Raising the start of these moments once turned a finite column into NaN
+    (``init_clubb_moments``), so step the scheme from the seed: over a surface
+    that heats and moistens the air, and with the shear in stable air aloft."""
+    grid, sigma, state = setup
+    fn, ncol = _physics_fn(grid, sigma)
+    start = fn.init_phys_state(ncol, _N_LEV)
+    if case == "ground_shear_warm_surface":
+        state, seeded = sheared_start
+        start = start._replace(
+            surface_shflx_override_w_m2=jnp.full(ncol, 150.0),
+            surface_lhflx_override_w_m2=jnp.full(ncol, 200.0))
+    else:                                    # the isothermal air is stable
+        vor = state.vor_hat.data
+        state = state._replace(vor_hat=state.vor_hat.replace(
+            data=vor.at[..., 3].multiply(3.0)))
+        seeded = production_physics.seed_phys_state(state, grid, sigma)
+    start = start._replace(clubb_moments=seeded.clubb_moments)
+    cfg = SpectralPEConfig(hyperdiff_coeff=1e14, time_integrator="ssp_rk3")
+    end, ps = spectral_rollout(
+        state, fn, grid, sigma, cfg, n_steps=2, dt=_DT,
+        phys_state_in=start, return_phys_state=True)
+    assert all(np.all(np.isfinite(np.asarray(x)))
+               for x in jax.tree_util.tree_leaves((end, ps.clubb_moments)))
+    seed_max = float(jnp.max(seeded.clubb_moments[:, 4]))     # wp2
+    assert 1e-3 < float(jnp.max(ps.clubb_moments[:, 4])) < 10 * max(seed_max, 1.0)
+
+
 @pytest.mark.slow
-def test_a_gradient_reaches_back_through_the_carry(setup):
+@pytest.mark.parametrize("start", ["rest", "start_up_seed"])
+def test_a_gradient_reaches_back_through_the_carry(setup, sheared_start, start):
     """Training needs the moments ON the differentiation path, not just alive.
 
     Marked slow: the reverse pass through two CLUBB steps takes ~8 minutes on
@@ -209,6 +295,9 @@ def test_a_gradient_reaches_back_through_the_carry(setup):
     grid, sigma, state = setup
     fn, ncol = _physics_fn(grid, sigma)
     seed = fn.init_phys_state(ncol, _N_LEV)
+    if start == "start_up_seed":
+        state, seeded = sheared_start
+        seed = seed._replace(clubb_moments=seeded.clubb_moments)
     cfg = SpectralPEConfig(hyperdiff_coeff=1e14, time_integrator="ssp_rk3")
 
     def loss(moments):

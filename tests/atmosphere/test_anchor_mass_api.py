@@ -222,7 +222,8 @@ def test_anchored_step_supports_jax_grad_spectral_pe():
             # |T_hat|^2 sums (complex → real magnitude).
             return jnp.sum(jnp.abs(s.T_hat.data) ** 2)
 
-        model.reset_target_mass()
+        # step() refuses to take its first-mass snapshot inside a trace.
+        model.set_target_mass(model.compute_mass(state0))
         grad = jax.grad(loss)(state0.lnps_hat.data)
 
         assert jnp.all(jnp.isfinite(jnp.abs(grad))), (
@@ -232,6 +233,24 @@ def test_anchored_step_supports_jax_grad_spectral_pe():
             "spectral PE jax.grad collapsed to zero — possible "
             "stop_gradient or non-diff op in the SH round-trip fixer"
         )
+        # The gradient must pass THROUGH the fixer: the anchored mass of the
+        # output does not depend on the input, so its derivative vanishes.
+        def mass(lnps_hat_data, step=True):
+            state = state0._replace(
+                lnps_hat=state0.lnps_hat.replace(data=lnps_hat_data))
+            return model.compute_mass(
+                model.step(state, 600.0) if step else state)
+
+        x0 = state0.lnps_hat.data
+        scale = jnp.max(jnp.abs(jax.grad(mass)(x0, step=False)))
+        assert float(jnp.max(jnp.abs(jax.grad(mass)(x0)))) < 1e-10 * float(scale)
+        # ... while the other pressure modes still carry it (not detached).
+        def modes(lnps_hat_data):
+            state = state0._replace(
+                lnps_hat=state0.lnps_hat.replace(data=lnps_hat_data))
+            return jnp.sum(jnp.real(model.step(state, 600.0).lnps_hat.data[1:]))
+
+        assert float(jnp.max(jnp.abs(jax.grad(modes)(x0)[1:]))) > 0.0
         # Holomorphic AD on complex inputs yields complex gradients.
         assert grad.dtype == jnp.complex128, (
             f"Expected complex128 gradient on complex lnps_hat input, "
@@ -457,7 +476,7 @@ def test_anchored_step_supports_jax_grad_mpas_nh():
         state0, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
             mesh, n_levels=8)
         cfg = MPASCompressibleEulerConfig(
-            n_acoustic_substeps=10,
+            n_acoustic_substeps=12,
             fix_mass=True, anchor_mass_to_initial=True,
         )
         model = MPASCompressibleEulerModel(
@@ -600,7 +619,7 @@ def test_anchored_step_no_tracer_leak_mpas_nh():
         z_s = jnp.zeros(mesh.nCells, dtype=jnp.float64)
         tm = compute_terrain_metric(z_s, hc)
         cfg = MPASCompressibleEulerConfig(
-            nu_del2=1e4, n_acoustic_substeps=4,
+            nu_del2=1e4, n_acoustic_substeps=6,
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
         state = _add_perturbation_nh(

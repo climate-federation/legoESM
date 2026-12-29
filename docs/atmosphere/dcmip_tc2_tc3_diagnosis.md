@@ -1,5 +1,8 @@
 # DCMIP TC2 / TC3 cube failures — measured diagnosis (2026-08-05/06)
 
+Since 2026-12-27 the case called TC2 here is `legoesm_mountain_gap`: it uses our
+own values, not those of the published DCMIP-2025 case 2 (#3119).
+
 Both NH cube cases have failed since they were added. This records what they
 actually are, because the repository's own prose had them wrong.
 

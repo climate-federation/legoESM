@@ -26,7 +26,6 @@ from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.ocean.init import rest_state_ocean
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
-from legoesm.ocean.dynamics.barotropic import barotropic_substeps
 from legoesm.ocean.dynamics.ocean_model import OceanModel
 from legoesm.ocean.conservation import ocean_conservation_fixer
 
@@ -248,20 +247,6 @@ class TestMPIAwareness:
         assert "cgrid_divergence(" in source
         assert "dgrid_vorticity(" in source
 
-    def test_barotropic_uses_halo_operators(self):
-        """Barotropic substeps should call operators with halo exchange."""
-        import inspect
-        from legoesm.ocean.dynamics.barotropic import (
-            _divergence_raw,
-            _gradient_x_raw,
-        )
-
-        # These should call the full 2D operators (which include pad_halo)
-        div_source = inspect.getsource(_divergence_raw)
-        assert "divergence(" in div_source
-
-        grad_source = inspect.getsource(_gradient_x_raw)
-        assert "gradient_x(" in grad_source
 
     def test_conservation_fixer_produces_correct_output(
         self, grid, z_coord, state, config,

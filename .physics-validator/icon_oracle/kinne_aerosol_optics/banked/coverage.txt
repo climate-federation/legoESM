@@ -1,0 +1,113 @@
+File 'mo_bc_aeropt_kinne.f90'
+Lines executed:82.77% of 267
+Branches executed:85.17% of 688
+Taken at least once:57.70% of 688
+Calls executed:47.86% of 140
+--
+File 'src/shared/mo_bcs_time_interpolation.f90'
+Lines executed:97.44% of 39
+Branches executed:100.00% of 2
+Taken at least once:100.00% of 2
+Calls executed:100.00% of 17
+RESULT coverage set_bc_aeropt_kinne (ICON lines 372-677): 106 executable lines, 3 never executed, 1 lines with a branch never taken
+  never-executed 437: WRITE (message_text,'(A,I4,A,I4)') 'Stale data: requested year is', current_date%date%year, &
+  never-executed 438: & ' but data is for ', pre_year(jg)
+  never-executed 439: CALL finish('mo_bc_aeropt_kinne:set_bc_aeropt_kinne', message_text)
+  untaken-branch 436: IF (is_transient(jg) .AND. current_date%date%year /= pre_year(jg)) THEN
+RESULT coverage su_bc_aeropt_kinne (ICON lines 75-176): 51 executable lines, 2 never executed, 14 lines with a branch never taken
+  never-executed 107: imonth_beg = 0
+  never-executed 108: imonth_end = 13
+  untaken-branch 104: IF ( nyears > 1 ) THEN
+  untaken-branch 119: IF ( jg == 1 ) THEN
+  untaken-branch 120: ALLOCATE(ext_aeropt_kinne(n_dom))
+  untaken-branch 146: ALLOCATE(ext_aeropt_kinne(jg)%aod_c_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 147: ALLOCATE(ext_aeropt_kinne(jg)%aod_f_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 148: ALLOCATE(ext_aeropt_kinne(jg)%ssa_c_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 149: ALLOCATE(ext_aeropt_kinne(jg)%ssa_f_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 150: ALLOCATE(ext_aeropt_kinne(jg)%asy_c_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 151: ALLOCATE(ext_aeropt_kinne(jg)%asy_f_s(nblks_len,nbndsw,nblks,imonth_beg:imonth_end))
+  untaken-branch 152: ALLOCATE(ext_aeropt_kinne(jg)%aod_c_f(nblks_len,nbndlw,nblks,imonth_beg:imonth_end))
+  untaken-branch 153: ALLOCATE(ext_aeropt_kinne(jg)%ssa_c_f(nblks_len,nbndlw,nblks,imonth_beg:imonth_end))
+  untaken-branch 154: ALLOCATE(ext_aeropt_kinne(jg)%asy_c_f(nblks_len,nbndlw,nblks,imonth_beg:imonth_end))
+  untaken-branch 155: ALLOCATE(ext_aeropt_kinne(jg)%z_km_aer_c_mo(nblks_len,lev_clim,nblks,imonth_beg:imonth_end))
+  untaken-branch 156: ALLOCATE(ext_aeropt_kinne(jg)%z_km_aer_f_mo(nblks_len,lev_clim,nblks,imonth_beg:imonth_end))
+RESULT coverage shift_months_bc_aeropt_kinne (ICON lines 181-217): 22 executable lines, 22 never executed, 13 lines with a branch never taken
+  never-executed 181: SUBROUTINE shift_months_bc_aeropt_kinne(p_patch)
+  never-executed 187: jg = p_patch%id
+  never-executed 189: IF ( .NOT. ALLOCATED(ext_aeropt_kinne) ) &
+  never-executed 191: &              'ext_aeropt_kinne is not allocated')
+  never-executed 193: IF ( imonth_beg > 0 .OR. imonth_end < 13 ) THEN
+  never-executed 195: & ' Kinne aerosols are allocated for months ', imonth_beg, ' to ', imonth_end, 'only.'
+  never-executed 196: CALL message('mo_bc_aeropt_kinne:shift_months_bc_aeropt_kinne', message_text)
+  never-executed 198: & ' Kinne aerosols are not allocated over required range 0 to 13.')
+  never-executed 202: & ' Copy kinne aerosol for months 12:13 to months 0:1 '
+  never-executed 203: CALL message('mo_bc_aeropt_kinne:shift_months_bc_aeropt_kinne', message_text)
+  never-executed 205: ext_aeropt_kinne(jg)% aod_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_c_s(:,:,:,12:13)
+  never-executed 206: ext_aeropt_kinne(jg)% aod_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_f_s(:,:,:,12:13)
+  never-executed 207: ext_aeropt_kinne(jg)% ssa_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_c_s(:,:,:,12:13)
+  never-executed 208: ext_aeropt_kinne(jg)% ssa_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_f_s(:,:,:,12:13)
+  never-executed 209: ext_aeropt_kinne(jg)% asy_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_c_s(:,:,:,12:13)
+  never-executed 210: ext_aeropt_kinne(jg)% asy_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_f_s(:,:,:,12:13)
+  never-executed 211: ext_aeropt_kinne(jg)% aod_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_c_f(:,:,:,12:13)
+  never-executed 212: ext_aeropt_kinne(jg)% ssa_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_c_f(:,:,:,12:13)
+  never-executed 213: ext_aeropt_kinne(jg)% asy_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_c_f(:,:,:,12:13)
+  never-executed 214: ext_aeropt_kinne(jg)% z_km_aer_c_mo(:,:,:,0:1) = ext_aeropt_kinne(jg)% z_km_aer_c_mo(:,:,:,12:13)
+  never-executed 215: ext_aeropt_kinne(jg)% z_km_aer_f_mo(:,:,:,0:1) = ext_aeropt_kinne(jg)% z_km_aer_f_mo(:,:,:,12:13)
+  never-executed 217: END SUBROUTINE shift_months_bc_aeropt_kinne
+  untaken-branch 189: IF ( .NOT. ALLOCATED(ext_aeropt_kinne) ) &
+  untaken-branch 193: IF ( imonth_beg > 0 .OR. imonth_end < 13 ) THEN
+  untaken-branch 205: ext_aeropt_kinne(jg)% aod_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_c_s(:,:,:,12:13)
+  untaken-branch 206: ext_aeropt_kinne(jg)% aod_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_f_s(:,:,:,12:13)
+  untaken-branch 207: ext_aeropt_kinne(jg)% ssa_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_c_s(:,:,:,12:13)
+  untaken-branch 208: ext_aeropt_kinne(jg)% ssa_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_f_s(:,:,:,12:13)
+  untaken-branch 209: ext_aeropt_kinne(jg)% asy_c_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_c_s(:,:,:,12:13)
+  untaken-branch 210: ext_aeropt_kinne(jg)% asy_f_s(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_f_s(:,:,:,12:13)
+  untaken-branch 211: ext_aeropt_kinne(jg)% aod_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% aod_c_f(:,:,:,12:13)
+  untaken-branch 212: ext_aeropt_kinne(jg)% ssa_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% ssa_c_f(:,:,:,12:13)
+  untaken-branch 213: ext_aeropt_kinne(jg)% asy_c_f(:,:,:,0:1) = ext_aeropt_kinne(jg)% asy_c_f(:,:,:,12:13)
+  untaken-branch 214: ext_aeropt_kinne(jg)% z_km_aer_c_mo(:,:,:,0:1) = ext_aeropt_kinne(jg)% z_km_aer_c_mo(:,:,:,12:13)
+  untaken-branch 215: ext_aeropt_kinne(jg)% z_km_aer_f_mo(:,:,:,0:1) = ext_aeropt_kinne(jg)% z_km_aer_f_mo(:,:,:,12:13)
+RESULT coverage read_bc_aeropt_kinne (ICON lines 223-366): 40 executable lines, 13 never executed, 11 lines with a branch never taken
+  never-executed 278: CALL shift_months_bc_aeropt_kinne(p_patch)
+  never-executed 287: IF ( pre_year(jg) > -HUGE(1) ) THEN
+  never-executed 289: imonthb = 2
+  never-executed 292: imonthb = tiw_beg%month1
+  never-executed 293: IF ( imonthb == 12 .AND. time_config%tc_startdate%date%month == 1 ) imonthb = 0
+  never-executed 296: IF ( mtime_current%date%year < time_config%tc_stopdate%date%year ) THEN
+  never-executed 297: imonthe = 13
+  never-executed 300: IF ( tiw_end%month2 == 1 .AND. time_config%tc_stopdate%date%month == 12 ) THEN
+  never-executed 301: imonthe = 13
+  never-executed 303: imonthe = tiw_end%month2
+  never-executed 305: IF ( imonthb == 2 .AND. imonthe < imonthb ) THEN
+  never-executed 306: pre_year(jg) = mtime_current%date%year
+  never-executed 307: RETURN
+  untaken-branch 244: IF ( pre_year(jg) == -HUGE(1) ) THEN
+  untaken-branch 249: IF (ltimer) CALL timer_start(timer_coupling)
+  untaken-branch 256: IF (ltimer) CALL timer_stop(timer_coupling)
+  untaken-branch 273: IF (iyear > pre_year(jg)) THEN
+  untaken-branch 277: IF ( pre_year(jg) > -HUGE(1) ) THEN
+  untaken-branch 285: IF ( nyears > 1 ) THEN
+  untaken-branch 287: IF ( pre_year(jg) > -HUGE(1) ) THEN
+  untaken-branch 293: IF ( imonthb == 12 .AND. time_config%tc_startdate%date%month == 1 ) imonthb = 0
+  untaken-branch 296: IF ( mtime_current%date%year < time_config%tc_stopdate%date%year ) THEN
+  untaken-branch 300: IF ( tiw_end%month2 == 1 .AND. time_config%tc_stopdate%date%month == 12 ) THEN
+  untaken-branch 305: IF ( imonthb == 2 .AND. imonthe < imonthb ) THEN
+RESULT coverage read_months_bc_aeropt_kinne (ICON lines 685-810): 37 executable lines, 5 never executed, 8 lines with a branch never taken
+  never-executed 729: 'months to be read outside valid range 0<=imnthb<=imnthe<=13, ', &
+  never-executed 730: 'imnthb=', imnthb, ', imnthe=', imnthe
+  never-executed 732: &         message_text)
+  never-executed 738: WRITE(cfname2,'(a,a,i2.2)') cfname,'_DOM',jg
+  never-executed 739: cfname2_tlen = LEN_TRIM(cfname2)
+  untaken-branch 687: zaod,             zssa,             zasy,               zaer_ex,         &
+  untaken-branch 727: IF (imnthb < 0 .OR. imnthe < imnthb .OR. imnthe > 13 ) THEN
+  untaken-branch 737: IF (n_dom > 1) THEN
+  untaken-branch 741: cfname2=cfname
+  untaken-branch 756: cfnameyear=cfname2(1:cfname2_tlen)//'.nc'
+  untaken-branch 772: cfnameyear=TRIM(cfname2)//'.nc'
+  untaken-branch 792: cfnameyear=cfname2(1:cfname2_tlen)//'.nc'
+  untaken-branch 810: END SUBROUTINE read_months_bc_aeropt_kinne
+RESULT coverage read_single_month_bc_aeropt_kinne (ICON lines 812-848): 10 executable lines, 0 never executed, 3 lines with a branch never taken
+  untaken-branch 813: caod, cssa, casy, caer_ex, zaod, zssa, zasy, zaer_ex, &
+  untaken-branch 826: &            ' reading from file '//TRIM(ADJUSTL(cfnameyear)))
+  untaken-branch 848: END SUBROUTINE read_single_month_bc_aeropt_kinne
+RESULT coverage calculate_time_interpolation_weights (ICON lines 44-122): 38 executable lines, 0 never executed, 0 lines with a branch never taken

@@ -247,6 +247,7 @@ class TestKernelRegistries:
             "kessler", "sundqvist", "seifert_beheng", "morrison",
             "thompson", "p3", "sdm", "fast_sbm", "ml_emulator", "ifs_cloudsc",
             "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
+            "thompson_aerosol",
         }
         assert expected == set(MICROPHYSICS_REGISTRY.keys())
 
@@ -608,7 +609,7 @@ def test_compiled_pipeline_icon_stage5(request, grid_fixture, scheme, variant):
     grid = request.getfixturevalue(grid_fixture)
     options = dict(microphysics=scheme, kessler_variant=variant)
     if scheme == "icon_cloudice2mom":
-        with pytest.raises(ValueError, match="compiled physics pipeline.*n_inact"):
+        with pytest.raises(ValueError, match=r"'icon_cloudice2mom' requires named tracers \['n_inact'\]"):
             _run_physics_step(grid, **options)
     else:
         out, pipeline = _run_physics_step(grid, **options)

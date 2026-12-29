@@ -11,6 +11,7 @@ build (audit 2026-06-10: microphysics p3/ml_emulator raised
 ``cubed_sphere``, a grid they can never construct on).
 """
 
+import jax
 import pytest
 
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
@@ -26,6 +27,8 @@ from legoesm.driver.physics_pipeline import (
     _resolve_microphysics,
     _resolve_turbulence,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 # Mirrors of the membership tuples in ExperimentConfig.validate_strict
 # (driver/config.py).  Keep in sync — test_validate_strict_coverage.py
@@ -236,7 +239,7 @@ class TestDataDrivenRowsBuildable:
     def test_ucast_driver_default_sizes_channels_to_nlev(self):
         """The driver must size the default U-Cast network to 4*nlev+2
         (the ERA5-13-level default of 54 would fail the model ctor)."""
-        from legoesm.ml.channel_packing import PE3DChannelSpec
+        from legoesm.atmosphere.dynamics.neural.channel_packing import PE3DChannelSpec
 
         nlev = 8
         config = ExperimentConfig(

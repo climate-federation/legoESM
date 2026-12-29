@@ -23,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests/ice/unit"))
 import test_si3_o9_zdf_dh_temp as o9  # noqa: E402
+from scripts.validate.shared import si3_columns  # noqa: E402
 
 ZERO_FIELDS = ("evap_ice", "qprec_ice", "sprecip", "qsr_ice", "qtr_ice_top", "qsb_ice_bot", "fhld", "qns_ice",
                "h_s", "hfx_err_dif")
@@ -36,8 +38,8 @@ def candidates(n_random: int, seed: int = 16):
     """Deterministic candidate cells: structured zero mutations, ``n_random`` random ones, then melt-outs."""
     for s in range(6):
         r = np.random.default_rng(s)
-        for kind in o9.KINDS:
-            base = o9._cell(r, kind)
+        for kind in si3_columns.KINDS:
+            base = si3_columns._cell(r, kind)
             yield base
             for f in ZERO_FIELDS:
                 for z in (0.0, -0.0):
@@ -50,8 +52,8 @@ def candidates(n_random: int, seed: int = 16):
                 yield c
     rng = np.random.default_rng(seed)
     for _ in range(n_random):
-        kind = o9.KINDS[int(rng.integers(len(o9.KINDS)))]
-        c = o9._cell(np.random.default_rng(int(rng.integers(1 << 30))), kind)
+        kind = si3_columns.KINDS[int(rng.integers(len(si3_columns.KINDS)))]
+        c = si3_columns._cell(np.random.default_rng(int(rng.integers(1 << 30))), kind)
         for f in SCALARS:
             if rng.random() < 0.3:
                 c[f] = float(rng.choice([0.0, -0.0]))
@@ -62,33 +64,33 @@ def candidates(n_random: int, seed: int = 16):
             if rng.random() < 0.3:
                 c[f] = float(rng.choice([0.0, -0.0]))
         if rng.random() < 0.3:
-            c["t_su"] = o9.RT0
+            c["t_su"] = si3_columns.RT0
         if rng.random() < 0.2:
-            c["t_s"] = [o9.RT0] * len(c["t_s"])
+            c["t_s"] = [si3_columns.RT0] * len(c["t_s"])
         yield c
     for s in range(6):  # melt-out: no snow, -0 evaporation, surface at rt0, -0 accumulators
-        for kind in o9.KINDS:
+        for kind in si3_columns.KINDS:
             for qns in (1.0e3, 1.0e4, 1.0e5):
-                c = o9._cell(np.random.default_rng(s), kind)
-                c.update(h_s=0.0, sprecip=0.0, evap_ice=-0.0, t_su=o9.RT0, qns_ice=qns)
-                for f in o9.FLUXES:
+                c = si3_columns._cell(np.random.default_rng(s), kind)
+                c.update(h_s=0.0, sprecip=0.0, evap_ice=-0.0, t_su=si3_columns.RT0, qns_ice=qns)
+                for f in si3_columns.FLUXES:
                     c["flux_" + f] = -0.0
                 yield c
 
 
 def oracle_bits(cell, nml, swap=()):
     """(leaf -> bytes, site -> tie count) for one cell, ``swap`` sites with flipped roles; None on a trap."""
-    o9.SWAP.clear()
-    o9.SWAP.update(swap)
-    o9.TIES.clear()
+    si3_columns.SWAP.clear()
+    si3_columns.SWAP.update(swap)
+    si3_columns.TIES.clear()
     try:
         rows = o9._oracle_rows([cell], nml)
     except (ZeroDivisionError, ValueError, OverflowError):
         return None, {}
     finally:
-        o9.SWAP.clear()
+        si3_columns.SWAP.clear()
     leaves = o9._oracle_leaves(rows)
-    return {k: o9._bits(v).tobytes() for k, v in leaves.items()}, dict(o9.TIES)
+    return {k: o9._bits(v).tobytes() for k, v in leaves.items()}, dict(si3_columns.TIES)
 
 
 def to_hex(cell):
@@ -102,7 +104,7 @@ def from_hex(cell):
 
 
 def search(n_random: int, seed: int = 16) -> dict:
-    nml = o9._deck()
+    nml = si3_columns._deck()
     found, tied, first_tie, n, traps = {}, {}, {}, 0, 0
     for i, c in enumerate(candidates(n_random, seed)):
         n += 1

@@ -23,6 +23,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "valida
 import production_ad_map as pam  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _model_as_it_was(monkeypatch):
+    """The tool changes model modules in place; put them back after each test."""
+    import legoesm.atmosphere.physics.combined as comb
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    monkeypatch.setattr(subcolumns, "cam_seed_shift", subcolumns.cam_seed_shift)
+    monkeypatch.setattr(_warm_rain, "MG2_TRACE_GRADIENT_FLOOR",
+                        _warm_rain.MG2_TRACE_GRADIENT_FLOOR)
+    monkeypatch.setattr(pam, "RAD_FP64", pam.RAD_FP64)
+    for name in pam._SPIED:
+        monkeypatch.setattr(comb, name, getattr(comb, name))
+
+
 def test_grad_check_on_a_known_linear_map():
     A = jnp.asarray([[1.0, 2.0], [3.0, -1.0]])
     x = {"T": jnp.asarray([0.5, -0.25]), "q_v": jnp.asarray([2.0, 1.0])}
@@ -62,6 +76,172 @@ def test_spies_record_first_concrete_call_and_keep_markers(monkeypatch):
     assert float(args[0][0]) == 1.0 and kw == {"scale": 2.0}
 
 
+def test_held_cloud_sample_does_not_see_the_pressure():
+    from legoesm.atmosphere.physics.clouds import subcolumns
+    p = jnp.asarray([[5.0e4, 1.0e5 + 0.25], [5.0e4, 1.0e5 + 0.25]])
+    cf = jnp.asarray([[0.3, 0.6], [0.3, 0.6]])
+
+    def mask(p):
+        return subcolumns.generate_subcolumns(cf, 8, subcolumns.cam_seed_shift(p), width=1e-3)
+
+    assert not jnp.array_equal(mask(p), mask(p + 0.3))      # production: a new draw
+    pam.hold_cloud_sample()
+    assert jnp.array_equal(mask(p), mask(p + 0.3))
+    assert not jnp.array_equal(mask(p)[:, 0], mask(p)[:, 1])   # columns still differ
+    parse = pam.build_parser().parse_args
+    assert parse(["--stage", "step"]).hold_cloud_sample
+    assert not parse(["--stage", "step", "--no-hold-cloud-sample"]).hold_cloud_sample
+
+
+class _Exported(Exception):
+    """main() got as far as exporting the model's step."""
+
+
+def _main_up_to_the_export(monkeypatch, *argv, chunk=0):
+    from types import SimpleNamespace
+
+    def export():
+        raise _Exported
+
+    monkeypatch.setattr(pam, "build_driver", lambda *a: SimpleNamespace(
+        config=SimpleNamespace(rrtmgp_column_chunk_size=chunk),
+        export_mpas_step=export))
+    with pytest.raises(_Exported):
+        pam.main(list(argv))
+
+
+def test_held_cloud_sample_refuses_radiation_column_chunks(monkeypatch):
+    with pytest.raises(SystemExit, match="radiation-column-chunk"):
+        _main_up_to_the_export(monkeypatch, "--stage", "step", chunk=64)
+    _main_up_to_the_export(monkeypatch, "--stage", "step")
+    _main_up_to_the_export(monkeypatch, "--stage", "step", "--no-hold-cloud-sample", chunk=64)
+
+
+def test_followed_trace_condensate_has_the_exact_derivative():
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+
+    def slope(q):
+        return float(jax.grad(lambda q: _warm_rain.mg2_absent_gradient_gate(q, q))(q))
+
+    assert slope(1.0e-10) == 0.0        # the model: a trace is held
+    pam.follow_trace_condensate()
+    assert slope(2.0e-18) == 1.0
+    assert slope(0.5e-18) == 0.0        # absent for the scheme itself: still held
+    assert _warm_rain.mg2_number_floor("N_r") == _warm_rain.MG2_QSMALL
+
+
+@pytest.mark.parametrize("argv,follows", [
+    (["--stage", "step"], True),
+    (["--stage", "step", "--no-follow-trace-condensate"], False),
+    (["--stage", "timing"], False),
+    (["--stage", "timing", "--check-windows"], True),
+    (["--stage", "memory"], False),
+    (["--stage", "memory", "--follow-trace-condensate"], True)])
+def test_trace_condensate_is_followed_where_finite_differences_judge(
+        monkeypatch, argv, follows):
+    from legoesm.atmosphere.physics.microphysics import _warm_rain
+    model = _warm_rain.MG2_TRACE_GRADIENT_FLOOR
+    assert model > _warm_rain.MG2_QSMALL
+    _main_up_to_the_export(monkeypatch, *argv)
+    assert _warm_rain.MG2_TRACE_GRADIENT_FLOOR == (
+        _warm_rain.MG2_QSMALL if follows else model)
+
+
+def test_window_verdict_refuses_the_training_gradient():
+    with pytest.raises(SystemExit, match="trace condensate"):
+        pam.main(["--stage", "timing", "--check-windows", "--no-follow-trace-condensate"])
+
+
+def _run_check_windows(monkeypatch, *argv, derivative=1.0, started=None):
+    """``main`` on a three-line model; ``derivative`` scales the gradient of q_v and
+    ``started`` collects the step each segment starts from."""
+    import collections
+    from types import SimpleNamespace
+
+    import legoesm.driver.mpas_diff_step as mds
+    from legoesm.core.field import Field
+    S = collections.namedtuple("S", "T tracers")
+
+    def field(a, name):
+        return Field(data=a, name=name, units="1")
+
+    def export(day):
+        temp = 280.0 + day + jnp.arange(12.0).reshape(4, 3)
+        state = S(field(temp, "T"), {"q_v": field(1e-3 + 1e-5 * temp, "q_v"),
+                                  "q_r": field(jnp.zeros((4, 3)), "q_r")})
+        return dict(state=state, phys_state=jnp.zeros(()), forcing={"day": day},
+                    model=SimpleNamespace(mesh=None, sigma_coord=None), land_k=1,
+                    calendar=lambda step: (1.0, 0.0), phys_update_steps=1,
+                    rad_update_steps=1)
+
+    def segment(exp, s, p, n, forcing=None, clock=None, step0=0, **kw):
+        if started is not None:
+            started.append(step0)
+        temp, q = s.T.data, s.tracers["q_v"].data
+        q1 = q * jnp.exp(-0.01 * n * (temp - 280.0))
+        q1 = derivative * q1 + jax.lax.stop_gradient((1.0 - derivative) * q1)
+        return S(field(temp + 100.0 * n * jnp.tanh(q), "T"),
+                 {"q_v": field(q1, "q_v"), "q_r": s.tracers["q_r"]}), p
+
+    def stack(exps, n):
+        one = [(e["state"], e["phys_state"], e["forcing"], {}) for e in exps]
+        return jax.tree_util.tree_map(lambda *a: jnp.stack(a), *one)
+
+    def driver(argv, resolution, n_steps):
+        day = float(argv[argv.index("--start-day") + 1]) if "--start-day" in argv else 0.0
+        return SimpleNamespace(export_mpas_step=lambda: export(day), config=SimpleNamespace(
+            rrtmgp_column_chunk_size=0, start_day=0.0))
+    monkeypatch.setattr(mds, "mpas_segment", segment)
+    monkeypatch.setattr(mds, "stack_windows", stack)
+    monkeypatch.setattr(pam, "build_driver", driver)
+    return pam.main(["--stage", "timing", "--check-windows", "--timing-steps", "2",
+                     "--repeats", "1", *argv])
+
+
+_TWO = ("--batch", "2", "--schedule", "uniform", "--window-spacing-days", "3")
+
+
+@pytest.mark.parametrize("batch", [("--batch", "1"), (), _TWO], ids=["1", "default", "2"])
+def test_check_windows_judges_every_field_of_every_window(monkeypatch, capsys, batch):
+    """--batch 1 (the default) used to skip every check and exit 0 (#2679)."""
+    import json
+
+    def rows():
+        return {(r["window"], r["field"]): r["verdict"] for r in (
+            json.loads(ln.removeprefix("GRADIENT_VERDICT "))
+            for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("GRADIENT_VERDICT "))}
+    windows = (0, 1) if batch == _TWO else (0,)
+    want = {(b, k): v for b in windows for k, v in (
+        ("T", "RIGHT"), ("q_v", "RIGHT"), ("q_r", "NO_RESPONSE"))}
+    assert _run_check_windows(monkeypatch, *batch) == 0
+    assert rows() == want
+    assert _run_check_windows(monkeypatch, *batch, derivative=1.01) == 1
+    assert rows() == {k: "WRONG" if k[1] == "q_v" else v for k, v in want.items()}
+
+
+def test_a_window_from_a_later_step_keeps_its_clock(monkeypatch):
+    started = []
+    assert _run_check_windows(monkeypatch, "--at-step", "3", started=started) == 0
+    assert started[0] == 0 and set(started[1:]) == {3}      # the spin-up, then the window
+
+
+def test_check_windows_that_checks_nothing_fails(monkeypatch, capsys):
+    assert _run_check_windows(monkeypatch, "--timing-steps", "") == 4
+    assert "NOTHING WAS CHECKED" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="--stage timing"):
+        pam.main(["--stage", "step", "--check-windows"])
+
+
+@pytest.mark.parametrize("argv,fp64", [
+    (("--check-windows",), True), ((), False), (("--rad-fp64",), True),
+    (("--check-windows", "--no-rad-fp64"), False)])
+def test_radiation_is_double_where_finite_differences_judge(monkeypatch, capsys, argv, fp64):
+    _main_up_to_the_export(monkeypatch, "--stage", "timing", *argv)
+    assert f"rad_fp64={fp64} " in capsys.readouterr().out
+    assert pam.RAD_FP64 is fp64
+
+
 def test_state_roundtrip_helpers():
     import collections
 
@@ -71,6 +251,7 @@ def test_state_roundtrip_helpers():
     S = collections.namedtuple("S", "T tracers")
     st = S(T=T, tracers={"q_v": q})
     x = pam._state_x(st)
+    assert set(pam.state_fields(st)) == {"T", "q_v"}
     x2 = {"T": x["T"] + 1.0, "q_v": x["q_v"] * 2.0}
     st2 = pam._with_x(st, x2)
     assert float(st2.T.data[0, 0]) == 2.0

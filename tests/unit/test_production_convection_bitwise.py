@@ -1,11 +1,17 @@
-"""CPU fp64 convection outputs and carries banked at 65a8e07705.
+"""CPU fp64 convection outputs and carries, bit for bit those of an earlier commit.
 
 The Sundqvist deck selects smooth Bechtold. The faithful arm selects
 CUMASTRN with the same deck's IFS settings and defaults for the two
 legacy-only overrides that CUMASTRN rejects. The MPAS production deck
 selects Zhang–McFarlane. Each arm uses the public column entry point.
+
+The reference commit is 986f299b92 (#3080).  Its arrays were then compared with those
+stored at 65a8e07705: equal bit for bit, except dT_dt, dq_v_dt and dq_r_conv_dt of
+bechtold_sundqvist, which the implicit transport of the change moved by at most
+5.3e-12 relative.
 """
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -24,12 +30,12 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.driver.physics_pipeline import convection_config_for
 from legoesm.driver.run_config_yaml import load_yaml_config
 from scripts.run.run_amip import build_arg_parser, build_config_from_args
+from tests._code_at_commit import arrays_at, assert_same_bits
 from tests.atmosphere import test_bechtold_ifs_oracle as ifs_oracle
 from tests.atmosphere import test_tiedtke_wrf_oracle as wrf_oracle
 
 _ROOT = Path(__file__).resolve().parents[2]
-_BASE = "65a8e077058cad07f5c6690ae512d6eae6a3c038"
-_BANK = Path(__file__).with_name("fixtures") / "production_convection_65a8e07705.npz"
+_BASE = "986f299b92"
 _CASES = {
     "bechtold_sundqvist": ifs_oracle._GROUPS,
     "bechtold_ifs": ifs_oracle._GROUPS,
@@ -38,8 +44,8 @@ _CASES = {
 }
 
 
-@pytest.fixture(autouse=True)
-def cpu_fp64():
+@contextlib.contextmanager
+def _cpu_fp64():
     previous = get_policy()
     with jax.default_device(jax.devices("cpu")[0]), jax.enable_x64():
         set_policy(PrecisionPolicy.fp64())
@@ -47,6 +53,12 @@ def cpu_fp64():
             yield
         finally:
             set_policy(previous)
+
+
+@pytest.fixture(autouse=True)
+def cpu_fp64():
+    with _cpu_fp64():
+        yield
 
 
 def _deck(name):
@@ -103,10 +115,11 @@ def _call(case, group, *, koe_config=None):
 def _snapshot(result):
     output, *carries = result
     fields = output._asdict()
-    # The KOE plume and lightning diagnostics postdate the baseline and
-    # must be absent in these production configurations.
-    for name in ("icon_koe_convection", "lpi", "mlpi", "koi", "lfd"):
-        assert fields.pop(name) is None
+    # The KOE plume, the lightning diagnostics and the Kain-Fritsch energy
+    # correction are None in these production configurations; the reference commit
+    # has no energy correction yet.
+    for name in ("icon_koe_convection", "lpi", "mlpi", "koi", "lfd", "energy_correction"):
+        assert fields.pop(name, None) is None
     tree = {"output": fields, "carries": carries}
     leaves, _ = jax.tree_util.tree_flatten_with_path(tree, is_leaf=lambda x: x is None)
     snapshot = {}
@@ -120,24 +133,30 @@ def _snapshot(result):
     return snapshot
 
 
+def _all_outputs():
+    with _cpu_fp64():
+        return {f"{case}/{group}/{key}": array
+                for case, groups in _CASES.items() for group in groups
+                for key, array in _snapshot(_call(case, group)).items()}
+
+
+@pytest.fixture(scope="module")
+def base_outputs(tmp_path_factory):
+    return arrays_at(_BASE, __file__, "_all_outputs", tmp_path_factory.mktemp("base"),
+                     paths=("scripts", "config"))
+
+
 @pytest.mark.parametrize("case,groups", _CASES.items(), ids=_CASES)
-def test_convection_matches_merge_base(case, groups):
-    with np.load(_BANK, allow_pickle=False) as bank:
-        assert bank["commit"].item() == _BASE
-        active = False
-        for group in groups:
-            prefix = f"{case}/{group}/"
-            result = _call(case, group)
-            active |= np.any(np.asarray(result[0].convective_mask) > 0)
-            actual = _snapshot(result)
-            expected = {key.removeprefix(prefix) for key in bank.files if key.startswith(prefix)}
-            assert actual.keys() == expected, prefix
-            for key, array in actual.items():
-                ref = bank[prefix + key]
-                label = prefix + key
-                assert array.shape == ref.shape and array.dtype == ref.dtype, label
-                assert array.tobytes() == ref.tobytes(), label
-        assert active, case
+def test_convection_matches_the_reference_commit(case, groups, base_outputs):
+    active = False
+    for group in groups:
+        prefix = f"{case}/{group}/"
+        result = _call(case, group)
+        active |= np.any(np.asarray(result[0].convective_mask) > 0)
+        assert_same_bits({prefix + key: array for key, array in _snapshot(result).items()},
+                         {key: array for key, array in base_outputs.items()
+                          if key.startswith(prefix)})
+    assert active, case
 
 
 @pytest.mark.parametrize("case,group", [("bechtold_ifs", "L32"), ("tiedtke", "F1")])

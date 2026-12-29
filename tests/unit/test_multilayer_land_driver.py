@@ -12,6 +12,7 @@ is offline + portable (no NetCDF, no network, no /tmp dependence).
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver
+
+jax.config.update("jax_enable_x64", True)
 
 
 _LOADER_HEADS = []   # the air-entry head each load_clm_surface call received
@@ -1192,6 +1195,81 @@ def test_soil_water_numerics_reach_the_mpas_land_and_the_run_record(monkeypatch,
     assert rec["land_soil_vg_air_entry_m"] == -0.05
 
 
+def test_ice_sheet_firn_density_reaches_the_land_tile(monkeypatch):
+    """The option exchanges the heat values of glacier cells in the deployed tile and of no other cell."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    glacier = jnp.asarray([0.0, 1.0, 1.0])
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {
+        **_fake_surface_map(*a, **k), "glacier_frac": glacier})
+    base = _small_cfg()._replace(land_soil_freeze_thaw=True)
+    lat, lon = np.zeros(3), np.arange(3.0)
+    ice, firn = (build_multilayer_land_tile(base._replace(land_ice_sheet_firn_density_kg_m3=r), lat, lon, None)[
+        "cfg"].thermal for r in (None, 400.0))
+    for k in ("C_soil", "k_solid"):
+        a, b = np.asarray(getattr(ice, k))[:, 0], np.asarray(getattr(firn, k))[:, 0]
+        assert a[0] == b[0] and (b[1:] < 0.7 * a[1:]).all(), (k, a, b)
+
+
+def test_snow_layers_reach_the_land_tile(monkeypatch):
+    """``land_snow_layers`` sets the conductivity, the store of meltwater and the thin upper
+    layers of the deployed snowpack; the default changes nothing."""
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.snow_column import CLM5_LAYERS, SnowColumnConfig
+    _patch_land_loaders(monkeypatch)
+    base = _small_cfg()._replace(land_snow_scheme="layered")
+    for layers, want in (("equal_mass", SnowColumnConfig()), ("clm5", SnowColumnConfig(**CLM5_LAYERS))):
+        cfg = build_multilayer_land_tile(base._replace(land_snow_layers=layers), np.zeros(3), np.arange(3.0), None)["cfg"]
+        assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
+
+
+def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
+    """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
+    without it the snow would silently stay clean."""
+    import legoesm.land.boundary_data as bd
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    fake = bd.init_land_surface_data
+
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
+                                land_snow_albedo_scheme="snicar")
+    gap = np.zeros((12, 3, 2))
+    gap[4, 1, 0] = np.nan
+    for falls, message in ((None, "has no soot_deposition"), (gap, "has missing values")):
+        def loader(*args, falls=falls, **kwargs):
+            cfg, params, gsd = fake(*args, **kwargs)
+            return cfg, params, SimpleNamespace(**vars(gsd), soot_dust_monthly=falls)
+        monkeypatch.setattr(bd, "init_land_surface_data", loader)
+        with pytest.raises(ValueError, match=message):
+            build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+
+
+def test_surface_water_reaches_the_tile_and_refuses_a_file_without_its_fields(monkeypatch):
+    """``land_surface_water_scheme="clm5"`` reads saturated area and slope from the surface file."""
+    import legoesm.land.boundary_data as bd
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    fake = bd.init_land_surface_data
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_snow_scheme="layered",
+                                land_soil_freeze_thaw=True)
+    tile = lambda c: build_multilayer_land_tile(c, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    assert tile(cfg)["cfg"].surface_water_scheme == "pond"
+    area, slope = np.full((12, 3), 0.1), np.ones(3)
+    for wet in ((None, slope), (area, None), (area * np.nan, slope), (area + 1.0, slope), (area, -slope),
+                (area, slope)):
+        def loader(*args, wet=wet, **kwargs):
+            cfg, params, gsd = fake(*args, **kwargs)
+            return cfg, params, SimpleNamespace(**vars(gsd), saturated_area_monthly=wet[0], slope_deg=wet[1])
+        monkeypatch.setattr(bd, "init_land_surface_data", loader)
+        on = cfg._replace(land_surface_water_scheme="clm5")
+        if wet[0] is area and wet[1] is slope:
+            assert tile(on)["cfg"].surface_water_scheme == "clm5"
+        else:
+            with pytest.raises(ValueError, match="no saturated_area .* and topographic_slope"):
+                tile(on)
+
+
 def test_canopy_b0_stress_and_interception_reach_the_mpas_land(monkeypatch, tmp_path):
     """``land_canopy_stress_b0`` / ``land_canopy_interception`` must survive
     the calibration bake, which rebuilds the surface scheme at its library
@@ -1249,12 +1327,14 @@ def test_canopy_snow_reaches_the_mpas_land(monkeypatch, tmp_path):
     )
     got = {}
     for arm, kw in {"off": {}, "on": dict(
-            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25)}.items():
+            land_canopy_snow=True, land_canopy_snow_temperature_width_K=0.25,
+            land_canopy_two_stream_albedo=True)}.items():
         cfg = base._replace(**kw)
         cfg.validate_strict()
         drv = ModelDriver(cfg, output_dir=tmp_path / arm)
         drv.setup()
         cs = drv.physics.land_ml_cfg.canopy_snow
+        assert drv.physics.land_ml_cfg.canopy_two_stream_albedo is (arm == "on")
         got[arm] = (cs, drv._land_ml_state.W_canopy_snow is not None)
     assert got["off"] == (None, False)
     assert got["on"] == (CanopySnowConfig(temperature_width_K=0.25), True)
@@ -1289,7 +1369,9 @@ def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
     np.testing.assert_array_equal(runs["auto"], runs["on"])
 
 
-def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
+@pytest.mark.parametrize("schedule", [
+    dict(solve_group=64), dict(compact_initial_passes=5, compact_batch_size=512, retry_steps=7)])
+def test_canopy_smoothing_widths_survive_the_calibration(schedule, monkeypatch, tmp_path):
     """The calibration replaces surface_scheme with a fresh two-leaf config, so
     deck widths set before it would be discarded; they must reach the solve."""
     from legoesm.driver.config import DycoreConfig, GridConfig
@@ -1311,17 +1393,17 @@ def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
         land_canopy_rh_cap_smoothing_width=0.02,
         land_canopy_zeta_cap_smoothing_width=0.03,
         land_canopy_most_n_iters=7,
-        land_canopy_solve_group=64,
+        **{f"land_canopy_{k}": v for k, v in schedule.items()},
     )
     d = CanopyConfig()
-    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters,
-            d.solve_group) != (0.02, 0.03, 7, 64)
+    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters) != (0.02, 0.03, 7)
+    assert all(getattr(d, k) != v for k, v in schedule.items())
     base.validate_strict()
     drv = ModelDriver(base, output_dir=tmp_path / "w")
     drv.setup()
     ss = drv.physics.land_ml_cfg.surface_scheme
-    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters,
-            ss.solve_group) == (0.02, 0.03, 7, 64)
+    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters) == (0.02, 0.03, 7)
+    assert {k: getattr(ss, k) for k in schedule} == schedule
 
 
 def test_pipeline_land_tile_gets_moist_lowest_level_density(monkeypatch, tmp_path):
@@ -1597,3 +1679,16 @@ def test_bootstrap_then_regular_call_books_each_sample_once():
                                np.asarray(s[1].precip_total) * 0.5, rtol=1e-15)
     np.testing.assert_array_equal(np.asarray(boot2.sw_down),
                                   np.asarray(s[1].sw_down))
+
+
+def test_clm5_plants_bring_their_leaf_exchange(monkeypatch):
+    """``land_canopy_plant_constants: clm5`` sets CLM5's leaf transfer coefficient (0.01);
+    the calibrated plants keep the canopy's own."""
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    _patch_land_loaders(monkeypatch)
+    base = _canopy_cfg()._replace(land_surface_scheme="two_leaf")
+    for plants, want in (("calibrated", TwoLeafCanopyConfig().cv), ("clm5", 0.01)):
+        cfg = build_multilayer_land_tile(base._replace(land_canopy_plant_constants=plants),
+                                         np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))["cfg"]
+        assert cfg.surface_scheme.cv == want

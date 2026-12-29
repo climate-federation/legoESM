@@ -471,14 +471,16 @@ class TestSpectralNHSolverAxis:
         assert axes == ("nonhydrostatic", "spectral")
 
     def test_all_six_combinations_resolve(self):
-        """All 6 dynamics x discretization combinations should now resolve."""
+        """Each equation set has a finite-volume and a spectral solver.  The cube's
+        is fv3_duo since e137cbf996 (one solver for both hydrostatic settings);
+        the retired names are refused, see tests/unit/test_cube_duo_only.py."""
         from legoesm.atmosphere.dynamics import resolve_solver_name
         expected = {
-            ("shallow_water", "centered"): "cdgrid_shallow_water",
+            ("shallow_water", "latlon_cgrid"): "latlon_cgrid_shallow_water",
             ("shallow_water", "spectral"): "spectral_shallow_water",
-            ("hydrostatic", "centered"): "cdgrid_primitive_equations",
+            ("hydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("hydrostatic", "spectral"): "spectral_primitive_equations",
-            ("nonhydrostatic", "centered"): "cdgrid_compressible_euler",
+            ("nonhydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
             ("nonhydrostatic", "spectral"): "spectral_compressible_euler",
         }
         for (dyn, disc), expected_name in expected.items():
@@ -566,7 +568,7 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
     """Existing rough seed1 state on the census grid, with positive packed q,
     encoded as the J-weighted tracer density J*rho*q."""
     from tests.unit.test_spectral_dealiasing import TestAliasingStabilityNH
-    from legoesm.atmosphere.dynamics.gcm.spectral_nh import dcmip25_tc2_init_spectral
+    from legoesm.atmosphere.dynamics.gcm.spectral_nh import legoesm_tc2_init_spectral
 
     grid = create_gaussian_grid(10)
     hc = create_height_coordinate(10, 30000.0)
@@ -577,7 +579,7 @@ def t29_spectral_fixture(semi_implicit, *, nonflat=False):
         jnp.sin(jnp.linspace(0, jnp.pi, 11)).at[-1].set(0.0),
         (grid.n_lat, grid.n_lon, 11),
     )
-    metric = (dcmip25_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
+    metric = (legoesm_tc2_init_spectral(grid, n_levels=10, subcase="a")[2]
               if nonflat else compute_terrain_metric(jnp.zeros_like(grid.grid_area), hc))
     jac = np.asarray(metric.jacobian)
     assert np.isfinite(jac).all() and np.all(jac > 0)
@@ -714,15 +716,21 @@ class TestT29SpectralMass:
     @pytest.mark.parametrize("semi_implicit", [False, True])
     @pytest.mark.parametrize("nonflat", [False, True])
     @pytest.mark.parametrize("plant", [False, True])
+    @pytest.mark.parametrize("split", [False, True])
     def test_every_stage_conserves_inventory(self, semi_implicit, nonflat, plant,
-                                             monkeypatch):
+                                             split, monkeypatch):
         """Per RK stage (not only end of step): the slow tracer / J*rho'
         tendencies have zero global integral, and every acoustic update keeps
         the tracer and dry inventories.  The generic SSP-RK3 blends are linear
         in these leaves, so stage conservation implies blend conservation.
         ``plant`` corrupts one acoustic output by 1e-10 of the inventory and
-        must be caught (non-vacuity)."""
+        must be caught (non-vacuity).  With ``split`` (the default) the
+        horizontal transport is inside the acoustic update, so the slow
+        tracer tendency is zero."""
         model, state = t29_spectral_fixture(semi_implicit, nonflat=nonflat)
+        model = SpectralCompressibleEulerModel(
+            model.grid, model.height_coord, model.terrain_metric,
+            model.config._replace(substep_horizontal_acoustic=split))
         original_build = model._build_se_functions
         rows = {"slow": [], "acoustic": []}
 
@@ -784,12 +792,13 @@ class TestT29SpectralMass:
         assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
         assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
         for tr_rate, dry_rate, size in rows["slow"]:
-            assert size > 0                           # tracers really advected
+            # tracers advected here (stage-held) or in the acoustic update (split)
+            assert (size == 0) if split else (size > 0)
             assert np.all(np.abs(tr_rate) < 1e-13), tr_rate
             assert abs(dry_rate) < 1e-13, dry_rate
         bad = [np.max(np.abs(tr)) for tr, _, _ in rows["acoustic"]]
         for (tr, dry, size) in rows["acoustic"]:
-            assert size > 0                           # vertical transport acted
+            assert size > 0                           # transport acted
             assert abs(dry) < 1e-13, dry
         if plant:
             assert bad[0] > 1e-11, bad

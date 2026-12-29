@@ -520,15 +520,16 @@ def test_step_1_substep_loop_is_nemos_bit_for_bit_only_with_all_three(off, floor
 # --- round 6: the fold pivot row of the coefficients; the stage velocity -----
 
 # Decision 122 (ORCA2 round 278): these G1 statements also land on the
-# production ORCA2 identity; the np_COR vorticity order and the held top-V
-# exchange stay G1-card-only.
+# production ORCA2 identity; the np_COR vorticity order (round 308) and the
+# top-V exchange (rounds 303-346) followed.
 D122_ORCA2_LANDED = frozenset((
     "barotropic_een_ratio_fold_exchange", "barotropic_een_fe3mask_pivot_row",
     "rk3_stage1_rhs_nemo_literal", "rk3_stage_velocity_written_order",
     "zdf_barotropic_removal_nemo_literal", "rk3_stage_r3f_nemo_literal",
     "barotropic_een_ratio_written_order", "nemo_r3t_stored_product",
     "rk3_stage_r3t_nemo_literal", "nemo_eos_gdept_rounded_product",
-    "rk3_stage_r3uv_nemo_literal"))
+    "rk3_stage_r3uv_nemo_literal", "een_vorticity_written_order",
+    "rk3_fold_exchange_top_v_row"))
 
 
 def _selecting_builders(src, name):

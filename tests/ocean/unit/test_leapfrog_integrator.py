@@ -237,6 +237,7 @@ def test_ab3am4_live_split_runs_no_nan():
         barotropic_coriolis="een", barotropic_coriolis_split="live",
         barotropic_time_filter="nemo_ab3am4",
         nemo_barotropic_filter_alpha=0.07,   # GYRE deck rn_bt_alpha
+        nemo_prognostic_barotropic_state=True,
         _nemo_prognostic_barotropic_velocity=True)
     s = state
     for _ in range(4):
@@ -1070,6 +1071,7 @@ def test_every_bottom_drag_rate_uses_the_step_entry_velocity():
         data=jnp.asarray(0.3 * rng.standard_normal(state.u.data.shape))
         * state.u_mask.data[..., None]))
 
+    import legoesm.ocean.dynamics.ocean_model_latlon_cgrid as _omod
     import legoesm.ocean.dynamics.ocean_pe_latlon_cgrid as _pemod
     seen = []
     orig = _pemod.nemo_bottom_drag_rate_faces
@@ -1078,11 +1080,12 @@ def test_every_bottom_drag_rate_uses_the_step_entry_velocity():
         seen.append((np.asarray(u), np.asarray(v)))
         return orig(u, v, h_k, z_coord, config, grid, **kwargs)
 
-    _pemod.nemo_bottom_drag_rate_faces = _spy
+    # the barotropic loop reads the first name, the model step the second
+    _pemod.nemo_bottom_drag_rate_faces = _omod.nemo_bottom_drag_rate_faces = _spy
     try:
         out = model._step_impl(s0, _DT, surface_forcing=_sf(tau_x=0.05))
     finally:
-        _pemod.nemo_bottom_drag_rate_faces = orig
+        _pemod.nemo_bottom_drag_rate_faces = _omod.nemo_bottom_drag_rate_faces = orig
 
     assert len(seen) >= 2, f"expected the drag helper to fire at several sites, got {len(seen)}"
     u_now, v_now = np.asarray(s0.u.data), np.asarray(s0.v.data)
@@ -1146,6 +1149,7 @@ def test_leapfrog_vmix_drag_rate_uses_the_step_entry_velocity():
                          + 0.4 * rng.standard_normal(s1.u.data.shape))
         * s1.u_mask.data[..., None]))
 
+    import legoesm.ocean.dynamics.ocean_model_latlon_cgrid as _omod
     import legoesm.ocean.dynamics.ocean_pe_latlon_cgrid as _pemod
     seen = []
     orig = _pemod.nemo_bottom_drag_rate_faces
@@ -1154,11 +1158,12 @@ def test_leapfrog_vmix_drag_rate_uses_the_step_entry_velocity():
         seen.append((_tb.extract_stack()[-2].name, np.asarray(u)))
         return orig(u, v, h_k, z_coord, config, grid, **kwargs)
 
-    _pemod.nemo_bottom_drag_rate_faces = _spy
+    # the barotropic loop reads the first name, the model step the second
+    _pemod.nemo_bottom_drag_rate_faces = _omod.nemo_bottom_drag_rate_faces = _spy
     try:
         model._leapfrog_step(s1, _DT, surface_forcing=sf)
     finally:
-        _pemod.nemo_bottom_drag_rate_faces = orig
+        _pemod.nemo_bottom_drag_rate_faces = _omod.nemo_bottom_drag_rate_faces = orig
 
     vmix = [u for name, u in seen if name == "_apply_implicit_vertical_mixing"]
     assert len(vmix) == 1, (

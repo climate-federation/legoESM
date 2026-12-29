@@ -132,7 +132,7 @@ def test_column_budget_closes_and_the_run_is_unchanged(cols):
     rows = m["momentum_rows"]
     np.testing.assert_allclose(rows[:, :, 0].sum(axis=1), m["du_phys_ret"],
                                rtol=0, atol=1e-12 * np.abs(m["du_phys_ret"]).max())
-    from legoesm.diagnostics.process_ledger import ROW_OTHER
+    from legoesm.core.process_ledger import ROW_OTHER
     assert np.abs(rows[:, ROW_OTHER]).max() > 0.0
     assert np.abs(np.delete(rows, ROW_OTHER, axis=1)).max() == 0.0
 

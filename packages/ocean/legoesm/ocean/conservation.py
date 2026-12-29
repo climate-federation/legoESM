@@ -246,10 +246,17 @@ def conservation_fixer_core(
     # Precompute layer thicknesses from the OLD state (before any fixer).
     # Thickness in accumulation precision: a storage-precision Jacobian
     # (eta + H) / H_max rounds the heat/salt measure itself.
+    # Old and corrected thickness at ONE width, the widest input: under the
+    # fp32 policy eta arrives in float64, and a
+    # float32 old thickness then puts a false heat and salt target of
+    # O(1e-7) of the global total in the budget (#2985).
     H_acc = cast(state_new.H_bathy.data, _M, "accumulate")
+    h_dtype = jnp.result_type(H_acc, *(
+        cast(f.data, _M, "accumulate")
+        for f in (state_new.eta, state_old.eta, state_old.H_bathy)))
     h_k_old = compute_layer_thickness(
-        cast(state_old.eta.data, _M, "accumulate"),
-        cast(state_old.H_bathy.data, _M, "accumulate"), z_coord,
+        state_old.eta.data.astype(h_dtype),
+        state_old.H_bathy.data.astype(h_dtype), z_coord,
         min_water_column_m=min_water_column_m,
     )
 
@@ -283,11 +290,8 @@ def conservation_fixer_core(
     # Recompute h_k from the CORRECTED eta so heat/salt integrals use
     # layer thicknesses consistent with the actual post-fix state.
     # Using h_k_old here would conserve against a stale geometry.
-    # At the width eta arrived in (cast never narrows): under the fp32 policy a
-    # float64 eta is what keeps the tracer sums below in float64.
     h_k_corrected = compute_layer_thickness(
-        eta_corrected.astype(cast(state_new.eta.data, _M, "accumulate").dtype),
-        H_acc, z_coord,
+        eta_corrected.astype(h_dtype), H_acc.astype(h_dtype), z_coord,
         min_water_column_m=min_water_column_m,
     )
     h_k_old_acc = cast(h_k_old, _M, "accumulate")

@@ -7,9 +7,9 @@ per-archetype equilibrium SOC; the calibration loss compares it against an
 OBSERVED per-archetype SOC derived from the surfdata organic-carbon field:
 
 * column SOC [kgC/m2] of a grid cell = the vertical integral of the per-layer
-  organic-carbon density over the soil column, ``sum_layer organic * dz`` (from
-  ``global_surface_data.GlobalSurfaceData.organic`` [kg/m3] and the soil-layer
-  thicknesses ``DZSOI`` [m]);
+  organic-carbon density over the soil column, ``sum_layer organic * dz`` (0.58 of
+  the organic matter ``global_surface_data.GlobalSurfaceData.organic`` [kg/m3], and
+  the soil-layer thicknesses ``DZSOI`` [m]);
 * the per-archetype target = the COVER-WEIGHTED mean of that column SOC over the
   grid cells assigned to the archetype (via ``cell_archetype_id`` /
   ``cell_archetype_weight`` from
@@ -25,9 +25,9 @@ calling.  In particular the raw CLM5 surfdata ``ORGANIC`` [kg/m3] is organic
 MATTER (its own units attribute states an assumed carbon content 0.58 gC/gOM = the
 van Bemmelen 1/1.724 factor; ORGANIC saturates at 130 kg/m3 = pure-peat OM
 density), so the Stage-B trainer's ``_load_surfdata_organic`` multiplies it by
-``om_to_oc`` (0.58 for CLM5; 1.0 for a source already in carbon such as HWSD
-``ORG_CARBON``) -- the archetype SOC target must be carbon-consistent with the
-model's ``som_total`` [gC/m2 -> kgC/m2].
+``om_to_oc`` (0.58 for CLM5; 1.0 for a source already in kgC/m3) -- the archetype
+SOC target must be carbon-consistent with the model's ``som_total``
+[gC/m2 -> kgC/m2].
 """
 
 from __future__ import annotations

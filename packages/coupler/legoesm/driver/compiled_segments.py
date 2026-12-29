@@ -58,9 +58,11 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     face_to_cell_winds, facewind_to_cgrid,
 )
 from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
-from legoesm.grids.vertical import HybridSigmaPressureCoordinate
-from legoesm.thermo import saturation_mixing_ratio
-from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    SEGMENT_SAT_ADJUST_RH_WIDTH,
+    saturation_adjustment_increment,
+)
+from legoesm.core.time_utils import day_to_calendar
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +385,8 @@ class SegmentCarry(NamedTuple):
     icon_turb_state: jax.Array = None
     # Option-only KOE carry in L1 row order, as in PhysicsState.qc_sgs.
     qc_sgs: jax.Array = None
+    # WB spectral training alone seeds snow number [1/kg].
+    N_s: jax.Array = None
 
 
 # Keep the original NamedTuple pytree when lightning is off. The extra
@@ -412,7 +416,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                conv_prog_nlev=None, budget_ledger_accum=None,
                precip_frozen_prev=None, precip_frozen_accum=None,
                turb_dq_v_prev=None, evap_sfc_prev=None,
-               ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
+               ice_T_skin=None, N_s=None, zm_pblh_prev=None, zc_T_prev=None,
                zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
                icon_vdiff_land=None, option_moisture=None,
                icon_turb_state=None, qc_sgs=None, convective_sums=None):
@@ -595,6 +599,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                         else _promote(turb_dq_v_prev, storage)),
         evap_sfc_prev=(None if evap_sfc_prev is None
                        else _promote(evap_sfc_prev, storage)),
+        N_s=None if N_s is None else _promote(N_s, storage),
         zm_pblh_prev=(None if zm_pblh_prev is None
                       else _promote(zm_pblh_prev, storage)),
         zc_T_prev=(None if zc_T_prev is None
@@ -944,6 +949,10 @@ class SegmentForcing(NamedTuple):
     # PHYSICAL latent heat (each tile's own L(T, phase)) for the heat
     # consumers.  None (ERA5-prescribed heat only) -> lhflx / L_v(T_sfc).
     sfc_evap_override: jax.Array | None = None
+    # The part of sfc_shflx_override [W/m2, positive up] that is the sensible
+    # heat of the ocean's rain and evaporated water, not turbulence: the heat
+    # boundary books it, the reported sensible flux leaves it out.  None: none.
+    sfc_water_heat_override: jax.Array | None = None
     # Prescribed ERA5 / coupler surface MOMENTUM fluxes — the surface stress
     # [Pa, stress ON THE ATMOSPHERE, opposite in sign to the wind — the
     # convention of surface_layer.compute_surface_fluxes] for this segment.
@@ -1003,10 +1012,12 @@ _ConvectiveSegmentForcing = namedtuple(
     "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
 
 
-# Canonical GHG species ordering for the ghg_vmr array.  The three halogens
-# are present only when the GHG file carries them (else RRTMGP's fixed means);
-# a key missing here is silently dropped from every compiled lane.
-GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4")
+# Canonical GHG species ordering for the ghg_vmr array.  The optional species
+# (three halogens, CO, NO2) are present only when the GHG file carries them
+# (else RRTMGP's fixed means); a key missing here is silently dropped from
+# every compiled lane (test_adapt_cmip6_ghg pins the list to the loader's).
+GHG_SPECIES_ORDER = ("co2", "ch4", "n2o", "cfc11", "cfc12", "cfc22", "ccl4", "cf4",
+                     "co", "no2")
 
 
 def ghg_dict_to_array(ghg_dict: dict | None) -> jax.Array:
@@ -1049,6 +1060,7 @@ def pack_forcing(
     sfc_shflx_override=None,
     sfc_lhflx_override=None,
     sfc_evap_override=None,
+    sfc_water_heat_override=None,
     sfc_taux_override=None,
     sfc_tauy_override=None,
     sfc_lw_up=None,
@@ -1086,6 +1098,10 @@ def pack_forcing(
         (default) leaves the atmosphere computing its own bulk surface fluxes —
         byte-identical for AMIP / standalone runs.  When present the atmosphere
         surface tendency consumes these instead, closing the air-sea budget.
+    sfc_water_heat_override : jax.Array or None
+        Sensible heat of the ocean's rain and evaporated water [W/m2, positive
+        UP], ADDED here to ``sfc_shflx_override`` so that every consumer of
+        that flux books it; carried along so the reported flux can leave it out.
     sfc_taux_override, sfc_tauy_override : jax.Array or None
         Prescribed surface momentum flux [Pa, stress ON THE ATMOSPHERE,
         opposite in sign to the wind] for this segment (grid-shaped, like
@@ -1148,6 +1164,8 @@ def pack_forcing(
         sfc_shflx_override=(
             None if sfc_shflx_override is None
             else jnp.asarray(sfc_shflx_override)
+            if sfc_water_heat_override is None
+            else jnp.asarray(sfc_shflx_override) + sfc_water_heat_override
         ),
         sfc_lhflx_override=(
             None if sfc_lhflx_override is None
@@ -1156,6 +1174,10 @@ def pack_forcing(
         sfc_evap_override=(
             None if sfc_evap_override is None
             else jnp.asarray(sfc_evap_override)
+        ),
+        sfc_water_heat_override=(
+            None if sfc_water_heat_override is None
+            else jnp.asarray(sfc_water_heat_override)
         ),
         sfc_taux_override=(
             None if sfc_taux_override is None
@@ -1205,6 +1227,7 @@ GRID_SHAPED_FORCING_FIELDS = (
     "sst", "sic", "solar_weights", "o3_vmr", "aerosol_od", "aerosol_lw_od",
     "sfc_albedo_override", "sfc_T_override", "sfc_emissivity_override",
     "sfc_shflx_override", "sfc_lhflx_override", "sfc_evap_override",
+    "sfc_water_heat_override",
     "sfc_taux_override", "sfc_tauy_override",
     "sfc_lw_up", "sfc_sw_up", "sfc_sw_down", "land_frac", "aerosol_ccn_aod",
     "o3_top_vmr", "aerosol_sw_volc",
@@ -1305,6 +1328,7 @@ class _SplitStepStatics:
     hs_newtonian_relax: object
     energy_consistent_moisture_clip: bool
     do_sat_adjust: bool
+    sat_adjust_rh_width: float
     fix_moisture: bool
     sigma_full: object
     dsigma: object
@@ -1326,7 +1350,7 @@ class _SplitStepStatics:
     #: blend on lanes that share one pipeline build; None = the build's areas
     cell_area: object = None
     clear_sky_fresh: str = "hold"
-    # Per-process budget ledger (diagnostics.process_ledger): static Python
+    # Per-process budget ledger (core.process_ledger): static Python
     # bool — when True the split body fills the dynamics/clips rows and
     # accumulates phys_out.budget_ledger into the carry.  Default False keeps
     # every lane byte-identical (feature-gating exception: Python ``if``).
@@ -1336,6 +1360,7 @@ class _SplitStepStatics:
     water_names: tuple = WATER_MASS_SPECIES
     # Global at the SPMD build, band-local inside the sharded physics step.
     icon_mtnmask: object = None
+    needs_host_omega: bool = False  # a scheme reads the dycore's omega
 
 
 def build_operator_split_statics(
@@ -1343,10 +1368,10 @@ def build_operator_split_statics(
     tau_equator, tau_pole, sbm_tau_c, sbm_RH_ref, C_H, C_E,
     albedo_ice, albedo_ocean, ghg_vmr_override,
     hs_newtonian_relax, energy_consistent_moisture_clip,
-    do_sat_adjust, fix_moisture, sigma_full, dsigma, grid,
-    owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
+    do_sat_adjust, sat_adjust_rh_width, fix_moisture, sigma_full, dsigma,
+    grid, owned_mask, qv_smooth_coeff, fric_decay, hyperdiffusion_3d,
     icon_2mom_lwf_bound_width_rel,
-    pipeline=None, clear_sky_fresh="hold", budget_ledger=False,
+    pipeline=None, clear_sky_fresh="hold", budget_ledger=False, needs_host_omega=False,
     water_names=WATER_MASS_SPECIES, icon_mtnmask=None,
 ):
     """Bundle the operator-split closure statics (the frozen ``_SplitStepStatics``).
@@ -1372,12 +1397,14 @@ def build_operator_split_statics(
         ghg_vmr_override=ghg_vmr_override,
         hs_newtonian_relax=hs_newtonian_relax,
         energy_consistent_moisture_clip=energy_consistent_moisture_clip,
-        do_sat_adjust=do_sat_adjust, fix_moisture=fix_moisture,
+        do_sat_adjust=do_sat_adjust,
+        sat_adjust_rh_width=float(sat_adjust_rh_width),
+        fix_moisture=fix_moisture,
         sigma_full=sigma_full, dsigma=dsigma, grid=grid,
         owned_mask=owned_mask, qv_smooth_coeff=qv_smooth_coeff,
         fric_decay=_a(fric_decay), hyperdiffusion_3d=hyperdiffusion_3d,
         icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel,
-        pipeline=pipeline, clear_sky_fresh=clear_sky_fresh,
+        pipeline=pipeline, clear_sky_fresh=clear_sky_fresh, needs_host_omega=needs_host_omega,
         budget_ledger=budget_ledger, water_names=tuple(water_names),
         icon_mtnmask=icon_mtnmask,
     )
@@ -1752,8 +1779,10 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # the p_s-driven column-mass change).  Positive = dynamics added
     # water/dry enthalpy to the (global-mean) column store.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
-        _led_q_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+        from legoesm.core.process_ledger import column_store_snapshot
+        # Water mass only: P3's rime slots (q_s, q_g) are not mass.
+        _led_q_names = tuple(n for n in ("q_v", "q_c", "q_r", "q_i", "q_s",
+                                         "q_g") if n in water_names)
         _before_moist = carry_moist(carry)
         _led_before = column_store_snapshot(
             carry.p_s, statics.dsigma, carry.T,
@@ -1820,6 +1849,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         sfc_shflx_override=statics.forcing.sfc_shflx_override,
         sfc_lhflx_override=statics.forcing.sfc_lhflx_override,
         sfc_evap_override=statics.forcing.sfc_evap_override,
+        sfc_water_heat_override=statics.forcing.sfc_water_heat_override,
         sfc_taux_override=statics.forcing.sfc_taux_override,
         sfc_tauy_override=statics.forcing.sfc_tauy_override,
         sfc_lw_up=statics.forcing.sfc_lw_up,
@@ -1936,7 +1966,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # floored vapour with latent heat).  The tail's clip delta (sat adjust /
     # moisture fixer / q_v-smoothing floor) is added in finalize_split_step.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, ROW_DYNAMICS, column_store_snapshot,
         )
         if phys_out.budget_ledger is None:
@@ -1953,9 +1983,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
             moist["q_r"] + statics.dt * phys_out.dq_r_dt,
             None if moist["q_i"] is None
             else moist["q_i"] + statics.dt * phys_out.dq_i_dt,
-            None if moist["q_s"] is None
+            None if moist["q_s"] is None or "q_s" not in statics.water_names
             else moist["q_s"] + statics.dt * phys_out.dq_s_dt,
-            None if moist["q_g"] is None
+            None if moist["q_g"] is None or "q_g" not in statics.water_names
             else moist["q_g"] + statics.dt * phys_out.dq_g_dt,
             *([moist["q_h"] + statics.dt * phys_out.option_tendencies["q_h"]]
               if "q_h" in moist else []),
@@ -1966,7 +1996,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         # enthalpy of the layer mass the physics water carried in or out.
         _led_clipped = column_store_snapshot(
             p_s_phys, statics.dsigma, T_upd,
-            q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
+            q_v_upd, q_c_upd, q_r_upd, q_i_upd,
+            q_s_upd if "q_s" in statics.water_names else None,
+            q_g_upd if "q_g" in statics.water_names else None,
             *([_floored["q_h"]] if "q_h" in _floored else []),
             area=statics.grid.grid_area)
         _led_clips = (_led_clipped - _led_raw) / statics.dt
@@ -2116,7 +2148,7 @@ def finalize_split_step(carry, lz, statics):
     # water/enthalpy changes (saturation adjustment, moisture fixer, q_v
     # smoothing floor) are booked into the CLIPS row below.
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import column_store_snapshot
+        from legoesm.core.process_ledger import column_store_snapshot
         _led_tail_before = column_store_snapshot(
             p_s_new, statics.dsigma, T_upd, q_v_upd,
             area=statics.grid.grid_area)
@@ -2125,9 +2157,14 @@ def finalize_split_step(carry, lz, statics):
     precip_accum = lz.precip_accum
     if statics.do_sat_adjust:
         p_full = p_s_new[..., None] * statics.sigma_full
-        q_sat = saturation_mixing_ratio(T_upd, p_full)
-        excess = jnp.maximum(q_v_upd - q_sat, 0.0)
-        T_upd = T_upd + constants.L_v * excess / constants.c_pd
+        # Converged on-curve adjustment, specific humidity vs specific
+        # saturation, C1 at saturation (width statics.sat_adjust_rh_width).
+        # One latent heat for the solve and the heating.
+        l_v = constants.L_v  # latent-ok: reference energy definition
+        excess = saturation_adjustment_increment(
+            T_upd, q_v_upd, p_full, statics.dt,
+            rh_width=statics.sat_adjust_rh_width, l_over_cp=l_v / constants.c_pd)
+        T_upd = T_upd + l_v * excess / constants.c_pd
         # The condensed excess rains out WITH its mass (F13): p_s falls by
         # the column's excess and every moisture field is re-weighted, so
         # the dry mass is untouched (removing it at fixed p_s left the rain
@@ -2166,7 +2203,7 @@ def finalize_split_step(carry, lz, statics):
     # Budget ledger: book the tail delta into CLIPS, then time-integrate the
     # per-step ledger into the carry accumulator (rate·dt, like precip_accum).
     if statics.budget_ledger:
-        from legoesm.diagnostics.process_ledger import (
+        from legoesm.core.process_ledger import (
             ROW_CLIPS, column_store_snapshot,
         )
         _led_tail_after = column_store_snapshot(
@@ -2307,22 +2344,22 @@ def finalize_split_step(carry, lz, statics):
                       else _match_dtype(_required_lag(
                           lz.phys_pblh, "PBL height pblh"),
                           carry.zm_pblh_prev)),
-        **({} if carry.zc_T_prev is None else {
-            _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
-                              getattr(carry, _nm))
-            for _nm in _SUNDQVIST_CARRY}),
+        **({} if carry.zc_T_prev is None else sundqvist_carry_update(
+            lz.phys_sundqvist_carry,
+            {k: getattr(carry, k) for k in _SUNDQVIST_CARRY})),
         icon_turb_state=icon_turb_state,
         qc_sgs=qc_sgs,
     )
     return new_carry
 
 
-def _required_sundqvist(value):
+def sundqvist_carry_update(value, previous):
+    """Require the published gscond state and preserve each storage dtype."""
     if value is None:
         raise ValueError(
             "the carry holds Sundqvist's gscond state, but this step's physics "
             "published none (microphysics is not sundqvist?)")
-    return value
+    return {k: _match_dtype(value[k], ref) for k, ref in previous.items()}
 
 
 def _required_lag(value, what):
@@ -2366,12 +2403,14 @@ def build_segment_fn(
     step_unified_no_rad=None,
     device_config=None,
     energy_consistent_moisture_clip: bool = False,
+    sat_adjust_rh_width: float = SEGMENT_SAT_ADJUST_RH_WIDTH,
     pipeline=None,
     advect_moisture: bool = False,
     tiled_step_fn=None,
     budget_ledger: bool = False,
     persistent_dgrid: bool = False,
     persistent_cgrid: bool = False,
+    start_day_from_forcing: bool = False,
 ):
     """Build a compiled segment function.
 
@@ -2466,6 +2505,10 @@ def build_segment_fn(
         behaviour is byte-identical to the legacy path: donating JIT
         kernels, and ``.raw`` stays the non-JIT, non-donating function
         that the training drivers differentiate through.
+    sat_adjust_rh_width : float, optional
+        Width [fraction of q_sat] of the C1 smoothing of the tail saturation
+        adjustment (``microphysics == "none"``; 0.0 = the exact adjustment).
+        Default ``SEGMENT_SAT_ADJUST_RH_WIDTH`` (= ExperimentConfig's).
     energy_consistent_moisture_clip : bool, optional
         Issue #323.  When ``True``, the physics tracer update's vapour floor
         (the column-conserving borrow either way) also books the latent heat
@@ -2543,6 +2586,12 @@ def build_segment_fn(
             "accumulate solar-time quantization (~8 s at day 1000). Set "
             "JAX_ENABLE_X64=1 (production default) for exact solar time."
         )
+
+    def _start_day(forcing):
+        """Use each WB sample's initial solar clock only when requested."""
+        if not start_day_from_forcing:
+            return start_day
+        return (forcing.day_of_year - 1.0) + forcing.seconds_of_day / 86400.0
 
     # Precompute minimum grid spacing for CFL monitoring
     if hasattr(grid, 'n'):
@@ -2681,6 +2730,7 @@ def build_segment_fn(
             hs_newtonian_relax=hs_newtonian_relax,
             energy_consistent_moisture_clip=energy_consistent_moisture_clip,
             do_sat_adjust=do_sat_adjust,
+            sat_adjust_rh_width=sat_adjust_rh_width,
             fix_moisture=fix_moisture,
             sigma_full=sigma_full, dsigma=dsigma, grid=grid,
             owned_mask=_owned_mask,
@@ -2829,7 +2879,7 @@ def build_segment_fn(
             # the SOLAR position (declination + hour angle) uses this; the
             # seasonal forcing (SST / O3 / aerosol / GHG) stays per-segment
             # (those ride separate arrays, unaffected by these two scalars).
-            _abs_day = start_day + (step_idx + 1) * _dt / 86400.0
+            _abs_day = _start_day(forcing) + (step_idx + 1) * _dt / 86400.0
             _doy_step, _sod_step = day_to_calendar(_abs_day)
 
             if owned_face_ids is not None:
@@ -2911,6 +2961,7 @@ def build_segment_fn(
                     sfc_shflx_override=forcing.sfc_shflx_override,
                     sfc_lhflx_override=forcing.sfc_lhflx_override,
                     sfc_evap_override=forcing.sfc_evap_override,
+                    sfc_water_heat_override=forcing.sfc_water_heat_override,
                     sfc_taux_override=forcing.sfc_taux_override,
                     sfc_tauy_override=forcing.sfc_tauy_override,
                     sfc_lw_up=forcing.sfc_lw_up,
@@ -3166,8 +3217,8 @@ def build_segment_fn(
                          "N_c": N_c_dyn, "N_r": N_r_dyn, "N_i": N_i_dyn,
                          **(option_dyn or {})}
                 host_omega = None
-                if (option_dyn is not None and persistent_cgrid and isinstance(
-                        _dynamics_model.sigma_coord, HybridSigmaPressureCoordinate)):
+                if ((option_dyn is not None or getattr(pipeline, "needs_host_omega", False))
+                        and persistent_cgrid):
                     physics_state = facewind_to_cgrid(dyn_state)._replace(
                         T=T_new, p_s=p_s_new,
                         tracers={k: v for k, v in moist.items() if v is not None})
@@ -3405,7 +3456,7 @@ def build_segment_fn(
         # radiation is computed IN the last cycle step at ``(step_idx+1)*dt``
         # = the same boundary.  ``+1`` would sample one dt into the future
         # (codex round-11 Medium).
-        _abs_day = start_day + carry.step_index * _dt / 86400.0
+        _abs_day = _start_day(forcing) + carry.step_index * _dt / 86400.0
         _doy_step, _sod_step = day_to_calendar(_abs_day)
 
         if owned_face_ids is not None:
