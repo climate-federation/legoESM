@@ -468,11 +468,22 @@ def test_heat_is_differentiable_in_the_flow(core):
 
 
 @pytest.mark.parametrize("core", CORES, ids=IDS)
-def test_heat_of_the_pressure_exchange_is_differentiable_in_the_water(core):
-    """The whole step with sea-water density over an uneven floor: the heat that pays
-    for the pressure's work follows the strength of the front."""
+def test_heat_of_the_pressure_exchange_is_differentiable_in_the_water(core, monkeypatch):
+    """The heat one step books for the pressure no water gave, alone: the step less
+    the same step without that term.  Sea-water density over an uneven floor, against
+    the strength of the front; zero if the step does not book it."""
     z = create_ocean_z_star(4, H_max=4000.0)
-    model, s, grid, kind, area = core(z)
+    model, s, grid, kind, area = core(z, eos="wright")
+    without = core(z, eos="wright")[0]
+    module = sys.modules[type(model).__module__]
+    excess = module.column_pressure_excess
+
+    def no_excess(*args, return_anomalies=False):
+        if not return_anomalies:
+            return jnp.zeros_like(excess(*args))
+        rho_prime, p_prime = excess(*args, return_anomalies=True)
+        return rho_prime, p_prime + excess(*args)[..., None]
+
     lat, lon = ((grid.latCell, grid.lonCell) if kind == "mpas"
                 else (grid.lat, grid.lon) if kind == "cubed_sphere"
                 else jnp.meshgrid(grid.lat, grid.lon, indexing="ij"))
@@ -480,16 +491,20 @@ def test_heat_of_the_pressure_exchange_is_differentiable_in_the_water(core):
     front = (jnp.cos(lat) ** 2)[..., None] * jnp.exp(z.z_full_ref / 800.0)
     s = s._replace(H_bathy=s.H_bathy.replace(data=H))
 
-    def heat(a):
-        x = model.step(s._replace(T=s.T.replace(data=2.0 + a * front)), DT)
+    def booked(a):
+        start = s._replace(T=s.T.replace(data=2.0 + a * front))
+        x = model.step(start, DT)
+        with monkeypatch.context() as m:
+            m.setattr(module, "column_pressure_excess", no_excess)
+            y = without.step(start, DT)
         h = compute_layer_thickness(x.eta.data, x.H_bathy.data, z, min_water_column_m=1.0)
-        cells = jnp.sum(h * (x.T.data - 2.0), -1) + x.heat_residual.data
-        return jnp.sum((cells - a * jnp.sum(h * front, -1)) * area * jnp.sin(lon))
+        return jnp.sum((jnp.sum(h * (x.T.data - y.T.data), -1)
+                        + x.heat_residual.data - y.heat_residual.data) * area) / jnp.sum(area)
 
-    slope, d = jax.grad(heat)(20.0), 1e-2
-    assert float(slope) != 0.0
+    slope, d = jax.grad(booked)(20.0), 0.5
+    assert abs(float(slope)) > 1e-9                    # measured 2e-8 to 3e-8 m
     assert float(slope) == pytest.approx(
-        float((heat(20.0 + d) - heat(20.0 - d)) / (2 * d)), rel=1e-4)
+        float((booked(20.0 + d) - booked(20.0 - d)) / (2 * d)), rel=1e-3)
 
 
 def _stratified(z):
