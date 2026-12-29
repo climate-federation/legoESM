@@ -532,7 +532,7 @@ def test_nemo_advective_column_sum_counts_the_area_weighted_w_once():
     current in the explicit one and the new current in the implicit one; w is the area-weighted w,
     also in the split."""
     u, w, h = _column(20, seed=9)
-    w, dt = 1.0e-3 * w, 600.0
+    w, dt = 1.0e-3 * w.at[:, :8].multiply(1.0e-2), 600.0          # weak flow above, strong below
     new = np.asarray(adaptive_implicit_vertical_momentum_advection(
         u, 0.0 * w, h, dt, explicit_scheme="nemo_advective",      # a plain mean of w that cancels
         w_area_half=3.0 * w, face_area=jnp.full((1, 1), 3.0)))
