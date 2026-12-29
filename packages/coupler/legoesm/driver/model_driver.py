@@ -3682,11 +3682,11 @@ class ModelDriver:
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
         _land_cfg = getattr(getattr(self, "physics", None), "land_ml_cfg", None)
-        _seed_pack = (got != expected and (expected - got) == _snow_layer_fields
-                      and _land_cfg is not None)
+        _no_layers = bool(_snow_layer_fields) and (expected - got) == _snow_layer_fields
+        _seed_pack = _no_layers and _land_cfg is not None
         if _seed_pack:
             expected = expected - _snow_layer_fields
-        if got != expected and (expected - got) == _snow_layer_fields:
+        elif _no_layers:
             raise ValueError(
                 "This checkpoint was written with the BULK snowpack but the run "
                 "selects land_snow_scheme='layered'; it carries no snow-layer "

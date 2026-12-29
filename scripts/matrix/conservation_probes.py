@@ -2535,7 +2535,7 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20, ic="rest"):
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
     dt = min(max(0.2, 6.0 * (200.0 / (dx_mean / 1000.0))), 6.0)
     cfg = MPASCompressibleEulerConfig(
-        n_acoustic_substeps=10, sponge_width=10000.0, sponge_coeff=0.05,
+        n_acoustic_substeps=12, sponge_width=10000.0, sponge_coeff=0.05,
         nu_del4=dx_mean ** 4 / (48.0 * 3600.0),
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False)
     model = MPASCompressibleEulerModel(mesh, hc, tm, cfg, base_state=base_state)

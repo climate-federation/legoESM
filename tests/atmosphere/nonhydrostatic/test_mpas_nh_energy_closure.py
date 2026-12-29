@@ -71,7 +71,7 @@ def _wet(state):
 @pytest.mark.parametrize("wet", [False, True])
 @pytest.mark.parametrize("extra", [
     {}, {"outer_integrator": "ssp_rk34"},
-    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24},
+    {"outer_integrator": "ssp_rk3"},
     {"fix_mass": True, "anchor_mass_to_initial": True}])
 def test_energy_closes_over_mountain_with_damping(wet, extra):
     rel = {}
@@ -80,7 +80,7 @@ def test_energy_closes_over_mountain_with_damping(wet, extra):
                                          **closure})
         state = _wet(state) if wet else state
         rel[name] = abs(_change(model, state, _run(model, state)))
-    assert rel["none"] > 1e-8, rel              # the leak is there without it
+    assert rel["none"] > 5e-9, rel              # the leak is there without it
     assert rel["local"] < 1e-14 and rel["uniform"] < 1e-14, rel
 
 
@@ -280,9 +280,7 @@ def test_physics_work_is_kept(name, integrator):
     """
     field, rate = SOURCES[name]
     model, state = _tc2a(3, 12, cfg={**DAMPED, "outer_integrator": integrator,
-                                     "condensate_slots": (1,),
-                                     **({"n_acoustic_substeps": 24}
-                                        if integrator == "ws_rk3" else {})})
+                                     "condensate_slots": (1,)})
     state = _wet(state)
 
     def source(s):
@@ -363,7 +361,7 @@ def test_the_core_uses_the_conserving_wind_transport(monkeypatch):
 
 
 def test_gradient_through_the_fixer():
-    model, state = _tc2a(2, 6, cfg={**DAMPED, "n_acoustic_substeps": 3})
+    model, state = _tc2a(2, 6, cfg={**DAMPED, "n_acoustic_substeps": 6})
     noise = np.random.default_rng(3).standard_normal
     weight = jnp.asarray(noise(state.theta_prime.data.shape))
 

@@ -232,13 +232,19 @@ def mpas_flux_form_continuity(state, mesh, sigma_coord):
 
 
 def mpas_host_omega(state, mesh, sigma_coord):
-    """Large-scale pressure velocity [Pa/s, (nCells, nlev)] of an MPAS state,
-    the dycore's own flux-form continuity omega (:func:`mpas_flux_form_continuity`):
-    the host omega handed to CLUBB (TurbulenceConfig.host_omega).  Needs an
-    edge mesh: a column model with cell winds must supply
-    ``forcing[HOST_OMEGA_FORCING_KEY]`` instead.
+    """Large-scale pressure velocity Dp/Dt [Pa/s, (nCells, nlev)] of an MPAS state: the
+    dycore's own flux-form continuity omega (:func:`mpas_flux_form_continuity`) and the wind
+    along the slope of the levels, ``v . grad p = B v . grad p_s``.  CAM6 adds the same part
+    before its physics (``compute_vdot_gradp``, FV diag_module.F90:372) and hands CLUBB the sum
+    (TurbulenceConfig.host_omega).  Needs an edge mesh: a column model with cell winds must
+    supply ``forcing[HOST_OMEGA_FORCING_KEY]`` instead.
     """
-    return mpas_flux_form_continuity(state, mesh, sigma_coord)[0]
+    p_s, u = state.p_s.data[:, None], state.u.data
+    v_grad_ps = (divergence_cell_3d(cell_to_edge_avg_3d(p_s, mesh) * u, mesh)
+                 - p_s * divergence_cell_3d(u, mesh))
+    slope = (sigma_coord.B_full if isinstance(sigma_coord, HybridSigmaPressureCoordinate)
+             else sigma_coord.sigma_full)
+    return mpas_flux_form_continuity(state, mesh, sigma_coord)[0] + slope * v_grad_ps
 
 
 def turbulence_scheme_traits(scheme_name: str) -> TurbulenceSchemeTraits:

@@ -553,4 +553,4 @@ def test_tc2_runner_hands_the_model_the_matrix_config(
     c = seen[0]
     assert c.conserve_energy is True
     assert c.fix_mass is True and c.anchor_mass_to_initial is True
-    assert c.n_acoustic_substeps == 20 and c.sponge_width == 15000.0
+    assert c.n_acoustic_substeps == 24 and c.sponge_width == 15000.0

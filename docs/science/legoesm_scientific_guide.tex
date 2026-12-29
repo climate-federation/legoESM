@@ -1285,7 +1285,9 @@ while the acoustically active terms are sub-cycled on short forward--backward
 substeps.
 
 \paragraph{Slow modes} (SSP-RK3): advection, Coriolis, horizontal pressure
-gradient force, and diffusion.
+gradient force, and diffusion.  (The MPAS core uses the Wicker--Skamarock RK3
+of MPAS-A by default, adds the slow tendencies in every acoustic substep, and
+treats the horizontal pressure gradient as a fast mode.)
 
 \paragraph{Fast modes} (forward--backward acoustic substeps):
 vertical sound/gravity waves.  Typically $N_s=6$ substeps per RK stage. The

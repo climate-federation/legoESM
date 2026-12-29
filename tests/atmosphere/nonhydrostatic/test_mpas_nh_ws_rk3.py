@@ -1,6 +1,6 @@
 """MPAS NH core: the MPAS-A (Wicker-Skamarock) time split, ``ws_rk3``.
 
-With the horizontal acoustics in the substeps (#3028), the default SSP-RK3
+With the horizontal acoustics in the substeps (#3028), the SSP-RK3
 split has an inviscid total-energy error of FIRST order in the large step
 and independent of the substep count: the Shu-Osher blends are third order
 only for forward-Euler stages, and the slow tendency is added once before
@@ -29,6 +29,7 @@ def _drift(integrator, n_sub, dt=6.0, t_end=120.0):
     """|E(t_end)/E(0) - 1|, flat, inviscid, no fixers (NumPy exact energy)."""
     model, state = _tc2a(3, 12, chain_h0=0.0, cfg={
         "outer_integrator": integrator, "n_acoustic_substeps": n_sub,
+        "sound_damping": 0.0,                    # the split alone
         "water_vapour_slot": None, "condensate_slots": ()})
     s = state
     for _ in range(round(t_end / dt)):
@@ -47,7 +48,9 @@ def test_ws_rk3_energy_error_falls_with_the_substep():
     e = _drift("ws_rk3", 12), _drift("ws_rk3", 24), _drift("ws_rk3", 12, dt=3.0)
     assert 1.8 < e[0] / e[1] < 2.2, e            # O(dt / n_substeps)
     assert 1.8 < e[0] / e[2] < 2.2, e
-    assert e[0] < 0.2 * _drift("ssp_rk3", 12), e
+    # and it is the scheme the model takes when none is named
+    default = nh.MPASCompressibleEulerConfig().outer_integrator
+    assert _drift(default, 12) < 0.2 * _drift("ssp_rk3", 12), e
 
 
 @pytest.mark.parametrize("n", [0, -6])
@@ -86,8 +89,9 @@ def test_slow_sources_enter_their_own_update():
     """MPAS-A: the wind is pushed by the OLD pressure; heating and a density
     source enter the backward update, so from rest one substep of
     nonuniform heating moves no wind, and rho*theta gains exactly
-    rho s_theta + theta s_rho."""
-    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0)
+    rho s_theta + theta s_rho (without the sound filter, which answers to the
+    change of rho*theta at the end of the same substep)."""
+    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0, cfg={"sound_damping": 0.0})
     zero = jax.tree.map(jnp.zeros_like, state)
     rng = np.random.default_rng(2)
     heat = jnp.asarray(rng.standard_normal(state.theta_prime.data.shape))

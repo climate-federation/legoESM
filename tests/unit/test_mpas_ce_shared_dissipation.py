@@ -40,7 +40,7 @@ def setup():
 def _u(setup, **kw):
     mesh, hc, tm, st = setup
     m = cem.MPASCompressibleEulerModel(mesh, hc, tm, cem.MPASCompressibleEulerConfig(
-        n_acoustic_substeps=2, **kw))
+        n_acoustic_substeps=6, **kw))
     return np.asarray(m.step(st, 2.0).u.data)
 
 
