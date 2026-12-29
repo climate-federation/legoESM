@@ -7,7 +7,7 @@ day's precipitation (the whole atmosphere residual).
 
 KNOWN DIFFERENCE vs the legacy form, measured on the fixture below (12x24,
 8 levels, dt 600 s, polar filter on, 4 steps), pinned per case: the legacy
-update changes the tracer mass by 1e-9 to 3e-8, the mass-weighted one by 3e-14.
+update changes the tracer mass by 9e-10 to 3e-8, the mass-weighted one by 3e-14.
 """
 import numpy as np
 import pytest
