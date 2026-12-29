@@ -163,11 +163,13 @@ apart.  The pressure carries it: with only dz made equal nothing
 improves, with both equal the lanes agree to 1e-8, and to 1e-13 without
 the column lane's end-of-step borrow for negative rain.  Both lanes
 close water, dry mass and latent heat to round-off, so neither is a
-defect.  Gated by
-`test_fv3_duo_column.py::test_kessler_lanes_differ_only_by_their_layer_means`
-(identity on equal layer means, recorded gap on their own).  Giving the
-column lane FV3's layer pressure would change every physics scheme of the
-CAM6 deck on the cube: owner's decision, not proposed.
+defect.  The 0.25-day numbers are one measurement; the tests in
+`test_fv3_duo_column.py` hold one 120 s step
+(`test_kessler_lanes_differ_only_by_their_layer_means`: identity on equal
+layer means, recorded gap on their own) and two 600 s driver steps on
+equal layer means (`test_driver_column_lane_kessler_equals_the_closed_lane`).
+Giving the column lane FV3's layer pressure would change every physics
+scheme of the CAM6 deck on the cube: owner's decision, not proposed.
 
 M3 review (codex: 2xP1 + 1xP2, all fixed): the tracer write-back keys
 by SET (a jitted output dict comes back sorted); ice-producing schemes

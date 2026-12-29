@@ -692,10 +692,15 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path, start):
                       rtol=1e-12)
     for k in ("u", "v", "pt", "delp"):
         assert np.isfinite(np.asarray(col.state.native["state"][k])).all(), k
-    if start == "raining":    # the dynamics keep the global air mass: rain took it
-        ps0 = closed.model.dcmip16_initial_state(do_pert=True)["press"]["ps"]
-        fall = np.asarray(ps0 - closed.state["press"]["ps"])[:, CI, CI]
-        assert (fall * area).sum() / area.sum() > 1.0    # [Pa], 0.1 mm
+    if start == "raining":    # the dynamics keep global air and vapour: Kessler took them
+        ic = _saturated_rainy(closed.model.dcmip16_initial_state(n_tracers=3))
+
+        def mean_mass(b, vapour):                        # [Pa], 1 Pa = 0.1 mm
+            m = np.asarray(b["state"]["delp"] * (b["q"][0] if vapour else 1.0))
+            return (m[:, CI, CI].sum(axis=-1) * area).sum() / area.sum()
+        rained, condensed = (mean_mass(ic, v) - mean_mass(closed.state, v)
+                             for v in (False, True))
+        assert min(rained, condensed) > 1.0, (rained, condensed)
 
 
 def test_closed_fv3_icon_kessler_stage5(tmp_path, monkeypatch):

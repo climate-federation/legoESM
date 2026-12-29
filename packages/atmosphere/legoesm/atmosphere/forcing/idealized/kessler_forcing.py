@@ -572,7 +572,8 @@ def kessler_tendencies_sixface_jax(state, press, q, *, dt, n, ng, km,
     condensing, raining columns: 2.8e-4 (wind) and 6.5e-5 (temperature)
     of peak after 0.25 day.  With this bridge's layer means in the column
     lane 1e-8 is left, from that lane's end-of-step borrow for negative
-    water, and 1e-13 without the borrow.  The gap is recorded in
+    water, and 1e-13 without the borrow.  Gated for one 120 s step
+    (identity on equal layer means, the recorded gap on their own):
     ``test_fv3_duo_column.py::
     test_kessler_lanes_differ_only_by_their_layer_means``."""
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
