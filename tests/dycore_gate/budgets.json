@@ -208,14 +208,14 @@
     ]
    },
    "measured": {
-    "mass_rel_max": 1.9071788480990702e-15,
-    "energy_rel_max": 4.4089985889747315e-08,
+    "mass_rel_max": 2.161469361178946e-15,
+    "energy_rel_max": 4.408856183269109e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
     "variant": "C12L8 cfg=f8848e3752",
     "energy_component_rel_max": [
-     3.0844983814737836e-12,
-     4.4089985889747315e-08,
-     3.2548978111555843e-15
+     1.6794210840767198e-12,
+     4.408856183269109e-08,
+     2.7899124095619293e-15
     ]
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
@@ -243,14 +243,14 @@
     ]
    },
    "measured": {
-    "mass_rel_max": 2.4206142142598877e-15,
-    "energy_rel_max": 4.430405292859479e-08,
+    "mass_rel_max": 1.5288089774272975e-15,
+    "energy_rel_max": 4.4301831100295395e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
     "variant": "36x72L8 cfg=67ee3532f1",
     "energy_component_rel_max": [
-     1.4915218282049458e-11,
-     4.430405292859479e-08,
-     1.6307191710203446e-15
+     2.172650706051793e-12,
+     4.4301831100295395e-08,
+     2.0966389341690142e-15
     ]
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
@@ -277,13 +277,13 @@
    },
    "measured": {
     "mass_rel_max": 2.566258028382856e-16,
-    "energy_rel_max": 4.4301662513177525e-08,
+    "energy_rel_max": 4.429947450068455e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
     "variant": "ico3L8 cfg=d09331f00e",
     "energy_component_rel_max": [
-     1.5466804731951357e-11,
-     4.4301662513177525e-08,
-     7.038833929972364e-16
+     9.950436158267973e-13,
+     4.429947450068455e-08,
+     4.6925559533149095e-16
     ]
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
@@ -351,14 +351,14 @@
     ]
    },
    "measured": {
-    "mass_rel_max": 2.760235401645822e-15,
-    "energy_rel_max": 4.424180473664084e-08,
+    "mass_rel_max": 3.1366311382338888e-15,
+    "energy_rel_max": 4.423365082051993e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
     "variant": "T21L8 aquaplanet cfg=99dd740a97",
     "energy_component_rel_max": [
-     2.4129545473889916e-11,
-     4.424180473664084e-08,
-     1.950076130219392e-15
+     8.533981954316239e-13,
+     4.423365082051993e-08,
+     2.179496851421673e-15
     ]
    },
    "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",

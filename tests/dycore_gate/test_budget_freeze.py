@@ -27,7 +27,7 @@ FROZEN_PENDING_TARGET: dict[str, tuple] = {
     "ocean_cubed_sphere": (1e-12, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
         "C12L8 cfg=f8848e3752",
-        (3.9e-12, 5.6e-08, 1e-13)),
+        (3e-12, 5.6e-08, 1e-13)),
 }
 
 #: all measured 2026-12-27 (budgets.json has the note of each); energy
@@ -63,11 +63,11 @@ FROZEN_LEGACY: dict[str, tuple] = {
     "ocean_latlon": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
         "36x72L8 cfg=67ee3532f1",
-        (1.9e-11, 5.6e-08, 1e-13)),
+        (3e-12, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
         "ico3L8 cfg=d09331f00e",
-        (2e-11, 5.6e-08, 1e-13)),
+        (3e-12, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
         "T21L20 cfg=6b18c03811"),
@@ -77,7 +77,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
     "ocean_spectral": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
         "T21L8 aquaplanet cfg=99dd740a97",
-        (3.1e-11, 5.6e-08, 1e-13)),
+        (3e-12, 5.6e-08, 1e-13)),
     "nh_plane": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
         "20x4x20 cfg=21169f873e"),
