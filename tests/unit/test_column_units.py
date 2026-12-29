@@ -183,6 +183,11 @@ def test_the_speedy_deck_states_the_scales_of_its_own_network():
     # the misfit this option removes: an output of 1 is far above the missing T tendency
     assert units.out[:net.nlev - net.top_layers_without_output].max() < 0.05
     assert units.std[:net.nlev].max() < 0.1
+    # the limit on the inputs uses the same means and spreads
+    mean, std, limit = net.input_range
+    assert limit == 10.0 and len(mean) == net.n_input - net.n_embed
+    np.testing.assert_array_equal(units.mean[:len(mean)], mean)
+    np.testing.assert_array_equal(units.std[:len(std)], std)
 
 
 def test_the_trainer_uses_the_units_for_every_optimizer_it_builds():

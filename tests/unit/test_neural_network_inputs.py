@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.test_util import check_grads
 from legoesm.atmosphere.physics import neural_physics as nph
 from legoesm.grids.gaussian import create_gaussian_grid
 from legoesm.training.model_registry import build_variant
@@ -167,10 +168,12 @@ def test_no_output_in_the_top_layers():
 
 def test_the_deck_keys():
     assert wb_neural_network_options({}, "latlon") == {
-        "flow_inputs": False, "n_blocks": 0, "top_layers_without_output": 0}
+        "flow_inputs": False, "n_blocks": 0, "top_layers_without_output": 0,
+        "input_range": None}
     assert wb_neural_network_options(
         {"flow_inputs": True, "nn_blocks": 5, "top_layers_without_output": 2}, "spectral") == {
-        "flow_inputs": True, "n_blocks": 5, "top_layers_without_output": 2}
+        "flow_inputs": True, "n_blocks": 5, "top_layers_without_output": 2,
+        "input_range": None}
     for block, core, message in (
             ({"flow_inputs": 1}, "spectral", "true or false"),
             ({"nn_blocks": -1}, "spectral", ">= 0"),
@@ -179,6 +182,76 @@ def test_the_deck_keys():
             ({"top_layers_without_output": 2}, "latlon", "spectral core"),
             ({"nn_blocks": 5, "nn_layers": 4}, "spectral", "only one"),
             ({"flow_inputs": True}, "latlon", "spectral core"),
+            ({"input_limit": 10}, "latlon", "spectral core"),
+            ({"input_limit": 10}, "spectral", "needs neural_gcm.scales"),
+            ({"input_limit": 0, "scales": {}}, "spectral", "> 0"),
+            ({"input_limit": True, "scales": {}}, "spectral", "> 0"),
+            ({"input_limit": float("inf"), "scales": {}}, "spectral", "> 0"),
             ({"nn_blocks": 5}, "mpas", "spectral core")):
         with pytest.raises(ValueError, match=message):
             wb_neural_network_options(block, core)
+
+
+def _scales(flow):
+    r = np.random.default_rng(3)
+    names = dict(nph._INPUT_UNITS) | (
+        nph._FLOW_LEVEL_UNITS | nph._FLOW_SURFACE_UNITS if flow else {})
+    levels = {*nph._LEVEL_INPUTS, *nph._FLOW_LEVEL_UNITS}
+    return {k: {"mean": (u * r.normal(size=NLEV if k in levels else 1)).tolist(),
+                "std": (u * r.uniform(0.5, 2, size=NLEV if k in levels else 1)).tolist()}
+            for k, u in names.items()}
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_no_input_reaches_the_network_beyond_the_limit(flow):
+    """Inside the limit the network answers as without one, bit for bit; far
+    outside it answers as at the limit and no longer grows; the learned
+    embedding is never held; without the limit the same input changes it."""
+    block = {"flow_inputs": flow, "input_limit": 10, "scales": {"inputs": _scales(flow)}}
+    held = wb_neural_network_options(block, "spectral")["input_range"]
+    kw = dict(spatial_embedding=True, n_columns=2, flow_inputs=flow)
+    free, net = _net(**kw), _net(**kw, input_range=held)
+    mean, std = nph.input_scales(block["scales"]["inputs"], NLEV, flow)
+    n = mean.size
+    assert n == net.n_input - net.n_embed and held[2] == 10.0
+    z = jax.random.uniform(jax.random.PRNGKey(4), (n,), minval=-9.4, maxval=9.4)
+    embed = 50.0 * jnp.ones(net.n_embed)
+
+    def x(z):
+        return jnp.concatenate([mean + std * z, embed])
+    np.testing.assert_array_equal(np.asarray(net(x(z))), np.asarray(free(x(z))))
+    seen = nph._held_near_mean(x(z), *held)
+    np.testing.assert_array_equal(np.asarray(seen), np.asarray(x(z)))
+    for k in (3 * NLEV, n - 1):                     # humidity of the top layer, the last input
+        out = z.at[k].set(556.0)
+        seen = np.asarray(nph._held_near_mean(x(out), *held))
+        np.testing.assert_allclose((seen[:n] - mean) / std, out.at[k].set(10.0), rtol=1e-9)
+        np.testing.assert_array_equal(seen[n:], np.asarray(embed))
+        at_limit, beyond = net(x(z.at[k].set(10.5))), net(x(out))
+        np.testing.assert_allclose(beyond, at_limit, rtol=1e-9)
+        assert not np.allclose(free(x(out)), free(x(z.at[k].set(10.5))), rtol=1e-3)
+
+
+def test_the_limit_has_a_continuous_slope():
+    mean, std = np.array([2.0]), np.array([0.5])
+
+    def seen(z):
+        return (nph._held_near_mean(jnp.array([2.0 + 0.5 * z]), mean, std, 10.0)[0] - 2) / 0.5
+    slope = jax.vmap(jax.grad(seen))
+    np.testing.assert_allclose(
+        slope(jnp.array([0.0, 9.4, 10.0, 10.6, -9.4, -10.0, -10.6, 556.0])),
+        [1, 1, 0.5, 0, 1, 0.5, 0, 0], atol=1e-12)
+    for z in (9.7, 10.2, -9.7, -10.2):
+        check_grads(seen, (z,), order=1, atol=1e-6, rtol=1e-6)
+    z = jnp.linspace(-12, 12, 481)
+    value = np.asarray(jax.vmap(seen)(z))
+    assert (np.diff(value) >= -1e-12).all() and np.abs(value).max() <= 10.0
+
+
+def test_the_range_must_fit_the_inputs():
+    good = (np.zeros(4 * NLEV + 4), np.ones(4 * NLEV + 4), 10.0)
+    assert _net(input_range=good).input_range[2] == 10.0
+    for bad in ((good[0][1:], good[1][1:], 10.0), (good[0], 0 * good[1], 10.0),
+                (good[0], good[1], 0.0), (good[0], good[1], np.nan)):
+        with pytest.raises(ValueError, match="input"):
+            _net(input_range=bad)
