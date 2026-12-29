@@ -1471,7 +1471,9 @@ def test_wall_default_surface_is_frozen():
 # lane when set.  Without it the surface gives the digest before (fcb20a24...).
 # And 1 ADDED, topo_zero_over_sea (True, as before).  Without it the surface gives the
 # digest before (3e1ed790...).
-_WALL_SURFACE_SHA256 = "ae7e66ccd59a728099dc9e0ce67f28f0bbc45b8d4e2ecb28353dfe55966ff16c"
+# And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
+# digest before (ae7e66cc...).
+_WALL_SURFACE_SHA256 = "0e73ee064c6a7d10c8341ae22abb57a5905817bbdc8d7ecd1e6cc74422853e55"
 
 
 def test_wall_leaf_types_are_scalar():
