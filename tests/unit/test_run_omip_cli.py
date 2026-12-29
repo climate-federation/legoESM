@@ -1591,18 +1591,22 @@ def test_latlon_routed_shortwave_column_gains_post_albedo_shortwave():
         zero = jnp.zeros(shape)
         sf = OceanSurfaceForcing(sw_down=jnp.asarray(sw_net), q_net=jnp.asarray(sw_net),
                                  tau_x=zero, tau_y=zero)
-        dT = (np.asarray(model.tendencies(state, surface_forcing=sf).dT_dt.data)
-              - np.asarray(model.tendencies(state, surface_forcing=sf._replace(
-                  sw_down=zero, q_net=zero)).dT_dt.data))
+        def dT_dt(forcing):
+            return np.asarray(model.tendencies(state, surface_forcing=forcing).dT_dt.data)
+
+        routed = dT_dt(sf)
+        none = dT_dt(sf._replace(sw_down=zero, q_net=zero))
+        # Same q_net, so same vertical mixing: the difference is the profile alone.
+        all_at_top = dT_dt(sf._replace(sw_down=None))
         h = np.asarray(compute_layer_thickness(state.eta.data, state.H_bathy.data, z))
         wet = np.asarray(state.land_mask.data) > 0.5
     finally:
         set_policy(prev)
-    heat = rho_0 * c_sw * h * dT
-    np.testing.assert_allclose(heat.sum(axis=-1)[wet], sw_net[wet], rtol=1e-9)
+    gained = rho_0 * c_sw * h * (routed - none)
+    np.testing.assert_allclose(gained.sum(axis=-1)[wet], sw_net[wet], rtol=1e-9)
     p = JERLOV_TYPES["IB"]
     below_top = (p.R * np.exp(-h[..., 0] / p.zeta1)
                  + (1.0 - p.R) * np.exp(-h[..., 0] / p.zeta2))
     np.testing.assert_allclose(
-        heat[..., 0][wet],
-        (sw_net * (1.0 - JERLOV_PENETRATING_FRACTION * below_top))[wet], rtol=1e-9)
+        (rho_0 * c_sw * h * (routed - all_at_top))[..., 0][wet],
+        -(sw_net * JERLOV_PENETRATING_FRACTION * below_top)[wet], rtol=1e-9)
