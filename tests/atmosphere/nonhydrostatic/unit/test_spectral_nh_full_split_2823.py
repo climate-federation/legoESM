@@ -283,7 +283,7 @@ def test_ws_rk3_steps_an_fp32_state():
 
 def test_gradient_through_ws_rk3():
     model, state = terrain_case(semi_implicit=False, moving=True)
-    model = _ws(model)
+    model = _ws(model, n_acoustic_substeps=24)
 
     def loss(scale):
         out = model.step(state._replace(theta_prime_hat=state.theta_prime_hat.replace(
