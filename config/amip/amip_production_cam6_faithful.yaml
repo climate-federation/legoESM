@@ -108,7 +108,7 @@ clubb_host_thetal_form: cam21
 clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
-clubb_levels: cesm                     # levels near the ground read as in CESM's CLUBB: heat flux in stable air, fog water
+clubb_levels: cesm                     # as in CESM's CLUBB: heat flux in stable air, fog water, trace of cloud under a base
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3
@@ -147,6 +147,9 @@ rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp hel
 # ---- end RADIATION rows ------------------------------------------------------
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_gas_tables: rrtmg_sw            # sunlight as in CAM's RRTMG_SW: gases, scaling of haze and cloud; longwave: full RRTMGP tables
+cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
+orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
 rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
 # MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
@@ -194,7 +197,7 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
 # 2 to 6 times CAM6's optical depth over polar seas.
 cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
-cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
+cam6_radiation_aerosol_delta_scale: false        # unscaled: RRTMG_SW scales air and haze together (rrtmgp_gas_tables)
 
 # ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------
 # as CAM6 runs with modal aerosol.  User decision 2026-12-15 (arm dcntmod); was
@@ -297,6 +300,11 @@ land_snow_layers: clm5
 # sensible heat 10.1 -> 9.1, evaporation 9.4 -> 9.5 W/m2, 2 m temperature 0.28 -> 0.20 K
 # (with the original's own brightness: 9.5, 7.6, 9.0, 9.5, 0.21).
 land_snow_albedo_scheme: snicar
+# Water on the ground as CLM5's: a saturated part of the ground sheds rain and meltwater,
+# ice in the top 12 cm holds back what may enter the soil, the rest stands on a part of the
+# cell, runs off from a depth set by the slope (up to 75 mm) and freezes into the snow.
+# The surface file of the launcher brings the original's saturated area by month and its slope.
+land_surface_water_scheme: clm5
 land_snow_insulation: false            # the one-layer alternative; refused with layers
 # Plants and ground evaporation as CLM5's; use the three together, with the original's
 # plants (AMIP_SURFDATA in the launcher) and a start file whose soil water was spun up

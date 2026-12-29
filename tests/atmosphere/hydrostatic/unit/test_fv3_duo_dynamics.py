@@ -1473,7 +1473,11 @@ def test_wall_default_surface_is_frozen():
 # digest before (3e1ed790...).
 # And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
 # digest before (ae7e66cc...).
-_WALL_SURFACE_SHA256 = "0e73ee064c6a7d10c8341ae22abb57a5905817bbdc8d7ecd1e6cc74422853e55"
+# And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
+# digest before (0e73ee06...).
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (47cdad3f...).
+_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
 
 
 def test_wall_leaf_types_are_scalar():

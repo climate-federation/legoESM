@@ -2518,6 +2518,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
+    cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
+    logger.info("  land water on the ground: %s", config.land_surface_water_scheme)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2728,6 +2730,14 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
                 raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
                                  "in soot_deposition or dust_deposition; the snow there would stay clean")
+        if cfg.surface_water_scheme == "clm5":
+            _wet = ((_gsd.saturated_area_monthly, 1.0), (_gsd.slope_deg, 90.0))
+            if any(x is None or not ((np.asarray(x) >= 0.0) & (np.asarray(x) <= most)).all()
+                   for x, most in _wet):                       # NaN fails both
+                raise ValueError(
+                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area (0 to 1) "
+                    "and topographic_slope (0 to 90 degrees), or gaps in them. Add them with "
+                    "scripts/data/build_cam6_plants_surfdata.py --slope.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -6995,6 +7005,9 @@ class ModelDriver:
                 _o3_inline = standard_o3_profile(_p_o3)
             o3_vmr = jnp.asarray(_o3_inline).astype(p_s.dtype)
         self._o3_top_vmr = jnp.mean(o3_vmr[:, nlev:], axis=1)
+        if self.config.cam6_ozone_above_top:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+            self._o3_top_vmr = cam6_ozone_above_top(o3_vmr[:, 0], p_half_col[:, 0], p_full_col[:, 0])
         o3_vmr = o3_vmr[:, :nlev]
 
         # Radiation and the droplet proxy read the aerosol at each column's

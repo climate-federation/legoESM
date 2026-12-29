@@ -660,7 +660,12 @@ def solve_richards(
             theta_try = theta_from_psi(jnp.maximum(psi_m + dpsi, _psi_dry_floor), hydro_config)
         else:
             theta_try = jnp.clip(theta_m + C_m * dpsi, _theta_floor, _theta_cap(h_s_m + dh_s))
-        dse_try = jnp.max(jnp.abs(theta_try - theta_m) / theta_span, axis=1)
+        # The largest change is picked by its layer.  JAX divides the slope of jnp.max by the
+        # number of layers equal to the maximum, which is 0 where the compiler rounds the
+        # changes differently in the two places it computes them (0 / 0 = NaN).
+        dse_layer = jnp.abs(theta_try - theta_m) / theta_span
+        dse_try = jnp.take_along_axis(
+            dse_layer, jnp.argmax(dse_layer, axis=1, keepdims=True), axis=1)[:, 0]
         # limit / max(dse, limit): equals min(1, limit/dse) without a tiny-
         # denominator division whose float32 VJP overflows (0 * inf = NaN).
         lam = richards_config.max_dse_per_iter / jnp.maximum(

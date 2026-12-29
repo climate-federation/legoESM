@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import min_c1, positive_part_c1
+from legoesm.core.smooth import min_c1, min_rel, positive_part_c1
 from legoesm.land.soil_grid import SoilGrid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.thermo import latent_heat_fusion
@@ -300,6 +300,9 @@ def moisture_fusion_heat_source(
 # hundred K wide leave < 1e-9 K before the closing Newton step.  A loop count,
 # never config.
 _ENTHALPY_BISECTION_STEPS = 40
+# Newton steps for the heat of water that freezes on the ground under a skin held at freezing:
+# one leaves 1e-5 of it where the snow top reaches the cap, two round-off.  Never config.
+_FREEZE_NEWTON_STEPS = 2
 
 
 def _sensible_base_and_split(theta, hydro_config, thermal_config):
@@ -767,6 +770,7 @@ def solve_snow_soil_thermal(
     linear: bool = False,
     return_robin_flux: bool = False,
     skin_ref: jnp.ndarray | None = None,
+    pond: tuple | None = None,
 ) -> tuple[jnp.ndarray, ...]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
@@ -804,9 +808,18 @@ def solve_snow_soil_thermal(
     sub-step then solves :func:`robin_ground_flux`, the skin capped at freezing
     inside, so melting snow keeps the flux of a surface at 0 C.
 
-    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, and with
+    ``pond``: ``(water, cover, smoothing)``, water [m, cell mean] that stands at
+    ``T_freeze`` on the part ``cover`` of the cell.  While the top soil layer is below
+    freezing it draws heat from that water through half its depth and half the layer
+    (CLM5 ``tk_h2osfc``), and the water freezes by exactly that heat, never more than there
+    is.  The answers of the column and of the surface flux to that heat are solved with it, so
+    the soil stays below freezing.  ``smoothing``: width [K] of its onset and relative band of
+    its limit.
+
+    Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, with
     ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
-    received ``G_surface`` minus it (zero without ``surface_conductance``).
+    received ``G_surface`` minus it (zero without ``surface_conductance``); with ``pond``
+    the water left, last.
     """
     if (surface_conductance is not None and not linear and not return_robin_flux
             and thermal_config.enable_freeze_thaw):
@@ -824,6 +837,9 @@ def solve_snow_soil_thermal(
     T_g_ref = T_soil[:, 0]
     T_s, T_g = T_snow, T_soil
     robin = jnp.zeros_like(G_surface)
+    if pond is not None:
+        left, pond_cover, _width = pond
+        _to_freeze = constants.rho_water * _L_F_FREEZE                 # J/m^3
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
             T_g, theta, grid, hydro_config, thermal_config, dt_sub)
@@ -853,10 +869,36 @@ def solve_snow_soil_thermal(
         T_new = thomas_solve(a, diag, c, rhs)
         if skin_ref is not None:
             dT_dG = thomas_solve(a, diag, c, G_split)
-            G, _ = robin_ground_flux(
-                G_surface, surface_conductance, skin_ref,
-                lambda g: (T_new[:, 0] + g * dT_dG[:, 0], T_new[:, ns] + g * dT_dG[:, ns]),
-                f_snow, thermal_config.snow_skin_cap_width_K)
+
+            def _skin_flux(T):
+                return robin_ground_flux(
+                    G_surface, surface_conductance, skin_ref,
+                    lambda g: (T[:, 0] + g * dT_dG[:, 0], T[:, ns] + g * dT_dG[:, ns]),
+                    f_snow, thermal_config.snow_skin_cap_width_K)[0]
+            G = _skin_flux(T_new)
+        if pond is not None:
+            answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
+            across = pond_cover / (
+                0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
+            gives = jnp.zeros_like(left)
+            # The heat is what the soil draws at the temperature this heat leaves it at; exact at
+            # once in a linear column, Newton steps where the surface flux answers over the cap.
+            for _ in range(1 if skin_ref is None else _FREEZE_NEWTON_STEPS):
+                T_top, per_heat = T_new[:, ns], answer[:, ns]       # without the heat; per unit
+                if skin_ref is not None:
+                    G, dG = jax.jvp(lambda q: _skin_flux(T_new + q[:, None] * answer),
+                                    (gives,), (jnp.ones_like(gives),))
+                    T_top = T_top + (G - gives * dG) * dT_dG[:, ns]
+                    per_heat = per_heat + dG * dT_dG[:, ns]
+                cold = positive_part_c1(constants.T_freeze - T_top,
+                                        1.0 / _width if _width else jnp.inf)
+                gives = min_rel(across * cold / (1.0 + across * per_heat),
+                                left * _to_freeze / dt_sub, _width)
+            T_new = T_new + gives[:, None] * answer
+            left = left - gives * dt_sub / _to_freeze
+            if skin_ref is not None:
+                G = _skin_flux(T_new)
+        if skin_ref is not None:
             T_new = T_new + G[:, None] * dT_dG
             robin = robin + (G_surface - G) / n_substeps
         elif surface_conductance is not None:
@@ -865,7 +907,7 @@ def solve_snow_soil_thermal(
         T_s = T_new[:, :ns]
         T_g = T_new[:, ns:] if linear else _hold_delivered_heat(
             T_g, T_new[:, ns:], theta, grid, hydro_config, thermal_config)
-    return (T_s, T_g, robin) if return_robin_flux else (T_s, T_g)
+    return (T_s, T_g) + ((robin,) if return_robin_flux else ()) + (() if pond is None else (left,))
 
 
 def snow_thermal_conductivity(rho_snow):

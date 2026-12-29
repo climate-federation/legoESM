@@ -12,7 +12,7 @@ _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _CAM6 = {
     "physics_height_form": "cam_fv", "cam_saturation_curves": "goff_gratch",
     "zm_parcel_heat_capacities": "cam6", "clubb_mixing_length_thvm": "clubb",
-    "clubb_host_thetal_form": "cam21", "clubb_friction_heating": "column", "clubb_rcm_supersat": "cam21", "clubb_levels": "cesm", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True, "morrison_mg2_cam_inputs": True,
+    "clubb_host_thetal_form": "cam21", "clubb_friction_heating": "column", "clubb_rcm_supersat": "cam21", "clubb_levels": "cesm", "clubb_hydrometeor_mixing": "cam6", "morrison_mg2_snow_accretes_rain": True, "morrison_mg2_cam_inputs": True, "cam6_ozone_above_top": True, "orbit_year": 1979, "rrtmgp_gas_tables": "rrtmg_sw",
     "morrison_melt_sharpness": 40.0, "rrtmgp_ice_optics": "cam6_mitchell",
     "rrtmgp_liquid_optics": "cam6_gammadist", "sfc_emissivity": 1.0,
     "cloud_rad_incloud_cf_floor": 1.0e-4, "rad_held_heating_mass_rescale": True,
@@ -29,6 +29,7 @@ _CAM6 = {
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
     "land_constant_latent_heat": True,
+    "land_surface_water_scheme": "clm5",
     "land_canopy_interception": True, "cam6_activation_cloudborne": "droplets",
     "sst_var": "SST_cpl", "sic_var": "ice_cov", "sic_scale": 1.0,
 }

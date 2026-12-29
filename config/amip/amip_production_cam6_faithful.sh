@@ -38,7 +38,9 @@
 #          each month of 1979, which darken the snow.  With --cover: soil, lakes and ice
 #          sheets of the original's own surface file on its land share, 87.3, 1.8 and 10.9 %
 #          of the land; the ice shelves around Antarctica are ice.
-#          sha256 809012d674e281a302b91f5c7916dd49264aa0324afa031d203e9228ccea3fb6
+#          With --slope: its saturated part of the soil by month and its mean slope, for the
+#          water on the ground.
+#          sha256 3dba4ca0539babe29f5ca95f01e86c7b72aac4d5eee5c06ee2e0a994be91081b
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -48,6 +50,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${SIC:=${CAM6_SST}}"
 : "${AMIP_SST_OFFSET:=273.15}"
 : "${AMIP_LAND_MASK:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sftlf_cesm_fv0.9x1.25_gx1v7.nc}"
-: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_cover.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_coverwet.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"

@@ -74,13 +74,18 @@ class World:
         return T.Batch(jnp.asarray(forcing), None, None, failed, None, 3600., None, None, 1, 0)
 
 
+def compiled_anew():
+    """The gradient of the misfit under the land model of this test.  The lambda is what makes it new: two
+    Equinox wrappers of one function count as the same and would reuse the program of another test's land model."""
+    return eqx.filter_jit(eqx.filter_value_and_grad(lambda *a: T.misfit(*a), has_aux=True))
+
+
 @pytest.fixture
 def cfg(monkeypatch):
     world = World(None)
     monkeypatch.setattr(T, 'Experiment', lambda cfg: world)
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
-    # New compiled functions: jit would otherwise reuse the trace of another test's land model.
-    monkeypatch.setattr(T, 'misfit_gradient', eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True)))
+    monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     monkeypatch.setattr(T, 'run_year', eqx.filter_jit(leaf_balance))
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
@@ -236,27 +241,30 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     assert not (tmp_path / 'latest.eqx').exists()
 
 
-@pytest.mark.parametrize('kind', ['failed', 'nan'])
+@pytest.mark.parametrize('kind', ['failed', 'nan', 'steep'])
 def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind):
+    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit."""
     monkeypatch.setattr(T, 'FAILED_SHARE', .05)
-    world = cfg['world']; places = T.training_places(cfg, world)
-    victim = (float(world.forcing(2003, places)[0, 7]), 0)
-    if kind == 'nan':
+    world = cfg['world']; places = T.training_places(cfg, world); victims = [7, 9] if kind == 'steep' else [7]
+    marks = world.forcing(2003, places)[0, victims]
+    if kind != 'failed':
         def balance(values, batch, start):
             monthly, shares, end = leaf_balance(values, batch._replace(model=None), start)
-            monthly['LAI'] = jnp.where(batch.model > 0, jnp.nan, monthly['LAI'])
+            leaf = monthly['LAI']
+            steep = leaf + 1e9 * (leaf - jax.lax.stop_gradient(leaf))        # the same leaves, their slope a billion times as large
+            monthly['LAI'] = jnp.select([batch.model == 1., batch.model == 2.], [jnp.nan if kind == 'nan' else steep, jnp.inf], leaf)
             return monthly, shares, end
         monkeypatch.setattr(T, 'forward_year', balance)
-    world.failing = {victim: 1.}
+    world.failing = {(float(x), 0): 1. + i for i, x in enumerate(marks)}
     T.train({**cfg, 'updates': 1}, tmp_path / 'a')
-    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[7])]]
-    # The same fit with that place-year weighted zero: its misfit and gradient are then exactly zero.
+    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[v])] for v in victims]
+    # The same fit with those place-years weighted zero: their misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
-    monkeypatch.setattr(T, 'misfit_gradient', eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True)))
+    monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
     def unobserved(values, batch, start, target, weight, light):
-        weight = {k: np.where(np.asarray(batch.forcing[0]) == victim[0], 0., w) for k, w in weight.items()}
+        weight = {k: np.where(np.isin(np.asarray(batch.forcing[0]), marks), 0., w) for k, w in weight.items()}
         return real(values, batch, start, target, weight, light)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
@@ -264,6 +272,19 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     for k in T.PARAMETERS:
         np.testing.assert_allclose(a[k], b[k], rtol=1e-13)
     assert not np.allclose(a['LCMA'], T.CarbonConfig().LCMA, rtol=1e-6)
+
+
+def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit():
+    """Pools count in the first year only; a place with little misfit left is measured by the mean one,
+    to which a place that is left out already (NaN) adds nothing."""
+    rng, n = np.random.default_rng(0), len(T.PARAMETERS + T.INITIAL_POOLS)
+    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta),
+                            jnp.asarray(rng.normal(size=(8, n))))                    # the network's output itself
+    slopes = jax.tree.map(lambda v: rng.normal(size=8), values)
+    is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., np.nan])
+    used = {**slopes, 'initial': {k: a * is_first for k, a in slopes['initial'].items()}}
+    expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit[:-1].mean())
+    np.testing.assert_allclose(T.steepness(slopes, values, is_first, misfit), expected, rtol=1e-12)
 
 
 def test_too_many_failures_stop_the_fit_and_keep_the_last_checkpoint(cfg, tmp_path):
@@ -390,7 +411,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
         unsolved = jnp.array([True, False, False]) & (t == 0)
         surface = NS(held=jnp.zeros(3, bool), fallback=unsolved, fallback_rejected=jnp.array([False, False, True]) & (t == 2),
                      gpp=jnp.where(unsolved, 9., 3.))
-        response = NS(lhflx=jnp.where((t == 1) & (jnp.arange(3) == 1), jnp.nan, 7.))
+        response = NS(surface_mass_flux=jnp.where((t == 1) & (jnp.arange(3) == 1), jnp.nan, 3e-5))
         lost = carbon_state.C_wood * (1 - (1 - model.carbon.tor_wood) ** (1 / 24))                 # no growth; unsolved hours keep the pools
         return state, response, carbon_state._replace(C_wood=carbon_state.C_wood - jnp.where(surface.fallback | surface.fallback_rejected, 0., lost)), surface
     class State(T.NamedTuple):
@@ -408,7 +429,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monkeypatch.setattr(T, 'make_soil_grid', lambda grid: NS(dz=jnp.array([.5])))
     monkeypatch.setattr(T.observations, 'total_water_storage', lambda state, dz: 1000. * dz[0] * state.theta_soil[:, 0])
     monkeypatch.setattr(T, 'apply_canopy_updater', lambda *a: (NS(FNonVeg=jnp.zeros(3)), None))
-    monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].lhflx))
+    monkeypatch.setattr(T, 'bad_places', lambda tree, n: jnp.isnan(tree[1].surface_mass_flux))
     values = dict(parameters={k: jnp.full(3, getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(3) for k in T.INITIAL_POOLS})
     batch = T.Batch(jnp.arange(4), None, None, Model(T.CarbonConfig()), jnp.zeros(3), 3600., jnp.zeros(4, int),
                     jnp.array([4] + [1] * 11), 2, 1)
@@ -416,7 +437,7 @@ def test_unsolved_hours_book_no_uptake_and_a_nonfinite_place_fails_alone(monkeyp
     monthly, shares, _ = T.forward_year(values, batch, start)
     np.testing.assert_allclose(monthly['GPP'][0], np.array([.75, 1., .75]) * 3 * 86400)
     np.testing.assert_allclose(monthly['TWS'][0], 500.)
-    np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 7. * 86400 / 2.501e6)                     # const-ok: written out to check W/m2 -> mm/day
+    np.testing.assert_allclose(monthly['ET'][0, [0, 2]], 3e-5 * 86400)                             # kg/m2/s -> mm/day
     np.testing.assert_allclose(monthly['biomass'], np.zeros((1, 3)), atol=1e-6)                    # no growth holds no wood
     np.testing.assert_allclose(shares['unsolved'], [.25, 0., .25])
     np.testing.assert_allclose(shares['undone'], [0., 0., .25])
@@ -563,7 +584,7 @@ def test_the_first_days_keep_their_solutions_and_the_others_are_solved_again(mon
     def step(state, forcing, model, *a, carbon_state, **kw):
         root = checkpoint_name(jnp.sin(carbon_state.C_fol), T.ROOT)
         zero = jnp.zeros(n)
-        return (state, NS(lhflx=zero), carbon_state._replace(C_fol=carbon_state.C_fol + root ** 2),
+        return (state, NS(surface_mass_flux=zero), carbon_state._replace(C_fol=carbon_state.C_fol + root ** 2),
                 NS(held=zero > 0, fallback=zero > 0, fallback_rejected=zero > 0, gpp=zero))
     class State(T.NamedTuple):
         theta_soil: jnp.ndarray
