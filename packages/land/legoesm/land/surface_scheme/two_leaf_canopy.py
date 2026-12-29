@@ -700,6 +700,7 @@ def compute_two_leaf_canopy_fluxes(
             return jax.vmap(_solve_one_col)(*args)
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
                            batch_size=cc.solve_group)
+    Ts_last = answer_last = None
     for _picard_iter in range(n_picard):
         bundles_k = _build_bundle(Ts_bc_k)
         _fallback = initial_state if _picard_iter % 2 == 0 else retry_state
