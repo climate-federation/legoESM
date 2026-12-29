@@ -281,7 +281,8 @@ class LinearGuess(eqx.Module):
     """``(grid, state) -> (lat, lon, 11 level + 1)``: the change by linear fits, see
     ``scripts/run/fit_sfno_linear_guess.py``: of surface pressure, temperature, layer
     height and humidity, of the wind as :func:`wind_scalars`, all in physical units,
-    then, unless ``alone``, what :func:`carried_fields` finds for that change.
+    then, unless ``alone``, what :func:`carried_fields` finds for that change (compiled,
+    the step that finds it then costs nothing).
 
     A fit is one real matrix per spherical degree, the same for every zonal wavenumber
     (so it knows no longitude), on scalar fields: the state, surface height, latitude, the
@@ -556,7 +557,8 @@ def make_features(stats, static, n_plev, extra=None, grid=None, hold=False):
 
 
 class NoNetwork(eqx.Module):
-    """In the network's place where linear fits alone make the forecast: adds nothing."""
+    """In the network's place where linear fits alone make the forecast: adds nothing.
+    The vertical wind, which the fits leave out, then gets its mean change."""
     out_channels: int = eqx.field(static=True)
 
     def __call__(self, x, grid):
