@@ -239,7 +239,8 @@ def mpas_compressible_euler_slow_tendencies(
     physics_tendency: MPASNonHydrostaticTendencies | None = None,
     conservative_tracers: bool = False,
     terrain: bool | None = None,
-    advection_coefs: MPASAdvectionCoefs | None = None,
+    *,
+    theta_coefs: MPASAdvectionCoefs,
 ) -> MPASNonHydrostaticTendencies:
     """Compute slow (advective) tendencies for the MPAS compressible Euler equations.
 
@@ -251,13 +252,11 @@ def mpas_compressible_euler_slow_tendencies(
     applies them, so ``drho_prime_dt`` holds physics only.  ``terrain=False``
     (static) skips the terrain metric terms, which are identically zero on
     flat terrain; ``None`` derives it from the (concrete) surface height.
-    ``advection_coefs`` is ``mpas_advection_coefficients(mesh)`` (built here
-    when absent, host-side).
+    ``theta_coefs`` is ``mpas_advection_coefficients(mesh)``, for the edge
+    values of w as in :func:`mpas_acoustic_substeps` for theta.
     """
     if terrain is None:
         terrain = has_terrain(terrain_metric)
-    if advection_coefs is None:
-        advection_coefs = mpas_advection_coefficients(mesh)
     u_3d = state.u.data           # (nEdges, nlev)
     w = state.w.data              # (nCells, nlev+1)
     theta_p = state.theta_prime.data  # (nCells, nlev)
@@ -349,7 +348,7 @@ def mpas_compressible_euler_slow_tendencies(
 
     # --- 4. w tendency (slow part: transport + sponge) ---
     dw_dt = _w_transport(
-        w, u_3d, omega, rho_total, rho_e_3d, dz, J, mesh, advection_coefs,
+        w, u_3d, omega, rho_total, rho_e_3d, dz, J, mesh, theta_coefs,
         config.theta_coef_3rd_order, config.theta_upwind_width_ms,
     ) - sponge_half * w
 
@@ -414,13 +413,18 @@ def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, wi
     """Transport of w at the interfaces on continuity's mass fluxes [m/s²].
 
     ``m dw/dt = -div_h(F w) + w div_h F - d(G w)/dz* + w dG/dz*``.  An interface
-    carries half the mass ``J rho dz`` of the layer above and below it, the
-    weight of ``w²/2`` in the energy; ``F`` is the mean of the two layers'
+    carries half the dry mass ``J rho dz`` of the layer above and below it, in dry
+    air the weight of ``w²/2`` in the energy; ``F`` is the mean of the two layers'
     horizontal flux and ``G`` (upward, at the layer centres) of the flux through
     a layer's two faces, so ``dm/dt = -div_h F - dG``.  A uniform w stays
     uniform, and mass-weighted w is only exchanged.  Horizontal edge values as
     for theta (MPAS-A, 3rd order with ``coef_3rd``), vertical ones 2-point, as
     for u.  Zero at the lid and at the ground, where w is prescribed.
+
+    KNOWN DIFFERENCE to an exact energy budget, as for u: the upwind part and the
+    4th-order edge values change ``m w²/2``, and in moist air the energy also
+    weights ``w²/2`` with the water (``1 + q_t``), which this flux does not
+    carry.  The step's energy fixer returns both.
     """
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     m = J[:, None] * rho_total * dz
@@ -917,7 +921,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         return mpas_compressible_euler_slow_tendencies(
             state, self.mesh, self._hc_dyn, self.terrain_metric,
             self.config, physics_tendency, terrain=self._terrain,
-            advection_coefs=self._theta_coefs,
+            theta_coefs=self._theta_coefs,
         )
 
     def step(
@@ -1034,7 +1038,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
                 config, phys, conservative_tracers=conservative,
-                terrain=self._terrain, advection_coefs=self._theta_coefs,
+                terrain=self._terrain, theta_coefs=self._theta_coefs,
             )
             return MPASNonHydrostaticState(
                 u=s.u.replace(data=tend.du_dt.data),
