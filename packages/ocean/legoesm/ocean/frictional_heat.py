@@ -65,15 +65,14 @@ def potential_energy_of_mixing(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
     carries ``c_sw T`` and no energy besides.  ``h`` holds the contents; ``depth``
     [m, positive] is that of the layer centres at the resting sea level
     (``rest_cell_depth``), where the cores evaluate the pressure and their energy
-    counts the water.  Its energy changes by ``-g depth drho``, at half its
-    pressure: the mean over the water above it, which the Boussinesq energy
-    integrates (exact for a density linear in pressure).  ``T``, ``S`` are the
+    counts the water.  Its energy changes by ``-g depth drho``, ``drho`` the mean
+    over the water above it (:func:`_potential_energy_change`).  ``T``, ``S`` are the
     values before the exchange; the density is linearised halfway through it,
     which is exact for a density quadratic in them.
     """
     gap = jnp.where(h > 0.0, h, 1.0)
     return _potential_energy_change(
-        T + 0.5 * dT / gap, S + 0.5 * dS / gap, dT, dS, depth, eos_fn, rho_0, g)
+        T + 0.5 * dT / gap, S + 0.5 * dS / gap, dT, dS, h, depth, eos_fn, rho_0, g)
 
 
 def column_heat_capacity(T, S, h, depth, eos_fn, rho_0, g, c_sw=constants.c_sw):
@@ -82,17 +81,29 @@ def column_heat_capacity(T, S, h, depth, eos_fn, rho_0, g, c_sw=constants.c_sw):
     Warm water expands, which raises the column: about 1e-3 of ``c_sw`` at
     4 km (``alpha g H / 2``).  Divided by ``c_sw`` alone, the energy friction
     removes came back 0.1 % too large."""
-    raised = _potential_energy_change(T, S, h, jnp.zeros_like(h), depth, eos_fn, rho_0, g)
+    raised = _potential_energy_change(T, S, h, jnp.zeros_like(h), h, depth, eos_fn, rho_0, g)
     column = jnp.sum(h, axis=-1)
     return c_sw + raised / jnp.where(column > 0.0, column, 1.0)
 
 
-def _potential_energy_change(T, S, dT, dS, depth, eos_fn, rho_0, g):
-    """Energy [m^3/s^2 per rho_0] that small content changes ``dT``, ``dS`` add."""
+def _potential_energy_change(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
+    """Energy [m^3/s^2 per rho_0] that small content changes ``dT``, ``dS`` add.
+
+    ``g`` times the density change summed over the water above, averaged over the
+    layer ``h`` thick at ``depth``.  Two depths with the mean and the spread of
+    those weights give it exactly for a density quadratic in pressure; half the
+    centre's depth alone left 1e-6 W/m^2 under background mixing.
+    """
     dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
     T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
     S = jnp.maximum(S, 1e-10)      # S**1.5 of two EOSs: slope 0 * inf in fresh water
-    _, drho = jax.jvp(lambda t, s: eos_fn(t, s, 0.5 * rho_0 * g * depth), (T, S), (dT, dS))
+    d = jnp.where(depth > 0.0, depth, 1.0)
+    thin = (jnp.minimum(h, 2.0 * d) / d) ** 2      # at rest no layer is above the surface
+    mean = 0.5 + thin / 24.0
+    spread = jnp.sqrt((1.0 + 0.25 * thin) / 3.0 - mean**2)
+    _, drho = jax.jvp(
+        lambda t, s: 0.5 * sum(eos_fn(t, s, rho_0 * g * depth * x)
+                               for x in (mean - spread, mean + spread)), (T, S), (dT, dS))
     return -g / rho_0 * jnp.sum(depth * drho, axis=-1)
 
 

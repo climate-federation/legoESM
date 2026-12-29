@@ -243,9 +243,9 @@ def test_face_kinetic_energy_keeps_the_face_areas():
 def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
     """Heat and salt exchanged between two layers (0.2 K, 0.02 psu): the energy
     the mixing is charged is the change of the diagnosed (Boussinesq) potential
-    energy.  For a curved density the two differ by the layer thickness squared
-    (2e-3 here, 4e-4 with 30 layers); linearised before the exchange instead of
-    halfway it was 2e-2."""
+    energy.  With the density change at half the layer centre's pressure the two
+    differed by 2e-3 (background mixing: 1e-6 W/m^2); linearised before the
+    exchange instead of halfway, by 2e-2."""
     from legoesm.ocean.frictional_heat import potential_energy_of_mixing
     from legoesm.ocean.vertical import rest_cell_depth
     z = create_ocean_z_star(8, H_max=4000.0)
@@ -266,7 +266,7 @@ def test_energy_of_mixing_is_the_potential_energy_it_raises(eos):
         s.T.data, s.S.data, dT, dS, h, rest_cell_depth(s.H_bathy.data, z), eos_fn,
         c.rho_0, c.g)))
     assert raised > 0.0
-    np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 3e-3)
+    np.testing.assert_allclose(got, raised, rtol=1e-7 if eos == "linear" else 1e-6)
 
 
 @pytest.mark.parametrize("core,solver,close", [
