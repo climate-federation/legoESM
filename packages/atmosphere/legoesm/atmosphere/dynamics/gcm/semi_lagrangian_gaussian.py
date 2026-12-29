@@ -75,9 +75,9 @@ def _spline(f):
     gain = jnp.asarray(_spline_gain(n_lon), f.dtype).reshape((-1,) + (1,) * (f.ndim - 2))
     f = jnp.fft.irfft(jnp.fft.rfft(f, axis=1) * gain, n=n_lon, axis=1)
     # along the meridians as one matrix: on a GPU faster than transforms across the arrays
-    one = np.fft.irfft(_spline_gain(2 * n_lat), n=2 * n_lat)
-    row, from_row = np.arange(-_BEYOND, n_lat + _BEYOND), np.arange(2 * n_lat)
-    solve = jnp.asarray(one[(row[:, None] - from_row) % (2 * n_lat)], f.dtype)
+    one = jnp.asarray(np.fft.irfft(_spline_gain(2 * n_lat), n=2 * n_lat), f.dtype)
+    row = jnp.arange(-_BEYOND, n_lat + _BEYOND)[:, None] - jnp.arange(2 * n_lat)
+    solve = one[row % (2 * n_lat)]
     with jax.default_matmul_precision("highest"):
         return jnp.tensordot(solve, _circle(f), axes=1)
 
