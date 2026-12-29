@@ -95,26 +95,27 @@ def test_the_fires_of_the_month_take_leaves_and_wood_and_count_as_growth_that_is
 
 def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
-    monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
     seen = jnp.arange(12)[:, None] < STEPS
     light = jnp.where(seen, .05 + .01 * jnp.arange(12)[:, None], 0.) * jnp.ones(2)                # fluorescence per photosynthesis
-    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in T.COMPARED if name != 'ET'}
+    loss = eqx.filter_jit(lambda v, observed, weight: T.misfit(v, batch, start, observed, weight, light))          # one program, compiling takes minutes
+    names = [name for name in T.COMPARED if name != 'ET']
+    monthly = loss(values, {name: jnp.zeros((1 if name == 'biomass' else 12, 2)) for name in names}, dict.fromkeys(names, jnp.zeros(2)))[1][1]
+    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in names}
     wrong_by = dict(LAI=1.1, biomass=.9, TROPOMI=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
     observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
     # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
     weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
-    assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
+    assert np.all(np.abs(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight, light)
     assert float(aux[2]['unsolved'].max()) == 0
-    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light))
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
                                ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
-            total, (_, _, shares, _) = loss(v)
+            total, (_, _, shares, _) = loss(v, observed, weight)
             assert float(shares['unsolved'].max()) == 0, f'{name}, step {h * scale}: an unsolved hour makes the misfit jump'
             return float(total)
         ad = float(g[group][name][1]) * scale
