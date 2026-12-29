@@ -834,7 +834,7 @@ class FV3DuoColumnModel:
             getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
-        if q_dt_c and bundle_pre is not None:
+        if q_dt_c and bundle_pre is not None:      # = the energy fixer is on
             # KNOWN DIFFERENCE from FV3, which leaves the energy of the moved
             # water in the air.  With energy_fixer=False (and in
             # apply_column_physics, the closed lane's rain) this lane is

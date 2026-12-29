@@ -418,7 +418,7 @@ _PS_WATER = {"leaves": {3: -1.0}, "enters": {NLEV - 1: 1.0},
              "cycle": {3: -1.0, NLEV - 1: 1.0}, "falls inside": {2: -1.0, 6: 1.0}}
 
 
-def _water_books(lane, mpas, moves, charge):
+def _water_books(lane, mpas, moves, charge, fixer=True):
     """``(gain, p_s change)`` per column over one step of a ``p_s`` lane: with
     the physics of ``moves`` [3 mm/day] against physics that does nothing."""
     runs = []
@@ -428,7 +428,7 @@ def _water_books(lane, mpas, moves, charge):
             mesh, sigma, s0 = mpas
             s0 = s0._replace(tracers={"q_v": s0.T.replace(
                 data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
-            s = _mpas_model(mesh, sigma, True, fix_mass=True).step(
+            s = _mpas_model(mesh, sigma, fixer, fix_mass=True).step(
                 s0, DT, physics_fn=fn)
             runs.append((s.T.data, kinetic_energy_cell_3d(s.u.data, mesh),
                          s.p_s.data))
@@ -445,7 +445,7 @@ def _water_books(lane, mpas, moves, charge):
                 p_s=jnp.full_like(s0.p_s, 1.0e5),
                 T=jnp.broadcast_to(s0.T.mean(1, keepdims=True), s0.T.shape),
                 tracers={"q_v": jnp.full_like(s0.T, 0.01)})
-            s = _latlon_step(grid, sigma, s0, True, fn, fix_mass=True,
+            s = _latlon_step(grid, sigma, s0, fixer, fn, fix_mass=True,
                              vertical_form=lane.split()[1])
             ke = (latlon_trisk_kinetic_energy(
                 s.u, s.v, *latlon_face_ke_weights(grid), jnp.asarray(grid.area))
@@ -475,6 +475,14 @@ def test_the_air_keeps_no_energy_of_the_water(mpas, fp64_policy, lane, charge,
     np.testing.assert_allclose(gain, charge * DT, rtol=0, atol=2e-2)
 
 
+@pytest.mark.parametrize("lane", ["mpas", "latlon as83"])
+def test_without_the_energy_fixer_the_water_keeps_its_energy(
+        mpas, fp64_policy, lane):
+    """FV3's form: the rain takes the energy along, some 23 kJ/kg and more."""
+    gain, _ = _water_books(lane, mpas, _PS_WATER["leaves"], 0.0, fixer=False)
+    assert np.abs(gain).min() > 1e4 * 3.0 * _MM_PER_DAY * DT, gain
+
+
 def test_water_mass_energy_dT_gradient_and_zero_point():
     """The closed form: exact derivative, and nothing for water at 0 degC."""
     from legoesm.core.conservation import water_mass_energy_dT
@@ -502,13 +510,14 @@ def test_a_pressure_tendency_without_water_returns_nothing(mpas):
     s0 = s0._replace(tracers={"q_v": s0.T.replace(
         data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
     model, T = _mpas_model(mesh, sigma, True), []
-    for tr in ({}, None):
+    for tr, dp_s in (({}, 0.0), ({}, 10.0), (None, 10.0)):
         def push(state, mesh, coord, phys_state=None, forcing=None):
             t = _zero_physics(state, mesh, coord)
             return t._replace(tracer_tendencies=tr, dp_s_dt=t.dp_s_dt.replace(
-                data=t.dp_s_dt.data + 10.0 / DT))
+                data=t.dp_s_dt.data + dp_s / DT))
         T.append(np.asarray(model.step(s0, DT, physics_fn=push).T.data))
-    np.testing.assert_allclose(T[0], T[1], rtol=0, atol=1e-11)
+    np.testing.assert_allclose(T[1], T[0], rtol=0, atol=1e-11)
+    np.testing.assert_allclose(T[2], T[0], rtol=0, atol=1e-11)
 
 
 def test_mpas_step_is_differentiable_in_the_rain(mpas):
