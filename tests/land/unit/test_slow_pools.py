@@ -107,7 +107,7 @@ def test_years_in_between_are_interpolated_and_clearing_takes_wood():
         hourly = slow_year(hourly._replace(wood=left[y] * hourly.wood), now, 1., 1., C, harvest[1 + y])[0]
         pools, mean = slow_year(pools._replace(wood=left[y] * pools.wood), more_litter(now, roots), .7, .8, C, harvest[1 + y])
         for g, w in zip(got, mean):
-            np.testing.assert_allclose(g[y], w, rtol=1e-12)
+            np.testing.assert_allclose(g[y], w, rtol=1e-12, atol=1e-9)          # [gC/m2]: rounding where harvest takes all that grows
 
 
 def test_gradient():
