@@ -298,9 +298,15 @@ land_soil_heat_scheme: clm5
 # (CLM_SURFDATA in the launcher); the run needs a soil start file made with it.
 # Before, the thawed top soil stayed too wet and gave off too little vapour in spring: our land
 # alone under the original's weather, evaporation at 60-75 N in April 5.7 W/m2, now 10, original 10.
-# KNOWN DIFFERENCES: water freezes over 0.5 K around 0 C; CLM5's plants close by the flow of
-# water through them, ours by the suction of the soil alone.
+# KNOWN DIFFERENCE: water freezes over 0.5 K around 0 C.
 land_soil_water_scheme: clm5
+# Plants close their stomata by the water that roots, stem and leaves can lift (CLM5's plant
+# hydraulics), not by how wet the soil is.  Land alone, July 1979, columns that are all soil,
+# rms against the original with the old soil and limits | new soil with limits | new soil with
+# hydraulics: evaporation 8.7 | 10.7 | 8.1, of the leaves 8.4 | 9.6 | 7.9, of the ground
+# 9.5 | 5.8 | 5.9, sensible heat 9.1 | 10.2 | 8.0 W/m2.  Worse: photosynthesis is 10 to 30 %
+# too high (it was right with the new soil's limits, two errors that cancelled).
+land_plant_water_stress: hydraulics
 land_snow_scheme: layered
 land_snow_layers: clm5
 # Brightness of the snow as CLM5's (SNICAR), by band, from the size of its grains and the

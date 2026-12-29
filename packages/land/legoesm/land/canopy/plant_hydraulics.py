@@ -78,7 +78,7 @@ _MIN_ROOT_CARBON = 1.0           # [gC m-2] CLM5's least root mass
 _MIN_CONDUCTANCE = 1.0e-16       # [1/s] CLM5's floor of the soil and root conductance
 _MAX_DRYNESS = 6.0               # suction over psi50 beyond which nothing flows (2**-1185)
 _MIN_STEM_AREA = 1.0e-3
-_N_HALVINGS = 30
+_N_HALVINGS = 20                 # 1e-6, squared by the Newton step after it
 
 
 class PlantWater(NamedTuple):
