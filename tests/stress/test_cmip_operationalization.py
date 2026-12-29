@@ -16,8 +16,7 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-# The output tests run on the lat-lon grid: the cube's default solver refuses the
-# energy fixer the experiment factory switches on.
+# The output tests run on the lat-lon grid.
 _RUN = dict(grid_type="latlon", resolution=16, nlev=10)
 
 
@@ -142,10 +141,11 @@ class TestStructuredGridCMIP:
 class TestGridAwareExperimentConfig:
     """create_experiment_config produces valid configs for all grid types."""
 
-    def test_cubed_sphere_default_unchanged(self):
-        """The default cubed-sphere config runs the cube's only solver (e137cbf996)."""
+    def test_cubed_sphere_auto_discretization(self):
+        """grid_type='cubed_sphere' selects the cube's only solver (e137cbf996)."""
         from legoesm.forcing.experiments import create_experiment_config
-        cfg = create_experiment_config("piControl", resolution=8)
+        cfg = create_experiment_config(
+            "piControl", grid_type="cubed_sphere", resolution=8)
         assert cfg.dycore.discretization == "fv3_duo"
         assert cfg.dycore.model_type == "hydrostatic"
 

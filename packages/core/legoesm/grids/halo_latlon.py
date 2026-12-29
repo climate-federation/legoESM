@@ -137,6 +137,24 @@ def lat_faces_from_north(native: jnp.ndarray, south=None) -> jnp.ndarray:
     return jnp.concatenate([first, native], axis=0)
 
 
+def turn_across_pole(rows: jnp.ndarray, negate: bool) -> jnp.ndarray:
+    """Rows beyond a pole: mirrored in latitude, half a turn in longitude.
+
+    ``rows`` (halo, n_lon[, nlev]) are the rows of cells next to the pole,
+    without wrapped or repeated columns.  ``negate`` for wind components: east and north point the
+    other way there.
+    """
+    return (-1.0 if negate else 1.0) * jnp.roll(rows[::-1], rows.shape[1] // 2, axis=1)
+
+
+def fold_across_pole(rows: jnp.ndarray, negate: bool) -> jnp.ndarray:
+    """:func:`turn_across_pole` for ``halo`` rows with ``halo`` wrapped columns
+    on each side, which the result has again."""
+    halo = rows.shape[0]
+    wrap = ((0, 0), (halo, halo)) + ((0, 0),) * (rows.ndim - 2)
+    return jnp.pad(turn_across_pole(rows[:, halo:-halo], negate), wrap, mode="wrap")
+
+
 def fold_pole_rows(
     data: jnp.ndarray,
     halo: int,
@@ -150,7 +168,7 @@ def fold_pole_rows(
 
     Parameters
     ----------
-    data : shape (n_lat, n_lon_padded)
+    data : shape (n_lat, n_lon + 2*halo[, nlev])
         Field (already padded in longitude).
     halo : int
     negate : bool
@@ -160,17 +178,7 @@ def fold_pole_rows(
     -------
     south, north : halo rows ready for concatenation.
     """
-    half = data.shape[1] // 2
-    sign = -1.0 if negate else 1.0
-
-    # South pole: ghost rows mirror the first `halo` rows, reversed in
-    # latitude order and shifted by 180 deg in longitude.
-    south = sign * jnp.roll(data[:halo][::-1], half, axis=1)
-
-    # North pole: mirror the last `halo` rows.
-    north = sign * jnp.roll(data[-halo:][::-1], half, axis=1)
-
-    return south, north
+    return fold_across_pole(data[:halo], negate), fold_across_pole(data[-halo:], negate)
 
 
 def pad_halo_latlon_local(data: jnp.ndarray, halo: int = 1) -> jnp.ndarray:
