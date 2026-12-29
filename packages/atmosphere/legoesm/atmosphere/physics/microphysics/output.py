@@ -444,9 +444,9 @@ def trace_count_share(mass, trace):
     A level with less then follows the number instead of setting it.  Its fall
     speed is not changed: where it is too fast for the number, the donor bound of
     both fall routines (a sub-step moves at most what the level holds) empties it
-    in every sub-step.  All of it arrives in the level below (ice and droplets in
-    clear air as vapour), so the budget closes as before, and mass and number share
-    one number of sub-steps.
+    in every whole sub-step; the fading one takes its share.  All that leaves arrives
+    in the level below (ice and droplets in clear air as vapour), so the budget closes
+    as before, and mass and number share one number of sub-steps.
 
     KNOWN DIFFERENCE from MG2 (``trace`` 0): there every level with 1e-18 kg/kg in
     its precipitation sets the number, and the fall speed of such a trace jumps with
@@ -457,7 +457,8 @@ def trace_count_share(mass, trace):
     46 % of snow, 95 and 87 % of cloud ice.  At ``trace`` = 1e-14 the tendencies change
     by (rms of the change over rms) 0.02 and 0.16 % for T, 7 and 7 % for snow, 18 and
     2 % for rain, 0.6 and 3 % for cloud ice, 0.03 and 0.04 % for the precipitation at
-    the ground.  Recorded per column in test_fall_trace_follows_count.py.
+    the ground.  test_fall_trace_follows_count.py records the gap of single columns,
+    constructed ones and those of the MG2 oracles.
 
     A trace still has to begin to count somewhere, here between about 2e-15 and 8e-15
     kg/kg.  Where its share passes the band of :func:`fading_substep` the tendencies
