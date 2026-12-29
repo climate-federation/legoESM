@@ -241,9 +241,10 @@ def test_mpas_plume_water_counts_when_radiation_reads_it(monkeypatch, factor):
     np.testing.assert_allclose(clt_no, clt_off, rtol=1e-12)
 
 
-def test_mpas_carried_ice_cover_is_the_published_cover(monkeypatch):
-    """``cloud_cam6_carried_cover``: the total cover is the larger of the carried liquid (0.2) and ice (0.7) covers.  The
-    collector's copy of the cloud settings once lacked the switch: every feed failed and the run wrote no CMOR means."""
+@pytest.mark.parametrize("liquid, ice", [(0.2, 0.7), (0.6, 0.3)])
+def test_mpas_carried_ice_cover_is_the_published_cover(monkeypatch, liquid, ice):
+    """``cloud_cam6_carried_cover``: the total cover is the larger of the carried liquid and ice covers.  The collector's
+    copy of the cloud settings once lacked the switch: every feed failed and the run wrote no CMOR state means."""
     import numpy as np
 
     kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb", turbulence="clubb",
@@ -251,26 +252,44 @@ def test_mpas_carried_ice_cover_is_the_published_cover(monkeypatch):
     with monkeypatch.context() as patch:
         seen = _collector_kwargs(patch, _cfg(**kw))
     clt, = _mpas_paths(kw, cloud=(seen["cloud_config"], seen["clubb_config"]),
-                       carry=(0.2, 0.0, 0.0), ice_cover=0.7, want=("clt",))
-    np.testing.assert_allclose(clt, 70.0, rtol=1e-6)
+                       carry=(liquid, 0.0, 0.0), ice_cover=ice, want=("clt",))
+    np.testing.assert_allclose(clt, 100.0 * max(liquid, ice), rtol=1e-6)
 
 
-@pytest.mark.parametrize("deck", ["", "_cam6_faithful"])
-def test_collector_has_the_radiations_cam6_cloud_settings(monkeypatch, deck):
-    """Every ``cam6_`` cloud setting of the deck is the same in the collector's copy as in the radiation's, except those
-    for particle sizes and snow, which cover and cloud water do not read."""
+# CAM6 cloud settings of the radiation that the collector's copy may lack, and what reads them.  The collector publishes
+# cloud_fraction, lwp and iwp of compute_cloud_properties, all set before any of these acts.
+_NOT_PUBLISHED = {
+    "cam6_do_subgrid_growth": "read by the cloud physics only (qsatfac of MG2)",
+    "cam6_snow_in_rad": "adds separate snow fields; the collector counts snow itself (snow_in_radiation)",
+    "cam6_snow_optics_file": "optics of that snow",
+    "cam6_rad_specified_nc": "droplet number for the radius",
+    "cam6_rad_prognostic_nc": "droplet and crystal numbers for the radii",
+}
+
+
+def test_collector_has_the_radiations_cam6_cloud_settings(monkeypatch):
+    """In every AMIP deck with CAM6's clouds each ``cam6_`` setting that moves a published quantity is the same in the
+    collector's copy as in the radiation's.  (A forgotten key shows once a deck sets it off its default.)"""
     from legoesm.driver.model_driver import _standalone_cloud_config
     from tests.unit.test_amip_production_cam6_faithful_deck import _AMIP, _launched
 
-    cfg = _launched(_AMIP / f"amip_production{deck}.yaml")
-    radiation = _standalone_cloud_config(cfg, cfg.cloud_scheme)
-    with monkeypatch.context() as patch:
-        output = _collector_kwargs(patch, cfg)["cloud_config"]
-    sizes = {"cam6_do_subgrid_growth", "cam6_snow_in_rad", "cam6_snow_optics_file",
-             "cam6_rad_specified_nc", "cam6_rad_prognostic_nc"}
-    names = [n for n in radiation._fields if n.startswith("cam6_") and n not in sizes]
-    assert {n: getattr(output, n) for n in names} == {n: getattr(radiation, n) for n in names}
-    assert output.cam6_carried_cover == (deck == "_cam6_faithful")
+    carried, wrong = set(), {}
+    for deck in sorted(_AMIP.glob("*.yaml")):
+        cfg = _launched(deck)
+        if cfg.cloud_scheme != "cam6_clubb":
+            continue
+        radiation = _standalone_cloud_config(cfg, cfg.cloud_scheme)
+        with monkeypatch.context() as patch:
+            output = _collector_kwargs(patch, cfg)["cloud_config"]
+        names = [n for n in radiation._fields if n.startswith("cam6_") and n not in _NOT_PUBLISHED]
+        bad = {n: (getattr(output, n), getattr(radiation, n)) for n in names
+               if getattr(output, n) != getattr(radiation, n)}
+        if bad:
+            wrong[deck.name] = bad
+        if output.cam6_carried_cover:
+            carried.add(deck.name)
+    assert not wrong, wrong
+    assert carried == {"amip_production_cam6_faithful.yaml"}
 
 
 def test_plume_cloud_is_asked_for_only_with_the_scheme_that_has_it(monkeypatch):
