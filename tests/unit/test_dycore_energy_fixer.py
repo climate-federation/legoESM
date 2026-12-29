@@ -419,8 +419,9 @@ _PS_WATER = {"leaves": {3: -1.0}, "enters": {NLEV - 1: 1.0},
 
 
 def _water_books(lane, mpas, moves, charge, fixer=True):
-    """``(gain, p_s change)`` per column over one step of a ``p_s`` lane: with
-    the physics of ``moves`` [3 mm/day] against physics that does nothing."""
+    """``(gain, p_s change, energy the water took along)`` per column over one
+    step of a ``p_s`` lane: with the physics of ``moves`` [3 mm/day] against
+    physics that does nothing."""
     runs = []
     for fn in (_zero_physics, _move_vapour(
             {k: 3.0 * r * _MM_PER_DAY for k, r in moves.items()}, charge)):
@@ -453,9 +454,10 @@ def _water_books(lane, mpas, moves, charge, fixer=True):
                     (0.5 * (s.u[:, 1:] + s.u[:, :-1])) ** 2
                     + (0.5 * (s.v[1:] + s.v[:-1])) ** 2))
             runs.append((s.T, ke, s.p_s))
-    e = [_heat_above_freezing(T, ke, sigma.layer_thickness_dp(p_s))
-         for T, ke, p_s in runs]
-    return np.asarray(e[1] - e[0]), np.asarray(runs[1][2] - runs[0][2])
+    dp = [sigma.layer_thickness_dp(r[2]) for r in runs]
+    e = [_heat_above_freezing(T, ke, m) for (T, ke, _), m in zip(runs, dp)]
+    return (np.asarray(e[1] - e[0]), np.asarray(runs[1][2] - runs[0][2]),
+            np.asarray(_heat_above_freezing(*runs[1][:2], dp[1] - dp[0])))
 
 
 @pytest.mark.parametrize("water", list(_PS_WATER))
@@ -467,7 +469,7 @@ def test_the_air_keeps_no_energy_of_the_water(mpas, fp64_policy, lane, charge,
     from 0 degC every column may gain only the heat that was booked: nothing
     where no partner is charged (prescribed sea surface, slab ocean, land),
     the coupler's charge where there is one."""
-    gain, dp_s = _water_books(lane, mpas, _PS_WATER[water], charge)
+    gain, dp_s, _ = _water_books(lane, mpas, _PS_WATER[water], charge)
     kg = 3.0 * _MM_PER_DAY * DT * sum(_PS_WATER[water].values())
     np.testing.assert_allclose(dp_s, constants.g * kg, rtol=0, atol=1e-7)
     # round-off of the column's whole energy; the defect is c_pd (T - T_freeze)
@@ -475,12 +477,14 @@ def test_the_air_keeps_no_energy_of_the_water(mpas, fp64_policy, lane, charge,
     np.testing.assert_allclose(gain, charge * DT, rtol=0, atol=2e-2)
 
 
-@pytest.mark.parametrize("lane", ["mpas", "latlon as83"])
+@pytest.mark.parametrize("lane", ["mpas", "latlon as83", "latlon legacy"])
 def test_without_the_energy_fixer_the_water_keeps_its_energy(
         mpas, fp64_policy, lane):
-    """FV3's form: the rain takes the energy along, some 23 kJ/kg and more."""
-    gain, _ = _water_books(lane, mpas, _PS_WATER["leaves"], 0.0, fixer=False)
-    assert np.abs(gain).min() > 1e4 * 3.0 * _MM_PER_DAY * DT, gain
+    """FV3's form: what the rain takes along is what the air is short of."""
+    gain, _, carried = _water_books(lane, mpas, _PS_WATER["leaves"], 0.0,
+                                    fixer=False)
+    assert np.abs(carried).max() > 400.0
+    np.testing.assert_allclose(gain, carried, rtol=0, atol=2e-2)
 
 
 def test_water_mass_energy_dT_gradient_and_zero_point():
@@ -509,13 +513,16 @@ def test_a_pressure_tendency_without_water_returns_nothing(mpas):
     mesh, sigma, s0 = mpas
     s0 = s0._replace(tracers={"q_v": s0.T.replace(
         data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
-    model, T = _mpas_model(mesh, sigma, True), []
+    model, T, p_s = _mpas_model(mesh, sigma, True), [], []
     for tr, dp_s in (({}, 0.0), ({}, 10.0), (None, 10.0)):
         def push(state, mesh, coord, phys_state=None, forcing=None):
             t = _zero_physics(state, mesh, coord)
             return t._replace(tracer_tendencies=tr, dp_s_dt=t.dp_s_dt.replace(
                 data=t.dp_s_dt.data + dp_s / DT))
-        T.append(np.asarray(model.step(s0, DT, physics_fn=push).T.data))
+        s = model.step(s0, DT, physics_fn=push)
+        T.append(np.asarray(s.T.data)); p_s.append(np.asarray(s.p_s.data))
+    for p in p_s[1:]:
+        np.testing.assert_allclose(p - p_s[0], 10.0, rtol=0, atol=1e-8)
     np.testing.assert_allclose(T[1], T[0], rtol=0, atol=1e-11)
     np.testing.assert_allclose(T[2], T[0], rtol=0, atol=1e-11)
 
