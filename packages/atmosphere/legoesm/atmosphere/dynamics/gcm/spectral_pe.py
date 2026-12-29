@@ -1624,9 +1624,8 @@ def apply_spectral_filter_to_state(state, spectral_filter, *,
     spectral_filter : jax.Array, shape (n_sh,)
         Multiplicative filter per spectral coefficient.
     filter_lnps : bool
-        Also filter ``lnps_hat`` (legacy behaviour). Only the SFNO
-        state-update path keeps this on, because its shipped checkpoints were
-        trained and scored under it.
+        Also filter ``lnps_hat`` (legacy behaviour), for SFNO emulators whose
+        weights were trained under it (``SFNOPrimitiveEquationConfig.filter_lnps``).
     """
     sf_3d = spectral_filter[:, None]  # (n_sh, 1) for 3D fields
     sf_2d = spectral_filter           # (n_sh,) for 2D fields

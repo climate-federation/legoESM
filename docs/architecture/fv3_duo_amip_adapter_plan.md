@@ -152,13 +152,29 @@ matching faces, faces 2-4 permuted; `scripts/tmp/_probe_cube_vs_duo_latlon.py`).
 M6 must build the forcings on the column mesh (build the duo grid in
 `_create_grid` and regrid there), not on the driver grid.
 
-Findings: the MPAS lane's generic Kessler integration computes dz with
-legoESM's g and arithmetic mid-layer pressure, not the closed lane's FV3
-hypsometric dz (10 % off on the thick km=5 layers per the 2026-09-24
-memory); so the driver-level Kessler run is gated on finiteness, rain
-removing mass and global dry-mass invariance, not on identity with the
-bridge.  Whether the generic integration should adopt the hypsometric
-dz on this lane is an ASK for the L32 deck.
+Findings: the MPAS lane's generic Kessler integration takes the arithmetic
+mean of the interface pressures as the layer pressure (CAM's `pmid`) and
+computes dz from it with legoESM's g; the closed lane takes FV3's
+`dp/dln(p)` and its hypsometric dz.  KNOWN DIFFERENCE, measured
+2026-12-29 (issue 3251; C12 km=5, dt 600 s, condensing and raining
+columns): the pressures are 0.09 to 0.28 % apart, `(dp/p)^2/12`; after
+0.25 day the lanes are 2.8e-4 (wind) and 6.5e-5 (temperature) of peak
+apart.  The pressure carries it.  First step: with only dz made equal
+nothing improves, with only the pressure made equal a tenth of the gap
+is left, with both equal none (5e-14).  After 0.25 day with both equal
+1e-8 is left: the column lane's end-of-step borrow for negative rain,
+and 1e-9 that fits amplified round-off (without the borrow, one step of
+both lanes from the same state agrees to 1e-13; steps 2 to 12).  The 8.6e-8 of the
+issue has the same cause: November's saturation form condensed a little
+in clear air (1.3e-7 again today, 4e-12 on equal layer means).  Both
+lanes close water, dry mass and latent heat to round-off, so the gap is
+no leak of either.  The 0.25-day numbers are one measurement; the tests in
+`test_fv3_duo_column.py` hold one 120 s step
+(`test_kessler_lanes_differ_by_their_layer_means`: identity on equal
+layer means, recorded gap on their own) and two 600 s driver steps on
+equal layer means (`test_driver_column_lane_kessler_equals_the_closed_lane`).
+Giving the column lane FV3's layer pressure would change every physics
+scheme of the CAM6 deck on the cube: owner's decision, not proposed.
 
 M3 review (codex: 2xP1 + 1xP2, all fixed): the tracer write-back keys
 by SET (a jitted output dict comes back sorted); ice-producing schemes

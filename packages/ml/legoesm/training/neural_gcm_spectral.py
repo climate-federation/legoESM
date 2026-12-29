@@ -256,6 +256,10 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Suite key ``sfno_clip_q_width_kg_kg``. Default 1e-7 (user 2026-11-09);
     # runs before that used the hard clip and are not comparable.
     sfno_clip_q_width_kg_kg: float = 1.0e-7
+    # Whether the emulator's post-step filter also smooths ln(p_s)
+    # (SFNOPrimitiveEquationConfig.filter_lnps). Suite key ``sfno_filter_lnps``;
+    # variant sfno_full refuses to run without it while the filter is on.
+    sfno_filter_lnps: bool | None = None
 
 
 # =============================================================================
@@ -4829,6 +4833,7 @@ def train_sfno_full_spectral(
         # per-step trace.
         spectral_filter_strength=config.pe_config.spectral_filter_strength,
         spectral_filter_order=config.pe_config.spectral_filter_order,
+        filter_lnps=config.sfno_filter_lnps,
         # Per-channel Z-score normalization ON: the raw PE channel tensor spans
         # ~8 orders of magnitude (p_s ~1e5 Pa vs q ~1e-3), which drove the
         # epoch-0 NaN.  norm_stats are computed from the training ICs below and
