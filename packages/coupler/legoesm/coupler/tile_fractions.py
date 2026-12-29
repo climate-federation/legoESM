@@ -74,8 +74,9 @@ def blend_tiles(
 
     result_field = f_ocean * ocean + f_ice * ice + f_land * land + f_lake * lake
 
-    The stresses of ice with a rheology have ``ice_stress_fraction`` for ``f_ice``, a mean
-    over neighbours: there the four weights add up to 1 over an area, not in each cell.
+    The stresses of ice with a rheology have ``ice_stress_fraction`` for ``f_ice``: a mean
+    over neighbours, at the time of the solve.  The weights of a stress then add up to 1
+    only nearly, but air, ice and water count each exchange over the same area.
 
     Fractions are continuous floats — no hard conditionals.
     """
