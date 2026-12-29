@@ -166,13 +166,20 @@ def test_gradient_while_a_trace_becomes_a_setter(ice, share):
     check_grads(f, (1.0, 1.0), order=2, modes=("fwd", "rev"), eps=1.0e-6)
     for slope in jax.jacfwd(f, (0, 1))(1.0, 1.0):
         assert np.all(np.isfinite(slope)) and np.abs(slope).max() > 1.0e-2
-    # and the whole way from nothing to a setter has no jump: MG2 switches at 1e-18 kg/kg
+
+
+@SPECIES
+@pytest.mark.parametrize("alone", (False, True), ids=("in_real_snow", "nothing_but_the_trace"))
+def test_no_jump_on_the_way_from_nothing_to_a_setter(ice, alone):
+    """MG2 switches the level on at 1e-18 kg/kg.  Also with the trace alone: there its own fall cannot hide behind the rest."""
     amounts = np.linspace(0.0, 1.2, 40001) * TRACE
-    cc, qq = np.repeat(_columns(((1.5, 7.3),))[0], len(amounts), axis=0), np.repeat(q, len(amounts), axis=0)
-    qq[:, LEVEL] = amounts
-    out = np.asarray(_fall(ice, cc, qq, TRACE)[0])
-    path = np.abs(np.diff(out, axis=0)).max(axis=1)
-    assert path.max() < 0.02 * np.abs(out[-1] - out[0]).max(), (path.max(), np.abs(out[-1] - out[0]).max())
+    c, q = (np.repeat(x, len(amounts), axis=0) for x in _columns(((1.5, 7.3),), amount=0.0))
+    q = np.where(np.arange(NLEV) == LEVEL, amounts[:, None], 0.0 if alone else q)
+    dq, dn, dqv, sfc, _, n = (None if x is None else np.asarray(x) for x in _fall(ice, c, q, TRACE))
+    assert n[0] == (1 if alone else 2) and n[-1] == 8
+    for x in (dq, dn, dqv, sfc[:, None]):
+        way = np.abs(np.diff(x, axis=0)).max()
+        assert way <= 0.02 * np.abs(x - x[0]).max(), (way, np.abs(x - x[0]).max())
 
 
 @SPECIES
