@@ -8,7 +8,7 @@ factories shared by the hydrostatic-merged and MPAS dycores — that closes
 the ``--aerosol-ccn`` gap on MPAS.
 
 Contract checked:
-- ``_aerosol_ccn_active`` detects the morrison ``nc_from_aerosol`` switch
+- ``aerosol_ccn_active`` detects the morrison ``nc_from_aerosol`` switch
   (and excludes the prognostic-Nc / non-morrison cases).
 - the microphysics factory advertises ``_wants_forcing`` ONLY when active
   (byte-identical 3-arg path otherwise),
@@ -27,7 +27,7 @@ import jax.numpy as jnp
 from legoesm.atmosphere.physics.combined import (
     PhysicsConfig,
     make_physics,
-    _aerosol_ccn_active,
+    aerosol_ccn_active,
 )
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.microphysics.config import (
@@ -84,17 +84,17 @@ def _aerosol_forcing(grid, sigma, column_aod):
 
 
 # ---------------------------------------------------------------------------
-# _aerosol_ccn_active
+# aerosol_ccn_active
 # ---------------------------------------------------------------------------
 
 def test_active_detection_morrison_on():
     cfg = PhysicsConfig(microphysics=_morrison_aerosol_config())
-    assert _aerosol_ccn_active(cfg) is True
+    assert aerosol_ccn_active(cfg) is True
 
 
 def test_active_detection_default_off():
     cfg = PhysicsConfig(microphysics=MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")))
-    assert _aerosol_ccn_active(cfg) is False
+    assert aerosol_ccn_active(cfg) is False
 
 
 def test_active_detection_predict_nc_excluded():
@@ -102,12 +102,12 @@ def test_active_detection_predict_nc_excluded():
     mc = mc._replace(
         morrison=mc.morrison._replace(nc_from_aerosol=True, predict_Nc=True)
     )
-    assert _aerosol_ccn_active(PhysicsConfig(microphysics=mc)) is False
+    assert aerosol_ccn_active(PhysicsConfig(microphysics=mc)) is False
 
 
 def test_active_detection_non_morrison_off():
     cfg = PhysicsConfig(microphysics=MicrophysicsConfig(scheme="kessler"))
-    assert _aerosol_ccn_active(cfg) is False
+    assert aerosol_ccn_active(cfg) is False
 
 
 # ---------------------------------------------------------------------------

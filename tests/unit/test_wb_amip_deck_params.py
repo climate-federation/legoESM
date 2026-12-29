@@ -469,7 +469,7 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
     real = combined.make_physics
 
     def spy(cfg, *a, **k):
-        seen.append(combined._aerosol_ccn_active(cfg))
+        seen.append(combined.aerosol_ccn_active(cfg))
         return real(cfg, *a, **k)
     monkeypatch.setattr(combined, "make_physics", spy)
     yml["spectral"] = dict(yml["spectral"], n_max=10)

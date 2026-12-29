@@ -747,7 +747,7 @@ def physics_config_requires_phys_state(config: PhysicsConfig) -> bool:
     )
 
 
-def _aerosol_ccn_active(config: PhysicsConfig) -> bool:
+def aerosol_ccn_active(config: PhysicsConfig) -> bool:
     """True when the microphysics selects the aerosol-CCN specified-Nc fill.
 
     The ``nc_from_aerosol`` switch lives on the per-scheme microphysics
@@ -767,7 +767,7 @@ def _aerosol_ccn_active(config: PhysicsConfig) -> bool:
     )
 
 
-def _aerosol_activation_config(config: PhysicsConfig):
+def aerosol_activation_config(config: PhysicsConfig):
     """The selected microphysics scheme's ``ActivationConfig`` (or None).
 
     Threaded into the radiation factory alongside ``nc_from_aerosol`` so the
@@ -776,7 +776,7 @@ def _aerosol_activation_config(config: PhysicsConfig):
     both indirect effects.  None (schemes without the field / default) keeps
     the radiation fill on the default proxy, byte-identical to before.
     """
-    if not _aerosol_ccn_active(config):
+    if not aerosol_ccn_active(config):
         return None
     mc = config.microphysics
     sc = getattr(mc, getattr(mc, "scheme", "none"), None)
@@ -1162,8 +1162,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # has no microphysics config, so the flag is threaded explicitly so its
     # cloud-optics droplet number (Twomey r_eff) matches the microphysics
     # fill.  False (default) keeps both paths byte-identical.
-    _nc_from_aerosol = _aerosol_ccn_active(config)
-    _activation_cfg = _aerosol_activation_config(config)
+    _nc_from_aerosol = aerosol_ccn_active(config)
+    _activation_cfg = aerosol_activation_config(config)
     # CLUBB sub-grid cloud fraction -> radiation routing (marine-Sc albedo lever).
     # A moist higher-order closure diagnoses a less-overcast cloud fraction than
     # the RH grid-scale scheme; route it to the cloud optics when the user opts in

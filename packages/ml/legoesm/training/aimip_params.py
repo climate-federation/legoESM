@@ -1672,7 +1672,8 @@ def make_aimip_classical_spectral_physics(
             merged.setdefault(key, {}).update(fields)
         param_overrides = merged
 
-    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.combined import (
+        PhysicsConfig, aerosol_activation_config, aerosol_ccn_active, make_physics)
     from legoesm.core.solar import earth_orbit
     from legoesm.atmosphere.physics.radiation.config import (
         GrayRadiationConfig, RadiationConfig,
@@ -2159,6 +2160,9 @@ def make_aimip_classical_spectral_physics(
         column_mesh=column_mesh,
         # cam6_clubb: CLUBB's top cuts aist (clubb_intr.F90:2535).
         clubb_config=resolved_clubb_config(turb_cfg),
+        # the droplet number of the microphysics, as in combined.make_physics
+        nc_from_aerosol=aerosol_ccn_active(physics_config),
+        activation_config=aerosol_activation_config(physics_config),
     )
 
     def non_rad_fn(state, grid_, sigma_coord, phys_state=None, forcing=None):
