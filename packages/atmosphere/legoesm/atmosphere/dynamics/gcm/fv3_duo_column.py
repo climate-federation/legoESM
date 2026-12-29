@@ -855,7 +855,10 @@ class FV3DuoColumnModel:
             # the column comes back as uniform heat.  CAM's fixer returns it
             # one step later (its start energy is saved before the mass
             # adjustment, physpkg.F90:1553, :1603).  MEASURED on the CAM6
-            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created
+            # deck, C24 L32, 5 days from ERA5: +0.11 W/m^2 created.  With
+            # energy_fixer=False (and in apply_column_physics, the closed
+            # lane's rain) this lane is FV3's own update, held against the
+            # closed lane to 1e-12, and that energy stays in the air
             ci = slice(self.ng, self.ng + self.n)
             internal, surface_energy = self._water_move_energy(
                 cols, faces["state"]["delp"][:, ci, ci],
