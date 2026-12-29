@@ -29,6 +29,7 @@ import numpy as np
 from legoesm.grids.gaussian import (
     GaussianGrid,
     sh_analysis_3d,
+    sh_synthesis_3d,
     spectral_gradient_3d,
     uv_from_vordiv_3d,
     vordiv_from_uv_3d,
@@ -36,6 +37,8 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     compute_geopotential_hybrid,
+    compute_mass_flux_from_cumsum,
+    dp_from_hybrid,
     pressure_from_hybrid,
     sb81_full_level_ln_p,
 )
@@ -211,6 +214,40 @@ def carried(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: di
     _, east, north = _basis(grid, u.dtype)
     return {"u": jnp.sum(new[..., :3] * east, axis=-1), "v": jnp.sum(new[..., :3] * north, axis=-1),
             "t": new[..., 3] * exner, "q": new[..., 4]}
+
+
+def vertical_motion(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict,
+                    dt: float) -> dict:
+    """The changes of ``state`` (``ps``, ``t``, ``q``, ``u``, ``v``) over ``dt`` seconds by the
+    vertical motion that the wind's divergence demands, held at its present rate: potential
+    temperature, humidity and wind from the level where the air came from, at most
+    ``_LARGEST_SHIFT`` away (a tendency times a long ``dt`` would grow without bound), and
+    the air gathered in the column."""
+    ps, dtype = state["ps"], state["t"].dtype
+    with jax.default_matmul_precision("highest"):
+        divergence = sh_synthesis_3d(grid, vordiv_from_uv_3d(grid, state["u"], state["v"])[1])
+        east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, ps[..., None]))
+    # div(v dp) = dp div(v) + v . grad(dp), summed from the top; the flux is positive downward
+    dp = dp_from_hybrid(levels, ps)
+    outflow = jnp.cumsum(divergence * dp + levels.dB * (
+        state["u"] * east + state["v"] * north), axis=-1)
+    flux = compute_mass_flux_from_cumsum(outflow, outflow[..., -1:], levels)
+    exner = _exner(levels, ps, dtype)
+    shift = jnp.clip(-dt * (flux[..., :-1] + flux[..., 1:]) / (2.0 * dp),
+                     -_LARGEST_SHIFT, _LARGEST_SHIFT).astype(dtype)
+    f = jnp.stack([state["t"] / exner, state["q"], state["u"], state["v"]], axis=-1)
+    t, q, u, v = jnp.moveaxis(_at_level(f, shift) - f, -1, 0)
+    return {"t": t * exner, "q": q, "u": u, "v": v, "ps": (-dt * outflow[..., -1]).astype(dtype)}
+
+
+def forces(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict, dt: float,
+           surface_geopotential):
+    """The change of ``u`` and ``v`` over ``dt`` seconds by the present pressure force and
+    Coriolis term."""
+    u, v = state["u"], state["v"]
+    f = 2.0 * grid.omega * jnp.sin(jnp.asarray(grid.lat, u.dtype))[:, None, None]
+    fx, fy = _pressure_force(grid, levels, state["ps"], state["t"], surface_geopotential)
+    return dt * (fx + f * v), dt * (fy - f * u)
 
 
 def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate,
