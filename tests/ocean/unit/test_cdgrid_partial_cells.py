@@ -292,8 +292,19 @@ def test_smc03_reference_depth_is_that_of_a_true_cell(monkeypatch):
         _linear_rho_cfg("smc03"))
     (depth, z_ref), = seen
     assert (depth > 0).any() and (depth < 0).any()      # rock and partial cells
-    for k in range(NLEV):
-        assert np.isin(z_ref[..., k], depth[..., k]).all(), k
+
+    # The cells that touch a corner, found by distance: four, three at a cube vertex.
+    def xyz(lon, lat):
+        return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon),
+                         np.sin(lat)], axis=-1)
+
+    corner = xyz(np.asarray(cdgrid.lon_corner), np.asarray(cdgrid.lat_corner))
+    centre = xyz(np.asarray(grid.lon), np.asarray(grid.lat)).reshape(-1, 3)
+    touch = np.linalg.norm(corner[..., None, :] - centre, axis=-1) < 0.9 * np.pi / 2 / N
+    count = touch.sum(axis=-1)
+    assert (count == 3).sum() == 24 and (count == 4).sum() == count.size - 24
+    expected = np.where(touch[..., None], depth.reshape(-1, NLEV), np.inf).min(axis=-2)
+    np.testing.assert_array_equal(z_ref, expected)
 
 
 def test_smc03_gated_off_on_pure_zstar():
