@@ -2831,7 +2831,7 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         forcing.precip_total, forcing.q_lowest)]
     # Non-finite values are replaced before any arithmetic: a NaN operand would
     # reach the gradient even where its result is not selected.
-    sw_down, lw_down, snowfall, T_air, precip, q_air = (
+    sw_down, lw_down, snowfall, _, precip, q_air = (
         jnp.where(jnp.isfinite(x), x, 0.0) for x in raw)
     held_state = held_state._replace(
         runoff_surface=jnp.where(bad, precip.astype(held_state.runoff_surface.dtype),
@@ -2854,13 +2854,11 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
     # Snowfall leaves as water at T_freeze.  Its cold content counts as in the step:
-    # the layered pack takes snow in at the air temperature, the one-node pack at the
-    # node's (a new pack at the top soil's), the plain bulk pack and the heat-free one
-    # of ice sheets at T_freeze.
+    # the one-node pack takes snow in at the node's temperature (a new pack at the top
+    # soil's), all others at T_freeze (the air pays what the layered pack takes beyond).
     melt = constants.L_f                         # latent-ok: reference energy definition
-    if state.snow_T_layers is not None or state.T_snow is not None:
-        T_fall = T_air if state.T_snow is None else jnp.where(
-            state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
+    if state.T_snow is not None:
+        T_fall = jnp.where(state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
         if config.thermal.firn_ground is not None:
             T_fall = jnp.where(config.thermal.firn_ground, constants.T_freeze, T_fall)
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_fall, 0.0)
