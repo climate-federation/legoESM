@@ -242,11 +242,11 @@ def test_air_holds_no_more_vapour_than_saturation():
 def test_saturated_air_interpolated_in_time_stays_at_saturation():
     """Halfway between saturated air at -20 and at 0 deg C the mean vapour is 37 % too much."""
     t_air = constants.T_freeze + np.array([[-20.], [0.]])
-    cols = _weather_of(t_air, np.array([[103.2], [611.2]]))
+    cols = _weather_of(t_air, np.array([[103.2], [611.2]]))             # satcurve-ok: vapour pressures of a published table [Pa]
     atm = cru_jra.disaggregate_forcing(
         cols, np.zeros(1), np.zeros(1), np.array([0., 3., 6.]) * 3600.)
     np.testing.assert_allclose(np.asarray(atm.q_lowest)[:, 0],
-                               _specific_humidity(np.array([103.2, 259.9, 611.2])), rtol=5e-3)
+                               _specific_humidity(np.array([103.2, 259.9, 611.2])), rtol=5e-3)     # satcurve-ok: the same table
 
 
 def test_nearest_time_selection_uses_both_clocks(tmp_path):

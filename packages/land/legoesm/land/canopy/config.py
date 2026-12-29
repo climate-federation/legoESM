@@ -410,6 +410,11 @@ class CanopyConfig(NamedTuple):
     # over the cell's one soil and snow (``CanopyLandParams.tiles``), as in CLM.
     # 1 = the dominant type stands for the cell.  Appended.
     n_plant_types: int = 1
+    # Latent heats of the canopy and of the ground and snow below it: False = those at
+    # the surface's temperature (Kirchhoff, 3 % less at 30 degC than at 0); True = CLM5's
+    # constants, their values at freezing, which are the ones the atmosphere counts
+    # vapour with.  Multilayer land only.  Appended.
+    constant_latent_heat: bool = False
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.

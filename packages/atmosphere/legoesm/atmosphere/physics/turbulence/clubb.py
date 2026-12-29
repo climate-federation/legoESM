@@ -8,49 +8,49 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7924)
+Table of contents (sections, in order; flag reference table at line 7992)
 -----------------------------------------------------------------------------
   1. [line  382] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  504] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
       model flags fixed at CAM defaults — reference table at file end)
-  3. [line  869] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
+  3. [line  885] Staggered CLUBB grid (``CLUBBGrid`` / zm-zt operators /
       ``make_clubb_grid[_from_levels]`` / ``flip_vertical``)
-  4. [line  1200] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
+  4. [line  1216] Flatau saturation adapters (``sat_mixrat_liq``/``sat_mixrat_ice`` over
       the canonical ``legoesm.thermo`` curves)
-  5. [line  1408] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
+  5. [line  1453] Closure helpers (``safe_sqrt`` / ``compute_sigma_sqd_w`` /
       ``calc_brunt_vaisala_freq_sqd``)
-  6. [line  1583] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
+  6. [line  1628] Parcel buoyant-sorting mixing length (``compute_mixing_length`` /
       ``set_Lscale_max``)
-  7. [line  2034] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
-  8. [line  2146] Mass-conserving hole filling (``fill_holes_vertical`` /
+  7. [line  2079] Implicit band solvers (``tridiag_solve`` / ``penta_solve``)
+  8. [line  2191] Mass-conserving hole filling (``fill_holes_vertical`` /
       ``fill_holes_wp2_from_horz_tke``)
-  9. [line  2327] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
+  9. [line  2372] Skewness diagnostics (``Skx_func`` / ``compute_gamma_Skw`` / LG05 /
       ``compute_skewness_diagnostics``)
-  10. [line  2515] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
-  11. [line  2596] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
+  10. [line  2560] Dissipation time-scale family (``compute_tke`` / ``compute_tau_family``)
+  11. [line  2641] ADG1 assumed-PDF parameter closure (``ADG1_pdf_driver`` + the liquid
       cloud-fraction closure)
-  12. [line  2920] ADG1 PDF moment integrals + buoyancy-flux assembly
+  12. [line  2965] ADG1 PDF moment integrals + buoyancy-flux assembly
       (``calc_pdf_higher_order_moments`` / ``calc_pdf_xprcp_fluxes`` /
       ``calc_xpthvp_terms``) + the two-level-set reconciliation
       (``calc_trapezoid_zt`` / ``calc_trapezoid_zm`` / ``clip_rcm`` /
       ``compute_cloud_cover``). Every routine in this section is
       grid-agnostic: CAM evaluates the closure once per level set, so all
       regridding is the caller's.
-  13. [line  3281] Moment-advance building blocks + the xp2_xpyp / windm advances
+  13. [line  3326] Moment-advance building blocks + the xp2_xpyp / windm advances
       (diffusion/mean-advection LHS builders, Cauchy-Schwarz clips,
       ``advance_xp2_xpyp`` / ``advance_windm_edsclrm``)
-  14. [line  4246] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
+  14. [line  4291] Skewness-dependent C-coefficient family (``compute_skw_fnc`` users:
       ``damp_coefficient`` / ``compute_C6_C7_Skw_fnc``)
-  15. [line  4311] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
+  15. [line  4367] Coupled wp2/wp3 advance (``advance_wp2_wp3`` + penta LHS/RHS builders +
       ``clip_skewness``)
-  16. [line  4983] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
+  16. [line  5039] Monotonic turbulent-flux limiter (``monotonic_turbulent_flux_limit`` +
       ``calc_turb_adv_range``)
-  17. [line  5277] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
+  17. [line  5333] Coupled xm/wpxp advance (``advance_xm_wpxp`` + the monotonic-flux-limiter
       coupling + ``solve_xm_wpxp_with_single_lhs``)
-  18. [line  5692] Core orchestration (``compute_clubb_diagnostics`` /
+  18. [line  5748] Core orchestration (``compute_clubb_diagnostics`` /
       ``compute_pdf_closure`` / ``calc_sfc_varnce`` / ``advance_clubb_core`` +
       the ``CLUBBMomentState``/``CLUBBForcing`` carry types and pack/unpack)
-  19. [line  6551] Scheme entries (``clubb_turbulence`` diagnostic default /
+  19. [line  6610] Scheme entries (``clubb_turbulence`` diagnostic default /
       ``clubb_turbulence_prognostic`` opt-in / ``clubb_step`` bridge /
       ``integrate_clubb_column`` SCM driver)
 
@@ -827,6 +827,22 @@ class CLUBBConfig(NamedTuple):
     # liquid (this scheme's history); "cam6" = MIXED_HYDROMETEORS are diffused
     # with c_K10h * Kh_zm in every sub-step, as CAM does (diffuse_eddy_scalars).
     hydrometeor_mixing: str = "off"
+    # Whose reading of the levels near the ground is followed (LEVEL_FORMS):
+    # "release" = clubb_release, the library this port is tested against; "cesm" =
+    # CLUBB_CESM r8099 (CESM 2.1 and 2.2), whose arrays keep a level under the
+    # ground.  "cesm" (1) damps the heat and water fluxes in stable air by the length
+    # and height of the layer under each interface (compute_C6_C7_Skw_fnc): above a
+    # lowest layer of 130 m the flux stays undamped; (2) gives the closure at the
+    # ground the pressure of the lowest layer (compute_pdf_closure): at the surface
+    # pressure that air is warmer and less often saturated, which changes the cloud
+    # fraction of the lowest layer and with it the water of a fog (0.7-1.7 times).
+    levels: str = "release"
+    # Where the kinetic energy lost to mixing and surface stress goes as heat
+    # (FRICTION_HEATING_FORMS); the column's total is the same.  "local" = into the
+    # layer that lost it (ke_dissipation_heating); "column" = evenly per mass over
+    # the layers CLUBB mixes, with the rest of the column's energy residual, as CAM
+    # does (clubb_intr.F90:2036-2150, se_dis).
+    friction_heating: str = "local"
 
 
 # Derived parameters (recomputed from base config, never stored as magic
@@ -1266,6 +1282,8 @@ MIXING_LENGTH_THVM = ("host", "clubb")
 HOST_THETAL_FORMS = ("cam21", "cam22")
 RCM_SUPERSAT_FORMS = ("off", "cam21")
 HYDROMETEOR_MIXING_FORMS = ("off", "cam6")
+LEVEL_FORMS = ("release", "cesm")
+FRICTION_HEATING_FORMS = ("local", "column")
 # What "cam6" mixes: CAM6's transported constituents carried here as host tracers
 # (clubb_intr.F90:675-706, lq).  Not among them: vapour and cloud liquid (closure),
 # droplet number (lq(ixnumliq) = .false., activation scheme).  Graupel (not in CAM6)
@@ -1289,6 +1307,25 @@ def mixing_length_thvm_form(config) -> str:
     if form not in MIXING_LENGTH_THVM:
         raise ValueError(
             f"CLUBBConfig mixing_length_thvm must be one of {MIXING_LENGTH_THVM}; "
+            f"got {form!r}")
+    return form
+
+
+def level_form(config) -> str:
+    """``config.levels`` (static dispatch; raises on an unknown name)."""
+    form = config.levels
+    if form not in LEVEL_FORMS:
+        raise ValueError(
+            f"CLUBBConfig levels must be one of {LEVEL_FORMS}; got {form!r}")
+    return form
+
+
+def friction_heating_form(config) -> str:
+    """``config.friction_heating`` (static dispatch; raises on an unknown name)."""
+    form = config.friction_heating
+    if form not in FRICTION_HEATING_FORMS:
+        raise ValueError(
+            f"CLUBBConfig friction_heating must be one of {FRICTION_HEATING_FORMS}; "
             f"got {form!r}")
     return form
 
@@ -1358,6 +1395,14 @@ def refuse_prognostic_only_choices(config, where: str) -> None:
         raise ValueError(
             f"CLUBBConfig hydrometeor_mixing={config.hydrometeor_mixing!r} is read "
             f"only by prognostic CLUBB; {where} would ignore it")
+    if level_form(config) != "release":
+        raise ValueError(
+            f"CLUBBConfig levels={config.levels!r} is read only by prognostic "
+            f"CLUBB; {where} would ignore it")
+    if friction_heating_form(config) != "local":
+        raise ValueError(
+            f"CLUBBConfig friction_heating={config.friction_heating!r} is read only "
+            f"by prognostic CLUBB; {where} would ignore it")
 
 
 def liquid_saturation(config):
@@ -4280,7 +4325,7 @@ def damp_coefficient(coefficient, Cx_Skw_fnc, max_coeff_value, altitude_threshol
     return jnp.where(cond, damped, Cx_Skw_fnc)
 
 
-def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid):
+def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid, Lscale):
     """The xm/wpxp ``C6rt``/``C6thl``/``C7`` skewness coefficients (CAM branch).
 
     All three are skewness functions of ``Skw_zm`` then Lscale-damped
@@ -4288,7 +4333,18 @@ def compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, config, gr: CLUBBGrid):
     ``C7_Lscale0``; advance_xm_wpxp_module.F90:741-745 for C7).
     All zm-level ``(ncol, nzm)``. Returns ``(C6rt_Skw_fnc, C6thl_Skw_fnc,
     C7_Skw_fnc)``.
+
+    ``levels="cesm"`` reads length and height one half level lower: ``Lscale``
+    (zt, ``(ncol, nzt)``, never negative; ``levels="release"`` does not read it)
+    and ``gr.zt`` of the layer under each interface, as CLUBB_CESM r8099 does
+    (advance_xm_wpxp_module.F90:3299
+    ``where( Lscale < threshold .and. gr%zt > altitude_threshold )`` on arrays
+    whose level k lies under interface k); at the surface, its level under the
+    ground, nothing is damped.
     """
+    if level_form(config) == "cesm":
+        Lscale_zm = jnp.concatenate([jnp.zeros_like(Lscale[:, :1]), Lscale], axis=1)
+        gr = gr._replace(zm=jnp.concatenate([jnp.zeros_like(gr.zt[:, :1]), gr.zt], axis=1))
     p = config.params
     ng = Skw_zm.shape[0]
 
@@ -5734,7 +5790,7 @@ def compute_clubb_diagnostics(wp2, wp3, up2, vp2, thlp2, rtp2, wpthlp, wprtp,
     em, sqrt_em_zt = compute_tke(wp2, up2, vp2, gr, config)
     tau = compute_tau_family(Lscale, em, sqrt_em_zt, brunt_vaisala_freq_sqd, gr, config)
     Lscale_zm = jnp.maximum(zt2zm(Lscale, gr), 0.0)
-    C6rt, C6thl, C7 = compute_C6_C7_Skw_fnc(skw["Skw_zm"], Lscale_zm, config, gr)
+    C6rt, C6thl, C7 = compute_C6_C7_Skw_fnc(skw["Skw_zm"], Lscale_zm, config, gr, Lscale)
 
     # Eddy diffusivities Kh = c_K·Lscale·sqrt(em) (zt and zm levels).
     em_min = 1.5 * config.w_tol ** 2
@@ -5784,7 +5840,7 @@ def compute_pdf_closure(diag, wp2, wp3, rtp2, thlp2, rtpthlp, up2, vp2,
     ``vm`` and the thermo fields ``exner_zt``/``p_in_Pa_zt``/``thv_ds_zt`` are on
     zt; ``thv_ds_zm`` and the mean vertical wind are supplied on both grids.
     ``p_sfc`` ``(ngrdcol,)`` is the surface pressure, which pins the momentum-grid
-    pressure at the ground.
+    pressure at the ground (``levels="release"``).
 
     Returns a dict (buoyancy/HOM on the levels the advances want: ``wpthvp``
     etc. on zm, ``wp2thvp`` on zt).
@@ -5819,7 +5875,10 @@ def compute_pdf_closure(diag, wp2, wp3, rtp2, thlp2, rtpthlp, up2, vp2,
     # then pinned to the surface value at the ground and floored at the lid
     # (``pdf_closure_driver_zm``).
     k_ub = gr.zm.shape[1] - 1
-    p_in_Pa_zm = zt2zm(p_in_Pa_zt, gr).at[:, 0].set(p_sfc)
+    # CLUBB_CESM r8099: p_in_Pa_zm(1) = p_in_Pa(1) (advance_clubb_core_module.F90),
+    # its level under the ground, to which CAM gives the lowest layer's pressure.
+    p_ground = p_in_Pa_zt[:, 0] if level_form(config) == "cesm" else p_sfc
+    p_in_Pa_zm = zt2zm(p_in_Pa_zt, gr).at[:, 0].set(p_ground)
     p_in_Pa_zm = p_in_Pa_zm.at[:, k_ub].set(
         jnp.maximum(p_in_Pa_zm[:, k_ub], 0.5 * p_in_Pa_zt[:, -1]))
     exner_zm = exner_function(p_in_Pa_zm)
@@ -6762,7 +6821,7 @@ def clubb_turbulence(
     sflx_u, sflx_v = tau_x, tau_y
     sflx_q = surface_moisture_flux(config.surface, lhflx, T_sfc)   # [kg/m^2/s]
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
-    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q)) / constants.c_pd
+    sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     # ---- Implicit vertical diffusion of the mean state ----
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
@@ -7002,6 +7061,9 @@ def clubb_step(
       * Dry-static reference profiles ``thv_ds``/``rho_ds`` taken as the current
         ``thv``/``rho`` (a per-column Boussinesq-style reference).
       * Large-scale ``CLUBBForcing`` = 0 (other physics supply those tendencies).
+      * ``friction_heating="column"``: the returned ``dT_dt`` LACKS the heat of the
+        wind energy lost in the call; the caller's column energy fixer has to give
+        it back (:func:`clubb_turbulence_prognostic` always runs one).
 
     **Prescribed surface fluxes** (``sfc_wpthlp``/``sfc_wprtp``/``sfc_upwp``/
     ``sfc_vpwp``, each shape ``(ncol,)``): CLUBB's standard LES/SCM-intercomparison
@@ -7165,7 +7227,7 @@ def clubb_step(
         # shf/(cpair*rho_ds_zm(1)), no division by exner.
         # The correction follows the water BC actually applied: a prescribed
         # water flux is reported at L_v (lhflx below), so its correction is 0.
-        _corr = (latent_enthalpy_correction(lhflx_b, wprtp_b * rho_sfc)
+        _corr = (latent_enthalpy_correction(lhflx_b, wprtp_b * rho_sfc, config.surface)
                  if sfc_wprtp is None else 0.0)
         wpthlp_b = ((shflx_b + _corr)
                     / (rho_sfc * constants.c_pd))              # w'thl' [K m/s]
@@ -7406,8 +7468,10 @@ def clubb_step(
         diags = dict(diags, dq_c_dt=dq_c_dt, rcm_relvar=rcm_relvar)
     # KE removed by the momentum mixing + surface stress -> heat [K/s,
     # +warming] (review 2026-10-10 F14; CAM6 clubb_do_energyfix=.true.):
-    # exact for the host update u += dt*du, T += dt*dT of this call.
-    dT_dt = dT_dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
+    # exact for the host update u += dt*du, T += dt*dT of this call.  "column":
+    # left to the caller's column energy fixer, whose residual then holds it.
+    if friction_heating_form(config) == "local":
+        dT_dt = dT_dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
     # Energy [W/m2, + up = into the air] the lower BCs actually supply to the
     # host's c_pd*T + L_v*q_v: the heat BC (latent-enthalpy correction
     # included) plus the water BC at the reference L_v.  Equals shflx + lhflx
@@ -7613,7 +7677,7 @@ def clubb_turbulence_prognostic(
             # L_v).  CAM host convention (clubb_intr.F90:1781): wpthlp_sfc =
             # shf/(cpair*rho_ds_zm(1)), no division by exner; the (1-exner)
             # share of the heat goes to the column energy fixer, as in CAM.
-            (shflx_sf + latent_enthalpy_correction(lhflx_sf, _E_sf))
+            (shflx_sf + latent_enthalpy_correction(lhflx_sf, _E_sf, config.surface))
             / (rho_s * constants.c_pd),                       # w'thl' [K m/s]
             _E_sf / rho_s,                                     # w'rt'  [kg/kg m/s]
             tau_x_sf / rho_s,                                  # u'w'   [m^2/s^2]
@@ -7863,6 +7927,10 @@ def integrate_clubb_column(
     consistent with the returned ``(u, v, T, q_v)``.
     """
     ncol, nlev = T.shape
+    if friction_heating_form(config) == "column":
+        raise ValueError(
+            "integrate_clubb_column has no column energy fixer, so friction_heating="
+            "'column' would lose the wind energy that mixing and surface stress take")
     if moments is None:
         moments = init_clubb_moments(ncol, nlev, config, dtype=T.dtype)
     _top_on = config.trop_cloud_top_press > 0.0

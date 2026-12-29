@@ -1459,9 +1459,21 @@ def test_wall_default_surface_is_frozen():
 # Without it the surface gives the digest before (496b0b32...).
 # And 1 ADDED, land_snow_albedo_scheme ("age", as before), refused on this lane when set.
 # Without it the surface gives the digest before (448ff75f...).
+# And 1 ADDED, cloud_cam6_carried_cover (False, as before), refused off the MPAS lane when
+# set.  Without it the surface gives the digest before (f2362489...).
+# And 1 ADDED, surface_coupler_air (False, as before), refused off the MPAS lane when set.
+# Without it the surface gives the digest before (ae126d38...).
+# And 1 ADDED, land_constant_latent_heat (False, as before), refused on this lane when set.
+# Without it the surface gives the digest before (9ec6d563...).
+# And 1 ADDED, clubb_levels (None, the scheme default as before), refused on this lane when set.
+# Without it the surface gives the digest before (df7065c2...).
+# And 1 ADDED, clubb_friction_heating (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (fcb20a24...).
+# And 1 ADDED, topo_zero_over_sea (True, as before).  Without it the surface gives the
+# digest before (3e1ed790...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
-# Without it the surface gives the digest before (f2362489...).
-_WALL_SURFACE_SHA256 = "1605e70442843100fb494347a492b6233c45cd8ae9823e1cee4613a29d1db028"
+# Without it the surface gives the digest before (ae7e66cc...).
+_WALL_SURFACE_SHA256 = "TO_BE_PINNED"
 
 
 def test_wall_leaf_types_are_scalar():

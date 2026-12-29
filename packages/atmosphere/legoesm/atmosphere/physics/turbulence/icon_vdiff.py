@@ -1006,7 +1006,7 @@ def icon_vdiff_turbulence(
     down = vdiff_down(column, surface, dt, cfg, ufric=None, top_height=None,
                       iaes=False, isrfc_type=0, angular_velocity=constants.Omega)
     rhs = vdiff_update_boundary(
-        dt, mass[:, -1], -(sh + latent_enthalpy_correction(lh, evap)), -evap,
+        dt, mass[:, -1], -(sh + latent_enthalpy_correction(lh, evap, config.surface)), -evap,
         down.matrix, down.matrix_bottom, down.exchange.heat[:, -1], q_v[:, -1],
         down.rhs, uflx=-tau_x, vflx=-tau_y,
     )

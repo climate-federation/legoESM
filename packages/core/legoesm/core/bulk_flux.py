@@ -2637,6 +2637,22 @@ def ocean_surface_q_sat(
     return saline_factor * _sat(T_sfc, p_sfc)
 
 
+# --- humidity of the air at the surface in CESM's flux laws: a [kg/m3] and b [K] of
+# q = f * a * exp(-b / T) / rho, f the salinity factor over water ---
+_CESM_QSAT_WATER = (640380.0, 5107.4)        # shr_flux_mod.F90:253 qsat(Tk)
+_CESM_QSAT_ICE = (11637800.0, 5897.8)        # ice_constants_colpkg qqqice, TTTice
+_CESM_SALINE_FACTOR = 0.98                   # shr_flux_mod.F90:336
+
+
+def cesm_surface_humidity(T_sfc, rho, *, ice=False):
+    """Specific humidity [kg/kg] at a water or ice surface as CESM's coupler and CICE
+    take it: a vapour density from an exponential fit over the density ``rho``
+    [kg/m3] of the lowest layer's air, ``p / (R_d T)`` without its vapour
+    (cam_out%rho).  ``ice``: CICE's fit, without the salinity factor of sea water."""
+    a, b = _CESM_QSAT_ICE if ice else _CESM_QSAT_WATER
+    return (1.0 if ice else _CESM_SALINE_FACTOR) * a * jnp.exp(-b / T_sfc) / rho
+
+
 # --- CESM coupler air-sea flux law (cime5.6.47 shr_flux_mod.F90) ---
 # ``seq_flux_atmocn_minwind`` namelist default (CESM2 namelist_defaults_cam.xml).
 _CESM_MINWIND = 0.5

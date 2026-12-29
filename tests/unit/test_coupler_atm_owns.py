@@ -131,6 +131,7 @@ def test_handback_fields_are_start_fraction_weighted():
         "shflx": fr.f_ice * ir.shflx + fr.f_lake * kr.shflx,
         "lhflx": fw * ir.lhflx_exchange + fr.f_lake * kr.lhflx,
         "evap": fw * ir.surface_mass_flux + fr.f_lake * kr.surface_mass_flux,
+        "evap_frozen": fw * ir.surface_mass_flux,     # the lake holds no ice mass
         "tau_x": fr.f_ice * ir.tau_x + fr.f_lake * kr.tau_x,
         "tau_y": fr.f_ice * ir.tau_y + fr.f_lake * kr.tau_y,
         "lw_emit": (fr1.f_ice * ICE_CFG.emissivity_ice * sb * T_i ** 4

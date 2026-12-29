@@ -232,7 +232,12 @@ _EXTRA_ORDER = ("lw_up_toa", "sw_up_toa", "sw_down_toa",
                 "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
                 "tofd_momentum_u_residual", "tofd_momentum_v_residual",
                 # slots 32-36: prescribed-land tile exchange, None when off.
-                "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land")
+                "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
+                # slots 37-40: the sunlight at the surface by band and beam.
+                "sw_down_sfc_vis_beam", "sw_down_sfc_vis_dif",
+                "sw_down_sfc_nir_beam", "sw_down_sfc_nir_dif",
+                # slot 41: the part of evap_sfc that left snow or ice.
+                "evap_frozen_sfc")
 
 
 class TestSfcDiagContract:
@@ -291,8 +296,8 @@ class TestSfcDiagContract:
             else getattr(_pt, _k, None)
             for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
         sfc = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc) == 37
-        assert [x.name for x in sfc[32:]] == [
+        assert len(sfc) == 42
+        assert [x.name for x in sfc[32:37]] == [
             "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land"]
         assert sfc[26].name == "tauu_tofd" and sfc[28].name == "tofd_ke_heat"
         assert sfc[10].name == "sw_up_toa_clr"   # rsutcs
@@ -317,7 +322,7 @@ class TestSfcDiagContract:
         _pt = _tend_with_extras()
         _extras = tuple(getattr(_pt, _k, None) for _k in _EXTRA_ORDER)
         sfc_diag = (_pt.sw_net_sfc, _pt.lw_net_sfc, _pt.precip) + _extras
-        assert len(sfc_diag) == 37
+        assert len(sfc_diag) == 42
         # Consumer (_feed_mpas_cmip_accumulators): slot 3->rlut, 4->rsut,
         # 5->rsdt, 6->hfss, 7->hfls, 10->rsutcs, 11->rlutcs; slots 8/9 are
         # the _marshal_land_forcing downwelling pair.

@@ -51,7 +51,7 @@ def test_C6_C7_skw_fnc():
     rng = np.random.default_rng(1)
     Skw_zm = jnp.asarray(0.5 * rng.standard_normal((ng, nzm)))
     Lscale_zm = jnp.asarray(50.0 + 200.0 * rng.random((ng, nzm)))
-    C6rt, C6thl, C7 = C.compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, cfg, gr)
+    C6rt, C6thl, C7 = C.compute_C6_C7_Skw_fnc(Skw_zm, Lscale_zm, cfg, gr, None)
     assert C6rt.shape == (ng, nzm) and C7.shape == (ng, nzm)
     # CAM default C7 = C7b = 0.5 -> constant skewness function (|C7-C7b| = 0),
     # then damped toward C7_Lscale0 where Lscale_zm < wpxp_L_thresh above
@@ -75,7 +75,7 @@ def test_jit_and_grad():
     Lscale_zm = jnp.asarray(50.0 + 200.0 * rng.random((ng, nzm)))
 
     def loss(Skw):
-        C6rt, C6thl, C7 = C.compute_C6_C7_Skw_fnc(Skw, Lscale_zm, cfg, gr)
+        C6rt, C6thl, C7 = C.compute_C6_C7_Skw_fnc(Skw, Lscale_zm, cfg, gr, None)
         return jnp.sum(C6rt ** 2 + C6thl ** 2 + C7 ** 2)
 
     assert jnp.isfinite(jax.jit(loss)(Skw_zm))

@@ -1047,7 +1047,7 @@ def ifs_vdf_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sf
     # so it is handed evap*RLVTT, and the heat BC carries the latent enthalpy
     # correction, as every lane kernel does (vote 13 G22/G23)
     evap = surface_moisture_flux(config.surface, lhflx, T_sfc)
-    shf_in = shflx + latent_enthalpy_correction(lhflx, evap)
+    shf_in = shflx + latent_enthalpy_correction(lhflx, evap, config.surface)
     th = lego_thermo()
     ncol, K = T.shape
     g = th.RG

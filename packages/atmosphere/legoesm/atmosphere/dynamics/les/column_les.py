@@ -592,7 +592,7 @@ def column_surface_kinematic_fluxes(
     # Water: the inverse of the latent heat cfg's bulk law charged.
     w_qv_s = surface_moisture_flux(cfg, lhflx[0], sst_K) / rho_1
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
-    w_th_s = ((shflx[0] + latent_enthalpy_correction(lhflx[0], w_qv_s * rho_1))
+    w_th_s = ((shflx[0] + latent_enthalpy_correction(lhflx[0], w_qv_s * rho_1, cfg))
               / (rho_1 * constants.c_pd) * exner_inv)
     return w_th_s, w_qv_s
 

@@ -11,8 +11,10 @@ the year closes.  The cover is that of 1 July.  A type a cell does not have stay
 that a regridding skips it.  Cells without plants in the original keep the base file's values.
 
 Cover keeps the base file's rule: percent of the grid cell, adding up to its soil-covered part
-``f_land``; the cell's lakes and glaciers stay the base file's.  The land model reads the shares
-of the types only.  Irrigated crops bring their leaves, not their water: this land does not
+``f_land``; the cell's lakes and glaciers stay the base file's, unless ``--cover`` names the run's
+own surface and domain files: then soil, lakes and glaciers are the percentages of its land part
+times the land share it ran with, so that its ice shelves are ice and no land of the run is left
+without cover.  The land model reads the shares of the types only.  Irrigated crops bring their leaves, not their water: this land does not
 irrigate (the original of 1979 does, with up to 30 W/m2 of evaporation over northwest India in
 May and 1 W/m2 over all land).
 
@@ -24,7 +26,8 @@ decide what runs off and what stands on the ground.
 
     python build_cam6_plants_surfdata.py --base SURF.nc --param clm5_params.nc --out OUT.nc \\
         --restarts r.1979-01-01.nc r.1979-02-01.nc ... r.1980-02-01.nc \\
-        --deposition h0.1979-01.nc ... h0.1979-12.nc --slope surfdata.nc
+        --deposition h0.1979-01.nc ... h0.1979-12.nc --slope surfdata.nc \\
+        --cover surfdata.nc domain.lnd.nc
 """
 from __future__ import annotations
 
@@ -99,6 +102,26 @@ def _nearest_known(surface, values, known):
     return out
 
 
+def with_cover(base, surfdata, domain):
+    """``base`` with the soil, lakes and glaciers of the run's ``surfdata`` on the land share of
+    its ``domain`` file, percent of the grid cell.  The soil is bare until the run's plants come."""
+    at = np.meshgrid(base["lat"].values, base["lon"].values, indexing="ij")
+    with nc.Dataset(surfdata) as ds, nc.Dataset(domain) as dom:
+        for path, own in ((surfdata, (ds["LATIXY"], ds["LONGXY"])), (domain, (dom["yc"], dom["xc"]))):
+            if any(x.shape != a.shape or np.abs(x[:] - a).max() > 1e-3 for x, a in zip(own, at)):
+                raise ValueError(f"{path}: not on the grid of --base")
+        share = np.ma.filled(dom["frac"][:].astype(float), 0.0)
+        lake, ice = (np.ma.filled(ds[k][:].astype(float), 0.0) for k in ("PCT_LAKE", "PCT_GLACIER"))
+    if (lake + ice).max() > 100.0 + 1e-6:
+        raise ValueError(f"{surfdata}: lakes and glaciers cover more than the whole land of a cell")
+    out, soil = base.copy(deep=True), np.maximum(100.0 - lake - ice, 0.0)
+    out["pft_frac"].values[0] = 0.0
+    out["pft_frac"].values[0, 0] = share * soil
+    for name, x in (("f_land", soil), ("f_lake", lake), ("f_glacier", ice)):
+        out[name].values[0] = share * x
+    return out
+
+
 def with_deposition(surface, history):
     """``surface`` with the soot and dust of 12 monthly ``history`` files, January first; the
     sea takes the nearest land's, for coastal cells of a model with another coast."""
@@ -154,6 +177,8 @@ def main(argv=None):
     p.add_argument("--restarts", required=True, nargs=14, help="*.clm2.r.* of 14 months' first days, in order")
     p.add_argument("--deposition", nargs=12, help="*.clm2.h0.* of January to December")
     p.add_argument("--slope", help="surface file of the run (SLOPE); needs --deposition")
+    p.add_argument("--cover", nargs=2, metavar=("SURFDATA", "DOMAIN"),
+                   help="surface and domain file of the run: its soil, lakes, glaciers and land share")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     if a.slope and not a.deposition:
@@ -170,8 +195,12 @@ def main(argv=None):
                   np.nanmax(np.abs(_values(ds, "pfts1d_lon") % 360 - base["lon"].values[col])))
     if off > 1e-3:
         raise SystemExit(f"the restarts are on another grid than --base (up to {off:.3f} degrees apart)")
+    if a.cover:
+        base = with_cover(base, *a.cover)
     out = replace_plants(base, [types_of_restart(r, c3psn, shape) for r in a.restarts])
     out.attrs["source"] = f"{base.attrs.get('source', a.base)}; plants of {a.restarts[0]} ... {a.restarts[-1]}"
+    if a.cover:
+        out.attrs["source"] += f"; soil, lakes and glaciers of {a.cover[0]} on the land of {a.cover[1]}"
     if a.deposition:
         out = with_deposition(out, a.deposition)
         out.attrs["source"] += f"; soot and dust of {a.deposition[0]} ... {a.deposition[-1]}"
