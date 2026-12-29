@@ -1949,7 +1949,7 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
 _SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "TgC", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -3700,6 +3700,8 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        if _land_cfg is None:
+            _init_missing.discard("TgC")              # its first guess needs the soil's depths
         if not _SNOW_GRAIN_FIELDS <= _init_missing:
             _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
@@ -3756,6 +3758,12 @@ class ModelDriver:
         if "snow_radius_layers" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
                         "starting with clean snow of the smallest grains")
+        if "TgC" in _init_missing:
+            from legoesm.land.multilayer_land import growth_temperature_of_soil
+            self._land_ml_state = self._land_ml_state._replace(TgC=growth_temperature_of_soil(
+                self._land_ml_state.T_soil, _land_cfg).astype(template.TgC.dtype))
+            logger.info("  land_ml restore: checkpoint has no growth temperature of the "
+                        "plants; it starts at that of the restored soil 0.3 m deep")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)

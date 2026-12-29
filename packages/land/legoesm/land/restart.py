@@ -607,6 +607,10 @@ def merge_land_restart_into_template(loaded, template, config=None):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and template.TgC is not None
+            and getattr(loaded, "TgC", None) is None):
+        from legoesm.land.multilayer_land import growth_temperature_of_soil
+        merged = merged._replace(TgC=growth_temperature_of_soil(merged.T_soil, config))
     if (config is not None and config.snow_scheme == "layered"
             and getattr(loaded, "snow_T_layers", None) is None):
         from legoesm.land.multilayer_land import seed_snow_layers
