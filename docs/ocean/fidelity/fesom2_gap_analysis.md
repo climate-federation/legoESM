@@ -578,9 +578,10 @@ it must not be folded into an unrelated arm.
 **Move `sigmoid_sharpness` to 1e7 or more in the same change** (issue #3294).
 The smooth switch is `sigmoid(-N² · sigmoid_sharpness)`, and the default 1e6 is
 a width chosen for the in-situ N². With the true N², stable water with
-N² = 1e-6 s⁻² gets sigmoid(-1) = 27 % of the convective diffusivity (about
-0.27 m²/s at `K_conv = 1`); at 1e7 it gets sigmoid(-10), about 4.5e-5 m²/s.
-In the 1° OceanBench ocean (one start of 1 April 2010, days 100-120), the
+N² = 1e-6 s⁻² gets sigmoid(-1) = 27 % of the way from `K_bg` to `K_conv`
+(about 0.27 m²/s at `K_conv = 1`); at 1e7 it gets sigmoid(-10), which adds
+about 4.5e-5 m²/s to `K_bg = 1e-5`.
+As reported in issue #3294 (not reproduced here): in the 1° OceanBench ocean (one start of 1 April 2010, days 100-120), the
 30-60°N surface temperature minus ORAS5 was -3.61 K with `adiabatic` at 1e6 and
 +0.10 K at 1e8.
 
