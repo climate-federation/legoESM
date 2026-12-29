@@ -134,12 +134,10 @@ def _live_trace(card, seeded, freshwater, surface):
 
 
 def _certified_cen2_rhs(tracer, p_u, p_v, p_w, thickness, active, grid):
-    """Run this replay's production CEN2 call with literal NEMO storage."""
+    """Run this replay's CEN2 call exactly as the model does (zero on dry cells)."""
 
     return model_module._nemo_cen2_tracer_rhs(
-        tracer, p_u, p_v, p_w, thickness, active, grid,
-        _certified_nemo_storage=True,
-    )
+        tracer, p_u, p_v, p_w, thickness, active, grid)
 
 
 def _live_stage_rows(trace, sources, card, records, masks) -> tuple[dict, dict]:

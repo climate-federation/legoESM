@@ -74,19 +74,12 @@ class TestPolarBoundaryScalar:
     def test_south_pole_fold(self):
         data = jnp.arange(NLAT * NLON, dtype=jnp.float64).reshape(NLAT, NLON)
         padded = pad_halo_latlon(data, halo=1)
-        # South halo row = first row of data, reversed in lat and shifted
-        # by half in longitude. For halo=1, south ghost is padded[0, 1:-1].
-        # The fold mirrors data[0,:] shifted by half the longitude dim.
-        half = (NLON + 2) // 2  # half of the lon-padded dimension
-        # After longitude padding, data_lon has shape (NLAT, NLON+2)
-        # south ghost = jnp.roll(data_lon[0, :], half)
-        # Just check it's NOT zero (it's populated)
-        assert not jnp.allclose(padded[0, 1:-1], 0.0)
+        np.testing.assert_array_equal(padded[0, 1:-1], jnp.roll(data[0], NLON // 2))
 
     def test_north_pole_fold(self):
         data = jnp.arange(NLAT * NLON, dtype=jnp.float64).reshape(NLAT, NLON)
         padded = pad_halo_latlon(data, halo=1)
-        assert not jnp.allclose(padded[-1, 1:-1], 0.0)
+        np.testing.assert_array_equal(padded[-1, 1:-1], jnp.roll(data[-1], NLON // 2))
 
 
 class TestPolarBoundaryVector:

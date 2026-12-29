@@ -127,8 +127,11 @@ def test_precomputed_band_pads_match_inbody_pad(n_dev):
 def _model_and_state():
     grid = _grid()
     sigma = create_sigma_coordinate(n_levels=NLEV)
+    # The pads serve the legacy vertical form.  The default form (Arakawa-Suarez
+    # since #2705) builds its geometry in the step body and reads none of them.
     cfg = CGridLatLonPrimitiveEquationConfig(
-        fix_mass=True, use_ppm_transport=True, time_integrator="ssp_rk3")
+        fix_mass=True, use_ppm_transport=True, time_integrator="ssp_rk3",
+        vertical_form="legacy")
     model = CGridLatLonPrimitiveEquationModel(grid, sigma, cfg)
     rng = np.random.default_rng(20260811)
     eps = 1.0e-3

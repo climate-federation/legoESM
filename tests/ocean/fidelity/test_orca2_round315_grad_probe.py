@@ -264,11 +264,16 @@ def test_kappa_redi_scale_moves_the_traced_step_state():
         ones = jnp.ones((grid.n_lat, grid.n_lon, z.n_levels))
         z = create_full_step_coordinate(z, bottom_level=np.full(ones.shape[:2], z.n_levels))
         # the probe also scales viscosity/vertical-mixing/drag fields: give it real ones
-        z = z._replace(nemo_ldf_ahmt=ones, nemo_ldf_ahmf=ones)
+        z = z._replace(nemo_ldf_ahmt=ones, nemo_ldf_ahmf=jnp.ones(
+            (grid.n_lat + 1, grid.n_lon + 1, z.n_levels)))  # vertex points
         ph = OceanPhysicsConfig()
         cfg = LatLonCGridOceanConfig.from_flat(
             A_h=1.0e3, A_v=1.0e-3, K_h=0.0, K_v=1.0e-4, bottom_drag_r=1.0e-3,
             lateral_viscosity_mask_levels="surface",
+            # the coordinate above carries NEMO's viscosity, so it has to be
+            # read, and only NEMO's operator reads it
+            lateral_viscosity_coefficient_source="nemo_ahm_3d_file",
+            lateral_viscosity_operator="nemo_div_curl",
             gm_redi=GMRediConfig(kappa_GM=0.0, kappa_Redi=1.0e3,
                                  slope_scheme="nemo_iso_lap"),
             outer_integrator="forward_euler")._replace(physics=ph._replace(

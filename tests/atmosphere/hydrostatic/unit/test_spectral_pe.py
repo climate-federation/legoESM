@@ -386,7 +386,8 @@ class TestSpectralPEState:
         )
         ncol = grid.n_lat * grid.n_lon
         ps = init_physics_state(ncol, nlev, cfg)
-        physics_fn = make_physics(cfg, model_type="spectral_pe", dt=300.0)
+        physics_fn = make_physics(cfg, model_type="spectral_pe", dt=300.0,
+                                  surface_bulk_coeffs=None)
 
         # The orchestrator returns (combined, phys_state) — the dycore
         # ``step_with_physics`` indexes [0] to grab the tendency.
