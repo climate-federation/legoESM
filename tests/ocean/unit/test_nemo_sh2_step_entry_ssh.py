@@ -72,7 +72,8 @@ def _shear_eta_at_call_site(flag):
         grid=SimpleNamespace(lat_T=jnp.zeros((1, 1))),
         _nemo_ws_test_hooks=SimpleNamespace(zdf_momentum_observer=None),
         _tke_post_mixing_active=lambda: False,
-        _lat_dependent_constant_vmix=lambda: False)
+        _lat_dependent_constant_vmix=lambda: False,
+        _epbl_vmix=lambda: False)
     model._tke_step_entry_p_sh2 = MethodType(spy, model)
     with pytest.raises(_ShearSeen) as seen:
         LatLonCGridOceanModel._apply_implicit_vertical_mixing(
@@ -128,7 +129,8 @@ def _htau_lat_at_call_site(evaluation, monkeypatch):
                              native_lat_T_deg=GPHIT),
         _nemo_ws_test_hooks=SimpleNamespace(zdf_momentum_observer=None),
         _tke_post_mixing_active=lambda: False,
-        _lat_dependent_constant_vmix=lambda: False)
+        _lat_dependent_constant_vmix=lambda: False,
+        _epbl_vmix=lambda: False)
     with pytest.raises(_LatSeen) as seen:
         LatLonCGridOceanModel._apply_implicit_vertical_mixing(
             model, SimpleNamespace(), 1.0, None)

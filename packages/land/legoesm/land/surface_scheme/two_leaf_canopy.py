@@ -207,6 +207,13 @@ def static_canopy_roughness(lp, ncol):
         _get(lp, "rd", jnp.full(ncol, _DEFAULT_RD)))
 
 
+def canopy_band_albedo(lp, ncol):
+    """``(visible, near-infrared)`` albedo of the columns, with exactly the
+    defaults of the canopy solve below where ``lp`` names none."""
+    return (_get(lp, "ALB_VIS", jnp.full(ncol, _DEFAULT_ALB_VIS)),
+            _get(lp, "ALB_NIR", jnp.full(ncol, _DEFAULT_ALB_NIR)))
+
+
 _TWO_STREAM_OPTICS_FIELDS = ("rho_vis", "tau_vis", "rho_nir", "tau_nir",
                              "phi1", "phi2", "kd", "cos2_theta")
 
@@ -298,6 +305,7 @@ def compute_two_leaf_canopy_fluxes(
     canopy_light: CanopyLight | None = None,             # (ncol,) each
     ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
     thin_ground: bool = False,        # its skin may be a thin layer of snow: see the Picard loop
+    band_albedo: tuple[jnp.ndarray, jnp.ndarray] | None = None,  # (ncol,) each
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -350,6 +358,8 @@ def compute_two_leaf_canopy_fluxes(
                     ``canopy_config.sw_scheme = "clm5"`` and read only then; the leaf and
                     stem areas of ``canopy_params`` are then those above the snow.
     ground_roughness : optional roughness length of the ground, in place of bare soil's.
+    band_albedo : optional visible and near-infrared albedo of the columns, in place
+                    of :func:`canopy_band_albedo` of ``canopy_params``.
 
     Returns
     -------
@@ -432,8 +442,8 @@ def compute_two_leaf_canopy_fluxes(
     alf        = _get(lp, "alf",      jnp.full(ncol, _DEFAULT_ALF))
     # TgC is handled below — the priority order (state EMA > lp > forcing)
     # is set after all the other per-column params are resolved.
-    ALB_VIS    = _get(lp, "ALB_VIS",  jnp.full(ncol, _DEFAULT_ALB_VIS))
-    ALB_NIR    = _get(lp, "ALB_NIR",  jnp.full(ncol, _DEFAULT_ALB_NIR))
+    ALB_VIS, ALB_NIR = (canopy_band_albedo(lp, ncol) if band_albedo is None
+                        else band_albedo)
     rz0m       = _get(lp, "rz0m",     jnp.full(ncol, _DEFAULT_RZ0M))
     rd         = _get(lp, "rd",       jnp.full(ncol, _DEFAULT_RD))
     # Characteristic leaf width [m]: a width given per column (tower sites bring theirs)

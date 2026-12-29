@@ -100,6 +100,18 @@ All notable changes to legoESM. Format roughly follows
   before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
   dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
 
+- **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
+  vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
+  which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own
+  field and is not affected; no committed deck and no training run is stopped (they use sigma levels).
+- **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
+  the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
+  diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
+  correlation with the core's was 0.53 on sigma and 0.26 on hybrid levels. They now get the core's Dp/Dt at
+  the full levels, on the path that Thompson and ICON already had on hybrid levels (#3309). Tiedtke and
+  MYNN-EDMF therefore run on hybrid levels too. **Results change** for these schemes on the lat-lon grid; of
+  the committed decks that is `amip_icon_2mom_lwf`. Training runs that carry cell-centre winds still
+  diagnose it.
 - **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
   no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
   resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:
