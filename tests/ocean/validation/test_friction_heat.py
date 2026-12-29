@@ -167,12 +167,13 @@ def test_kinetic_energy_lost_to_friction_is_heat_gained(core, friction):
 
 
 def test_velocity_ceiling_moves_momentum_to_slower_layers():
-    """One step with the ceiling against one without: no wind above it, and the
-    column keeps its momentum, of which a plain clip loses part."""
+    """One step with the ceiling against one without: the column keeps its momentum,
+    of which a plain clip loses part, and nothing moves faster than the ceiling or,
+    in columns too fast as a whole, than the depth mean."""
     from legoesm.ocean.dynamics.ocean_model import OceanModel
     z = create_ocean_z_star(8, H_max=4000.0)
     model, s, grid, *_ = _cube(z)
-    s = s._replace(u=s.u.replace(data=s.u.data + 4e-4))
+    s = s._replace(u=s.u.replace(data=s.u.data + 4e-4 + 2e-3 * (jnp.abs(grid.lat) < 0.3)[..., None]))
     capped = OceanModel(grid, z, model.config._replace(**CEILING))
     a, b = model.step(s, DT), capped.step(s, DT)
     h = compute_layer_thickness(a.eta.data, a.H_bathy.data, z, min_water_column_m=1.0)
@@ -180,8 +181,11 @@ def test_velocity_ceiling_moves_momentum_to_slower_layers():
     assert float(jnp.max(jnp.abs(a.u.data))) > 1.3 * limit
     cut = jnp.sum(h * (a.u.data - jnp.clip(a.u.data, -limit, limit)), -1)
     assert float(jnp.max(jnp.abs(cut))) > 1e-3 * limit * 4000.0        # what a clip loses
-    for q, r in ((a.u.data, b.u.data), (a.v.data, b.v.data)):
-        assert float(jnp.max(jnp.abs(r))) <= limit * (1.0 + 1e-12)
+    means = [jnp.sum(h * q, -1, keepdims=True) / jnp.sum(h, -1, keepdims=True)
+             for q in (a.u.data, a.v.data)]
+    assert float(jnp.max(jnp.abs(means[0]))) > limit > float(jnp.min(jnp.abs(means[0])))
+    for q, r, mean in zip((a.u.data, a.v.data), (b.u.data, b.v.data), means):
+        assert bool(jnp.all(jnp.abs(r) <= jnp.maximum(limit, jnp.abs(mean)) * (1.0 + 1e-12)))
         np.testing.assert_allclose(jnp.sum(h * r, -1), jnp.sum(h * q, -1),
                                    atol=1e-12 * limit * 4000.0)
 
@@ -461,6 +465,31 @@ def test_heat_is_differentiable_in_the_flow(core):
     assert slope > 0.0
     assert float(slope) == pytest.approx(
         float((warming(1.0 + d) - warming(1.0 - d)) / (2 * d)), rel=1e-5)
+
+
+@pytest.mark.parametrize("core", CORES, ids=IDS)
+def test_heat_of_the_pressure_exchange_is_differentiable_in_the_water(core):
+    """The whole step with sea-water density over an uneven floor: the heat that pays
+    for the pressure's work follows the strength of the front."""
+    z = create_ocean_z_star(4, H_max=4000.0)
+    model, s, grid, kind, area = core(z)
+    lat, lon = ((grid.latCell, grid.lonCell) if kind == "mpas"
+                else (grid.lat, grid.lon) if kind == "cubed_sphere"
+                else jnp.meshgrid(grid.lat, grid.lon, indexing="ij"))
+    H = 2500.0 + 1200.0 * jnp.sin(3.0 * lon) * jnp.cos(lat)
+    front = (jnp.cos(lat) ** 2)[..., None] * jnp.exp(z.z_full_ref / 800.0)
+    s = s._replace(H_bathy=s.H_bathy.replace(data=H))
+
+    def heat(a):
+        x = model.step(s._replace(T=s.T.replace(data=2.0 + a * front)), DT)
+        h = compute_layer_thickness(x.eta.data, x.H_bathy.data, z, min_water_column_m=1.0)
+        cells = jnp.sum(h * (x.T.data - 2.0), -1) + x.heat_residual.data
+        return jnp.sum((cells - a * jnp.sum(h * front, -1)) * area * jnp.sin(lon))
+
+    slope, d = jax.grad(heat)(20.0), 1e-2
+    assert float(slope) != 0.0
+    assert float(slope) == pytest.approx(
+        float((heat(20.0 + d) - heat(20.0 - d)) / (2 * d)), rel=1e-4)
 
 
 def _stratified(z):

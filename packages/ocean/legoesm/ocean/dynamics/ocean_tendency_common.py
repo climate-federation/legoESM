@@ -122,11 +122,14 @@ def column_pressure_excess(T, S, h, eos_fn, rho_0, g, return_anomalies=False):
     slope term takes the density at the centres.  With 1/8 the work on any volumes
     between any two columns is the potential energy they release, to round-off, if
     the compression is the same (``tests/ocean/unit/test_column_pressure_excess.py``).
+    Taken at the resting sea level: ``g compression eta^2 / 2`` off, 0.02 Pa at 1 m.
 
     ``return_anomalies``: ``(rho', p')`` instead, ``p'`` less the excess: the
     pressure whose work on the layers' volumes is the energy the water releases."""
-    rho, compression = boussinesq_density(T, S, h, eos_fn, rho_0, g)
-    wet = h > 0.0
+    wet = h > 0.0                      # what rock holds is not read
+    rho, compression = boussinesq_density(
+        jnp.where(wet, T, 0.0), jnp.where(wet, S, 0.0), h, eos_fn, rho_0, g)
+    compression = jnp.where(wet, compression, 0.0)
     rho_prime = jnp.where(wet, rho - rho_0, 0.0)
     layers = g * (jnp.cumsum(rho_prime * h, axis=-1) - 0.5 * rho_prime * h)
     p_prime = balanced_pressure_anomaly(rho_prime, h, g, wet)

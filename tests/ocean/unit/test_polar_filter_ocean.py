@@ -208,23 +208,24 @@ def test_the_filter_pushes_no_column_below_the_depth_floor(dtype):
         np.testing.assert_allclose(b, a, rtol=tol)
 
 
-def test_the_depth_floor_holds_once_the_sea_level_is_stored():
+@pytest.mark.parametrize("floor,shallow", [(0.1, 1024.0), (1.0, 1 / 32 + 3 * 2.0 ** -26)])
+def test_the_depth_floor_holds_once_the_sea_level_is_stored(floor, shallow):
     """0.1 m above a floor at 1024 m is no fp32 number: the nearest is 0.09998 m."""
-    model, s, grid, _ = _uneven(jnp.float32, frictional_heating=False, min_water_column_m=0.1)
+    model, s, grid, _ = _uneven(jnp.float32, frictional_heating=False, min_water_column_m=floor)
     j, wet = grid.n_lat - 2, np.asarray(s.land_mask.data)
     wave = np.where(np.arange(grid.n_lon) % 2 == 0, 1.5, -1.5)
     shoal = int(np.flatnonzero((wave > 0) & (wet[j] > 0))[3])
     H = np.where(wet > 0, 3000.0, np.asarray(s.H_bathy.data))
-    H[j, shoal] = 1024.0
+    H[j, shoal] = shallow
     eta = np.zeros(wet.shape)
-    eta[j] = (wave - 2.0 - 1021.0) * wet[j]           # crest: 2.5 m above the shoal
+    eta[j] = (wave - 1.0 + floor - shallow) * wet[j]        # crest: 0.5 m above the floor
     s = s._replace(eta=s.eta.replace(data=jnp.asarray(eta, jnp.float32)),
                    H_bathy=s.H_bathy.replace(data=jnp.asarray(H, jnp.float32)))
-    s = s._replace(eta=s.eta.replace(data=s.eta.data.at[j].add(-2.0 * wet[j].astype(np.float32))))
     out = model._apply_polar_filter(s, 900.0)
-    after = np.asarray(out.eta.data, np.float64)
-    assert 0.1 <= after[j, shoal] + 1024.0 < 0.11, "the shoal is not on the floor"
-    np.testing.assert_allclose(after[j].sum(), np.asarray(s.eta.data, np.float64)[j].sum(), rtol=1e-7)
+    before, after = (np.asarray(q.eta.data, np.float64)[j] for q in (s, out))
+    depth = after[shoal] + float(s.H_bathy.data[j, shoal])
+    assert floor <= depth < 1.001 * floor, "the shoal is not on the floor"
+    np.testing.assert_allclose(after.sum(), before.sum(), rtol=1e-7, atol=1e-5)
 
 
 def test_gradients_through_the_filter():

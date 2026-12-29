@@ -626,14 +626,15 @@ class OceanModel:
 
             def ceiling(q):
                 """RULE 0: the slower layers of the column take the momentum, each
-                by its distance to the ceiling.  Lost is only what a column has too
-                much of as a whole (depth mean above the ceiling)."""
+                by its distance to the ceiling.  A column whose depth mean is above
+                the ceiling moves at its depth mean."""
                 kept = jnp.clip(q, -vmax, vmax)
                 over = jnp.sum(h * (q - kept), axis=-1, keepdims=True)
                 room = jnp.where(over > 0.0, vmax - kept, vmax + kept)
                 space = jnp.sum(h * room, axis=-1, keepdims=True)
-                return kept + room * jnp.clip(
-                    over / jnp.where(space > 0.0, space, 1.0), -1.0, 1.0)
+                taken = jnp.clip(over, -space, space)
+                return (kept + room * taken / jnp.where(space > 0.0, space, 1.0)
+                        + (over - taken) / jnp.sum(h, axis=-1, keepdims=True))
 
             u, v = ceiling(state_new.u.data), ceiling(state_new.v.data)
             # the kinetic energy this takes away is heat of the column

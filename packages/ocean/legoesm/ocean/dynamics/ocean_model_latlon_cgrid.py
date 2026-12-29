@@ -16633,7 +16633,8 @@ class LatLonCGridOceanModel:
         seen by the filter.
 
         With ``prescribed_flow`` only ``T`` and ``S`` are filtered, and the energy of
-        lifting water is not returned: a flow held by hand has no energy budget.
+        lifting water is not returned (2.4e-3 W/m2 in the probe above): a flow held by
+        hand has no energy budget.
 
         Dynamical caveat: filtering prognostic ``u``/``v``/``eta`` every step is a
         standard polar-filter practice but the latitude-dependent zonal filter does
@@ -16724,8 +16725,8 @@ class LatLonCGridOceanModel:
         if not pinned:
             eta = filtered(eta0[..., None], mask_c, land, land)
             depth = jnp.asarray(state.H_bathy.data, f64)      # floor: above it once stored too
-            low = jnp.minimum(eta0, cfg.min_water_column_m - depth
-                              + jnp.finfo(eta0.dtype).eps * depth)[..., None]
+            low = jnp.minimum(eta0, cfg.min_water_column_m - depth + jnp.finfo(eta0.dtype).eps
+                              * (depth + cfg.min_water_column_m))[..., None]
             short, spare = (land * jnp.maximum(d, 0.0) for d in (low - eta, eta - low))
             eta = (eta + short - spare * per(row(short), row(spare)))[..., 0].astype(eta0.dtype)
         h0, h1 = thickness(eta0), thickness(eta)

@@ -493,8 +493,8 @@ class OceanConfig(NamedTuple):
     # Per-step velocity ceiling [m/s] (0 = off). Pragmatic stabiliser for the
     # quasi-uniform cube: sub-grid marginal-sea fronts spin up uncarriable jets;
     # clipping |u|,|v| bounds them (open ocean untouched) for a caveated comparison.
-    # The momentum it cuts goes to the slower layers of the column (lost only where the
-    # depth mean is above the ceiling); the kinetic energy it cuts warms the column.
+    # The momentum it cuts goes to the slower layers of the column, the kinetic energy
+    # warms it.  It cannot slow the depth mean: above the ceiling the column moves at it.
     velocity_ceiling: float = 0.0
     eos: str = "wright"    # "wright" or "linear"
     eos_linear: object = None  # LinearEOSConfig when eos="linear"

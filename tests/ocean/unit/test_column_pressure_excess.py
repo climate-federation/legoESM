@@ -107,7 +107,7 @@ def test_rock_is_not_read_and_gradients_are_finite(floor):
     def work(T, S):
         return _work(h, T, S, volume, eos)
 
-    rock = jnp.where(wet, T, 1.0e3)
+    rock = jnp.where(wet, T, jnp.nan)
     assert float(work(rock, S)) == float(work(T, S))
     for g in jax.grad(work, argnums=(0, 1))(rock, S):
         assert bool(jnp.all(jnp.isfinite(g)))

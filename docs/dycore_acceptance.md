@@ -1120,8 +1120,8 @@ diagnostics; see "Known debt"):
   7e-7, cube 1e-8 (drag 3e-6), spectral 5e-7 over whole steps.  Wind, mixing and
   heat close to 2e-9 of the wind's work on MPAS.  The cube's velocity ceiling (off
   by default) gives the momentum it cuts to the slower layers of the column and its
-  energy to the heat since 2026-12-29; lost is only what a column has above the
-  ceiling in its depth mean.
+  energy to the heat since 2026-12-29; a column whose depth mean is above the
+  ceiling moves at that mean.
 - KNOWN, options of the lat-lon ocean that are off by default and leave energy out.
   Change of heat plus mechanical energy of an uneven 48x96 ocean with a 0.5 m/s jet
   over 6 h, which exchanges 5e-2 W/m2 between flow and water
@@ -1145,7 +1145,9 @@ diagnostics; see "Known debt"):
   9 W/m2 of heat and 8e-2 W/m2 of mechanical energy
   (`.physics-validator/ocean_polar_filter/nemo_gyre_budget.py`).  These steppers
   exist to match the other model step by step and are not for climate runs.  With
-  `prescribed_flow` the flow is held by hand and has no energy budget.
+  `prescribed_flow` the flow is held by hand and has no energy budget; what the polar
+  filter then spends on lifting water, 2.4e-3 W/m2 in the ocean of the next item, is
+  not paid for either (`budget.py 24 held`).
 - The polar filter of the lat-lon ocean made heat, FIXED 2026-12-29.  `run_omip.py`
   switches it on for the global lat-lon ocean.  It restored the plain mean of each
   row's wet cells, but over an uneven floor or surface the cells of a row hold
@@ -1199,7 +1201,8 @@ diagnostics; see "Known debt"):
     and the column's heat pays for that work (`column_pressure_excess`).  The error
     is second order in the layer thickness, whatever the time step.  With it the work
     on any volumes that two columns exchange is the energy they release, to 1e-12
-    over any floor (`tests/ocean/unit/test_column_pressure_excess.py`).
+    over any floor (`tests/ocean/unit/test_column_pressure_excess.py`), taken at the
+    resting sea level: 0.02 Pa off where the surface stands 1 m high.
   - The equation of state took the true pressure.  The potential energy of a
     Boussinesq ocean exists only for `rho_0 g` times the depth (Young 2010); the
     0.5-1 % more made 1-2 % of the exchange, in the spectral ocean 0.3 %.

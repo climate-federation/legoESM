@@ -2,7 +2,8 @@
 
 48x96 ocean, 10 levels, uneven floor, starts out of balance, 1200 s steps.  Prints
 what the filter alone adds per m2 of ocean: heat, salt, kinetic, surface and
-interior potential energy.  ``PYTHONPATH=<packages> python budget.py [steps]``.
+interior potential energy.  ``PYTHONPATH=<packages> python budget.py [steps [held]]``;
+``held``: the flow is held (``prescribed_flow="frozen"``), only T and S are filtered.
 Before the fix, 24 steps: heat 3.79 W/m2, salt -1.5e-4 of all per year.
 """
 import sys; import jax; jax.config.update("jax_enable_x64",True)
@@ -34,8 +35,9 @@ def tot(q,c):
 area=np.sum(np.asarray(g.area)*wet)
 if __name__=="__main__":
     n=int(sys.argv[1]) if len(sys.argv)>1 else 24
+    held=dict(prescribed_flow="frozen") if "held" in sys.argv else dict(freshwater_closure="real_freshwater")
     def model(on):
-        m=LatLonCGridOceanModel(g,z,LatLonCGridOceanConfig.from_flat(use_polar_filter=on,freshwater_closure="real_freshwater")); m._ensure_vertex_mask(s); return m
+        m=LatLonCGridOceanModel(g,z,LatLonCGridOceanConfig.from_flat(use_polar_filter=on,**held)); m._ensure_vertex_mask(s); return m
     m,bare=model(True),model(False); c=m.config; f=jax.jit(lambda q: m._apply_polar_filter(q,dt)); acc=np.zeros(6); x=s; t0=tot(s,c)
     for i in range(n):
         x=bare.step(x,dt); b=tot(x,c); x=f(x); acc+=tot(x,c)-b
