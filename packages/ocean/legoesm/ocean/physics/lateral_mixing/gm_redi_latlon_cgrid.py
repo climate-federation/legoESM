@@ -2073,6 +2073,13 @@ def compute_isopycnal_slopes_latlon_cgrid(
         eos_fn, rho_0, g,
     )
 
+    # A face or interface at the sea floor has no gradient, like one at the
+    # coast: the cell behind it holds a fill value, not water.
+    u_act, v_act = _per_level_face_acts(z_coord, grid, drho_dx_u.dtype)
+    if u_act is not None:
+        drho_dx_u = drho_dx_u * u_act
+        drho_dy_v = drho_dy_v * v_act
+
     # Average face gradients to cell centers.
     # u-face j is between cell (j-1) and cell j, so cell j's gradient
     # is the average of face j (west) and face j+1 (east).
@@ -2095,6 +2102,10 @@ def compute_isopycnal_slopes_latlon_cgrid(
     # bounded for |S| → ∞ (taper decays faster than S grows).
     S_x_raw = -drho_dx_half / drho_dz_safe
     S_y_raw = -drho_dy_half / drho_dz_safe
+    if u_act is not None:
+        w_open = z_coord.is_active[:, :, 1:]
+        S_x_raw = jnp.where(w_open, S_x_raw, 0.0)
+        S_y_raw = jnp.where(w_open, S_y_raw, 0.0)
     if slope_density != "neutral":
         S_x_raw = jnp.clip(S_x_raw, -cfg.S_max, cfg.S_max)
         S_y_raw = jnp.clip(S_y_raw, -cfg.S_max, cfg.S_max)
@@ -2297,6 +2308,14 @@ def gm_redi_tracer_tendency_latlon_cgrid(
 
     # --- Vertical tracer gradient at interfaces ---
     dq_dz_half = (q_filled[:, :, :-1] - q_filled[:, :, 1:]) / jnp.maximum(dz_half, _EPS_DIV)
+
+    # Below the sea floor q is a fill value: no gradient across such a face
+    # (the slopes above are closed the same way).
+    u_act, v_act = _per_level_face_acts(z_coord, grid, q.dtype)
+    if u_act is not None:
+        dq_dx_u = dq_dx_u * u_act
+        dq_dy_v = dq_dy_v * v_act
+        dq_dz_half = jnp.where(z_coord.is_active[:, :, 1:], dq_dz_half, 0.0)
 
     # ================================================================
     # Horizontal fluxes — computed at INTERFACES for exact cancellation

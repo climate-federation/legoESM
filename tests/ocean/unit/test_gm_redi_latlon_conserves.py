@@ -84,6 +84,22 @@ def test_tendency_conserves_content(scheme, stepped, complement, kappa_gm, kappa
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
+def test_values_below_the_sea_floor_do_not_matter(scheme):
+    grid, zc, wet, depth, eta, active, tr = _ocean(True)
+    u_mask, v_mask = compute_face_masks(wet, grid)
+    cfg = GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme=scheme)
+
+    def rate(T_fill, S_fill):
+        return gm_redi_tracer_tendency_latlon(
+            jnp.where(active, tr["T"], T_fill), jnp.where(active, tr["S"], S_fill), eta, depth,
+            grid, zc, cfg, mask=wet, u_mask=u_mask, v_mask=v_mask)
+
+    for a, b in zip(rate(0.0, 0.0), rate(30.0, 40.0), strict=True):
+        a, b = np.asarray(a * active), np.asarray(b * active)
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-12 * np.abs(a).max())
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
 def test_gradient_is_finite_over_topography(scheme):
     grid, zc, wet, depth, eta, active, tr = _ocean(True)
     u_mask, v_mask = compute_face_masks(wet, grid)
