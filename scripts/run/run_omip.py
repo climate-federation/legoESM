@@ -808,10 +808,13 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--physics", type=str, default="full",
                    choices=["full", "minimal", "none"])
     p.add_argument("--water-type", type=str, default="II",
-                   choices=["I", "IA", "IB", "II", "III"])
+                   choices=["I", "IA", "IB", "II", "III"],
+                   help=("Jerlov water type of --sw-penetration jerlov_2band "
+                         "(no other value than II with 'auto')."))
     p.add_argument("--sw-penetration", type=str, default="auto",
                    choices=["auto", "jerlov_2band", "sweeney_2band", "ohlmann_2003"],
-                   help=("Column shortwave scheme on the JRA55 MPAS/tripole lanes: "
+                   help=("Column shortwave scheme on the JRA55 MPAS/tripole lanes "
+                         "(jerlov_2band also on lat-lon with --bathymetry): "
                          "'auto' = the lanes' historical two-band type-II with the "
                          "0.94 skin split (byte-identical); 'jerlov_2band' = two-band "
                          "with --water-type; 'sweeney_2band' = FESOM2's chlorophyll "
@@ -2018,8 +2021,17 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             from legoesm.ocean.physics.lateral_mixing.config import (
                 LateralMixingConfig,
             )
+            from legoesm.ocean.physics.surface_forcing.config import (
+                SurfaceForcingConfig,
+            )
             bathy_physics = OceanPhysicsConfig(
                 vertical_mixing=vertical_mixing,
+                # Read by the external-forcing shortwave stage, as on the
+                # tripole; the defaults equal SurfaceForcingConfig().
+                surface_forcing=SurfaceForcingConfig(
+                    shortwave_scheme=sw_scheme,
+                    shortwave_water_type=water_type,
+                    shortwave_skin_fraction=sw_skin_fraction),
                 convection=OceanConvectionConfig(
                     scheme="enhanced_diffusion",
                     enhanced_diffusion=EnhancedDiffusionConfig(
@@ -6174,8 +6186,8 @@ def _save_output(output_dir: Path, diag, args, grid_type, wall_time, ok,
 
 def check_shortwave_options(args, grid_type: str) -> None:
     """Refuse shortwave options the selected lane would never read."""
-    tripole_jra55 = (grid_type == "tripole"
-                     and getattr(args, "forcing_mode", "restoring") == "jra55_do_tropical")
+    jra55 = getattr(args, "forcing_mode", "restoring") == "jra55_do_tropical"
+    tripole_jra55 = grid_type == "tripole" and jra55
     sw = getattr(args, "sw_penetration", "auto")
     if getattr(args, "sw_skin_fraction", None) is not None and (
             sw != "jerlov_2band" or not tripole_jra55):
@@ -6184,6 +6196,21 @@ def check_shortwave_options(args, grid_type: str) -> None:
     if sw == "ohlmann_2003" and not tripole_jra55:
         raise ValueError("--sw-penetration ohlmann_2003 is implemented on the "
                          "tripole lane with jra55_do_tropical forcing only")
+    if sw == "sweeney_2band" and not (jra55 and grid_type in ("mpas", "tripole")):
+        raise ValueError("--sw-penetration sweeney_2band is implemented on the "
+                         "MPAS and tripole lanes with jra55_do_tropical forcing only")
+    # The flat-bottom lat-lon setup ships physics=None, so it has nowhere to
+    # carry the scheme.
+    if sw == "jerlov_2band" and not (jra55 and (
+            grid_type in ("mpas", "tripole")
+            or (grid_type == "latlon"
+                and getattr(args, "bathymetry", None) is not None))):
+        raise ValueError("--sw-penetration jerlov_2band is read only with "
+                         "jra55_do_tropical forcing on the MPAS and tripole lanes "
+                         "and on the lat-lon lane with --bathymetry")
+    if sw == "auto" and getattr(args, "water_type", "II") != "II":
+        raise ValueError("--water-type has no effect with --sw-penetration auto "
+                         "(always type II); add --sw-penetration jerlov_2band")
 
 
 def run_omip_single(grid_type: str, args) -> dict:
