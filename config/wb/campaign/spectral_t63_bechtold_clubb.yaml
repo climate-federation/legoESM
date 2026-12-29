@@ -253,6 +253,10 @@ classical:
       # Explicit kk2000 (SAM/E3SM KK2000): the unset default resolves to the
       # CAM6 kk2000_cam6 law under mg, which needs CLUBB relvar this lane lacks.
       warm_rain_scheme: kk2000
+    atm.turb.CLUBBConfig:
+      # One parcel per level in the mixing length, as in every WB run so far; the library
+      # spreads their energies by default, so that the length does not jump.
+      lscale_exit_rel_width: 0.0
 
 # Per-epoch sample shuffle, fixed seed (owner 2026-11-01).
 shuffle_seed: 0

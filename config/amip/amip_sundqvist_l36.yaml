@@ -187,6 +187,8 @@ turbulence: clubb           # was: louis (directive turbulence, and required by
                             # the cube-era tiled surface; MPAS runs untiled)
 clubb_prognostic: true      # carry the 15 higher-order moments as state rather
                             # than re-diagnosing them each step
+clubb_lscale_exit_rel_width: 0.0   # CLUBB's one parcel in the mixing length, as in the
+                            # recorded runs of this deck
 # NOT SET, and this is the open gap: radiation cannot yet consume the moist
 # closure's cloud fraction on THIS lane. use_clubb_cloud_fraction is refused on
 # the MPAS backend, which builds its radiation config directly and bypasses the
