@@ -3,10 +3,9 @@
 Paper: Mazumder, Calotoiu, Hoefler, "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have",
 arXiv:2609.37693v1 (29 Sep 2026), read in full (PR 2992 had read the abstract and measured CPU steps).
 
-**Answer: do not write it ourselves.** The new part needs GPUs we do not have, our matrices are small for it, it does not
-make results more accurate, and NVIDIA's library already holds the method behind a switch. The peak rates of our GPUs
-point to a factor of two if all conversions were free; a similar factor is in reach without it (end of section 2, so far
-measured on a CPU).
+**Answer: do not write it ourselves, and leave NVIDIA's switch off.** The new part needs GPUs we do not have, our
+matrices are small for it, and it does not make results more accurate. NVIDIA's library already holds the method; on our
+A100 it declines to use it for the model's products, and forced to, it makes them 3 to 1,100 times slower (section 3).
 
 ## 1. What the paper does
 
@@ -41,8 +40,9 @@ dimension or run rarely: semi-implicit solves, SFNO mixing, the layer means of `
 The grid-point cores, the ocean and the ice use stencils and column solves.
 
 **What exists.** Here: the transforms as batched products (default on GPUs) and a microbenchmark; nothing on residues or
-exact products. Outside: NVIDIA's cuBLAS, to which XLA hands these calls (`cublasZgemmStridedBatched`), emulates FP64
-products on the A100 and newer, by Ozaki scheme I since CUDA 13.0 update 2 and also by scheme II since 13.4.
+exact products. Outside: NVIDIA's cuBLAS, to which XLA hands these calls (batched `Dgemm` and, for the wind step,
+`Zgemm`), emulates FP64 products on the A100 and newer, by Ozaki scheme I since CUDA 13.0 update 2 and also by
+scheme II since 13.4.
 `CUBLAS_EMULATE_DOUBLE_PRECISION=1` switches it on. Our environment has CUDA 12.9, which lacks it, and the release notes
 of 13.5 update 1 still list wrong results of this emulation as a known issue.
 
@@ -59,15 +59,17 @@ already take half of a call on B200. This points to a loss here; for the A100 it
 scheme has 0.3 to 0.5 of the error in the analysis and the wind step and 4 times the error in the synthesis, all below
 2e-15 of the result. No gain in fidelity.
 
-**The same factor without emulation.** The Legendre matrices are real, but `jnp.einsum` makes them complex to multiply
-them with the complex field: half of the multiplications are by zero. Two real products give the same numbers to 2e-16
-and were 1.5 to 2.8 times faster on a CPU node. That is a small change of its own, not part of this one.
+**A factor of two without emulation, taken.** The Legendre matrices are real, but `jnp.einsum` made them complex to
+multiply them with the complex field: half of the multiplications were by zero. PR 3260 keeps them real; the product
+itself is 1.9 times faster (T239 synthesis, 64 levels, section 3), and one step of the
+spectral core at T239 with 64 levels went from 91.6 to 79.6 ms on one A100.
 
 ## 3. The smallest decisive test
 
 `scripts/bench/bench_fp64_emulation.py`, no model code. It takes the matrices that the model's own transforms and wind
 step multiply (T42 to T239; 16, 64 and 256 levels, to cover the widths of a step with tracers) and times them on one A100
-with the paper's cuBLAS (13.8.0.4, installed on Levante), as complex numbers like the model today and as real ones. Each
+with the paper's cuBLAS (13.8.0.4, installed on Levante), as complex numbers (how the model multiplied before PR 3260,
+and still does in the wind step) and as real ones. Each
 layout runs natively and emulated: where cuBLAS expects a gain (the effect of the switch alone), forced, and forced with
 55 bits. A last row times the 15 INT8 products alone. Errors are taken against 80-bit products. Square matrices of 1,024
 to 8,192 are the control: if the emulation does not gain on native with size there, the run is inconclusive. "Native" is
@@ -85,8 +87,34 @@ the faster of the two layouts.
 This does not judge hand-written GPU kernels. The project has turned down a library of that kind for the transforms
 before: gradients by hand, one more thing to build on every machine (`../scaling/spectral_gpu_feasibility.md`).
 
-**Status, 28 December 2026:** script tested without a GPU (exact integer and rational arithmetic for the scheme, a
-stand-in for cuBLAS for the calls). The GPU job waits in the queue; its numbers belong here.
+### Result, 29 December 2026 (one A100, cuBLAS 13.8.0.4, median of 15)
+
+36 model sizes (T42 to T239; synthesis, analysis, wind step; 16, 64, 256 levels). "Native" is the faster layout.
+
+| product, levels | native (ms) | emulation forced, best (times slower) | 15 INT8 products alone (speed, native = 1) |
+|---|---|---|---|
+| T85 analysis, 64 | 0.075 | 63 | refused |
+| T239 synthesis, 64 | 0.65 | 22 | refused |
+| T239 analysis, 64 | 0.61 | 23 | 0.35 |
+| T239 wind step, 64 | 2.4 | 12 | 0.57 |
+| T239 wind step, 256 | 9.1 | 3.2 | 1.19 |
+
+- **The switch alone does nothing.** Where cuBLAS chooses, all 72 rows return the native numbers in the native time
+  (within 6 %): it does not emulate them.
+- **Forced, it emulates the batched products too, far more slowly:** 5 to 1,100 times slower, and 3.2 to 240 times with
+  55 bits. All errors are at rounding level (at most 8e-16).
+- **The control holds** for the forced rows: on squares of 1,024 to 8,192 the speed against native rises from 0.34 to
+  0.90, and with 55 bits from 0.57 to 1.20.
+- **The 15 INT8 products** were refused at 9 of the 36 sizes (status 15, "not supported", from cuBLAS's batched 8-bit
+  call). At the other 27 they reach 0.10 to 1.19 of native speed, and 1.1 or more only in the wind step with 256 levels
+  (T170 and T239).
+- **What the rule says: in between**, because of those two sizes. The switch does not help. A version of our own would
+  have to do all conversions in what the products leave: at T239, 256 levels, the products take 7.7 ms of the native
+  9.1, so 0.6 ms are left to be 1.1 times faster. We do not expect that to be possible; it is not measured.
+
+Two readings were fixed after seeing the numbers: rows that cuBLAS did not emulate are not counted as emulated rows, and
+the control is read on the forced rows. In the synthesis the forced rows (53 bits) also return the native numbers, but
+take 13 to 450 times as long as natively; we do not know what cuBLAS does inside.
 
 ## 4. When to look again
 
