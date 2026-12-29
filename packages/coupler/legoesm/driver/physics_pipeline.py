@@ -5947,6 +5947,19 @@ def turbulence_config_for(config):
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(
                 saturation_formula=CAM_SATURATION_CURVES[_sc]))
+        # RULE 5 width of the parcel exit in CLUBB's mixing length: same threading.
+        _w = getattr(config, "clubb_lscale_exit_rel_width", None)
+        if _w is not None:
+            if tc.scheme != "clubb":
+                raise ValueError("clubb_lscale_exit_rel_width is read only by CLUBB; got "
+                                 f"turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.clubb import validate_exit_rel_width
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            validate_exit_rel_width("clubb_lscale_exit_rel_width", _w)
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(lscale_exit_rel_width=float(_w)))
         # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
         # same threading and refusal.  None => CLUBBConfig's own value.
         from legoesm.driver.config import CLUBB_HOST_CHOICES, CLUBB_LIQUID_CHOICES
@@ -6196,7 +6209,8 @@ def turbulence_config_for(config):
             "is in force; the override is authoritative, so set "
             "CLUBBConfig(saturation_formula=...) on it instead.")
     from legoesm.driver.config import CLUBB_HOST_CHOICES
-    _hc_set = sorted(f for f in (*CLUBB_HOST_CHOICES, "clubb_rcm_supersat_rel_width")
+    _hc_set = sorted(f for f in (*CLUBB_HOST_CHOICES, "clubb_rcm_supersat_rel_width",
+                                 "clubb_lscale_exit_rel_width")
                      if getattr(config, f, None) is not None)
     if _hc_set:
         raise ValueError(

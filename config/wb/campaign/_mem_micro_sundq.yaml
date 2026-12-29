@@ -108,6 +108,9 @@ classical:
       latitude_taper: false
     atm.turb.CLUBBConfig:
       prognostic: true
+      # One parcel per level in the mixing length, as in every WB run so far; the library
+      # spreads their energies by default, so that the length does not jump.
+      lscale_exit_rel_width: 0.0
     atm.micro.MorrisonConfig:
       hard_saturation_adjustment: true
       homogeneous_ice_nucleation: true

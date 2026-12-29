@@ -151,6 +151,7 @@
   "clubb_hydrometeor_mixing": null,
   "clubb_levels": null,
   "clubb_liquid_partition": false,
+  "clubb_lscale_exit_rel_width": null,
   "clubb_mf": false,
   "clubb_mf_alphturb": null,
   "clubb_mixing_length_thvm": null,

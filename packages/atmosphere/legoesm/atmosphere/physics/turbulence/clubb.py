@@ -1913,6 +1913,13 @@ def _compute_lscale_down_col(
     return col.at[k_indices].set(vals)
 
 
+def validate_exit_rel_width(name, width):
+    """``CLUBBConfig.lscale_exit_rel_width`` is a finite number in [0, 1]."""
+    validate_smoothing_width(name, width)
+    if width > 1.0:
+        raise ValueError(f"{name} must be at most 1, got {width!r}")
+
+
 # Gauss-Legendre points and weights on [0, 1]: exact for the energy density of the
 # parcels (degree 4) times a distance linear in the energy.
 _GAUSS3 = ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
@@ -2009,9 +2016,7 @@ def compute_mixing_length(
     tuple of jax.Array
         ``(Lscale, Lscale_up, Lscale_down)`` on zt levels, ``(ngrdcol, nzt)``.
     """
-    validate_smoothing_width("mixing length exit_rel_width", exit_rel_width)
-    if exit_rel_width > 1.0:
-        raise ValueError(f"mixing length exit_rel_width must be at most 1, got {exit_rel_width!r}")
+    validate_exit_rel_width("mixing length exit_rel_width", exit_rel_width)
     ngrdcol, nzt = thvm.shape
     k_ub_zt_py = nzt - 1
     k_lb_zt_py = 0

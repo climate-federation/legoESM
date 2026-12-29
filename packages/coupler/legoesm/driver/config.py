@@ -3071,6 +3071,10 @@ class ExperimentConfig(NamedTuple):
     # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
     # from the surface file; MultiLayerLandConfig.surface_water_scheme.
     land_surface_water_scheme: str = "pond"
+    # CLUBBConfig.lscale_exit_rel_width: RULE 5 relative spread of the starting energy of
+    # the parcels of CLUBB's mixing length [1], in [0, 1]; 0 = CLUBB's one parcel, whose
+    # length jumps where it just passes an inversion.  None = the scheme default.
+    clubb_lscale_exit_rel_width: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -3246,6 +3250,16 @@ class ExperimentConfig(NamedTuple):
                     + (" and a turbulence_override, which bypasses the "
                        "threading" if self.turbulence_override is not None else "")
                     + " (it would be inert)")
+        if self.clubb_lscale_exit_rel_width is not None:
+            from legoesm.atmosphere.physics.turbulence.clubb import validate_exit_rel_width
+            try:
+                validate_exit_rel_width("clubb_lscale_exit_rel_width",
+                                        self.clubb_lscale_exit_rel_width)
+            except ValueError as exc:
+                errors.append(str(exc))
+            if self.turbulence != "clubb" or self.turbulence_override is not None:
+                errors.append("clubb_lscale_exit_rel_width needs turbulence='clubb' and no "
+                              "turbulence_override (it would be inert)")
         if self.clubb_rcm_supersat_rel_width is not None:
             if self.clubb_rcm_supersat != "cam21":
                 errors.append("clubb_rcm_supersat_rel_width needs clubb_rcm_supersat='cam21'; "

@@ -108,6 +108,9 @@ classical:
       latitude_taper: false
     atm.turb.CLUBBConfig:
       prognostic: true
+      # One parcel per level in the mixing length, as in every WB run so far; the library
+      # spreads their energies by default, so that the length does not jump.
+      lscale_exit_rel_width: 0.0
     atm.micro.MorrisonConfig:
       # Explicit kk2000 (SAM/E3SM KK2000): the unset default resolves to the
       # CAM6 kk2000_cam6 law under mg, which needs CLUBB relvar this lane lacks.

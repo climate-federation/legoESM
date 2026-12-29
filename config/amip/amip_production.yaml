@@ -396,6 +396,9 @@ clubb_c11b: 0.35
 clubb_gamma_coef: 0.308
 clubb_gamma_coefb: 0.32
 clubb_beta: 2.4
+clubb_lscale_exit_rel_width: 0.1   # RULE 5: spread of the parcels' energy in the mixing
+                                   # length; one parcel that just passes an inversion
+                                   # makes the length jump.  0 = CLUBB
 clubb_c_k10: 0.5
 clubb_c6rtb: 6.0
 

@@ -295,6 +295,9 @@ classical:
       r_eff_liq: 1.0e-05
     atm.turb.CLUBBConfig:
       prognostic: true
+      # One parcel per level in the mixing length, as in every WB run so far; the library
+      # spreads their energies by default, so that the length does not jump.
+      lscale_exit_rel_width: 0.0
     atm.micro.MorrisonConfig:
       # The law the classical builder resolves to when none is named.
       warm_rain_scheme: kk2000

@@ -2185,6 +2185,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "saturation mixing ratio; 0 = CESM's hard test. "
                              "Needs --clubb-rcm-supersat cam21. Default: the "
                              "scheme's own (1e-3).")
+    parser.add_argument("--clubb-lscale-exit-rel-width", type=float, default=None,
+                        dest="clubb_lscale_exit_rel_width",
+                        help="CLUBBConfig.lscale_exit_rel_width: relative spread "
+                             "[0, 1] of the starting energy of the parcels of the "
+                             "mixing length, so that a parcel that just passes an "
+                             "inversion makes no jump; 0 = CLUBB's one parcel. "
+                             "Default: the scheme's own.")
     parser.add_argument("--clubb-hydrometeor-mixing", type=str, default=None,
                         choices=("off", "cam6"),
                         dest="clubb_hydrometeor_mixing",
@@ -4423,6 +4430,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_host_thetal_form=args.clubb_host_thetal_form,
         clubb_rcm_supersat=args.clubb_rcm_supersat,
         clubb_rcm_supersat_rel_width=args.clubb_rcm_supersat_rel_width,
+        clubb_lscale_exit_rel_width=args.clubb_lscale_exit_rel_width,
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         clubb_levels=args.clubb_levels,
         clubb_friction_heating=args.clubb_friction_heating,
