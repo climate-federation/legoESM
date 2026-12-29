@@ -11,9 +11,11 @@ every annual tape slot of the given files counts equally.
 
 Inputs are the ``annual`` tape files of the cycle's segments, which must carry
 the driver's slow-pool tapes (``a_wood wood_litter wood_deficit_draw wood_fire
-lit_to_som som_active_fire som_*_loss``, the two fire tapes 0 without fire, and
-the start-of-step pools ``C_wood C_som_*``), and the end-of-cycle restart.  Fast
-pools (labile, foliage, root, litter) are kept from the restart.  A pool with
+wood_harvest lit_to_som som_active_fire som_*_loss``, 0 without fire or harvest,
+and the start-of-step pools ``C_wood C_som_*``), and the end-of-cycle restart.
+Harvest is an amount, not a rate: the wood at rest is what the rest of its growth
+sustains, and none where people take all of it.  Fast pools (labile, foliage,
+root, litter) and the products are kept from the restart.  A pool with
 zero loss keeps its restart value.  A LAND column with a negative or non-finite
 restart pool, cycle mean or reset pool refuses the whole reset (each listed,
 nothing written); a non-land column keeps its restart pools.
@@ -41,7 +43,7 @@ from pathlib import Path
 import numpy as np
 
 FLUXES = ("a_wood", "wood_litter", "lit_to_som", "som_active_loss",
-          "som_slow_loss", "som_passive_loss", "wood_deficit_draw", "wood_fire", "som_active_fire")
+          "som_slow_loss", "som_passive_loss", "wood_deficit_draw", "wood_fire", "som_active_fire", "wood_harvest")
 SLOW_POOLS = ("C_wood", "C_som_active", "C_som_slow", "C_som_passive")
 SOIL_VARS = ("theta_soil_top", "T_soil_top")
 _DAYS_PER_YEAR = 365.0
@@ -95,7 +97,9 @@ def reset_slow_pools(pools, means, carbon_cfg, *, return_raw=False):
     # input a_wood the active soil gets the humified part of the litter and of the wood
     # that fire killed (som_active_fire), each by its share of L.  The shared solver
     # hands it cwd_eff * a_wood, so the difference goes into lit_to_som.
+    # The litter of harvested trees is in lit_to_som already.
     flux = {f: np.asarray(means[f], dtype=np.float64) for f in FLUXES}
+    flux["a_wood"] = np.maximum(flux["a_wood"] - flux["wood_harvest"], 0.0)
     total_loss = flux["wood_litter"] + flux["wood_deficit_draw"] + flux["wood_fire"]
     to_soil = carbon_cfg.cwd_humification_eff * flux["wood_litter"] + flux["som_active_fire"]
     flux["lit_to_som"] = flux["lit_to_som"] + flux["a_wood"] * np.where(

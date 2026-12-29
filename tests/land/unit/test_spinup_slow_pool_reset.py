@@ -33,6 +33,7 @@ def _case(ncol, rng):
     means.update({f: rng.uniform(0.1, 2.0, ncol) for f in (
         "a_wood", "wood_litter", "lit_to_som", "som_active_loss", "som_slow_loss",
         "som_passive_loss", "wood_deficit_draw", "wood_fire", "som_active_fire")})
+    means["wood_harvest"] = means["a_wood"] * rng.uniform(0.0, 0.8, ncol)
     means["som_active_fire"] *= means["wood_fire"] / 2.          # the killed part of the wood that fire takes
     return pools, means
 
@@ -46,15 +47,24 @@ def test_reset_is_the_cycle_mean_fixed_point():
                                       ("C_som_active", means["som_active_loss"]),
                                       ("C_som_slow", means["som_slow_loss"]),
                                       ("C_som_passive", means["som_passive_loss"]))}
-    # wood that is littered humifies in part, wood that fire kills enters the soil whole
-    i_act = means["lit_to_som"] + means["a_wood"] / wood_loss * (
+    # wood that is littered humifies in part, wood that fire kills enters the soil whole, harvest is in the litter already
+    stays = means["a_wood"] - means["wood_harvest"]
+    i_act = means["lit_to_som"] + stays / wood_loss * (
         cfg.cwd_humification_eff * means["wood_litter"] + means["som_active_fire"])
-    np.testing.assert_allclose(k["C_wood"] * new["C_wood"], means["a_wood"], rtol=1e-12)
+    np.testing.assert_allclose(k["C_wood"] * new["C_wood"], stays, rtol=1e-12)
     np.testing.assert_allclose(k["C_som_active"] * new["C_som_active"], i_act, rtol=1e-12)
     np.testing.assert_allclose(k["C_som_slow"] * new["C_som_slow"],
                                cfg.f_active_to_slow * i_act, rtol=1e-12)
     np.testing.assert_allclose(k["C_som_passive"] * new["C_som_passive"],
                                cfg.f_slow_to_passive * cfg.f_active_to_slow * i_act, rtol=1e-12)
+
+
+def test_no_wood_stands_at_rest_where_people_take_all_that_grows():
+    m = _mod()
+    pools, means = _case(3, np.random.default_rng(2))
+    means["wood_harvest"] = means["a_wood"] * np.array([0.0, 1.0, 1.7])
+    new = m.reset_slow_pools(pools, means, CarbonConfig())
+    assert new["C_wood"][0] > 0 and np.all(new["C_wood"][1:] == 0) and np.all(new["C_som_active"] > 0)
 
 
 def test_zero_loss_and_nonfinite_columns_keep_restart_pools():
@@ -94,7 +104,7 @@ def test_reset_runs_in_float64_without_x64_env():
         "pools = {f: np.full(1, 123.456789012345) for f in CarbonState._fields}\n"
         "means = {f: np.full(1, 1.0 + 1e-10) for f in m.FLUXES + m.SLOW_POOLS}\n"
         "means['C_wood'][:] = 1.0 / 3.0\n"
-        "means['wood_deficit_draw'][:] = means['wood_fire'][:] = means['som_active_fire'][:] = 0.0\n"
+        "means['wood_deficit_draw'][:] = means['wood_fire'][:] = means['som_active_fire'][:] = means['wood_harvest'][:] = 0.0\n"
         "out = m.reset_slow_pools(pools, means, CarbonConfig())\n"
         "assert out['C_wood'].dtype == np.float64, out['C_wood'].dtype\n"
         "assert abs(out['C_wood'][0] - 1.0 / 3.0) < 1e-15, repr(out['C_wood'][0])\n"

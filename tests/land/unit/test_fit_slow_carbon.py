@@ -40,7 +40,7 @@ def world(n=60, years=40):
     left = np.ones((years, n))
     cut = np.arange(n) % 9 == 0
     by_year[20:, cut], left[20, cut] = 14, .5
-    history = S.History(slow_flows(tape), np.linspace(0., 1., years), left, by_year, np.full(n, 800.),
+    history = S.History(slow_flows(tape), np.linspace(0., 1., years), left, np.full((years, n), 30.), by_year, np.full(n, 800.),
                         np.where(np.arange(years) >= 30, .1, 0.), np.full((n, 17), CarbonConfig().tor_wood))
     leaf = sys.modules.get('fit_land_carbon') or __import__('fit_land_carbon')
     lat, lon = np.radians(r.uniform(-60, 70, n)), np.radians(r.uniform(0, 360, n))

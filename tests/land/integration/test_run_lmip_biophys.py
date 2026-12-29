@@ -827,6 +827,73 @@ def test_cleared_forest_leaves_the_pools_at_new_year_and_the_budget_closes(tmp_p
         run("no_scheme", "land_use_change.scheme=none")
 
 
+def _write_wood_harvest(path, resolution, by_year):
+    """``{year: (fuelwood, timber, regrown)}``, each one number or (lat, lon) [gC a year per m2 of cell], on the grid of the run."""
+    import netCDF4
+    from legoesm.land.forcing.wood_harvest import NAMES
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(a)).reshape(resolution, -1) for a in mod.grid_latlon_rad(mod.make_grid("latlon", resolution)))
+    with netCDF4.Dataset(path, "w") as ds:
+        for dim, values in (("year", np.array(list(by_year))), ("lat", lat[:, 0]), ("lon", lon[0])):
+            ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        for k, name in enumerate(NAMES):
+            ds.createVariable(name, "f8", ("year", "lat", "lon"))[:] = np.stack([np.broadcast_to(v[k], lat.shape) for v in by_year.values()])
+
+
+def test_harvest_takes_the_wood_of_the_file_and_crops_and_the_budget_closes(tmp_path):
+    """Rainforest and maize, half and half, on 80 % land: 2000 and one day of 2001, whose harvest is another one."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 4))
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["pft_frac"][:, [4, 16]] = 40.0
+        ds["f_land"][:] = 80.0
+        ds["monthly_lai"][:, 16] = 4.0
+    fuel = np.zeros((4, 8)); fuel[:, 1::2] = 80.0                                 # every other column
+    _write_wood_harvest(tmp_path / "wood.nc", 4, {2000: (fuel, 2 * fuel, 0.0), 2001: (0.0, 0.0, 1e7)})
+    names = ["C_total", "C_veg", "C_wood", "C_lit", "C_product", "f_luc", "NBP", "c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het",
+             "wood_harvest", "wood_not_found", "crop_harvest", "leaf_litter", "root_litter", "wood_deficit_draw"]
+    steps, first, dt = 1464, 1460, 21600.0
+    day = dt / 86400.0
+    def run(name, *extra):
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            "grid.resolution=4", "forcing.year_end=2001", f"time.dt={dt}", f"time.n_steps={steps}", "land_use_change.scheme=clearing",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            np.testing.assert_allclose(ds["land_fraction"], 0.8, rtol=1e-6)
+            return {k: ds[k].values.astype(float).reshape(steps, -1) for k in names}, ds.attrs["harvest"], np.load(max((tmp_path / name).glob("restart_*.npz")))
+    file = f"land_use_change.harvest_file={tmp_path / 'wood.nc'}"
+    (t, used, end), (none, unused, _) = run("harvest", file), run("none")
+    assert used == str(tmp_path / "wood.nc") and unused == ""
+    for x in (t, none):
+        np.testing.assert_allclose(np.diff(x["C_total"], axis=0), x["NBP"][1:] * day, atol=1e-6)                 # across New Year too
+        np.testing.assert_allclose(x["c_gpp"] - (x["c_r_auto"] - x["c_unmet_npp_deficit"]) - x["c_r_het"] - x["f_luc"], x["NBP"], atol=1e-6)
+    # Wood: the year's amount per m2 of land with the coarse roots, evenly; then all that stands in a few days of 2001.
+    asked = 1.3 * 3 * fuel.ravel() / 0.8
+    np.testing.assert_allclose(t["wood_harvest"][:first].sum(0) * day, asked, rtol=1e-3)
+    np.testing.assert_allclose(t["wood_harvest"][:first, 1::2].std(0), 0, atol=1e-3 * asked.max() / 365)
+    assert np.all(t["wood_not_found"][first:] > 0) and np.all(t["C_wood"][-1] < 1.0) and np.all(none["C_wood"][-1] > 1000)
+    np.testing.assert_allclose((t["wood_harvest"] + t["wood_not_found"])[first:] * 365, 1.3e7 / 0.8, rtol=1e-6)
+    for x in ("wood_harvest", "wood_not_found", "crop_harvest"):
+        assert np.all(none[x] == 0)
+    # Crops: 45 % of the litter of half the plants, which the litter pool does not get.
+    np.testing.assert_allclose(t["crop_harvest"], 0.45 * 0.5 * (t["leaf_litter"] + t["root_litter"]), rtol=1e-5)
+    assert np.all(t["crop_harvest"][:first].mean(0) > 0.01) and np.all(t["C_lit"][first - 1, ::2] < none["C_lit"][first - 1, ::2])
+    # What people take is no respiration that the wood pays for, and the live carbon is counted without it.
+    np.testing.assert_allclose(t["wood_deficit_draw"][:first, ::2], none["wood_deficit_draw"][:first, ::2], atol=1e-6)
+    np.testing.assert_allclose((none["C_veg"] - t["C_veg"])[0], t["wood_harvest"][0] * day, atol=2e-3)
+    np.testing.assert_allclose(sum(end[f"product_{k}"] for k in ("C_year", "C_decade", "C_century")), t["C_product"][-1], rtol=1e-6)
+    # With the plant cover of 2000 for the whole run, 2001 has the harvest of 2000 as well.
+    held, _, _ = run("held", file, "surfdata.cover_year=2000")
+    np.testing.assert_allclose(held["wood_harvest"][first:], held["wood_harvest"][:4], rtol=1e-3, atol=1e-9)
+    with pytest.raises(ValueError, match="needs scheme: clearing"):
+        run("no_scheme", file, "land_use_change.scheme=none")
+    with pytest.raises(ValueError, match=r"no harvest for years \[2002\]"):
+        run("outside", file, "surfdata.cover_year=2002")
+
+
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
     """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
     from argparse import Namespace
