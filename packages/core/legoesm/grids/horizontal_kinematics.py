@@ -33,7 +33,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid, FV3DuoGridBundle, rotate
 from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
 from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
 from legoesm.grids.halo import get_halo_backend, get_mpi_topology, pad_halo_4d
-from legoesm.grids.halo_latlon import pad_halo_vector_latlon
+from legoesm.grids.halo_latlon import pad_halo_latlon, pad_halo_vector_latlon
 from legoesm.grids.icon_grid import ICONGrid
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.voronoi import VoronoiMesh
@@ -153,10 +153,11 @@ def _corner_pull(cell, basis, up, grad):
 def cubed_sphere_ice_stencil(grid):
     """Nine-point sea-ice stencil on the cube that closes torque and work.
 
-    Returns ``(strain, force, loss_area)``. ``strain[p, q, s, b]`` takes wind
+    Returns ``(strain, force, loss_area, mean)``. ``strain[p, q, s, b]`` takes wind
     component b of the neighbour ``(p - 1, q - 1)`` to the strain rate s = 11, 22, 12;
-    ``force[p, q, b, s]`` takes its stress to the force per area. Both are built
-    from one matrix ``pull`` per cell corner, so the force is the exact adjoint:
+    ``force[p, q, b, s]`` takes its stress to the force per area; ``mean[p, q, 0, 0]``
+    is its weight in ``mean_over_corners``. Strain and force are built from one matrix
+    ``pull`` per cell corner, so the force is the exact adjoint:
 
         sum(area * u.F) = -sum(loss_area * S:eps)        (work = loss)
         sum(area * r x F) = 0                            (no net torque)
@@ -259,7 +260,8 @@ def cubed_sphere_ice_stencil(grid):
     twist = ring_x * ring_y
     bend = 0.25 * (twist - _dot(grad, jnp.sum(twist * flat, axis=3, keepdims=True)) / area)
     half_x, half_y = (0.25 * jnp.sum(q * flat, axis=3, keepdims=True) for q in (ring_x, ring_y))
-    inner = jnp.where(cube, 0.0, jnp.where(edge, _PANEL_EDGE_DIFFERENCE_WEIGHT, 1.0))
+    inner = jnp.where(
+        cube, 0.0, jnp.where(edge, _PANEL_EDGE_DIFFERENCE_WEIGHT, 1.0)).astype(cell.dtype)
     slope = inner * jnp.cross(ring_y * half_y - ring_x * half_x, up)
     grad = share[..., None] * grad[..., None, :, :] + slope[..., None, :] * bend[..., None, :, :]
 
@@ -272,7 +274,7 @@ def cubed_sphere_ice_stencil(grid):
     # Collect the four corners of each cell.
     shape = (3, 3, *grid.lat.shape, 3, 2)
     strain, force = jnp.zeros(shape, pull.dtype), jnp.zeros(shape, pull.dtype)
-    loss_area = 0.0
+    loss_area, mean = 0.0, jnp.zeros(shape[:-2], pull.dtype)
     for k, (ki, kj) in enumerate(_RING_AT):            # the corner where this cell is entry k
         here = (every, slice(1 - ki, 1 - ki + n), slice(1 - kj, 1 - kj + n))
         loss_area = loss_area + weight[here][..., k]
@@ -280,11 +282,12 @@ def cubed_sphere_ice_stencil(grid):
             at = (1 - ki + ji, 1 - kj + jj)
             strain = strain.at[at].add(pull[here][..., k, j, :, :])
             force = force.at[at].add(-pull[here][..., j, k, :, :])
+            mean = mean.at[at].add(weight[here][..., k] * share[here][..., j, 0])
     strain = strain / (loss_area * grid.radius)[..., None, None]
     count = jnp.asarray([[1.0], [1.0], [2.0]], force.dtype)      # S:eps holds the shear twice
     force = force * count * (grid.radius / grid.area)[..., None, None]
     return (jnp.moveaxis(strain, (-2, -1), (2, 3)), jnp.moveaxis(force, (-1, -2), (2, 3)),
-            loss_area * grid.radius**2)
+            loss_area * grid.radius**2, (mean / loss_area)[:, :, None, None])
 
 
 def _apply_nine_point(stencil, *fields):
@@ -320,10 +323,11 @@ def cubed_sphere_tensor_divergence(
 def voronoi_ice_stencil(mesh):
     """Sea-ice stencil on a Voronoi mesh that closes torque and work.
 
-    Returns ``(strain, force, loss_area)`` like ``cubed_sphere_ice_stencil``, with the
-    same two budgets to round-off. A row ``strain[c, s]`` holds the weights of both
+    Returns ``(strain, force, loss_area, mean)`` like ``cubed_sphere_ice_stencil``, with
+    the same two budgets to round-off. A row ``strain[c, s]`` holds the weights of both
     wind components in the cell itself and in its neighbours ``cellsOnCell[:, c]``,
-    a row ``force[c, b]`` those of the three stress components.
+    a row ``force[c, b]`` those of the three stress components, ``mean[c, 0]`` those of
+    ``mean_over_corners``.
 
     The wind is linear over the triangle of the three cells around a mesh vertex; the
     stress of the triangle is the one interpolated to that vertex. The strain of a cell
@@ -366,7 +370,8 @@ def voronoi_ice_stencil(mesh):
 
     # Collect the triangles around each cell c, sorted by neighbour p. Entry -1 of the
     # list is no triangle: it finds the zeros appended here.
-    pull, weight = (jnp.concatenate((q, jnp.zeros_like(q[:1]))) for q in (pull, weight))
+    pull, weight, share = (jnp.concatenate((q, jnp.zeros_like(q[:1])))
+                           for q in (pull, weight, share[..., 0]))
     at, near = mesh.verticesOnCell.T, _cell_and_neighbours(mesh)
     around = trio[at]                                                   # (c, triangle, 3)
     me = around == near[:, :1, None]
@@ -375,13 +380,15 @@ def voronoi_ice_stencil(mesh):
     strain = jnp.einsum("cpmj,cmjsb->cspb", slot, pull[at, me])
     force = -jnp.einsum("cpmk,cmksb->cbps", slot, pull[at, :, me])
     loss_area = jnp.sum(weight[at, me], axis=1)
-    strain = strain / (jnp.where(loss_area > 0.0, loss_area, 1.0) * mesh.radius)[:, None, None, None]
+    mean = jnp.einsum("cpmj,cmj,cm->cp", slot, share[at], weight[at, me])
+    divisor = jnp.where(loss_area > 0.0, loss_area, 1.0)
+    strain, mean = strain / (divisor * mesh.radius)[:, None, None, None], mean / divisor[:, None]
     # Cells without any triangle (0 / 1): regional meshes have some with area 0.
     area = jnp.where(jnp.any((at >= 0) & whole[at], axis=1), mesh.areaCell, 1.0)
     count = jnp.asarray([1.0, 1.0, 2.0], force.dtype)             # S:eps holds the shear twice
     force = force * count * (mesh.radius / area)[:, None, None, None]
     return (strain.reshape(*strain.shape[:2], -1), force.reshape(*force.shape[:2], -1),
-            loss_area * mesh.radius**2)
+            loss_area * mesh.radius**2, mean[:, None])
 
 
 def _cell_and_neighbours(mesh):
@@ -415,6 +422,24 @@ def ice_stencil(grid):
     if _is_voronoi_mesh(grid):
         return voronoi_ice_stencil(grid)
     return cubed_sphere_ice_stencil(grid) if isinstance(grid, CubedSphereGrid) else None
+
+
+def mean_over_corners(field, grid, stencil=None):
+    """Cell field averaged to the corners of the cells and back, with the weights the ice
+    stress has there: [1 2 1] x [1 2 1] / 16 on lat-lon grids and, nearly, inside a
+    cube face; 1/3 for the cell and 1/9 for each neighbour on regular hexagons.
+    ``stencil``: result of ``ice_stencil(grid)``."""
+    if _is_latlon_grid(grid):
+        field = pad_halo_latlon(field, halo=1)
+        for _ in range(2):
+            field = 0.25 * (field[1:, 1:] + field[1:, :-1] + field[:-1, 1:] + field[:-1, :-1])
+        return field
+    stencil = stencil or ice_stencil(grid)
+    if stencil is None:
+        raise TypeError(f"unsupported grid {type(grid).__name__} for mean_over_corners")
+    if _is_voronoi_mesh(grid):
+        return _apply_around(stencil[3], grid, field)[0]
+    return _apply_nine_point(stencil[3], field)[0]
 
 
 def _strain_rates_latlon(

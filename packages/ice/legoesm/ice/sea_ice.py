@@ -56,7 +56,12 @@ from legoesm.ice.config import (
     validate_si3_lane_thermo_config,
     validate_si3_thermo_config,
 )
-from legoesm.ice.dynamics import evp_solver, free_drift_velocity, mevp_solver
+from legoesm.ice.dynamics import (
+    evp_solver,
+    free_drift_velocity,
+    ice_velocity_cover,
+    mevp_solver,
+)
 from legoesm.ice.itd import (
     aggregate_state,
     linear_remap,
@@ -1762,6 +1767,8 @@ def _step_dynamic(
             rho_ocean=config.rho_ocean_ref,
         )
 
+    stress_cover = _stress_cover(conc_agg, config, grid)
+
     # ---- 2. Transport ----
     # ``advect_ice_tracers`` handles both 2D ``(6, n, n)`` and multi-category
     # 3D ``(6, n, n, n_cat)`` shapes natively, with a single 4D vector halo
@@ -1989,6 +1996,7 @@ def _step_dynamic(
         surface_mass_override=subl_exch,
         # Realized per-ice-area latent flux, conc-weighted across cats (#28).
         lhflx_override=lhflx_exch,
+        stress_cover=stress_cover,
     )
 
     # Legacy path: snow / brine / pond fields are pass-through (zero-
@@ -2553,6 +2561,7 @@ def _build_response(
     ocean_heat_override: jnp.ndarray | None = None,
     surface_mass_override: jnp.ndarray | None = None,
     lhflx_override: jnp.ndarray | None = None,
+    stress_cover: jnp.ndarray | None = None,
 ) -> TileResponse:
     """Build coupler response from aggregated ice fields.
 
@@ -2653,8 +2662,8 @@ def _build_response(
         speed_oi = jnp.sqrt(du_oi ** 2 + dv_oi ** 2 + 1e-10)
         tau_oi_x = config.rho_ocean_ref * config.drag_ocean * speed_oi * du_oi
         tau_oi_y = config.rho_ocean_ref * config.drag_ocean * speed_oi * dv_oi
-        # Per-ice-tile (no ``* conc``): blend_tiles applies the single area
-        # weight ``f_ice``.  F11 — see the slab-path note.
+        # Per ice area (no ``* conc``): the consumers apply the single area
+        # weight, ``ice_stress_fraction``.  F11 — see the slab-path note.
         ocean_stress_x = -tau_oi_x
         ocean_stress_y = -tau_oi_y
     else:
@@ -2697,7 +2706,16 @@ def _build_response(
         # zero default keeps the freshwater convention for legacy
         # configs.
         salt_flux=jnp.zeros_like(h),
+        stress_cover=stress_cover,
     )
+
+
+def _stress_cover(conc, config: SeaIceConfig, grid):
+    """Cover with which the solver has just taken wind stress and ocean drag
+    (``TileResponse.stress_cover``); None without a rheology."""
+    if config.dynamics not in ("evp", "mevp") or grid is None:
+        return None
+    return ice_velocity_cover(conc, grid)
 
 
 # ==============================================================================
@@ -3713,6 +3731,8 @@ def _step_dynamic_v2(
             rho_air=config.rho_air_ref, rho_ocean=config.rho_ocean_ref,
         )
 
+    stress_cover = _stress_cover(conc_agg, config, grid)
+
     # ---- 2. Transport ----
     # Advect ice tracers (h, conc, T) AND the new physics tracers
     # (h_snow, S_ice, pond_area, pond_depth) at the same velocity.
@@ -3828,8 +3848,8 @@ def _step_dynamic_v2(
         delta_lead_list = []
         delta_white_list = []
         shflx_aggsum_components = []
-        tau_x_components = []
-        tau_y_components = []
+        tau_x_list = []
+        tau_y_list = []
         for k in range(n_cat):
             result = _thermo_v2(
                 h[..., k], T_ice[..., k], conc[..., k],
@@ -3863,8 +3883,8 @@ def _step_dynamic_v2(
             delta_lead_list.append(result["delta_V_lead_freeze"])
             delta_white_list.append(result["delta_V_white_ice"])
             shflx_aggsum_components.append(result["shflx"] * result["conc"])
-            tau_x_components.append(result["tau_x"] * result["conc"])
-            tau_y_components.append(result["tau_y"] * result["conc"])
+            tau_x_list.append(result["tau_x"])
+            tau_y_list.append(result["tau_y"])
 
         h = jnp.stack(h_list, axis=-1)
         T_ice = jnp.stack(T_list, axis=-1)
@@ -3930,10 +3950,12 @@ def _step_dynamic_v2(
         # equals ``conc_agg`` only when no area-changing ridging fires.
         shflx_pergrid_num = jnp.sum(
             jnp.stack(shflx_aggsum_components, axis=-1), axis=-1)
-        tau_x_pergrid_num = jnp.sum(
-            jnp.stack(tau_x_components, axis=-1), axis=-1)
-        tau_y_pergrid_num = jnp.sum(
-            jnp.stack(tau_y_components, axis=-1), axis=-1)
+        # STRESS on ice with a rheology goes with the cover of its momentum
+        # equation (``stress_cover``): the categories of that time, melted or
+        # ridged since or not, are its numerator and its divisor.
+        stress_conc = conc if stress_cover is None else conc_pre
+        tau_x_pergrid_num = jnp.sum(jnp.stack(tau_x_list, axis=-1) * stress_conc, axis=-1)
+        tau_y_pergrid_num = jnp.sum(jnp.stack(tau_y_list, axis=-1) * stress_conc, axis=-1)
         # LATENT: derive the per-ice-area latent from the REALIZED sublimation
         # MASS (same INPUT-conc basis as ``sublim_mass_total``), NOT from the
         # post-thermo conc-weighted result["lhflx"] -- otherwise melt/retreat/
@@ -4194,6 +4216,8 @@ def _step_dynamic_v2(
         # FINAL aggregated concentration (the one ``f_ice`` multiplies by), so
         # ``resp * f_ice`` recovers the per-cell total exactly even after ITD
         # remap / ridging changed the aggregate area (findings #9 + #4).
+        # Stress of ice with a rheology: by the cover of the solver, the one
+        # ``ice_stress_fraction`` multiplies by.
         # float32 AD safety AND a latent FORWARD overflow: this UNCONDITIONAL
         # floored divide NaN'd the adjoint over ice-free cells, and -- because
         # the numerators are built from the POST-THERMO conc (L2584-2590) while
@@ -4209,11 +4233,14 @@ def _step_dynamic_v2(
         shflx_resp = jnp.where(
             _has_conc_agg, shflx_pergrid_num / conc_agg_safe, 0.0,
         )
+        stress_area = conc_agg if stress_cover is None else sum_conc_pre
+        _has_stress_area = stress_area > 1e-30
+        stress_area_safe = jnp.where(_has_stress_area, stress_area, 1.0)
         tau_x_resp = jnp.where(
-            _has_conc_agg, tau_x_pergrid_num / conc_agg_safe, 0.0,
+            _has_stress_area, tau_x_pergrid_num / stress_area_safe, 0.0,
         )
         tau_y_resp = jnp.where(
-            _has_conc_agg, tau_y_pergrid_num / conc_agg_safe, 0.0,
+            _has_stress_area, tau_y_pergrid_num / stress_area_safe, 0.0,
         )
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
@@ -4255,8 +4282,8 @@ def _step_dynamic_v2(
         )
         alpha_resp = sw_agg.albedo_eff
 
-    # Ice → ocean back-reaction stress.  Per-ice-tile (no ``* conc_agg``):
-    # blend_tiles applies the single area weight ``f_ice``.  F11.
+    # Ice → ocean back-reaction stress.  Per ice area (no ``* conc_agg``): the
+    # consumers apply the single area weight, ``ice_stress_fraction``.  F11.
     du_oi = ocean_u - u_ice
     dv_oi = ocean_v - v_ice
     speed_oi = jnp.sqrt(du_oi ** 2 + dv_oi ** 2 + 1e-10)
@@ -4303,6 +4330,7 @@ def _step_dynamic_v2(
         ice_concentration_precip=(
             conc_precip_fwd
             if config.core2_precipitation_closure else None),
+        stress_cover=stress_cover,
     )
 
     new_state = DynamicSeaIceState(
