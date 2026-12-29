@@ -1755,7 +1755,8 @@ class SpectralCompressibleEulerModel:
         """Advance one time step using split-explicit RK3.
 
         Slow tendencies use spectral horizontal operators.
-        Acoustic substeps run in grid space (purely vertical).
+        Acoustic substeps run in grid space; by default they also step the
+        horizontal pressure force and mass divergence.
         """
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,

@@ -143,6 +143,28 @@ def test_gradient_through_the_full_split(semi_implicit):
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
 
 
+def _energy_rate_of_the_split(dt):
+    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow, the
+    sound-loop split minus the stage-held one (T10, 10 levels)."""
+    rates = []
+    for on in (False, True):
+        core = probe.Spectral(argparse.Namespace(
+            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+            set=[f"substep_horizontal_acoustic={on}"]))
+        e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
+        rates.append(float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area)))
+    return rates[1] - rates[0]
+
+
+def test_known_energy_gain_of_the_sound_loop_split_is_first_order_in_dt():
+    """KNOWN non-conservation of the default (no energy fixer in this core):
+    pinned so that it cannot grow unnoticed."""
+    coarse, fine = _energy_rate_of_the_split(5.0), _energy_rate_of_the_split(2.5)
+    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine)
+    assert abs(coarse) < 0.015
+    assert abs(fine) < 0.6 * abs(coarse)
+
+
 def _vertical_ke_source(form):
     """``(source, exchange)`` [W/m^2]: rho v.(vertical transport of v) + KE
     drho/dt of the vertical mass flux, and the size of its first part."""

@@ -69,24 +69,27 @@ def _dyn(s):
                                          s.theta_prime_hat, s.jrho_prime_hat)]
 
 
+@pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("si", [False, True])
-def test_zero_water_and_passive_tracers_are_bitwise_dry(si):
-    # Without jit: the claim is that the arithmetic is identical.  Compiled, the
-    # moist and dry branches are fused differently and the stepped-in pressure
-    # force leaves round-off (5e-28 1/s on a vorticity of 6e-15 1/s).
-    with jax.disable_jit():
-        grid, hc, tm, m = _model(semi_implicit_acoustic=si)
-        a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
-        b = m.step(_state(grid, hc, 3), 5.0)               # q_v, q_c, q_r all zero
-        for x, y in zip(_dyn(a), _dyn(b)):
-            np.testing.assert_array_equal(x, y)
-        _, _, _, mp = _model(semi_implicit_acoustic=si, water_vapour_slot=None)
-        c = mp.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)  # passive dye
-        for x, y in zip(_dyn(a), _dyn(c)):
-            np.testing.assert_array_equal(x, y)
-        # and the same dye declared vapour (default layout) is NOT passive
-        d = m.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)
-        assert max(float(np.max(np.abs(x - y))) for x, y in zip(_dyn(a), _dyn(d))) > 0.0
+def test_zero_water_and_passive_tracers_are_dry(si, split):
+    """Bit for bit with the pressure force held over the stage.  Stepped in the
+    sound loop, XLA fuses the moist and dry branches differently: round-off,
+    measured 9e-14 of the largest value (a vorticity of 6e-15 1/s)."""
+    def same(x_all, y_all):
+        for x, y in zip(_dyn(x_all), _dyn(y_all)):
+            tol = 1e-12 * np.max(np.abs(x)) if split else 0.0
+            np.testing.assert_allclose(y, x, rtol=0, atol=tol)
+
+    kw = dict(semi_implicit_acoustic=si, substep_horizontal_acoustic=split)
+    grid, hc, tm, m = _model(**kw)
+    a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
+    same(a, m.step(_state(grid, hc, 3), 5.0))          # q_v, q_c, q_r all zero
+    _, _, _, mp = _model(water_vapour_slot=None, **kw)
+    same(a, mp.step(_state(grid, hc, 1, q_amp=1e-2), 5.0))  # passive dye
+    # and the same dye declared vapour (default layout) is NOT passive
+    d = m.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)
+    assert max(float(np.max(np.abs(x - y)) / np.max(np.abs(x)))
+               for x, y in zip(_dyn(a), _dyn(d))) > 1e-9
 
 
 @pytest.mark.parametrize("si", [False, True])
