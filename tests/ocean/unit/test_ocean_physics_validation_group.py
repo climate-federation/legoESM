@@ -570,14 +570,14 @@ def test_jit_parity_kpp():
     # The OMIP and DINO drivers run the EOS in 64 bit: parity to round-off.  Without a
     # precision policy the EOS is 32 bit; cvmix takes a difference of two densities, so
     # one 32-bit ulp of rho (1.2e-4 kg/m3) reaches K_v (6e-5 relative, measured).
-    eos64 = functools.partial(wright_eos, compute_dtype=jnp.float64)
+    eos64, eos32 = (functools.partial(wright_eos, compute_dtype=d) for d in (jnp.float64, jnp.float32))
 
     def run(uu, eos_fn):
         return kpp_vertical_mixing(uu, v, T, S, rho, eta, z, J, cfg,
                                    tau_x=tau_x, tau_y=tau_y, B_f=B_f,
                                    apply_diffusion=False, eos_fn=eos_fn).K_v
 
-    for eos_fn, rtol in ((eos64, 1e-10), (wright_eos, 2e-4)):
+    for eos_fn, rtol in ((eos64, 1e-10), (eos32, 2e-4)):
         eager = run(u, eos_fn)
         jitted = jax.jit(lambda uu, f=eos_fn: run(uu, f))(u)
         assert jnp.allclose(eager, jitted, rtol=rtol, atol=1e-12)
