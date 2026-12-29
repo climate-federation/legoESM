@@ -945,10 +945,10 @@ diagnostics; see "Known debt"):
   - The MPAS core's angular momentum return leaves out the torque of physics that
     runs inside its step; until 2026-12-28 it gave part of the surface friction back
     as a uniform rotation (0.7 % of the wind per step at every level in the test).
-- Spectral NH `substep_horizontal_acoustic=False` (default) still amplifies a
-  resting atmosphere (#2823, open): energy stays closed, the growing waves take
-  theirs from the heat.  True is stable but gains axial angular momentum, 1e-5 in
-  100 steps of 6 s against 1e-13, so the default is not changed here.
+- Spectral NH: the default split steps the horizontal pressure force in the sound
+  loop since main's #3329 (`substep_horizontal_acoustic=True`); held over a stage it
+  amplified a resting atmosphere (#2823).  What the new split loses of the axial
+  angular momentum comes back as a uniform rotation (`conserve_momentum`, Momentum item below).
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
 - The gradient through one plane NH step compiles badly on the CPU: XLA's
@@ -964,7 +964,8 @@ diagnostics; see "Known debt"):
   (#3060); `substep_horizontal_acoustic=True` is now the default, as in every
   plane driver.
 - Momentum: the cube, ICON, MPAS (hydrostatic and non-hydrostatic) and SPEEDY
-  cores close axial angular momentum since 2026-12-26: a uniform rotation of
+  cores close axial angular momentum since 2026-12-26, the spectral
+  non-hydrostatic core since 2026-12-29: a uniform rotation of
   each step returns what the step lost beyond the mountain torque, and its
   kinetic energy comes out of the heat of the same cells (FV3's `consv_am`
   idea made grid-agnostic; off in the reference decks).  Before, ICON lost
@@ -973,8 +974,14 @@ diagnostics; see "Known debt"):
   uniform, not where the truncation lost it.  Each core conserves the momentum of
   its own kinetic energy norm, the one the probes sum: 1.9e-13 to 1.4e-12 m/s in
   fp64 (cube, MPAS).  Lost before the return, per probe run: 1.3e-5 m/s (MPAS
-  non-hydrostatic), 2.7e-5 (MPAS hydrostatic, with wind), 8.3e-4 (cube), 2.4e-3
-  (ICON).  The gate holds these too, with the return switched off
+  non-hydrostatic), 2.7e-5 (MPAS hydrostatic, with wind), 2.5e-5 (spectral
+  non-hydrostatic, with wind), 8.3e-4 (cube), 2.4e-3 (ICON).  The spectral one
+  lost nothing with its old split, which held the horizontal pressure force over a
+  stage and so amplified a resting atmosphere (#2823); in the split that replaced
+  it the wind turns with the planet at the stage's velocity and the air moves at
+  the substeps'.  Its float32 state stores one wind coefficient per level, whose
+  last digit is larger than the rotation of a step: each level hands what its
+  storage drops to the next one (3.1e-6 to 3.6e-9 m/s in 20 steps).  The gate holds these too, with the return switched off
   (`momentum_unreturned_max`, `test_momentum_before_the_return`), so a scheme that
   gets worse cannot hide behind the return.  An atmosphere at rest over a mountain, 30 K warmer than the reference
   profile, gains 1.5e-9 m/s per step from the return; its own truncation drives

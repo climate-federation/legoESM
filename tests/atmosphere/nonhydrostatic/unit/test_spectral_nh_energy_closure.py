@@ -1,5 +1,6 @@
 """Spectral NH core: total energy closes every step, level by level where the
-loss is (``conserve_energy``), and heat moves in flux form."""
+loss is (``conserve_energy``), the angular momentum about the planet's axis with it
+(``conserve_momentum``), and heat moves in flux form."""
 from __future__ import annotations
 
 import jax
@@ -72,11 +73,103 @@ def _run(model, s, steps=10, dt=10.0, **kw):
     return s
 
 
+def _momentum(model, s, axis=(0.0, 0.0, 1.0)):
+    """Angular momentum about ``axis`` over the radius [kg m/s], the push of the
+    ground on it [N] and the air [kg] by which they are a mean wind, from the
+    definition: ``r x (v + Omega x r)`` and ``-p_s grad(h)``."""
+    g, hc, tm = model.grid, model.height_coord, model.terrain_metric
+    lat, lon = np.asarray(g.lat2d), np.asarray(g.lon2d)
+    f = lambda x: np.asarray(sh_synthesis_3d(g, x))  # noqa: E731
+    east = np.stack([-np.sin(lon), np.cos(lon), 0.0 * lon])
+    north = np.stack([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)])
+    r = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    turn = np.cross(np.asarray(axis)[:, None, None], r, axisa=0, axisb=0, axisc=0)
+    te, tn = (turn * east).sum(0), (turn * north).sum(0)
+    u, v = (np.asarray(x) / np.asarray(g.cos_lat)[:, None, None]
+            for x in uv_from_vordiv_3d(g, s.vor_hat.data, s.div_hat.data))
+    speed = float(g.radius) * c.Omega
+    jac = np.asarray(tm.jacobian)[..., None]
+    jrho = jac * np.asarray(hc.rho_ref) + f(s.jrho_prime_hat.data)
+    area = np.asarray(g.grid_area)
+    dm = jrho * np.asarray(hc.dz) * area[..., None]
+    arm2 = (te ** 2 + tn ** 2)[..., None]
+    wind = (dm * (te[..., None] * u + tn[..., None] * v + speed * arm2)).sum()
+    theta = np.asarray(hc.theta_ref) + f(s.theta_prime_hat.data)
+    if s.tracers_hat.data.shape[-1] == 2:
+        q = f(s.tracers_hat.data.reshape(g.n_sh, -1)).reshape(*theta.shape, 2) / jrho[..., None]
+        theta = theta * (1.0 + (c.R_v / c.R_d - 1.0) * q[..., 0] - q[..., 1])
+    p = c.p_ref * (c.R_d * jrho / jac * theta / c.p_ref)[..., -1] ** (c.c_pd / c.c_vd)
+    p = p * np.exp(0.5 * c.g * jrho[..., -1] * float(hc.dz[-1]) / p)
+    dh = [np.asarray(x)[..., 0] for x in nh._terrain_gradient(g, tm)]
+    p_rest = c.p_ref * (c.R_d * np.asarray(hc.rho_ref * hc.theta_ref) / c.p_ref)[..., -1] ** (
+        c.c_pd / c.c_vd)
+    p_rest = p_rest * np.exp(0.5 * c.g * (jac * np.asarray(hc.rho_ref))[..., -1]
+                             * float(hc.dz[-1]) / p_rest)
+    return wind, -((p - p_rest) * (te * dh[0] + tn * dh[1]) * area).sum(), (dm * arm2).sum()
+
+
+@pytest.mark.parametrize("h,wet,cfg", [
+    (0.0, False, {}), (1000.0, True, {}), (1000.0, False, {"semi_implicit_acoustic": True}),
+    (0.0, True, {"substep_horizontal_acoustic": False}),
+    (1000.0, False, {"conserve_energy": False})])
+def test_angular_momentum_closes(h, wet, cfg):
+    """Mean wind after 10 steps, less the push of the mountain, and the size of what
+    the scheme loses without the return.  The step takes the push before the heat
+    that closes the energy, this sum after it: 3e-11 to 6e-11 m/s over the mountain,
+    4e-14 without that heat."""
+    off = {}
+    for on in (True, False):
+        model, s = _setup(h, wet, **{**SPONGE, **cfg, "conserve_momentum": on})
+        (start, _, air), push = _momentum(model, s), 0.0
+        for _ in range(10):
+            before = _momentum(model, s)
+            s = model.step(s, 10.0)
+            push += 5.0 * (before[1] + _momentum(model, s)[1])
+        off[on] = abs(_momentum(model, s)[0] - start - push) / air
+    print("m/s:", off)
+    assert (h == 0.0) == (push == 0.0)
+    assert off[False] > 1e-9, off               # the loss is there without it
+    heated = h > 0.0 and model.config.conserve_energy
+    assert off[True] < (1e-10 if heated else 1e-12), off
+
+
+def test_momentum_of_the_physics_is_kept_and_of_a_tilted_planet():
+    """A uniform push of the physics arrives in full; the axis is that of ``f``."""
+    tilt = (0.6, 0.0, 0.8)
+    model, s = _setup(**SPONGE)
+    g = model.grid
+    f = 2.0 * c.Omega * (tilt[0] * jnp.cos(g.lat2d) * jnp.cos(g.lon2d) + tilt[2] * jnp.sin(g.lat2d))
+    model = nh.SpectralCompressibleEulerModel(
+        g._replace(f=f), model.height_coord, model.terrain_metric, model.config)
+    spin = sh_analysis_3d(g, (f / c.Omega / g.radius)[..., None])       # 1 m/s about the axis
+
+    def push(x, *_):
+        z = jax.tree.map(jnp.zeros_like, x)
+        return z._replace(vor_hat=z.vor_hat.replace(data=1e-4 * spin + z.vor_hat.data))
+
+    end = _run(model, s, 5, physics_fn=nh.tag_tracer_tendency_encoding(push))
+    before = _momentum(model, s, tilt)
+    gained = (_momentum(model, end, tilt)[0] - before[0]) / before[2]
+    np.testing.assert_allclose(gained, 5 * 10.0 * 1e-4, rtol=1e-6)
+
+
+def test_the_momentum_return_is_differentiable():
+    model, s = _setup(1000.0)
+
+    def turned(a):
+        x = s._replace(theta_prime_hat=s.theta_prime_hat.replace(data=a * s.theta_prime_hat.data))
+        return 1e6 * jnp.real(model.step(x, 10.0).vor_hat.data
+                              - without.step(x, 10.0).vor_hat.data).sum()
+    without = _setup(1000.0, conserve_momentum=False)[0]
+    assert float(jax.grad(turned)(1.0)) != 0.0
+    check_grads(turned, (1.0,), order=1, modes=["fwd", "rev"], rtol=1e-4, eps=1e-3)
+
+
 @pytest.mark.parametrize("wet", [False, True])
 @pytest.mark.parametrize("h", [0.0, 1000.0])
 @pytest.mark.parametrize("cfg", [
     {}, {"semi_implicit_acoustic": True}, {**SPONGE, "sponge_w_only": False},
-    {"semi_implicit_acoustic": True, "substep_horizontal_acoustic": True}])
+    {"semi_implicit_acoustic": True, "substep_horizontal_acoustic": False}])
 def test_energy_closes(h, wet, cfg):
     rel = {}
     for on in (True, False):

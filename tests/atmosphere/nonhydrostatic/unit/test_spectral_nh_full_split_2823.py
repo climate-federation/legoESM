@@ -3,7 +3,7 @@
 ``substep_horizontal_acoustic=False`` holds the horizontal pressure force and
 mass divergence over each RK stage while the vertical terms are substepped;
 one linearised step then amplifies a resting atmosphere.  With the switch on
-the same step is neutral or damped, and dry mass, tracer mass and a uniform
+(the default) the same step is neutral or damped, and dry mass, tracer mass and a uniform
 tracer keep the budgets of the stage-held form.
 
 ``vertical_momentum_form="upwind"`` transports the wind vertically in an
@@ -22,7 +22,8 @@ import numpy as np
 import pytest
 
 from legoesm.atmosphere.dynamics.gcm.spectral_nh import (
-    SpectralCompressibleEulerModel, spectral_nh_slow_tendencies)
+    SpectralCompressibleEulerModel, SpectralNHConfig,
+    spectral_nh_slow_tendencies)
 from legoesm.core.operators_3d import vertical_transport_mass_flux
 from legoesm.grids.gaussian import sh_synthesis_3d, uv_from_vordiv_3d
 from tests.atmosphere.nonhydrostatic.integration.test_spectral_nh_terrain_balance_2821 import (
@@ -37,12 +38,18 @@ probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
 
-def _with_split(model):
-    """Both corrections on."""
+def _with_split(model, on=True):
+    """Both corrections on (the default) or off (the old default)."""
     return SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=True,
-                              vertical_momentum_form="mass_flux"))
+        model.config._replace(substep_horizontal_acoustic=on,
+                              vertical_momentum_form="mass_flux" if on else "upwind"))
+
+
+def test_the_default_is_the_corrected_core():
+    cfg = SpectralNHConfig()
+    assert cfg.substep_horizontal_acoustic is True
+    assert cfg.vertical_momentum_form == "mass_flux"
 
 
 def _max_rate(on, semi_implicit):
@@ -96,12 +103,12 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
     else:
         model, state = t29_spectral_fixture(semi_implicit, nonflat=True)
         fields.append("tracers_hat")
-    split = SpectralCompressibleEulerModel(
+    held, split = (SpectralCompressibleEulerModel(
         model.grid, model.height_coord, model.terrain_metric,
-        model.config._replace(substep_horizontal_acoustic=True))
+        model.config._replace(substep_horizontal_acoustic=on)) for on in (False, True))
 
     def gap(dt):
-        a, b = model.step(state, dt), split.step(state, dt)
+        a, b = held.step(state, dt), split.step(state, dt)
         return np.array([jnp.max(jnp.abs(getattr(a, f).data - getattr(b, f).data))
                          for f in fields])
 
@@ -112,7 +119,8 @@ def test_both_splits_have_the_same_tendency(semi_implicit, case):
 
 def test_rest_over_a_hill_stays_at_rest():
     model, state = terrain_case(21, 2000.0)
-    held, split = measure(model, state), measure(_with_split(model), state)
+    held = measure(_with_split(model, on=False), state)
+    split = measure(_with_split(model), state)
     print("held", held["max_abs_u"], "split", split["max_abs_u"])
     assert split["max_abs_u"] < 2.0 * held["max_abs_u"] + 1e-6
     assert abs(split["relative_mass_change"]) < 1e-13
@@ -133,6 +141,32 @@ def test_gradient_through_the_full_split(semi_implicit):
     fd = (loss(1.0 + eps) - loss(1.0 - eps)) / (2 * eps)
     assert jnp.abs(grad) > 0
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
+
+
+def _energy_rate_of_the_split(dt, closed):
+    """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow, the
+    sound-loop split minus the stage-held one (T10, 10 levels); ``closed``: with the
+    core's energy and momentum closures."""
+    rates = []
+    for on in (False, True):
+        core = probe.Spectral(argparse.Namespace(
+            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+            set=[f"substep_horizontal_acoustic={on}", f"conserve_energy={closed}",
+                 f"conserve_momentum={closed}"]))
+        e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
+        rates.append(float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area)))
+    return rates[1] - rates[0]
+
+
+def test_known_energy_gain_of_the_sound_loop_split_is_first_order_in_dt():
+    """What the split gains before the closures (the default) return it: pinned so
+    that it cannot grow unnoticed behind them."""
+    coarse, fine = (_energy_rate_of_the_split(dt, False) for dt in (5.0, 2.5))
+    closed = _energy_rate_of_the_split(5.0, True)
+    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine, "closed:", closed)
+    assert abs(coarse) < 0.015
+    assert abs(fine) < 0.6 * abs(coarse)
+    assert abs(closed) < 1e-3 * abs(coarse)
 
 
 def _vertical_ke_source(form):

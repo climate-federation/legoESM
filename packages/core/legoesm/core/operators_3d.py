@@ -351,7 +351,7 @@ def laplacian_compact_3d(
 
 def fv_flux_divergence_3d(
     q_3d: jax.Array, u_3d: jax.Array, v_3d: jax.Array,
-    grid: CubedSphereGrid, limiter: bool = True,
+    grid: CubedSphereGrid, limiter: bool = True, dt: float | None = None,
 ) -> jax.Array:
     """Conservative FV flux-divergence TENDENCY at all levels via vmap.
 
@@ -369,6 +369,8 @@ def fv_flux_divergence_3d(
     u_3d, v_3d : jax.Array, shape (6, n, n, nlev)
     grid : CubedSphereGrid
     limiter : bool
+    dt : float or None
+        Step of a non-negative forward update; see the 2D operator.
 
     Returns
     -------
@@ -376,7 +378,7 @@ def fv_flux_divergence_3d(
         ``dq/dt = -div(q · v)`` — the tracer-advection tendency.
     """
     def single_level(q_k, u_k, v_k):
-        return _fv_flux_divergence_2d(q_k, u_k, v_k, grid, limiter)
+        return _fv_flux_divergence_2d(q_k, u_k, v_k, grid, limiter, dt=dt)
 
     q_t = jnp.moveaxis(q_3d, -1, 0)
     u_t = jnp.moveaxis(u_3d, -1, 0)

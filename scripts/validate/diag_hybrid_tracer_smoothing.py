@@ -525,7 +525,8 @@ def spectral_horizontal_quadrature_probe(grid, hc, metric, state, label, dataset
         uv_from_vordiv_3d, vordiv_from_uv_3d,
     )
 
-    cfg = sn.SpectralNHConfig()
+    # horizontal continuity is in the slow tendency only in the stage-held split
+    cfg = sn.SpectralNHConfig(substep_horizontal_acoustic=False)
     tendency = sn.spectral_nh_slow_tendencies(
         state, grid, hc, metric, cfg, physics_tendency=None)
     theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data)

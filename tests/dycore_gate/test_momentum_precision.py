@@ -117,11 +117,11 @@ def test_drift_within_limits(key):
 def test_momentum_before_the_return(key, monkeypatch):
     """What the scheme itself loses, with the return switched off: the drift
     above is that of the closure, and a worse scheme would hide behind it."""
-    from legoesm.atmosphere.dynamics.gcm import icon_nh
+    from legoesm.atmosphere.dynamics.gcm import icon_nh, spectral_nh
     from legoesm.core import conservation, fv3_dynamics
     assert jax.config.jax_enable_x64, "run the gate with JAX_ENABLE_X64=1"
     reached = []
-    for module in (conservation, fv3_dynamics, icon_nh):
+    for module in (conservation, fv3_dynamics, icon_nh, spectral_nh):
         monkeypatch.setattr(module, "return_angular_momentum",
                             lambda kinetic, wind, *a: reached.append(1) or wind)
     name, precision, *ic = key.split(".")

@@ -38,16 +38,16 @@ either way.
 
 Time integration: split-explicit RK3.
     Slow mode  : spectral horizontal operators (SSP-RK3 outer)
-    Fast mode  : forward-backward acoustic substeps in grid space
-                 (purely vertical -- no horizontal derivatives)
-    KNOWN DEFECT of this default split (#2823): the horizontal pressure force
-    and mass divergence held over an RK stage act as NEGATIVE horizontal
-    diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s; linearised step
-    at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at n = 28).
-    ``SpectralNHConfig.substep_horizontal_acoustic=True`` steps both terms in
-    the acoustic loop and the same linearised step is neutral.  It costs
-    spherical-harmonic transforms in every substep; with the implicit vertical
-    solve only horizontal sound waves limit the substep.
+    Fast mode  : forward-backward acoustic substeps in grid space; by default
+                 (``substep_horizontal_acoustic=True``) the horizontal pressure
+                 force and mass divergence are stepped there with the vertical
+                 terms.  This costs spherical-harmonic transforms in every
+                 substep, and horizontal sound waves limit the substep too.
+    ``substep_horizontal_acoustic=False`` (columns only in the fast mode, for
+    measurement) holds them over an RK stage, where they act as NEGATIVE
+    horizontal diffusion, about 0.36 c_s^2 dt (-2.2e5 m^2/s at dt = 5 s;
+    linearised step at rest, T42 L30, growth rate ~ n(n+1), 0.38 per day at
+    n = 28; #2823).
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -91,6 +91,12 @@ from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
 )
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_full
+from legoesm.core.conservation import (
+    column_angular_momentum,
+    conservation_accumulator,
+    planet_rotation,
+    return_angular_momentum,
+)
 from legoesm.core.field import Field
 from legoesm.core.operators_3d import (
     vertical_advection_height,
@@ -221,12 +227,13 @@ class SpectralNHConfig(NamedTuple):
     # True: the horizontal pressure force and mass divergence are stepped in
     # the acoustic loop with the vertical terms (as in the MPAS core and the
     # plane core's switch of the same name).  False holds them over each RK
-    # stage, which AMPLIFIES a resting atmosphere (#2823, open): energy stays
-    # closed there, the growing waves take theirs from the heat.
-    # KNOWN MOMENTUM ERROR of True: a balanced 20 m/s flow gains 1e-5 of its
-    # axial angular momentum in 100 steps of 6 s (T21), against 1e-13 with
-    # False.  Without ``conserve_energy`` it also gains 0.010 W/m^2 more.
-    substep_horizontal_acoustic: bool = False
+    # stage, which AMPLIFIES a resting atmosphere (#2823).
+    # What True costs: the wind turns with the planet at the stage's velocity, the
+    # air moves at the substeps', so a balanced 20 m/s flow gains 1e-5 of its
+    # axial angular momentum in 100 steps of 6 s (T21), and a steady one 0.010
+    # W/m^2 more than with False.  ``conserve_momentum`` and ``conserve_energy``
+    # return both.
+    substep_horizontal_acoustic: bool = True
     # Vertical transport of the horizontal wind.  "mass_flux": on the mass flux
     # of continuity (the MPAS core's form), whose tendency conserves column
     # momentum and kinetic energy on the grid; its truncation to the active band
@@ -240,12 +247,17 @@ class SpectralNHConfig(NamedTuple):
     # and energy sink.
     sponge_w_only: bool = True
     # Every cell keeps its total-energy budget in flux form over the step
-    # (``_close_energy``): what the wind equation, averaging, damping, truncation
+    # (``_close_budgets``): what the wind equation, averaging, damping, truncation
     # and time stepping do not pay back becomes heat there.  Exact for each level;
     # within a level the heat is as local as the active band holds.  Included is the
     # reference column's own imbalance, second order in the level spacing: heat
     # linear in w worth 0.1 % of the stratification at 20 levels.
     conserve_energy: bool = True
+    # The angular momentum about the planet's axis that the step lost or made
+    # beyond the torques of the mountains and the physics comes back as a uniform
+    # rotation, its kinetic energy (with ``conserve_energy``) out of the heat of
+    # the same cells (``core.conservation.return_angular_momentum``).
+    conserve_momentum: bool = True
 
 
 # =============================================================================
@@ -1492,6 +1504,24 @@ class SpectralCompressibleEulerModel:
                     f"error {_off:.3e} > {_tol:.1e}.  Build "
                     "z_s with band_limited_orography(grid, z_s, fraction).")
 
+        if self.config.conserve_momentum:
+            # Solid-body rotation, 1 m/s at its equator: vorticity (n_sh, 1), wind.
+            # In the working precision of the model, on its device.
+            g = self.grid
+            axis, omega = planet_rotation(g.lon2d, g.lat2d, g.f)
+            cos_lat = jnp.cos(g.lat2d)
+            r = (cos_lat * jnp.cos(g.lon2d), cos_lat * jnp.sin(g.lon2d), jnp.sin(g.lat2d))
+            vor_hat = sh_analysis(g, (2.0 / g.radius) * sum(
+                a * x for a, x in zip(axis, r)))[:, None]
+            wind = uv_from_vordiv_3d(g, vor_hat, jnp.zeros_like(vor_hat))
+            self._turn = (vor_hat, *(x / g.cos_lat[:, None, None] for x in wind))
+            self._planet = omega * g.radius
+            #: slope of the ground along that wind, None on level ground
+            self._uphill = None
+            if has_terrain(self.terrain_metric):
+                self._uphill = sum(t[..., 0] * d[..., 0] for t, d in zip(
+                    self._turn[1:], _terrain_gradient(g, self.terrain_metric)))
+
         # Warn if de-aliasing is off — the NH slow tendencies are
         # quadratic/cubic and alias without the Orszag 2/3 truncation.
         # This is the PRIMARY stabiliser (hyperdiff_coeff defaults to 0).
@@ -1635,9 +1665,9 @@ class SpectralCompressibleEulerModel:
         Physics written for the former convention (q and unweighted rho'
         in, ``dq/dt`` out) is run through :func:`mixing_ratio_physics_adapter`.
 
-        ``ledger`` (a dict of two lists, or None): each RK stage appends the
-        energy that left every cell (``"outflow"`` [W/m^3]) and the power of the
-        physics (``"power"`` [W/m^3]), for :meth:`_close_energy`.
+        ``ledger`` (a dict of lists, or None): each RK stage appends the energy
+        that left every cell (``"outflow"`` [W/m^3]) and what the physics brings
+        (``"physics"``, :meth:`_physics_sources`), for :meth:`_close_budgets`.
         """
         parts = []              # of the stage in progress
 
@@ -1654,7 +1684,7 @@ class SpectralCompressibleEulerModel:
                     s, self.grid, self.height_coord,
                     self.terrain_metric, self.config, phys)
             if phys is not None:
-                ledger["power"].append(self._physics_power(s, phys))
+                ledger["physics"].append(self._physics_sources(s, phys))
             tendency, stage_parts = spectral_nh_slow_tendencies(
                 s, self.grid, self.height_coord, self.terrain_metric,
                 self.config, phys, return_energy_parts=True)
@@ -1879,24 +1909,47 @@ class SpectralCompressibleEulerModel:
             jrho_q / jrho[..., None], hc, self.config)
         return jrho, theta_rho * (hc.exner_ref + pi_p)
 
-    def _physics_power(self, s, phys):
-        """Energy the physics tendencies ``phys`` put into each cell of ``s``
-        [W/m^3 of ``dz dA``]; the step applies no w tendency of theirs."""
-        def energy(fields):
+    def _kinetic(self, jrho):
+        """Kinetic energy [J] per column of a wind ``(vor_hat, u, v)`` on the layers
+        ``jrho``; the first entry only rides along."""
+        acc = conservation_accumulator(jrho)
+        mass = (jrho * self.height_coord.dz * self.grid.grid_area[..., None]).astype(acc)
+        return lambda wind: 0.5 * jnp.sum(mass * (
+            wind[1].astype(acc) ** 2 + wind[2].astype(acc) ** 2), axis=-1)
+
+    def _physics_sources(self, s, phys):
+        """What the physics tendencies ``phys`` put into ``s``: energy into each
+        cell [W/m^3 of ``dz dA``] and angular momentum over the radius into each
+        column [N] (0 without ``conserve_momentum``).  The step applies no w
+        tendency of theirs."""
+        def totals(fields):
             theta_p, jrho_p, w, jrho_q, u, v = fields
             jrho, T = self._thermal(theta_p, jrho_p, jrho_q)
-            return jrho * (constants.c_vd * T + _specific_kinetic(u, v, w)
-                           + self.config.g * self.terrain_metric.z_full_3d)
+            energy = jrho * (constants.c_vd * T + _specific_kinetic(u, v, w)
+                             + self.config.g * self.terrain_metric.z_full_3d)
+            return energy, (column_angular_momentum(
+                self._kinetic(jrho), (s.vor_hat.data, u, v), self._turn, self._planet)
+                if self.config.conserve_momentum else jnp.zeros(()))
 
         rates = self._apply_state_truncation(phys._replace(
             w_hat=s.w_hat.replace(data=jnp.zeros_like(s.w_hat.data))))
         fields = self._grid_fields(s)
-        return jax.jvp(energy, (fields,), (tuple(
+        return jax.jvp(totals, (fields,), (tuple(
             jnp.broadcast_to(x, f.shape).astype(f.dtype)
             for x, f in zip(self._grid_fields(rates), fields)),))[1]
 
-    def _close_energy(self, old, new, ledger, dt):
-        """``new`` with the heat that closes every cell's total-energy budget::
+    def _mountain_push(self, jrho_T, jrho):
+        """``-int p_s dh dA`` along the rotation, per column [N]: the torque of the
+        ground over the radius.  Surface pressure hydrostatic from the lowest full
+        level, exact if isothermal."""
+        p = constants.R_d * jrho_T[..., -1] / self.terrain_metric.jacobian
+        p_s = p * jnp.exp(0.5 * self.config.g * jrho[..., -1] * self.height_coord.dz[-1] / p)
+        return -(p_s * self._uphill * self.grid.grid_area).astype(conservation_accumulator(p))
+
+    def _close_budgets(self, old, new, ledger, dt):
+        """``new`` with the uniform rotation that closes the angular momentum about
+        the planet's axis (``conserve_momentum``) and then the heat that closes every
+        cell's total-energy budget (``conserve_energy``)::
 
             d(J rho (c_v T_rho + K + g z)) = dt sum_i b_i (power_i - outflow_i)
 
@@ -1925,24 +1978,72 @@ class SpectralCompressibleEulerModel:
         # internal energy ~ (J rho theta_rho)^gamma
         grown = jnp.expm1(gamma * (jnp.log1p(d_jrho / jrho)
                                    + jnp.log1p(d_theta / theta) + water))
+        jrho_T = jrho * T * (1.0 + grown)
+
+        def over_stages(x):
+            return sum(b * p for b, p in zip(STAGE_WEIGHTS["ssp_rk3"], x, strict=True))
+
+        if cfg.conserve_momentum:
+            hat, (mode, *spin) = new.vor_hat.data, self._turn
+            missing = -(column_angular_momentum(
+                self._kinetic(d_jrho), (hat, u, v), self._turn, self._planet)
+                + column_angular_momentum(
+                    self._kinetic(jrho_new), (hat, d_u, d_v), self._turn, 0.0))
+            if self._uphill is not None:
+                jrho_ref = self.terrain_metric.jacobian[..., None] * self.height_coord.rho_ref
+                rest = (jrho_ref * self.height_coord.theta_ref * self.height_coord.exner_ref,
+                        jrho_ref)
+                missing = missing + dt * (0.5 * (
+                    self._mountain_push(jrho * T, jrho)
+                    + self._mountain_push(jrho_T, jrho_new))
+                    # a pressure that depends on height alone turns nothing
+                    - self._mountain_push(*rest))
+            if ledger["physics"]:
+                missing = missing + dt * over_stages([torque for _, torque in ledger["physics"]])
+            acc = conservation_accumulator(jrho)
+            kept = return_angular_momentum(
+                self._kinetic(jrho_new), (hat.astype(jnp.result_type(hat, acc)), u, v),
+                self._turn, missing)[0]
+            if kept.dtype != hat.dtype:
+                # The rotation of one step is below half the last digit of a single
+                # precision wind: what the storage drops of a level goes to the next,
+                # from the ground to the thin top layer.
+                def store(dropped, level):
+                    x, mass = level
+                    x = x + dropped / mass
+                    stored = x.astype(hat.dtype)
+                    return (x - stored) * mass, stored
+                inertia = jnp.sum((jrho_new * self.grid.grid_area[..., None] * (
+                    spin[0] ** 2 + spin[1] ** 2)).astype(acc), axis=(0, 1)) * self.height_coord.dz
+                kept = jax.lax.scan(store, jnp.zeros_like(kept[:, 0]),
+                                    (kept.T, inertia), reverse=True)[1].T
+            new = new._replace(vor_hat=new.vor_hat.replace(data=kept))
+            # as stored, level by level
+            turned = jnp.real(jnp.sum(jnp.conj(mode) * (kept - hat), axis=0)) / jnp.sum(
+                jnp.abs(mode) ** 2)
+            d_u, d_v = (d + turned * t for d, t in zip((d_u, d_v), spin))
+            if self._uphill is not None:        # the air at the ground follows it
+                w_hat = new.w_hat.data
+                new = _with_ground_w(new, self.grid, self.height_coord,
+                                     self.terrain_metric, self._dealias_state)
+                d_w = d_w.at[..., -1:].add(sh_synthesis_3d(
+                    self.grid, new.w_hat.data[:, -1:] - w_hat[:, -1:]))
+        if not cfg.conserve_energy:
+            return new
         d_kinetic = (u * d_u + v * d_v + 0.5 * (d_u ** 2 + d_v ** 2) + sum(
             0.25 * (2.0 * a + b) * b for a, b in (
                 (w[..., :-1], d_w[..., :-1]), (w[..., 1:], d_w[..., 1:]))))
         gained = (jrho_new * d_kinetic + cvd * jrho * T * grown + d_jrho * (
             _specific_kinetic(u, v, w) + cfg.g * self.terrain_metric.z_full_3d))
 
-        def over_stages(x):
-            return sum(b * p for b, p in zip(STAGE_WEIGHTS["ssp_rk3"], x, strict=True))
-
         heat = -gained - dt * over_stages(ledger["outflow"])
-        if ledger["power"]:
-            heat = heat + dt * over_stages(ledger["power"])
+        if ledger["physics"]:
+            heat = heat + dt * over_stages([power for power, _ in ledger["physics"]])
         # What the band cannot hold is truncation of the height-weighted mass
         # increments, not heat: cut it before it is divided by the mass.
         heat_hat = sh_analysis_3d(self.grid, heat)
         if self._dealias_state is not None:
             heat_hat = heat_hat * self._dealias_state[:, None]
-        jrho_T = jrho * T * (1.0 + grown)
         theta_now = theta + d_theta
         warm = theta_now * jnp.expm1(jnp.log1p(
             sh_synthesis_3d(self.grid, heat_hat) / (cvd * jrho_T)) / gamma)
@@ -1975,7 +2076,7 @@ class SpectralCompressibleEulerModel:
 
     def _dynamics(self, start, dt, physics_fn=None, target_mass=None):
         """One step: split-explicit RK3, the top sponge, the ground w, the dry-mass
-        anchor (``target_mass``, None = off), the energy closure.
+        anchor (``target_mass``, None = off), the momentum and energy closures.
 
         2/3-rule STATE truncation (see __init__) of the incoming state (IC /
         restart upper band) first; the stages then stay in the band (masked slow
@@ -1983,8 +2084,8 @@ class SpectralCompressibleEulerModel:
         band-limited.  n=0 is kept: masses unchanged.  What the truncation takes
         is in the budget too."""
         state = self._apply_state_truncation(start)
-        ledger = ({"outflow": [], "power": []} if self.config.conserve_energy
-                  else None)
+        ledger = ({"outflow": [], "physics": []}
+                  if self.config.conserve_energy or self.config.conserve_momentum else None)
         slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
             physics_fn, ledger)
         slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
@@ -1999,7 +2100,7 @@ class SpectralCompressibleEulerModel:
             self.height_coord, self.terrain_metric, self._dealias_state)
         if target_mass is not None:
             new = self._apply_mass_fixer(new, target_mass)
-        return new if ledger is None else self._close_energy(start, new, ledger, dt)
+        return new if ledger is None else self._close_budgets(start, new, ledger, dt)
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(self, state: SpectralNHState, dt: float,
@@ -2007,7 +2108,8 @@ class SpectralCompressibleEulerModel:
         """Advance one time step using split-explicit RK3.
 
         Slow tendencies use spectral horizontal operators.
-        Acoustic substeps run in grid space (purely vertical).
+        Acoustic substeps run in grid space; by default they also step the
+        horizontal pressure force and mass divergence.
         """
         # iter-9: anchored dry-mass fixer.  ``_target_mass`` is None
         # when disabled OR before the first ``step()`` call (snapshot

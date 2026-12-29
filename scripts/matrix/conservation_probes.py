@@ -1498,11 +1498,12 @@ def _axial_momentum(u_east, layer_mass, lat, area, radius,
     """``((M,), sum r dm)``: the absolute axial angular momentum
     ``sum (r^2 Omega + r u) dm`` (the shared FV3 ``compute_aam`` column sum)
     and the moment arm that turns a drift of M into a wind [m/s].
-    ``layer_mass`` is mass per area, level axis last."""
+    ``layer_mass`` is mass per area, level axis last.  The columns are added
+    exactly: the planet's own 465 m/s in a plain sum round 1e-12 m/s."""
     from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
     col = functools.partial(aam_column_from_layer_mass, delp=layer_mass,
                             lat=lat, area=area, radius=float(radius), g=1.0)
-    return ((jnp.sum(col(u_east, omega=omega)),),
+    return ((math.fsum(np.asarray(col(u_east, omega=omega)).ravel()),),
             jnp.sum(col(jnp.ones_like(u_east), omega=0.0)))
 
 

@@ -79,25 +79,25 @@ def _maybe_chunk_trailing(
 
 
 # =============================================================================
-# Batched-GEMM Legendre step (scaling review 2026-06-13 lever #2; OPT-IN)
+# Batched-GEMM Legendre step (scaling review 2026-06-13 lever #2)
 # =============================================================================
-# The default 3-D analysis/synthesis Legendre step is a broadcast-multiply +
+# The older 3-D analysis/synthesis Legendre step is a broadcast-multiply +
 # ``jnp.sum`` / ``segment_sum`` over the gathered ``(n_lat, n_sh, nlev)``
 # intermediate — memory-bound, never a tensor-core GEMM.  Reformulated here as
 # a batched ``dot_general`` over the zonal wavenumber ``m`` (contract latitude,
 # free (n, nlev)).  Mathematically identical (same products + reduction, only
-# the summation grouping changes) → parity to fp round-off; AD-safe.  OPT-IN
-# via ``LEGOESM_SH_GEMM`` because the win needs fp64 tensor cores (Ampere+);
-# on Turing/CPU the default reduce is competitive (design:
+# the summation grouping changes) → parity to fp round-off; AD-safe.  Default
+# on every backend but MPS, see ``_sh_gemm_enabled`` (design:
 # docs/performance/scaling/sh_gemm_design_2026-06-13.md).
 
 
 def _sh_gemm_enabled() -> bool:
     """True when the batched-GEMM Legendre path is active.
 
-    Defaults to ``True`` on GPU/TPU backends (where batched ``dot_general``
+    Unset ``LEGOESM_SH_GEMM``: ``True`` on GPU/TPU (batched ``dot_general``
     with north–south hemisphere symmetry halves FLOPs and hits tensor cores /
-    MXUs) and ``False`` on CPU/MPS when ``LEGOESM_SH_GEMM`` is unset.
+    MXUs) and on CPU (one threaded matrix product instead of a memory-bound
+    sum over an ``(n_lat, n_sh, nlev)`` array), ``False`` on MPS.
     Setting ``LEGOESM_SH_GEMM`` explicitly (``1``/``0``/``true``/``false``)
     always overrides the backend default.
 
@@ -109,7 +109,7 @@ def _sh_gemm_enabled() -> bool:
     if val is not None:
         return val.strip().lower() not in ("0", "", "false", "no", "off")
     from legoesm.core.backend import get_backend
-    return get_backend() in ("gpu", "cuda", "rocm", "tpu")
+    return get_backend() in ("gpu", "cuda", "rocm", "tpu", "cpu")
 
 
 def _sh_gemm_bf16_enabled() -> bool:
@@ -1202,7 +1202,7 @@ def sh_analysis_3d(grid: GaussianGrid, field_3d: jax.Array) -> jax.Array:
     """
     # Value (unweighted Pnm) analysis is exactly the ``weight = wPnm`` case
     # of the shared weighted kernel, which carries both the legacy latitude
-    # sum and the opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path.  One
+    # sum and the ``LEGOESM_SH_GEMM`` ``dot_general`` path.  One
     # analysis core for the value / oc2 / dmu variants (no duplicated
     # Legendre numerics); trailing-axis chunking handled inside.
     return _sh_analysis_weighted_3d(grid, field_3d, grid.wPnm)
@@ -1295,7 +1295,7 @@ def sh_synthesis_H_3d(grid: GaussianGrid, coeffs_3d: jax.Array) -> jax.Array:
 
     Routes through the shared :func:`_synthesis_3d_with_matrix` core with
     ``grid.Hnm`` (the θ-derivative Legendre matrix), so it inherits the
-    opt-in ``LEGOESM_SH_GEMM`` ``dot_general`` path identically to
+    ``LEGOESM_SH_GEMM`` ``dot_general`` path identically to
     :func:`sh_synthesis_3d`.
     """
     return _synthesis_3d_with_matrix(grid, coeffs_3d, grid.Hnm, parity_flip=True)
