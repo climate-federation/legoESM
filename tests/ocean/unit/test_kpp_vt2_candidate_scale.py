@@ -122,6 +122,7 @@ def test_column_still_selectable_and_unchanged():
 
 def test_candidate_shallows_a_convective_layer():
     """Under night-time cooling the capped scale gives a smaller V_t^2, so the layer is not deeper."""
+    # cvmix refuses the column scale, so both arms run legacy and differ in the scale only.
     _, _, h_col = _capture_ws(KPPConfig(bld_structure="legacy", vt2_velocity_scale="column"), 0.008, 3e-7)
     _, _, h_cand = _capture_ws(KPPConfig(bld_structure="legacy", vt2_velocity_scale="candidate"), 0.008, 3e-7)
     assert h_cand <= h_col + 1e-9
