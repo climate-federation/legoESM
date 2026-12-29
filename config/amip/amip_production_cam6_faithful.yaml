@@ -48,8 +48,10 @@ zm_parcel_heat_capacities: cam6        # CAM's cpliq / cpwv in the ZM parcel ent
 
 # ---- terrain ----------------------------------------------------------------
 # The cam6 launcher names CESM2's own surface height (ETOPO); CAM's tool has
-# already smoothed it, so it is not smoothed again.
+# already smoothed it, so it is not smoothed again, and it does not end at the coast of
+# the land share (up to 630 m high beside steep coasts, 90 cells above 50 m).
 topo_smoothing: 0
+topo_zero_over_sea: false
 
 # ---- smoothing of the resolved fields ---------------------------------------
 # Production's explicit smoothers of heat, wind and water are off.  Chosen
