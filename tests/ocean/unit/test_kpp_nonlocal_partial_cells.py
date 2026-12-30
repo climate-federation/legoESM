@@ -21,6 +21,11 @@ from legoesm.ocean.vertical import (compute_layer_thickness, compute_ocean_jacob
                                     create_partial_cell_coordinate, create_z_star_from_thicknesses)
 
 
+# A sharp crossing: the layer of a mixed column then ends at its deepest cell centre and not at
+# 0.8 of that depth, so the non-local flux reaches the partial bottom cell.
+_CFG = KPPConfig(crossing_sharpness=100.0)
+
+
 def _column_budget(with_live_thickness):
     zc = create_z_star_from_thicknesses(np.full(10, 10.0))
     H = jnp.asarray([[95.0, 100.0, 63.0]])                       # partial bottom cells 5 m and 3 m, and a full one
@@ -33,7 +38,7 @@ def _column_budget(with_live_thickness):
     p = 1025.0 * 9.81 * (jnp.cumsum(h, -1) - 0.5 * h)
     rho = wright_eos(T, S, p)
     zero = jnp.zeros(shape)
-    out = kpp_vertical_mixing(zero, zero, T, S, rho, eta, zp, J, KPPConfig(),
+    out = kpp_vertical_mixing(zero, zero, T, S, rho, eta, zp, J, _CFG,
                               tau_x=jnp.full(H.shape, 0.02), tau_y=jnp.zeros(H.shape),
                               B_f=jnp.full(H.shape, 2e-7),            # strong convection: the layer reaches the floor
                               Q_sfc_T=jnp.full(H.shape, -1e-4), Q_sfc_S=jnp.full(H.shape, 1e-6),
@@ -51,9 +56,8 @@ def test_nonlocal_flux_conserves_column_heat_and_salt_with_partial_cells():
 
 
 def test_reference_thickness_divisor_creates_heat_over_partial_cells():
-    """Without the live thicknesses (the former form) the 63 m column, whose boundary layer reaches its
-    3 m partial bottom cell with dry levels below, does not conserve.  (In the 95 m column the boundary
-    layer base is at the last interface, where the non-local shape function is zero, so it conserves
-    either way.)"""
+    """Without the live thicknesses (the former form) the columns whose boundary layer reaches a
+    partial bottom cell (5 m in the 95 m column, 3 m in the 63 m column) do not conserve."""
     netT, grossT, _, _ = _column_budget(False)
-    assert np.abs(netT[0, 2]) > 1e-6 * grossT[0, 2], (netT, grossT)
+    for column in (0, 2):
+        assert np.abs(netT[0, column]) > 1e-6 * grossT[0, column], (netT, grossT)

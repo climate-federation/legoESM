@@ -417,13 +417,16 @@ class GMRediConfig(NamedTuple):
     slope_face_thickness_evaluation: str = "static_face"
     # Horizontal face thickness used by traldf_iso's diagonal zA11/zA22
     # flux coefficients. ``tpoint_jacobian`` preserves the historical e3t
-    # substitution. ``nemo_qco_live`` consumes the raw-mesh e3u_0/e3v_0
+    # substitution on full layers; with partial bottom cells and the default
+    # divisor below, the face takes the thinner of its two live cells. ``nemo_qco_live`` consumes the raw-mesh e3u_0/e3v_0
     # dilated by NOW SSH, matching traldf_iso_scheme.h90:73/90. Only the two
     # DINO NEMO cards opt in.
     redi_flux_face_thickness_evaluation: str = "tpoint_jacobian"
     # T-point thickness used by traldf_iso's final flux-divergence divisor.
     # ``reference_jacobian`` preserves the historical reference/Jacobian
-    # thickness. ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
+    # thickness on full layers; with partial bottom cells and the default face
+    # option above it is the thickness the tracer update stores content with
+    # (else heat and salt leak). ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
     # of the horizontal face-thickness choice above. NEMO-identity cards state
     # this field explicitly; the library default preserves pre-round-237 runs.
     redi_divisor_thickness_evaluation: str = "reference_jacobian"
