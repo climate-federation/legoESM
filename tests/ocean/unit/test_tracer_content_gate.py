@@ -144,9 +144,10 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
-@pytest.mark.parametrize("floor", [False, True], ids=["z-star", "partial cells"])
+@pytest.mark.parametrize("floor, slot", [(False, False), (True, False), (True, True)],
+                         ids=["z-star", "partial cells", "solve over reference distances"])
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
-def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
+def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor, slot):
     """Explicit and implicit form of ``K33 dT/dz`` agree in a short step of the model; a
     form counted twice, or lost, would differ by the whole term."""
     from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
@@ -164,7 +165,8 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
         model(z)
     out = {}
     for implicit in (False, True):
-        model, state, z, _, conf = _latlon(dict(gm_redi=cfg._replace(implicit_K33=implicit)))
+        model, state, z, _, conf = _latlon(dict(
+            gm_redi=cfg._replace(implicit_K33=implicit), implicit_vmix_dzw_slot=slot))
         wet = np.asarray(state.land_mask.data) > 0.5
         if floor:
             rng = np.random.default_rng(0)
