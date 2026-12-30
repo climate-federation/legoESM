@@ -366,7 +366,7 @@ def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):
     remote = tracers[split:, ..., slot]
     weight = plane_total_density(state, hc)[split:] * hc.dz
     remote_totals = iter((jnp.sum(jnp.maximum(remote, 0.0) * weight),
-                          jnp.sum(remote * weight)))
+                          jnp.sum(jnp.maximum(-remote, 0.0) * weight)))   # what the clip added
     local = jax.tree.map(lambda leaf: leaf[:split], state)
     actual = borrow_option_tracers(local, hc, slots, width_rel=0.0,
                                     sum_fn=lambda x: jnp.sum(x) + next(remote_totals))
