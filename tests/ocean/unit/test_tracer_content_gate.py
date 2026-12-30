@@ -146,6 +146,57 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
+@pytest.mark.parametrize("floor, slot", [(False, False), (True, False), (True, True)],
+                         ids=["z-star", "partial cells", "solve over reference distances"])
+@pytest.mark.parametrize("scheme", ["triads", "centered"])
+def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor, slot):
+    """Explicit and implicit form of ``K33 dT/dz`` agree in a short step of the model; a
+    form counted twice, or lost, would differ by the whole term."""
+    from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+        compute_isoneutral_K33_latlon)
+    from legoesm.ocean.physics.vertical_mixing import (
+        build_dz_half, implicit_vertical_diffusion_ocean)
+    cfg = GMRediConfig(slope_scheme=scheme, kappa_GM=0.0, kappa_Redi=1.0e5)
+    with pytest.raises(ValueError, match="implicit_K33 requires"):          # nor lost
+        model, _, z, _, _ = _latlon(dict(gm_redi=cfg._replace(implicit_K33=True),
+                                         implicit_vertical_mixing=False))
+        model(z)
+    with pytest.raises(ValueError, match="does not go with slope_scheme"):  # nor misplaced
+        model, _, z, _, _ = _latlon(dict(implicit_vmix_dzw_slot=True, gm_redi=cfg._replace(
+            slope_scheme="nemo_iso_lap", slope_positions="nemo_native", implicit_K33=True)))
+        model(z)
+    out = {}
+    for implicit in (False, True):
+        model, state, z, _, conf = _latlon(dict(
+            gm_redi=cfg._replace(implicit_K33=implicit), implicit_vmix_dzw_slot=slot))
+        wet = np.asarray(state.land_mask.data) > 0.5
+        if floor:
+            rng = np.random.default_rng(0)
+            H = jnp.asarray(np.where(wet, rng.uniform(1500.0, 3000.0, wet.shape), 0.0))
+            state = state._replace(H_bathy=state.H_bathy.replace(data=H))
+        zc = create_partial_cell_coordinate(z, state.H_bathy.data) if floor else z
+        shape = state.T.data.shape
+        active = np.broadcast_to(getattr(zc, "is_active", True), shape) & wet[..., None]
+        depth = np.cumsum(np.asarray(z.dz_ref)) - 0.5 * np.asarray(z.dz_ref)
+        T = (15.0 * np.exp(-depth / 900.0) + 1.0 + 1.5 * np.sin(np.arange(shape[1]))[:, None]
+             * np.exp(-depth / 900.0) + 0.4 * np.arange(shape[0])[:, None, None])
+        s0 = state._replace(T=state.T.replace(data=jnp.asarray(np.where(active, T, 0.0))),
+                            S=state.S.replace(data=jnp.full(shape, 35.0)))
+        out[implicit] = np.asarray(model(zc).step(s0, 1.0).T.data)
+    K33 = compute_isoneutral_K33_latlon(
+        s0.T.data, s0.S.data, s0.eta.data, s0.H_bathy.data, model(zc).grid, zc,
+        conf.gm_redi, eos=conf.eos, eos_linear=conf.eos_linear, mask=s0.land_mask.data)
+    dz = compute_layer_thickness(s0.eta.data, s0.H_bathy.data, zc,
+                                 min_water_column_m=conf.min_water_column_m)
+    term = np.asarray(implicit_vertical_diffusion_ocean(
+        s0.T.data, K33, dz, build_dz_half(dz), 1.0) - s0.T.data)
+    deep = active & ~np.append(active[..., 1:], np.zeros((*active.shape[:2], 1), bool), -1)
+    for where in (active, deep) if floor else (active,):        # and in the bottom cells
+        size = np.abs(term[where]).max()
+        assert size > 1e-9
+        assert np.abs((out[True] - out[False])[where]).max() < 0.02 * size
+
+
 @pytest.mark.parametrize("coef", [dict(K_h=1.0e3), dict(K_bih=1.0e13)])
 def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     """The state's face masks may close a face the sea floor leaves open.  The tripolar
