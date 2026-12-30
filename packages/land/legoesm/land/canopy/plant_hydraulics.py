@@ -123,8 +123,8 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
     """Conductance from every soil layer into the root [1/s] (kg m-2 s-1 per mm of head), ``(n, layers)``.
 
     ``kind``: plant type ``(n,)`` in the order of ``CLM5_PFT_NAMES``; areas [m2/m2]; ``conductivity``: of
-    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``.  Never 0 in the deepest layer.
-    ``bedrock`` ``(n, layers)``: True for rock, which takes no part; its roots go to the soil above."""
+    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``.  Never 0 in the deepest layer of soil.
+    ``bedrock`` ``(n, layers)``: True for rock below soil, where it is 0; the roots go to the soil above."""
     of = lambda table: jnp.asarray(table, psi_soil.dtype)[kind]  # noqa: E731
     dz, z_node = z_interface[1:] - z_interface[:-1], 0.5 * (z_interface[1:] + z_interface[:-1])
     root_frac = above_bedrock(root_profile(of(ROOT_PROFILE_BETA), z_interface), bedrock)
