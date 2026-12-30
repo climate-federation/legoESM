@@ -2,7 +2,7 @@
 # a few updates through every hour, begun from the network of the fit in daily steps (gcb2026_leaf_area_fit_daily.yaml).
 steps: hourly
 start_network: /work/bb1596/b381103/diffESM/data/gcb2026/runs/daily2/network.eqx
-network_width: 64
+network_width: 128
 lmip_config: config/lmip/gcb2026_lai_restart_library.yaml    # same physics as the forward runs
 restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/lai_restart_library3/starts_matched  # January-1 states 2001-2019, five layers of snow
 driver_file: /work/bb1596/b309178/diffESM/data/differland_zenodo/v6/differland_global_driver_v6.nc  # all observations, read only

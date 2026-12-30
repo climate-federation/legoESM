@@ -415,6 +415,7 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     import yaml
     path = ROOT / 'config/lmip/gcb2026_leaf_area_fit.yaml'
     cfg = T.load_fit_config(path)
+    assert T.load_config(ROOT / cfg['lmip_config']).land_frac_min == 1e-12       # above the 7e-20 that rounding leaves in an ocean cell, below any real share (from 1e-7)
     assert cfg['held_out_from'] == 2020 and cfg['series'] == 5
     assert set(cfg['streams']) == set(T.COMPARED) - {'ET'}                       # the GLEAM product is for scores only
     daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
@@ -562,15 +563,28 @@ def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch
             read['biomass'].value[9] = read['yield'].value[4] = np.nan
         return read
     monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: (month, np.arange(20) != 9))
-    got, towers_ok, light = T.load_observed(dict(held_out_from=2004), None, [2002, 2003, 2004], np.array([4, 9]))
+    warmth, cover = np.full((2, 12, 20), 280.), np.zeros((20, 17))              # mean of two years: place 4 is frozen in January, 9 has conifers and one warm month
+    warmth[0, 0, 4], warmth[1, 6, 9], cover[9, 1:3] = 260., 300., .2
+    ex = NS(weather_months=lambda: (warmth, None), gsd=NS(pft_frac=cover[None]))
+    got, towers_ok, light = T.load_observed(dict(held_out_from=2004), ex, [2002, 2003, 2004], np.array([4, 9]))
+    leaves = np.isfinite(got['LAI'])
+    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
     first = 1e6 * names.index('yield') + 100 * 200307
     assert light.shape == (3, 12, 2) and light[1, 6].tolist() == [0., first + 9] and light[1, 7].tolist() == [first + 104, first + 109]     # 0 where it saw nothing
     assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False]
     for i, k in enumerate(names):
         if k in ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'TROPOMI'):
-            assert got[k].shape == (3, 12, 2) and got[k][2, 2].tolist() == [1e6 * i + 20040304, 1e6 * i + 20040309]
+            assert got[k].shape == (3, 12, 2) and got[k][2, 6].tolist() == [1e6 * i + 20040704, 1e6 * i + 20040709]
     i = 1e6 * names.index('biomass')                              # July, mean of the training years only, all of them needed
     assert got['biomass'].shape == (3, 1, 2) and got['biomass'][2, 0, 0] == i + 100 * (200207 + 200307) / 2 + 4 and np.isnan(got['biomass'][:, 0, 1]).all()
+
+
+def test_leaf_area_counts_where_the_satellite_sees_leaves():
+    """Columns: birch, a third conifers, just below the limit of conifers, larch; months at -1, 1, 9 and 11 degrees."""
+    cover = np.zeros((4, 17))
+    cover[0, 8], cover[1, [1, 2]], cover[2, [1, 2]], cover[3, 3] = 1., [.11, .22], [.1, .19], 1.
+    warmth = T.constants.T_freeze + np.array([-1., 1., 9., 11.])[:, None] * np.ones(4)
+    assert T.leaves_seen(warmth, cover).T.tolist() == [[False, True, True, True], [False, False, False, True], [False, True, True, True], [False, True, True, True]]
 
 
 def test_water_storage_loses_its_trend_and_the_mean_of_each_year():
@@ -808,3 +822,6 @@ def test_climate_predictors_are_standardised_over_the_vegetated_columns():
     np.testing.assert_allclose(x[:3].mean(0), 0., atol=1e-12)
     np.testing.assert_allclose(x[:3].std(0), 1., rtol=1e-12)
     assert np.all(np.diff(x[:3, [0, 1, 3, 5]], axis=0) > 0)              # warmer, milder winter, wetter, longer season from place to place
+    world = World(None)                                                    # and the network gets the climate of the place, beside its position and plant type
+    known = T.predictors(world, world.climate(), np.array([2, 5]), np.array([0, 1]))
+    np.testing.assert_array_equal(known, jnp.concatenate((T.static_predictors(world.lat[jnp.array([2, 5])], world.lon[jnp.array([2, 5])], jnp.array([0, 1]), 2), world.climate()[[2, 5]]), axis=1))

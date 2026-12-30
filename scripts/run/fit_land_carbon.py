@@ -89,6 +89,7 @@ from legoesm.land.multilayer_land import init_multilayer_land_state, step_multil
 from legoesm.land.restart import load_land_restart, merge_land_restart_into_template
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
+from legoesm.land.surface_params import CLM5_PFT_NAMES
 from legoesm.ml.physics.model import apply_dense_mlp, init_dense_mlp
 from legoesm.ml.training import load_checkpoint, save_checkpoint
 from legoesm.training.inert_params import assert_no_inert
@@ -327,6 +328,8 @@ MOST_RAIN = 1500.                        # [mm/year]
 MOST_ICE = .01                           # share of glaciers in the column or in one next to it
 LEAST_WARMTH = 5.                        # mean temperature of the year, and of a month that counts as warm [deg C]
 LEAST_RAIN = .05                         # [mm/day], so that a month without any has a logarithm
+MOST_NEEDLES = .3                        # share of evergreen conifers in the column above which leaf area counts only
+NEEDLE_WARMTH = 10.                      # in months warmer than this [deg C]
 
 
 def departures(storage, seen):
@@ -399,6 +402,18 @@ def storage_places(open_water, irrigated, rain, warmth, glacier, rows):
     return (open_water <= MOST_OPEN_WATER) & (irrigated <= MOST_IRRIGATED) & (rain <= MOST_RAIN) & (warmth >= LEAST_WARMTH) & (ice <= MOST_ICE)
 
 
+def leaves_seen(warmth, cover):
+    """(calendar month, column): whether the satellite's leaf area counts.
+
+    Snow hides leaves, so months below freezing do not.  Over evergreen conifers MODIS falls from 3.0 in July to .5 in winter
+    and is already low in spring and autumn, while the needles, which live for years, hardly change (Heiskanen et al. 2012,
+    doi:10.1016/j.rse.2012.08.001): there only months above NEEDLE_WARMTH count.  With every month the fit sheds all needles
+    every year.  ``warmth``: mean temperature [K] of the calendar months; ``cover``: (column, plant type), shares.
+    """
+    needles = cover[:, [n.startswith('needleleaf_evergreen') for n in CLM5_PFT_NAMES]].sum(1)
+    return warmth > constants.T_freeze + np.where(needles > MOST_NEEDLES, NEEDLE_WARMTH, 0.)
+
+
 def storage_targets(storage, trained):
     """(year, 12, place) water storage [mm] as departures from the mean of each year.
 
@@ -427,6 +442,7 @@ def load_observed(cfg, ex, years, places):
     months = [read(f'{y}-{m:02d}') for y in years for m in range(1, 13)]
     field = lambda name: np.stack([np.asarray(r[name].value)[places] for r in months]).reshape(len(years), 12, -1)
     observed, trained = {name: field(name) for name in COMPARED}, np.asarray(years) < cfg['held_out_from']
+    observed['LAI'] = np.where(leaves_seen(ex.weather_months()[0].mean(0), np.nan_to_num(np.asarray(cover_fracs(ex.gsd))))[:, places], observed['LAI'], np.nan)
     observed['biomass'] = np.tile(np.mean(observed['biomass'][trained, 6], axis=0), (len(years), 1, 1))
     observed['GRACE'] = storage_targets(observed['GRACE'], trained)
     return observed, towers_ok[places], np.nan_to_num(field('yield'))
@@ -527,9 +543,13 @@ class Experiment:
         with xr.open_dataset(monthly_file(self.cfg, year), decode_times=False) as run:
             return [np.asarray(run[k], float).reshape(12, self.n) for k in names], run.attrs['carbon_parameters']
 
-    def climate(self):
+    def weather_months(self):
+        """Air temperature [K] and precipitation [mm/day] of the years of the fit, (year, month, column)."""
         warmth, rain = zip(*(self.run_months(y, 'T_air', 'precip')[0] for y in range(self.cfg['first_year'], self.cfg['held_out_from'])))
-        return climate_predictors(np.stack(warmth), np.stack(rain) * SECONDS_PER_DAY, self.vegetated)
+        return np.stack(warmth), np.stack(rain) * SECONDS_PER_DAY
+
+    def climate(self):
+        return climate_predictors(*self.weather_months(), self.vegetated)
 
     def january(self, year, places):
         """((state, carbon), permafrost fraction) of the start file of ``year``."""
