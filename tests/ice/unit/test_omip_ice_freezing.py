@@ -185,7 +185,7 @@ def test_no_place_keeps_the_fixed_point(monkeypatch, ncat, heat, lead):
     empty = np.arange(SHAPE[1]) % 3 == 0                   # open water between the ice
     hole = lambda f: f.replace(data=f.data * jnp.asarray(~empty)[(None, slice(None)) + (None,) * (ncat > 1)])
     st = st._replace(h_ice=hole(st.h_ice), concentration=hole(st.concentration), S_ice=hole(st.S_ice),
-                     h_snow=hole(st.h_snow))
+                     h_snow=hole(st.h_snow))               # its skin label stays at the 8 K colder start value
     cfg = cfg._replace(ocean_heat_flux_scheme=heat, lead_freeze_source=lead, transport="advect")
     tf = _reference(s, "unesco")
     sst = jnp.asarray(tf + np.where(np.arange(SHAPE[0])[:, None] % 2, 0.5, -0.5))
@@ -198,9 +198,10 @@ def test_no_place_keeps_the_fixed_point(monkeypatch, ncat, heat, lead):
                 m.setattr(f, "__defaults__", tuple(fixed if d == fixed - shift else d for d in f.__defaults__))
             jax.clear_caches()
             new, resp = _main_step(st, forcing, sst, s, cfg._replace(T_freeze_ocean=fixed), scheme, _sf(-100.0))
-        ice = np.asarray(new.concentration.data) > 0       # the skin of a cell without ice is a label
-        new = new._replace(T_ice=new.T_ice.replace(data=jnp.where(ice, new.T_ice.data, 0.0)))
-        return [np.asarray(x) for x in jax.tree_util.tree_leaves((new, resp._replace(T_sfc=None)))]
+        if ncat > 1:                                       # the remap labels empty categories; replaced next step
+            ice = np.asarray(new.concentration.data) > 0
+            new = new._replace(T_ice=new.T_ice.replace(data=jnp.where(ice, new.T_ice.data, 0.0)))
+        return [np.asarray(x) for x in jax.tree_util.tree_leaves((new, resp))]
 
     base = run("unesco", 0.0)
     for a, b in zip(base, run("unesco", 5.0)):

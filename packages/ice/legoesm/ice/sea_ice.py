@@ -327,6 +327,14 @@ def uses_new_physics(config: SeaIceConfig) -> bool:
     )
 
 
+def _ice_free_skin(config, T_ice):
+    """Skin temperature [K] of cells without ice, broadcast against ``T_ice``: the freezing
+    point of their water."""
+    if 0 < jnp.ndim(config.T_freeze_ocean) < jnp.ndim(T_ice):
+        return config.T_freeze_ocean[..., None]            # categories on the last axis
+    return config.T_freeze_ocean
+
+
 # ==============================================================================
 # Main entry point
 # ==============================================================================
@@ -409,6 +417,12 @@ def step_sea_ice(
         if liquidus.shape != jnp.shape(ocean_sst):
             raise ValueError("ocean_freezing_temperature_K must have the ocean SST shape")
         config = config._replace(T_freeze_ocean=liquidus)
+        # The skin of a cell without ice is a label, but the "ice_skin" lead source reads it
+        # as the temperature of the open water: it must be this water's point as well, not
+        # the value of the start, of the last step or of a category remap.
+        state = state._replace(T_ice=state.T_ice.replace(data=jnp.where(
+            state.concentration.data > 0.0, state.T_ice.data,
+            _ice_free_skin(config, state.T_ice.data))))
     if config.thermo_scheme not in ("zero_layer", "si3_bl99", "si3_orca2_o1", "si3_orca2_o2"):
         raise ValueError(
             f"Unknown sea-ice thermo_scheme {config.thermo_scheme!r}; expected "
@@ -1704,7 +1718,7 @@ def _step_dynamic(
 
     # For multi-category: aggregate for coupler response and dynamics
     if config.n_categories > 1:
-        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc)
+        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc, config.T_freeze_ocean)
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
 
@@ -1770,7 +1784,7 @@ def _step_dynamic(
     if config.transport == "advect" and grid is not None:
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
-            T_max=config.T_melt_surface,
+            T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
             n_subcycles=config.transport_subcycles,
         )
 
@@ -1963,7 +1977,7 @@ def _step_dynamic(
 
     # Re-aggregate for coupler response
     if config.n_categories > 1:
-        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc)
+        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc, config.T_freeze_ocean)
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
 
@@ -3711,7 +3725,7 @@ def _step_dynamic_v2(
     is_multicat = config.n_categories > 1
 
     if is_multicat:
-        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc)
+        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc, config.T_freeze_ocean)
     else:
         h_agg, T_agg, conc_agg = h, T_ice, conc
 
@@ -3778,7 +3792,7 @@ def _step_dynamic_v2(
         conc0 = conc
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
-            T_max=config.T_melt_surface,
+            T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
             n_subcycles=config.transport_subcycles,
         )
         # Snow volume (h_snow is already a per-ice-area thickness): the h-slot
@@ -4232,7 +4246,7 @@ def _step_dynamic_v2(
 
     # ---- 7. Build response ----
     if is_multicat:
-        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc)
+        h_agg, T_agg, conc_agg = aggregate_state(h, T_ice, conc, config.T_freeze_ocean)
         # Per-ice-tile SH / stress: divide the per-grid-cell numerators by the
         # FINAL aggregated concentration (the one ``f_ice`` multiplies by), so
         # ``resp * f_ice`` recovers the per-cell total exactly even after ITD
