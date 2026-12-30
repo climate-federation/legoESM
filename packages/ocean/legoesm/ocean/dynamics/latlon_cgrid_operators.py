@@ -1071,6 +1071,7 @@ def flux_divergence_viscosity_cgrid(
     kdiss_h_cell : (n_lat, n_lon[, nlev]) non-negative KE-dissipation density
         [m²/s³] at cell centres, or ``None`` when ``want_dissipation=False``.
     """
+    refuse_split_latitude("lateral_viscosity_operator='flux_divergence'")   # the end rows below are walls
     if is_tripolar(grid):
         raise ValueError(
             "lateral_viscosity_operator='flux_divergence' is not yet implemented "
