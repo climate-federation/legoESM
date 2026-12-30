@@ -672,7 +672,7 @@ def _mpas_tendencies_outside_core(
     # field instead of being called twice per timestep — eliminates the
     # per-tracer kernel duplication.  Vertical diffusion stays per-tracer
     # because ``_vertical_diffusion`` hard-codes the vertical axis at -1.
-    h_safe = jnp.maximum(h_k, 1e-10)  # (nCells, nlev)
+    h_safe = jnp.where(h_k > 0.0, h_k, 1.0)  # no floor: thin layers keep their content
     tracer_stack = jnp.stack([T_3d, S_3d], axis=-1)  # (nCells, nlev, 2)
     nCells_t, nlev_t, n_tracers = tracer_stack.shape
 

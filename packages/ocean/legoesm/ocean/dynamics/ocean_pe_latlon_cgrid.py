@@ -2511,27 +2511,27 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_
     n_lat_t, n_lon_t, nlev_t, n_tracers = tracer_stack.shape
     tracer_flat = tracer_stack.reshape(n_lat_t, n_lon_t, nlev_t * n_tracers)
 
-    # Flux form, thickness-weighted: div(h_face * mask_face * grad q) / h, so
-    # sum(area * h * tendency) telescopes to zero.  The thickness is that of the
-    # water: 0 on land and below the sea floor, so the min-rule face thickness, which
-    # sees the neighbours across the seam and a band cut, closes every face next to
-    # rock.  ``face_masks_2d`` (the state's) add the walls between two wet cells and
-    # keep the tripolar fold closed, as for the currents and in the shared core.
-    # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
-    def _rep(a):  # flat column index is n_tracers * k + tracer
-        return a if a.shape[-1] == 1 else jnp.repeat(a, n_tracers, axis=-1)
-
-    _gops = latlon_sw_grid_operators(grid)
-    _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
-    _h = _rep(h_k * _wet)
-    _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
-    _fm, _cm = tuple(m[..., jnp.newaxis] for m in face_masks_2d), _rep(_wet)
-
-    def _lap(q):
-        return thickness_weighted_laplacian(q, _gops, _hf, _fm, _h, _cm)
-
     horiz_flat = jnp.zeros_like(tracer_flat)
     if is_active(config.K_h) or is_active(config.K_bih):
+        # Flux form, thickness-weighted: div(h_face * mask_face * grad q) / h, so
+        # sum(area * h * tendency) telescopes to zero.  The thickness is that of the
+        # water: 0 on land and below the sea floor, so the min-rule face thickness, which
+        # sees the neighbours across the seam and a band cut, closes every face next to
+        # rock.  ``face_masks_2d`` (the state's) add the walls between two wet cells and
+        # keep the tripolar fold closed, as for the currents and in the shared core.
+        # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
+        def _rep(a):  # flat column index is n_tracers * k + tracer
+            return a if a.shape[-1] == 1 else jnp.repeat(a, n_tracers, axis=-1)
+
+        _gops = latlon_sw_grid_operators(grid)
+        _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
+        _h = _rep(h_k * _wet)
+        _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
+        _fm, _cm = tuple(m[..., jnp.newaxis] for m in face_masks_2d), _rep(_wet)
+
+        def _lap(q):
+            return thickness_weighted_laplacian(q, _gops, _hf, _fm, _h, _cm)
+
         _lap_tr = _lap(tracer_flat)
         if is_active(config.K_h):
             horiz_flat = horiz_flat + config.K_h * _lap_tr
