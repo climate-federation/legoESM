@@ -4,7 +4,7 @@ steps: hourly
 start_network: /work/bb1596/b381103/diffESM/data/gcb2026/runs/daily2/network.eqx
 network_width: 128
 lmip_config: config/lmip/gcb2026_lai_restart_library.yaml    # same physics as the forward runs
-restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/held1/run  # hourly run 2001-2019: January-1 states, monthly and daily files
+restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5/run  # hourly run 2001-2019: January-1 states, monthly and daily files
 # Two hourly runs of the training years that differ only in the leaf area they are given: the satellite's and twice as much.
 # From them daily steps know what leaves take from each other besides light.  The hourly fit does not read them.
 leaf_area_runs: [/work/bb1596/b381103/diffESM/data/gcb2026/runs/held5/run, /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5x2/run]
