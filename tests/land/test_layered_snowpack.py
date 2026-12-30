@@ -18,7 +18,7 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
-from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config, with_clm5_bedrock
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
@@ -29,7 +29,7 @@ from legoesm.land.snow_column import (
     snow_add_base_ice, snow_add_mass,
     snow_phase_and_percolate, snow_remap_compact, snow_thermal_props,
     total_water)
-from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
@@ -1547,6 +1547,30 @@ def test_a_store_that_freezes_away_under_a_dry_wind_closes():
     for s1, r, o in out:
         _assert_store_step_closes(cfg, s, s1, r, o, f)
         s = s1
+
+
+def test_soil_column_on_bedrock_drains_sideways_and_closes():
+    """CLM5's 25 layers on rock at 1, 3 and 50 m, full below 2 m, warm rain and then frost: water and
+    energy close every step with the water that leaves sideways, the rock takes none, and the steep
+    columns drain what their water table asks for (0.001 mm/s x slope x saturated metres)."""
+    cfg, _, lp = _water_on_the_ground()
+    cfg = with_clm5_bedrock(_clm5_soil(cfg._replace(soil_grid=CLM5_GRID), 3), dict(bedrock_depth=np.array([1.0, 3.0, 50.0])))
+    rock, z = cfg.thermal.bedrock, make_soil_grid(cfg.soil_grid).z_node
+    pores = jnp.broadcast_to(cfg.hydraulics.theta_sat, rock.shape)
+    s = init_multilayer_land_state(3, cfg, T_init=283.0, theta_init=jnp.where(z > 2.0, 1.0, 0.7) * pores)
+    s = seed_snow_layers(s, cfg)
+    assert (s.theta_soil[rock] < 1e-5).all()
+    lp = lp._replace(topographic_slope_deg=jnp.array([0.2, 5.0, 10.0]))
+    first = None
+    for f, k in ((_forcing(3, T_air=284.0, rain=3e-4, sw=100.0, lw=330.0, q=0.007), 8),
+                 (_forcing(3, T_air=262.0, sw=0.0, lw=200.0, q=0.001), 8)):
+        _, out = _run(cfg, s, f, k, 1800.0, lp=lp)
+        for s1, r, o in out:
+            _assert_store_step_closes(cfg, s, s1, r, o, f)
+            np.testing.assert_allclose(s1.theta_soil[rock], s.theta_soil[rock], rtol=1e-9)
+            first, s = s1.runoff_subsurface if first is None else first, s1
+    # table at 1.95 m, between the middles of the last layer 70 % full and the first full one
+    np.testing.assert_allclose(first[1:], 1e-3 * np.tan(np.radians([5.0, 10.0])) * (np.array([3.26, 8.60]) - 1.95), rtol=0.01)
 
 
 def test_the_store_needs_its_inputs():

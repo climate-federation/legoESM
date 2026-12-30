@@ -220,7 +220,7 @@ TUNED_GLACIER_CBOOST_MULTILAYER = 3.4524
 _GLACIER_PORE_WATER = 0.28      # [m3/m3] frozen water our glacier columns hold (0.25 to 0.30)
 _GLACIER_COLD_K = 240.0         # [K] all pore water but the residual film is ice
 # --- organic matter in the soil (CLM5 SoilStateInitTimeConstMod.F90) ---
-_ROCK_PORES = 1.0e-3            # [m3/m3] of bedrock, dry: any small number
+_ROCK_PORES = 0.02              # [m3/m3] of bedrock, dry: small, above soil_hydraulics.ICE_FREE_PORES_MIN
 _ORGANIC_PEAT_KG_M3 = 130.0     # [kg/m3] density at which the soil is all peat (organic_max)
 # lower edges [m] of the ten surface-file levels of PCT_SAND, PCT_CLAY, ORGANIC (zisoifl)
 _SURFDATA_LEVEL_BOTTOM_M = (0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.8289, 1.3828, 2.2961, 3.4331)

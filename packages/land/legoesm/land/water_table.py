@@ -29,6 +29,7 @@ _FULL = 0.9                      # filled share of the pores that counts as satu
 _BASEFLOW_PER_S = 1.0e-6         # [m/s] per m of saturated soil and unit slope (baseflow_scalar)
 _LEAST_SLOPE_DEG = 0.2           # initVerticalMod
 _LEAST_YIELD = 0.02
+_MOST_AT_ONCE = 0.9              # numerics: share of a layer's liquid that may leave in a step (never binds)
 _LEAST_SOIL_M = 0.4              # zmin_bedrock
 
 
@@ -86,6 +87,6 @@ def lateral_drainage(liquid, ice_volume, bedrock, hydraulics, grid, slope_deg, i
     wet = min_rel(positive_part_c1((lower - deep) / dz, 1.0 / smoothing if smoothing else jnp.inf), 1.0, smoothing)
     suction = jnp.maximum(deep, upper) / -hydraulics.psi_sat
     gives = max_rel(pores * (1.0 - (1.0 + suction) ** (-1.0 / hydraulics.b_ch)), _LEAST_YIELD, smoothing)
-    room = jnp.where(bedrock, 0.0, min_rel(gives * wet, 0.9 * liquid, smoothing)) * dz
+    room = jnp.where(bedrock, 0.0, min_rel(gives * wet, _MOST_AT_ONCE * liquid, smoothing)) * dz
     taken = min_rel((flow * dt)[:, None], jnp.cumsum(room, 1), smoothing)
     return jnp.diff(taken, axis=1, prepend=0.0) / (dz * dt), table

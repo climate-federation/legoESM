@@ -5,13 +5,20 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
-from legoesm.land.soil_grid import CLM5_SOIL_LAYERS, SoilGridConfig, above_bedrock, make_soil_grid
+from legoesm.land.soil_grid import CLM5_GRID, CLM5_SOIL_LAYERS, SoilGridConfig, above_bedrock, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.water_table import bedrock_layers, lateral_drainage, water_table_depth
 
-GRID = make_soil_grid(SoilGridConfig(layers="clm5"))
+GRID = make_soil_grid(CLM5_GRID)
 ZI, Z, DZ = (np.asarray(x) for x in (GRID.z_interface, GRID.z_node, GRID.dz))
 DT = 1800.0
+# Where the smooth default (0.1) drains more or less than CLM5's hard switches, of 400 columns [mm
+# in a step of 1800 s; the mean drainage is 0.45]
+_GAP_COLUMNS = np.array([3, 19, 20, 22, 24, 26, 33, 83, 98, 102, 114, 122, 139, 159, 170, 199, 209, 337, 358, 385, 388])
+_GAP_MM = np.array([
+    2.7835311e-07, 0.00287668361, 0.000863797088, 0.000213212496, -0.00204029003, 9.96142433e-05, 0.0955613741,
+    -0.0139996915, 0.000130240893, 0.000157467676, 0.000729109626, -0.0274784326, 4.25147771e-05, 0.164648059,
+    -0.0176161124, -0.000256192824, 0.00503205386, -0.0146819321, -0.00105671853, 1.33644207e-07, 0.00321836852])
 
 
 def _case(seed=0, ncol=400):
@@ -78,6 +85,8 @@ def test_column_is_clm5s():
     assert GRID.n_layers == 25
     rock = np.asarray(bedrock_layers(np.array([0.1, 0.45, 1.0, 8.6, 50.0]), GRID.z_interface))
     np.testing.assert_array_equal((~rock).sum(1), [20, 6, 9, 20, 20])     # layers with soil
+    with pytest.raises(ValueError, match="use CLM5_GRID"):
+        make_soil_grid(SoilGridConfig(layers="clm5"))
     with pytest.raises(ValueError, match="unknown SoilGridConfig.layers"):
         make_soil_grid(SoilGridConfig(layers="clm4"))
 
@@ -108,8 +117,9 @@ def test_smooth_default_takes_no_more_than_there_is_and_has_derivatives():
     out, table = lateral_drainage(liquid, ice, rock, soil, GRID, slope, 6.0, DT, 0.1)
     assert (out >= -1e-20).all() and (out * DT <= liquid).all() and (out[rock] == 0.0).all()
     hard = _both((soil, rock, liquid, ice, slope), 0.0)
-    gap = np.asarray((out * DZ * DT * 1e3).sum(1)) - hard[0].sum(1)
-    print("GAP", repr(gap[:24].tolist()), np.abs(gap).max(), np.abs(gap).mean(), hard[0].sum(1).mean(), np.abs(np.asarray(table) - hard[1]).max(), np.sort(np.abs(np.asarray(table) - hard[1]))[-8:])
+    gap = np.asarray((out * DZ * DT * 1e3).sum(1)) - hard[0].sum(1)                     # mm in the step
+    np.testing.assert_allclose(gap[_GAP_COLUMNS], _GAP_MM, rtol=1e-6, atol=1e-12)
+    assert np.abs(np.delete(gap, _GAP_COLUMNS)).max() < 1e-12
     f = lambda x: lateral_drainage(x, ice, rock, soil, GRID, slope, 6.0, DT, 0.1)[0].sum(1) * 1e6  # noqa: E731
     slopes = jax.jacrev(lambda x: f(x).sum())(liquid)
     drains = hard[2].sum(1) > 1e-6
