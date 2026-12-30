@@ -373,6 +373,7 @@ LEAST_RAIN = .05                         # [mm/day], so that a month without any
 SAME_LEAVES = .01                        # leaf area that two hourly runs which were given the same may differ by (5e-4 found: it is set once a day)
 MOST_NEEDLES = .3                        # share of evergreen conifers in the column above which leaf area counts only
 NEEDLE_WARMTH = 10.                      # in months warmer than this [deg C]
+BOTH_SENSORS = (2002, 7)                 # first month with MODIS on two satellites; leaf area counts from then on (load_observed)
 
 
 def departures(storage, seen):
@@ -515,13 +516,17 @@ def load_observed(cfg, ex, years, places):
     """{stream: (year, month or 1, place)}, whether a place's towers may be used, because no held-out one touches it, and the
     fluorescence per photosynthesis (year, month, place), 0 where TROPOMI saw nothing.
 
-    Biomass is the mean of the training years, NaN where one is missing.
+    Biomass is the mean of the training years, NaN where one is missing.  Leaf area before BOTH_SENSORS does not count: until May
+    2002 it is 9 to 16 % less than in the same months of 2003 to 2019, and by August it is at their level, while the leaf area
+    of Copernicus in the same file stays level.  So the record steps, not the plants, most likely with the second satellite: the
+    file does not name its product, NASA's from both satellites (MCD15) begins on 4 July 2002.
     """
     read, towers_ok = driver_months(cfg, ex)
     months = [read(f'{y}-{m:02d}') for y in years for m in range(1, 13)]
     field = lambda name: np.stack([np.asarray(r[name].value)[places] for r in months]).reshape(len(years), 12, -1)
     observed, trained = {name: field(name) for name in COMPARED}, np.asarray(years) < cfg['held_out_from']
-    observed['LAI'] = np.where(leaves_seen(ex.weather_months()[0].mean(0), np.nan_to_num(np.asarray(cover_fracs(ex.gsd))))[:, places], observed['LAI'], np.nan)
+    both = np.array([[(y, m) >= BOTH_SENSORS for m in range(1, 13)] for y in years])[..., None]
+    observed['LAI'] = np.where(both & leaves_seen(ex.weather_months()[0].mean(0), np.nan_to_num(np.asarray(cover_fracs(ex.gsd))))[:, places], observed['LAI'], np.nan)
     observed['biomass'] = np.tile(np.mean(observed['biomass'][trained, 6], axis=0), (len(years), 1, 1))
     observed['GRACE'] = storage_targets(observed['GRACE'], trained)
     return observed, towers_ok[places], np.nan_to_num(field('yield'))

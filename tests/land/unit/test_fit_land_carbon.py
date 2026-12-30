@@ -666,7 +666,8 @@ def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch
     ex = NS(weather_months=lambda: (warmth, None), gsd=NS(pft_frac=cover[None]))
     got, towers_ok, light = T.load_observed(dict(held_out_from=2004), ex, [2002, 2003, 2004], np.array([4, 9]))
     leaves = np.isfinite(got['LAI'])
-    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
+    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[1:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
+    assert leaves[0, :, 0].tolist() == [False] * 6 + [True] * 6                                     # one MODIS sensor until June 2002
     first = 1e6 * names.index('yield') + 100 * 200307
     assert light.shape == (3, 12, 2) and light[1, 6].tolist() == [0., first + 9] and light[1, 7].tolist() == [first + 104, first + 109]     # 0 where it saw nothing
     assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False]
