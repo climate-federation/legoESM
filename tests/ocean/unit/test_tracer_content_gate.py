@@ -154,7 +154,7 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
         compute_isoneutral_K33_latlon)
     from legoesm.ocean.physics.vertical_mixing import (
         build_dz_half, implicit_vertical_diffusion_ocean)
-    cfg = GMRediConfig(slope_scheme=scheme, kappa_GM=0.0, kappa_Redi=1.0e3)
+    cfg = GMRediConfig(slope_scheme=scheme, kappa_GM=0.0, kappa_Redi=1.0e5)
     out = {}
     for implicit in (False, True):
         model, state, z, _, conf = _latlon(dict(gm_redi=cfg._replace(implicit_K33=implicit)))

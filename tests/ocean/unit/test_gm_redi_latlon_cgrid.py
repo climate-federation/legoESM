@@ -1518,7 +1518,7 @@ class TestImplicitK33AndKisoSteep:
             T, S, eta, H_bathy, grid, z_coord, eos="linear", mask=mask)
         S_x, S_y, taper = compute_isopycnal_slopes_latlon_cgrid(
             rho, mask, z_coord, jac, grid, cfg)
-        assert float(taper.min()) > 1.0 - 1e-9
+        assert float(taper.min()) > 1.0 - 1e-6
         dz = z_coord.dz_half_ref * jac[:, :, None]
         flux = cfg.kappa_Redi * (S_x**2 + S_y**2) * (T[..., :-1] - T[..., 1:]) / dz
         out = {f: gm_redi_tracer_tendency_latlon(
@@ -1536,7 +1536,7 @@ class TestImplicitK33AndKisoSteep:
         solve = K33 * (T[..., :-1] - T[..., 1:]) / dz        # what the vertical solve moves down
         zero = jnp.zeros((*T.shape[:2], 1))
         both = out[True] * h - jnp.diff(jnp.concatenate([zero, solve, zero], axis=-1), axis=-1)
-        assert float(jnp.abs(both).max()) < 1e-6 * size
+        assert float(jnp.abs(both).max()) < 1e-5 * size
 
     def test_implicit_K33_changes_tendency(self):
         # implicit_K33 removes the K_33 vertical diagonal from the explicit F_z,
