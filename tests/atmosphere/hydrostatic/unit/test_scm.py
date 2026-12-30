@@ -31,6 +31,14 @@ from legoesm.atmosphere.forcing.scm.scm import (
 NLEV = 16
 
 
+@pytest.fixture(autouse=True)
+def _clear_jax_caches():
+    # Run in one process, the file's compiled programs exhaust XLA's memory
+    # ("LLVM compilation error: Cannot allocate memory").
+    yield
+    jax.clear_caches()
+
+
 def _default_T_profile():
     # Roughly tropospheric: 220 K at top -> 295 K at surface.
     return jnp.linspace(220.0, 295.0, NLEV)
