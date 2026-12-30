@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.test_util import check_grads
 
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
@@ -31,7 +32,7 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, add_moved_water_heat, compute_apparent_heat_capacity,
+    SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
     compute_heat_capacity, invert_soil_layer_enthalpy, liquid_water_content,
     moisture_fusion_heat_source, robin_ground_flux,
     snow_skin_cap, soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
@@ -820,6 +821,75 @@ def test_sub_stepped_canopy_flux_is_the_mean_of_its_sub_steps(ft):
         mean = mean + r / 6.0
     np.testing.assert_allclose(robin, mean, rtol=1e-12)
     assert float(Ts[3, 0]) > TF + 0.5 and float(jnp.max(jnp.abs(robin))) > 5.0
+
+
+@pytest.mark.parametrize("T_pack, G", [(TF - 12.0, 40.0), (TF - 0.5, 400.0)])
+def test_snow_and_bare_soil_with_surfaces_of_their_own(T_pack, G):
+    """``to_snow``: against the tile equations solved here with dense matrices (each part's flux
+    linear in its own temperature, the snow's capped at freezing), cold and melting: same
+    temperatures, and the column receives what is returned.  No snow, or no bare soil: as with
+    shared heat.  Light that the snow leaves to the soil cools the one and warms the other; the
+    surfaces' own temperatures draw the two together."""
+    grid, T, theta, hc, tc = _column_inputs(False)
+    tc = tc._replace(snow_skin_cap_width_K=0.0)
+    swe = jnp.array([0.0, 3.0, 40.0, 400.0])
+    pack = seed_snow_state(swe, jnp.full(4, T_pack))
+    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo).at[3].set(1.0)
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref = jnp.array([20.0, 12.0, 25.0, 15.0]), jnp.full(4, 268.0)
+    more = -150.0 * f * (1.0 - f)
+    run = lambda **kw: solve_snow_soil_thermal(                           # noqa: E731
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, jnp.full(4, G), 1800.0,
+        surface_conductance=lam, skin_ref=ref, return_robin_flux=True, **kw)
+    Ts, Tg, robin = run(to_snow=more)
+    Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
+    taken = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
+    np.testing.assert_allclose(taken, 1800.0 * (G - robin + tc.Q_geothermal), rtol=1e-9, atol=1e-3)
+    ns = Ts.shape[1]
+    d_soil, c_soil, r_soil, k_soil = _soil_heat_system(T, theta, grid, hc, tc, 1800.0)
+    for i in range(1, 4):
+        link = np.concatenate([coeff[i], [f[i] / (rb[i] + grid.z_node[0] / k_soil[i, 0])], c_soil[i]])
+        A = np.diag(np.concatenate([C[i] / 1800.0, d_soil[i]]))
+        A[np.arange(ns), np.arange(ns)] += np.concatenate([[0.0], link[:ns - 1]]) + link[:ns]
+        A[ns, ns] += link[ns - 1]
+        A += np.diag(-link, 1) + np.diag(-link, -1)
+        b = np.concatenate([C[i] * pack.T[i] / 1800.0, r_soil[i]])
+        b[-1] += tc.Q_geothermal
+        A[ns, ns] += (1 - f[i]) * lam[i]
+        b[ns] += (1 - f[i]) * (G + lam[i] * ref[i]) - more[i]
+        free, melt = A.copy(), b.copy()
+        free[0, 0] += f[i] * lam[i]
+        b[0] += f[i] * (G + lam[i] * ref[i]) + more[i]
+        x = np.linalg.solve(free, b)
+        if x[0] > TF:                                     # the surface stays at freezing
+            melt[0] += f[i] * (G - lam[i] * (TF - ref[i])) + more[i]
+            x = np.linalg.solve(A, melt)
+        np.testing.assert_allclose(np.concatenate([Ts[i], Tg[i]]), x, rtol=1e-11)
+    assert (float(Ts[2, 0]) > TF) == (G > 100.0)
+    Ts0, Tg0, robin0 = run()
+    for i in (0, 3):
+        np.testing.assert_allclose(Tg[i], Tg0[i], rtol=1e-12)
+        np.testing.assert_allclose(robin[i], robin0[i], rtol=1e-9, atol=1e-9)
+    Ts1, Tg1, _ = run(to_snow=0.0 * more)
+    assert (Ts[1:3, 0] < Ts1[1:3, 0]).all() and (Tg[1:3, 0] > Tg1[1:3, 0]).all()
+    apart = lambda s, g: abs(jnp.minimum(s[1:3, 0], TF) - g[1:3, 0])      # noqa: E731
+    assert (apart(Ts1, Tg1) < apart(Ts0, Tg0)).all()
+
+
+def test_own_surfaces_have_the_slopes_of_their_values():
+    grid, T, theta, hc, tc = _column_inputs(True)
+    swe = jnp.array([0.0, 3.0, 40.0, 400.0])
+    pack = seed_snow_state(swe, jnp.full(4, TF - 1.0))
+    f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+
+    def out(G, more, lam):
+        Ts, Tg, robin = solve_snow_soil_thermal(
+            pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G * jnp.ones(4), 1800.0,
+            surface_conductance=lam * jnp.ones(4), skin_ref=jnp.full(4, 270.0),
+            return_robin_flux=True, to_snow=more * f * (1.0 - f), n_substeps=2)
+        return Ts[:, 0], Tg[:, 0], robin
+    check_grads(out, (150.0, -80.0, 15.0), order=1, modes=("rev",), rtol=1e-5, eps=1e-4)
 
 
 def _consistent_flux(cfg, st, sfc, T_top):
