@@ -238,7 +238,7 @@ MUTATIONS: list[Mutation] = [
         old=("        den_safe = jnp.where(inside | (~found), "
              "jnp.ones_like(denom),\n"
              "                             denom)\n"
-             "        q_span = qsum / den_safe                         "
+             "        q_span = divide(qsum, den_safe)                  "
              "# :1449\n"),
         new=("        q_span = qsum / denom       "
              "# MUTANT M01: mask removed\n"),

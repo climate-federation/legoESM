@@ -4,10 +4,10 @@ The moist lat-lon lanes now carry their moisture in the C-grid dycore state
 (serial compiled, per-step and lat-band SPMD).  A DRY run must not change: this
 test compares every native final array (face winds, T, p_s, phis, moisture) of
 two small dry decks on every lat-lon driver lane with a stored reference.
-The reference is the state whose SHA-256 pins matched main 9d3f5f8039 and the
-moisture change bit for bit on one node (2026-12-18).  Hashes of raw bytes
-differ between CPU types, so the arrays are compared to 1e-10 of each field's
-maximum instead.
+The reference was made on main cee589aec2, before the moisture change, which
+matches it bit for bit on one node (2026-12-29).  Hashes of raw bytes differ
+between CPU types, so the arrays are compared to 1e-10 of each field's maximum
+instead.
 
 Decks (4 steps, 8-degree grid, 8 levels, fp64): pure Held-Suarez (its SPMD run
 takes the stateless lane) and gray radiation (its SPMD run takes the

@@ -377,26 +377,31 @@ def _assert_driver_faces_close(a, b, label, n=DN, ng=3, rel=REL,
 # its 1920 s 300 s: 288 steps a day), from 16 states of the day:
 # at most 7.4e-14 of peak (cloud water; the winds never above 1e-15).
 REL_ONE_STEP = 1e-12
-# The DAY with Kessler is that round-off amplified, not a difference of the
-# layouts: it grows to 1e-14, 2e-13, 8e-12, 8e-11 of peak (winds, steps 10,
-# 40, 80, 280 of 288) and jumps where a limiter or saturation switch flips, and
-# ONE device against itself, start temperature changed by 1e-15, differs as
-# much: 4.7e-11 on the column lane (two of three seeds, step 140), 5.0e-11 on
-# the closed lane.  The day ended at 2.5e-11 (windows) when REL was the gate.
-# So a day cannot be held to REL: its bound, ~12x the largest measured, only
-# says "still amplified round-off"; the one step above holds the layouts.
-REL_KESSLER_DAY = 1e-9
+# Kessler parity is checked at every step from the window run's input.
+# A 1e-15 temperature perturbation on one device can cross an FV3 transport
+# switch and produce a day-end wind difference of about 9e-7 of the peak.
 
 
-def _recording_driver(out_dir, **over):
+def _recording_driver(out_dir, *, replay=None, **over):
     """A finished run, its end state on the host and the arguments of its
-    last step."""
+    last step. Optionally compare every step with a single-device replay."""
     drv = _driver(out_dir, run=False, **over)
     step, last = drv.model.step, {}
 
     def recorded(state, dt, **kw):
-        last.update(start=drv.model.to_bundle(state), dt=dt, kw=kw)
-        return step(state, dt, **kw)
+        start = drv.model.to_bundle(state)
+        number = last.get("number", 0) + 1
+        last.update(start=start, dt=dt, kw=kw, number=number)
+        if replay is None:
+            return step(state, dt, **kw)
+        faces = _host_tree(drv.model.to_flat(start))
+        other = replay.step(replay.from_bundle(faces), dt, **kw)
+        end = step(state, dt, **kw)
+        _assert_driver_faces_close(
+            drv.model.to_flat(drv.model.to_bundle(end)),
+            replay.to_flat(replay.to_bundle(other)),
+            f"Kessler step {number}, windows vs one device", rel_tracer=REL)
+        return end
     drv.model.step = recorded
     assert drv.run() == "COMPLETED"
     drv.model.step = step
@@ -406,19 +411,21 @@ def _recording_driver(out_dir, **over):
 @pytest.mark.parametrize("phys", [{}, {"microphysics": "kessler"}],
                          ids=["dry", "kessler"])
 def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
-    """``run()`` through the MPAS lane with the column model on the
-    window layout (kt=2 pad=4, 24 devices, the factory's shared layout
-    policy) equals the single-device column run: the last step of the day,
-    from the same state, to round-off, and the whole day at the parity gate
-    (dry) or as amplified round-off (Kessler)."""
-    win, win_end, win_last = _recording_driver(tmp_path / "win", windows=True, **phys)
+    """Compare the MPAS column lane on 24 devices (kt=2 pad=4) and one.
+    Check the last step from the same state to round-off in both cases.
+    For dry dynamics, also compare the free-run day endpoints. For Kessler,
+    replay every window step on one device from the same input.
+    """
+    one, one_end, one_last = _recording_driver(tmp_path / "one", windows=False, **phys)
+    assert one.model.window_layout is None
+    win, win_end, win_last = _recording_driver(
+        tmp_path / "win", windows=True, replay=one.model if phys else None, **phys)
     assert win.model.window_layout is not None
     assert win.model.window_layout.nb == 24
     assert win.model.step_out_shardings is not None
-    one, one_end, one_last = _recording_driver(tmp_path / "one", windows=False, **phys)
-    assert one.model.window_layout is None
     start = _host_tree(one.model.to_flat(one_last["start"]))
     if phys:                # the step under test rains
+        assert win_last["number"] == 288
         assert np.abs(np.asarray(start["q"][2])).max() > 1e-6
     ends = [d.model.to_flat(d.model.to_bundle(d.model.step(
         d.model.from_bundle(start), last["dt"], **last["kw"])))
@@ -444,11 +451,11 @@ def test_driver_column_lane_on_windows_is_the_single_device_run(tmp_path, phys):
         y = np.asarray(c_one.state["state"][k])[:, ci, ci]
         worst = max(worst, float(np.abs(x - y).max() / np.abs(y).max()))
     assert 0.0 < worst < 1e-8, worst       # the reference itself is bounded
-    _assert_driver_faces_close(win_end, one_end,
-                               f"driver windows vs one device ({phys}; "
-                               f"closed lane's own {worst:.2e})",
-                               rel=(REL_KESSLER_DAY if phys else
-                                    max(REL, 10.0 * worst)))
+    if not phys:
+        _assert_driver_faces_close(
+            win_end, one_end,
+            f"driver windows vs one device (dry; closed lane's own {worst:.2e})",
+            rel=max(REL, 10.0 * worst))
     # the run moved (not a vacuous identity on the IC)
     ic = win.model.to_flat(win.model.dyn.dcmip16_initial_state(do_pert=True))
     assert np.abs(np.asarray(win_end["state"]["pt"])
