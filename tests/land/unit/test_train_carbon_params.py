@@ -180,7 +180,10 @@ def test_quick_slow_spinup_grad_path_still_runs(tmp_path):
     """The slow grad-through-spin-up forward remains available + monotone (one
     optimizer step on a tiny synthetic world)."""
     outdir = tmp_path / "carbon_calib_slow"
-    rc = tcp.main(["--quick", "--slow-spinup-grad", "--output", str(outdir)])
+    # One archetype, two spin-up years, a daily step: the cost that is left is
+    # XLA compiling the coupled spin-up, which no smaller problem reduces.
+    rc = tcp.main(["--quick", "--slow-spinup-grad", "--max-archetypes", "1",
+                   "--n-spinup", "2", "--dt", "86400", "--output", str(outdir)])
     assert rc == 0
     tuned = json.loads((outdir / "tuned_carbon_parameters.json").read_text())
     assert tuned["training"]["forward"] == "slow_spinup_grad"
@@ -482,7 +485,9 @@ def test_chunked_grad_equals_single_batch_slow():
         target=jnp.asarray(observed, dtype=jnp.float64),
         extractor=tcp._soc_extractor, weight=1.0)}
     bundle = {"table": table, "losses": losses, "cover_weight": cover}
-    spin = {"n_spinup": 4, "n_verify": 2, "dt": 7200.0, "n_layers": 6,
+    # Two years, a daily step: the split arithmetic does not depend on either,
+    # and the run time was most of this test's cost.
+    spin = {"n_spinup": 2, "n_verify": 2, "dt": 86400.0, "n_layers": 6,
             "soil_depth": 2.0}
     params = tcp.build_carbon_trainables(som_only=True)
 
