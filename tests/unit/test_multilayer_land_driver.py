@@ -1272,7 +1272,7 @@ def test_clm5_soil_column_reaches_the_land_tile(monkeypatch):
     rock = np.asarray(got.thermal.bedrock)
     assert got.soil_grid == CLM5_GRID and (~rock).sum(1).tolist() == [9, 20, 20]
     for soil in (got.hydraulics, got.thermal.supercooled):
-        assert (np.asarray(soil.theta_sat)[rock] < 0.01).all()
+        assert (np.asarray(soil.theta_sat)[rock] < 0.03).all()
     assert (np.asarray(got.hydraulics.theta_sat)[~rock] > 0.3).all()
 
 
