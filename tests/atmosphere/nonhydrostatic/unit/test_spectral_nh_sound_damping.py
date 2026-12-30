@@ -158,7 +158,34 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     jax.jit(lambda x: model.step(x, 0.5 * dt_max))(core.state0)
 
 
+def _stiff_column_radius(x2, d):
+    """Of one semi-implicit substep in the limit of a stiff column: the column
+    removes the old pressure, p1 = x v1, with v1 = v - x p and
+    v2 = v1 - (d / x) (p1 - p)."""
+    x = np.sqrt(x2)
+    return np.abs(np.linalg.eigvals(np.array(
+        [[-x2, x], [-x + d * x + d / x, 1.0 - d]]))).max()
+
+
+def test_the_semi_implicit_limit_holds_in_a_stiff_column():
+    core, cfg = _rest(semi_implicit=True, sound_damping=ALPHA)
+    model = nh.SpectralCompressibleEulerModel(
+        core.grid, core.hc, core.tm, cfg._replace(small_earth_factor=3000.0))
+    n_t = int(np.floor(cfg.dealiasing_fraction * core.grid.n_max))
+    a_p = float(model.grid.radius)
+    k2, width = n_t * (n_t + 1) / a_p ** 2, np.pi * a_p / n_t
+    c = float(reference_sound_speed(core.hc).max())
+
+    def radius(dt):
+        return _stiff_column_radius((c * dt) ** 2 * k2, ALPHA * c * dt * k2 * width)
+
+    dt = model._sound_substep_max
+    assert radius(0.999 * dt) <= 1.0 + 1e-12
+    assert radius(1.002 * dt) > 1.0
+
+
 @pytest.mark.parametrize("bad", [dict(sound_damping=-0.1),
+                                 dict(sound_damping=0.1, dealiasing_fraction=0.05),
                                  dict(sound_damping=0.1,
                                       substep_horizontal_acoustic=False)])
 def test_the_filter_refuses_what_it_cannot_do(bad):

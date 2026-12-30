@@ -1563,7 +1563,9 @@ class SpectralCompressibleEulerModel:
         ``x^2 + 2 d <= 4``: ``x^2 = (c_s dt_s)^2 (K^2 + 4/dz^2)`` and
         ``d = a c_s dt_s (K^2 width + 4/dz)`` (1 - d is the determinant of the
         substep's amplification).  Both directions act on the same wave, so
-        their limits are not independent."""
+        their limits are not independent.  Semi-implicit: the density takes
+        the horizontal divergence after the implicit column, so in a stiff
+        column the bound on the horizontal ``x^2 + 2 d`` is 2, not 4."""
         cfg = self.config
         if not cfg.sound_damping > 0.0:
             return float("inf")
@@ -1572,6 +1574,10 @@ class SpectralCompressibleEulerModel:
         if any(isinstance(x, jax.core.Tracer) for x in grid):
             return float("inf")
         n_t, width = (float(x) for x in _filter_scales(self.grid, cfg))
+        if n_t < 1:
+            raise ValueError(
+                "spectral NH: sound_damping > 0 needs a retained wavenumber "
+                f"above 0; dealiasing_fraction={cfg.dealiasing_fraction} keeps none.")
         k2 = n_t * (n_t + 1.0) / float(self.grid.radius) ** 2
         c = np.asarray(reference_sound_speed(hc), dtype=np.float64)
         inv_dz = np.zeros_like(c)
@@ -1580,7 +1586,8 @@ class SpectralCompressibleEulerModel:
                             * float(jnp.min(self.terrain_metric.jacobian)))
         a = c ** 2 * (k2 + 4.0 * inv_dz ** 2)               # x^2 = a dt_s^2
         b = 2.0 * cfg.sound_damping * c * (k2 * width + 4.0 * inv_dz)  # 2 d
-        return float(((np.sqrt(b ** 2 + 16.0 * a) - b) / (2.0 * a)).min())
+        bound = 2.0 if cfg.semi_implicit_acoustic else 4.0
+        return float(((np.sqrt(b ** 2 + 4.0 * bound * a) - b) / (2.0 * a)).min())
 
     def _check_sound_substep(self, dt) -> None:
         if isinstance(dt, jax.core.Tracer):          # as the MPAS core: unchecked
