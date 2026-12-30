@@ -10,6 +10,9 @@
 # 5deg fully-coupled, FULL atm physics, GRAY radiation (fast compile) to confirm
 # the full-physics coupled stack RUNS + is stable + produces CMOR.  rrtmgp's
 # giant-graph compile is a separate problem (see report).
+# --a-h-scale 10: ten times the default viscosity (6.3e4 -> 6.3e5 m2/s).  With
+# the default a two-cell zigzag in the wind grows in the jet and stops the run
+# within 25 to 60 days, as soon as anything in it depends on longitude (#3391).
 set +e
 cd /burg-archive/glab/users/pg2328/legoESM
 export PYTHONPATH=$(ls -d packages/*/ | tr '\n' ':')$PYTHONPATH
@@ -21,6 +24,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_coupled.py \
   --days 90 --diag-days 30 --radiation gray \
   --convection sbm --turbulence holtslag_boville \
   --gravity-wave-drag hines --clouds sundqvist --microphysics kessler \
+  --a-h-scale 10 \
   --experiment historical --start-year 1850 \
   --cmip-output --cmip-resolution-deg 5.0 --output "$OUT"
 echo "run_rc=$?"; date
