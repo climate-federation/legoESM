@@ -92,20 +92,23 @@ def _have_sharded_step():
 
 @pytest.mark.skipif(jax.device_count() < 4, reason="needs 4 devices")
 @pytest.mark.skipif(not _have_sharded_step(), reason="sharded ocean step not available")
-@pytest.mark.parametrize("scheme", ["triads", "centered"])
-def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme):
+@pytest.mark.parametrize("scheme, varying", [
+    ("triads", False), ("triads", True), ("centered", False), ("centered", True)])
+def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme, varying):
     """A cut between two bands is also where the mixing turns implicit (45 degrees here).
-    Both bands must give the shared face one flux, or heat appears at the cut."""
+    Both bands must give the shared face one flux, or heat appears at the cut; ``varying``:
+    also with a GM coefficient that differs between the rows (Visbeck)."""
     from legoesm.ocean.dynamics.narrow_row_mixing import narrow_rows
     from legoesm.ocean.dynamics.sharded_ocean_step import (
         gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
-    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
+    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
     from legoesm.parallel.mesh import create_latlon_mesh
     grid = create_latlon_grid(n_lat=48, n_lon=96)
     z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
     cfg = LatLonCGridOceanConfig.from_flat(
         use_polar_filter=True, K_h=3.0e6, implicit_vertical_mixing=True,
         gm_redi=GMRediConfig(kappa_GM=2.0e4, kappa_Redi=2.0e4, S_max=0.01,
+                             visbeck=VisbeckConfig(enabled=varying, kappa_max=2.0e4),
                              slope_scheme=scheme, implicit_K33=scheme == "triads"))
     model = LatLonCGridOceanModel(grid, z_coord, cfg)
     dt = 3600.0

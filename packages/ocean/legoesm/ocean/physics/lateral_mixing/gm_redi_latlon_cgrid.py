@@ -41,6 +41,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     gradient_y_cgrid,
     interp_cell_to_uface,
     interp_cell_to_vface,
+    interp_cell_to_vface_halo,
     interp_wface_to_center,
     laplacian_cgrid,
     min_cell_to_uface,
@@ -206,12 +207,12 @@ def _kappa_center_uvw(kappa, nlev: int):
         kappa_w = kappa                              # (n_lat, n_lon, nlev-1)
         kappa_c = interp_wface_to_center(kappa)      # (n_lat, n_lon, nlev)
         kappa_u = interp_cell_to_uface(kappa_c)      # (n_lat, n_lon+1, nlev)
-        kappa_v = interp_cell_to_vface(kappa_c)      # (n_lat+1, n_lon, nlev)
+        kappa_v = interp_cell_to_vface_halo(kappa_c) # (n_lat+1, n_lon, nlev)
         return kappa_c, kappa_u, kappa_v, kappa_w
     if isinstance(kappa, jnp.ndarray) and kappa.ndim == 2:
         kappa_c = kappa[:, :, jnp.newaxis]           # (n_lat, n_lon, 1)
         kappa_u = interp_cell_to_uface(kappa_c)      # (n_lat, n_lon+1, 1)
-        kappa_v = interp_cell_to_vface(kappa_c)      # (n_lat+1, n_lon, 1)
+        kappa_v = interp_cell_to_vface_halo(kappa_c) # (n_lat+1, n_lon, 1)
         return kappa_c, kappa_u, kappa_v, kappa_c
     # Scalar (or already a (n,n,1) broadcast array): pass through unchanged.
     return kappa, kappa, kappa, kappa
@@ -370,8 +371,8 @@ def _slope_density_face_grads(
             dz_half, _EPS_DIV)
         drdT_u = interp_cell_to_uface(drdT)
         drdS_u = interp_cell_to_uface(drdS)
-        drdT_v = interp_cell_to_vface(drdT)
-        drdS_v = interp_cell_to_vface(drdS)
+        drdT_v = interp_cell_to_vface_halo(drdT)
+        drdS_v = interp_cell_to_vface_halo(drdS)
         drho_dx_u = drdT_u * dTdx_u + drdS_u * dSdx_u
         drho_dy_v = drdT_v * dTdy_v + drdS_v * dSdy_v
         drdT_w = drdT[:, :, :-1]
