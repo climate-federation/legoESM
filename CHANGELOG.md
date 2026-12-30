@@ -111,8 +111,10 @@ All notable changes to legoESM. Format roughly follows
   `run_ll8_kppeice`, `run_ll_ship1`, `run_ll_ship2`); MPAS runs over topography with
   `K_h` or `K_bih` above 0 (`run_mpas_etopo_spinup.py`). Not changed: the tripole and
   MPAS OMIP cards and the coupled model (`K_h` = `K_bih` = 0, no polar filter).
-  `use_polar_filter` now refuses a prognostic eddy energy, the Veros triad weights and
-  `slope_scheme="nemo_iso_lap"`.
+  `use_polar_filter` now refuses, with an error that names it, what the implicit rows
+  cannot replace: prognostic eddy energy, the Veros triad weights,
+  `slope_scheme="nemo_iso_lap"`, a Redi coefficient that varies in space,
+  `prescribed_flow`, and leapfrog-type time steps.
 - **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
   two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
   top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.

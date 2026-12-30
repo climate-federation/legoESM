@@ -21,7 +21,9 @@ KNOWN DIFFERENCE: in these rows there is no eddy-induced transport and no mixing
 sloping surfaces (a steep-slope floor ``K_iso_steep`` stays, meridionally).  ``K_bih`` acts
 there as the harmonic diffusivity with the same rate for the shortest wave.
 
-LIMITS: switching whole triads off keeps heat and salt and the pairs of fluxes, but in the
+LIMITS: advection stays explicit with its own limit ``U dt / dx <= 1``; the filter takes the
+short waves out of the currents, not a current along the whole row.  At 1 degree and 1800 s
+that is 0.54 m/s in the row at 89.5 degrees.  Switching whole triads off keeps heat and salt and the pairs of fluxes, but in the
 top and bottom level the triad scheme weights the two halves of a pair differently
 (1/2 and 1/4), so beside a narrow row, as beside a step in the sea floor, variance need not
 fall for every field.  A trained coefficient counts with the upper end of its range, so a
@@ -56,43 +58,54 @@ def _top(cfg, scheme: str, name: str) -> float:
     return float(params[name]["bounds"][1])
 
 
-def largest_diffusivities(config, grid) -> tuple[float, float]:
+def _refuse_unsupported(config) -> None:
+    """Configurations the implicit rows cannot stand in for.  ``ValueError`` names them."""
+    gm = config.gm_redi
+    bad = {
+        "outer_integrator other than 'forward_euler' and 'ab2' (it advances tracers over "
+        "another step than the rows are built for)":
+            config.outer_integrator not in ("forward_euler", "ab2"),
+        "prescribed_flow (a held flow is not filtered, so its Courant number is unlimited)":
+            config.prescribed_flow is not None,
+    }
+    if gm is not None:
+        bad.update({
+            "gm_redi.eke (the eddy energy would book a conversion the rows do not make)":
+                gm.eke is not None,
+            "gm_redi.veros_triad_weights (they exceed 1 over uneven layers, so the "
+            "coefficients do not bound the mixing)": gm.veros_triad_weights,
+            "gm_redi.slope_scheme='nemo_iso_lap' (it averages the coefficient over rows)":
+                gm.slope_scheme == "nemo_iso_lap",
+            "a Redi coefficient that varies in space (redi_coefficient, "
+            "kappa_redi_lat_scaling, kappa_redi_diffusive_velocity)":
+                gm.redi_coefficient != "constant" or gm.kappa_redi_lat_scaling
+                or gm.kappa_redi_diffusive_velocity is not None,
+        })
+    named = [k for k, v in bad.items() if v]
+    if named:
+        raise ValueError("use_polar_filter does not support " + "; nor ".join(named))
+
+
+def largest_diffusivities(config) -> tuple[float, float]:
     """Upper bounds of the lateral tracer mixing: harmonic [m^2/s], biharmonic [m^4/s].
 
     Sum of what can act at once: ``K_h``, GM and Redi, each eddy closure with its cap.
     """
-    if config.outer_integrator not in ("forward_euler", "ab2"):
-        raise ValueError(
-            "use_polar_filter supports outer_integrator 'forward_euler' and 'ab2': the "
-            f"implicit rows are built for one step dt, {config.outer_integrator!r} advances "
-            "tracers over another")
+    _refuse_unsupported(config)
     harmonic = _top(config, "HarmonicConfig", "K_h")
     biharmonic = _top(config, "BiharmonicConfig", "K_bih")
     gm = config.gm_redi
     if gm is None:
         return harmonic, biharmonic
-    if gm.eke is not None or gm.veros_triad_weights or gm.slope_scheme == "nemo_iso_lap":
-        raise ValueError(
-            "use_polar_filter does not support gm_redi.eke (the eddy energy would still book "
-            "the conversion in the rows without GM), gm_redi.veros_triad_weights (its weights "
-            "exceed 1 over uneven layers, so the coefficients do not bound the mixing) or "
-            "slope_scheme='nemo_iso_lap' (its explicit and implicit parts average the "
-            "coefficient over rows)")
     skew = [_top(gm, "GMRediConfig", "kappa_GM")]
-    redi = [_top(gm, "GMRediConfig", "kappa_Redi")]
     if gm.visbeck.enabled:
         skew.append(_top(gm.visbeck, "VisbeckConfig", "kappa_max"))
     if gm.treguier.enabled:
         skew.append(_top(gm.treguier, "TreguierConfig", "aei0"))
-    if gm.redi_coefficient != "constant":
-        redi.append(_top(gm, "GMRediConfig", "redi_aht0"))
-    if gm.kappa_redi_diffusive_velocity is not None:       # 1/2 U max(e1, e2)
-        redi.append(0.5 * _top(gm, "GMRediConfig", "kappa_redi_diffusive_velocity")
-                    * float(grid.radius) * max(float(grid.dlon), float(grid.dlat)))
-    along = (max(redi) + _top(gm, "GMRediConfig", "K_iso_steep")) * (
-        2.0 if gm.double_redi_diagonal else 1.0)
+    redi, floor = (_top(gm, "GMRediConfig", n) for n in ("kappa_Redi", "K_iso_steep"))
+    along = (redi + floor) * (2.0 if gm.double_redi_diagonal else 1.0)
     if gm.slope_scheme == "centered" and gm.surface_complement:
-        along += _top(gm, "GMRediConfig", "kappa_Redi")
+        along += redi
     return harmonic + max(skew) + along, biharmonic
 
 
@@ -106,7 +119,7 @@ def _narrow(config, grid, dt, bounds, xp):
 
 def narrow_rows(config, grid, dt: float) -> np.ndarray:
     """The rows at step ``dt``, outside ``jit``; prints them once."""
-    bounds = largest_diffusivities(config, grid)
+    bounds = largest_diffusivities(config)
     rows, _ = _narrow(config, grid, float(dt), bounds, np)
     lat = np.rad2deg(np.asarray(grid.lat, np.float64))
     _print_once(
@@ -126,15 +139,15 @@ def explicit_row_weight(config, grid, dt, bounds=None) -> jax.Array | None:
     ``None`` without the polar filter."""
     if not config.polar_filter.use_polar_filter:
         return None
-    rows, _ = _narrow(config, grid, dt, bounds or largest_diffusivities(config, grid), jnp)
+    rows, _ = _narrow(config, grid, dt, bounds or largest_diffusivities(config), jnp)
     return jnp.where(rows, 0.0, 1.0)
 
 
 def implicit_row_number(config, grid, dt, bounds=None) -> jax.Array:
     """``nu dt / dx^2`` of the implicit solve per row, 0 where the row mixes explicitly."""
-    rows, dx2 = _narrow(config, grid, dt, bounds or largest_diffusivities(config, grid), jnp)
+    rows, dx2 = _narrow(config, grid, dt, bounds or largest_diffusivities(config), jnp)
     nu = config.K_h + 4.0 * config.K_bih / dx2
     gm = config.gm_redi
     if gm is not None:
-        nu = nu + gm.kappa_Redi * (grid.cos_lat if gm.kappa_redi_lat_scaling else 1.0)
+        nu = nu + gm.kappa_Redi
     return jnp.where(rows, nu * dt / dx2, 0.0)

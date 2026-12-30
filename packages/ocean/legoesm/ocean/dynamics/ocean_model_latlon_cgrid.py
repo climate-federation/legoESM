@@ -16503,7 +16503,7 @@ class LatLonCGridOceanModel:
 
         Inside ``jit`` the step is an argument, so all rows poleward of the cutoff are
         solved; those that mix explicitly have the number 0 and get their values back."""
-        bounds = largest_diffusivities(self.config, self.grid)
+        bounds = largest_diffusivities(self.config)
         if bounds == (0.0, 0.0):
             return state
         zc = self.z_coord if z_coord is None else z_coord
@@ -16578,8 +16578,6 @@ class LatLonCGridOceanModel:
         """
         if self.config.outer_integrator != "forward_euler":     # else done in the step
             state = self._mix_tracers_in_narrow_rows(state, dt, grid=grid, z_coord=z_coord)
-        if getattr(self.config, "prescribed_flow", None) is not None:
-            return state    # filtering a held flow would walk it away from its values
         cfg = self.config
         # SPMD: default ``grid=None`` → ``self.grid`` (bit-identical
         # single-device path); a band-local grid is injected by a future

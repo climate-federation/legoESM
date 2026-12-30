@@ -301,24 +301,30 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     gm = GMRediConfig(kappa_GM=800.0, kappa_Redi=700.0,
                       visbeck=VisbeckConfig(enabled=True, kappa_max=2000.0))
     both = base.replace_flat(K_h=1.0e3, gm_redi=gm)
-    assert largest_diffusivities(both, grid) == (3700.0, 0.0)
+    assert largest_diffusivities(both) == (3700.0, 0.0)
     steep = both._replace(gm_redi=gm._replace(double_redi_diagonal=True, K_iso_steep=100.0))
-    assert largest_diffusivities(steep, grid) == (4600.0, 0.0)
+    assert largest_diffusivities(steep) == (4600.0, 0.0)
     centred = both._replace(gm_redi=gm._replace(slope_scheme="centered"))
-    assert largest_diffusivities(centred, grid) == (4400.0, 0.0)
-    for bad in (dict(eke=EKEConfig()), dict(veros_triad_weights=True),
-                dict(slope_scheme="nemo_iso_lap")):
-        with pytest.raises(ValueError, match="use_polar_filter does not support"):
-            largest_diffusivities(both._replace(gm_redi=gm._replace(**bad)), grid)
-    for scheme in ("leapfrog", "nemo_mlf", "swe_rk3"):
-        with pytest.raises(ValueError, match="outer_integrator"):
-            largest_diffusivities(both._replace(outer_integrator=scheme), grid)
+    assert largest_diffusivities(centred) == (4400.0, 0.0)
+    for name, bad in (("eke", dict(eke=EKEConfig())),
+                      ("veros_triad_weights", dict(veros_triad_weights=True)),
+                      ("nemo_iso_lap", dict(slope_scheme="nemo_iso_lap")),
+                      ("varies in space", dict(redi_coefficient="nemo21")),
+                      ("varies in space", dict(kappa_redi_lat_scaling=True)),
+                      ("varies in space", dict(kappa_redi_diffusive_velocity=0.018))):
+        with pytest.raises(ValueError, match=name):
+            largest_diffusivities(both._replace(gm_redi=gm._replace(**bad)))
+    for name, bad in [("outer_integrator", dict(outer_integrator=x))
+                      for x in ("leapfrog", "nemo_mlf", "swe_rk3")] + [
+                          ("prescribed_flow", dict(prescribed_flow="frozen"))]:
+        with pytest.raises(ValueError, match=name):
+            largest_diffusivities(both._replace(**bad))
     assert not narrow_rows(base, grid, 1.0).any()
     out = model._mix_tracers_in_narrow_rows(state, 1.0)
     np.testing.assert_array_equal(out.T.data, state.T.data)
     seen = []
     jax.grad(lambda k: (seen.append(largest_diffusivities(
-        both._replace(gm_redi=gm._replace(kappa_Redi=k)), grid)), k)[1])(700.0)
+        both._replace(gm_redi=gm._replace(kappa_Redi=k)))), k)[1])(700.0)
     assert seen == [(6000.0, 0.0)]
 
 
