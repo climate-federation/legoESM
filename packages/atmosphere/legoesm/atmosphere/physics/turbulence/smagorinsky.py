@@ -125,7 +125,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     diagnostic_heat_flux_full,
     implicit_vertical_diffusion,
-    implicit_vertical_diffusion_dse,
+    dry_static_energy_diffusion_increment,
 )
 
 from legoesm.core.smooth import positive_part_c1, smooth_max, smooth_min, smoothstep_cubic
@@ -162,8 +162,8 @@ __physics_contract__ = {
         "Down-gradient mixing: du_dt ~ (1/rho) d/dz(rho Km du/dz); Km, Kh >= 0 "
         "and vanish where Ri >= Pr_t (Lilly-type stable cutoff). shflx, lhflx are "
         "positive UPWARD from the surface and are injected as the lower "
-        "boundary condition (a source/sink), so the resolved column budget is "
-        "NOT closed. z increases upward; level index -1 is the surface."
+        "boundary condition: column water and energy change only by them, "
+        "momentum by the surface stress. z increases upward; level index -1 is the surface."
     ),
     "conserves": ["moisture", "energy"],   # c_pd T + KE + L_v q against the surface fluxes
     # AD-safe (finite selected reverse-mode VJP via the double-where guard); NOT a
@@ -482,7 +482,7 @@ def smagorinsky_turbulence(
     # adiabatic motion and use raw T-style diffusion.
     u_new = implicit_vertical_diffusion(u, K_half_m, rho, dz, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, K_half_m, rho, dz, dz_half, dt, sflx_v)
-    T_new = implicit_vertical_diffusion_dse(
+    dT_mix = dry_static_energy_diffusion_increment(
         T, K_half_h, rho, dz, dz_half, z_full, dt, sflx_T,
     )
     q_new = implicit_vertical_diffusion(q_v, K_half_h, rho, dz, dz_half, dt, sflx_q)
@@ -491,7 +491,7 @@ def smagorinsky_turbulence(
     du_dt = (u_new - u) / dt
     dv_dt = (v_new - v) / dt
     # The kinetic energy the mixing and the surface stress take out returns as heat.
-    dT_dt = (T_new - T) / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
+    dT_dt = dT_mix / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
     dq_v_dt = (q_new - q_v) / dt
 
     h_pbl = diagnose_pbl_height(T, q_v, u, v, p_full, z_full)

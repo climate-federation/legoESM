@@ -20,7 +20,7 @@ from legoesm.atmosphere.physics.turbulence.config import (  # noqa: E402
     CLUBBLiteConfig, LouisConfig, SmagorinskyConfig,
 )
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (  # noqa: E402
-    implicit_vertical_diffusion_dse, implicit_vertical_diffusion_theta,
+    dry_static_energy_diffusion_increment, implicit_vertical_diffusion_theta,
 )
 from legoesm.core.process_ledger import column_total_energy  # noqa: E402
 
@@ -83,10 +83,21 @@ def test_energy_closes_and_needs_both_parts(name, profile, monkeypatch):
     # Mixing potential temperature does not close (the Lilly form does not mix the stable column).
     if profile != "neutral" and (name, profile) != ("smagorinsky_lilly", "stable"):
         with monkeypatch.context() as m:
-            m.setattr(module, "implicit_vertical_diffusion_dse",
+            m.setattr(module, "dry_static_energy_diffusion_increment",
                       lambda T, K, rho, dz, dzh, z, dt, f: implicit_vertical_diffusion_theta(
-                          T, K, rho, dz, dzh, kw["p_full"], dt, f))
+                          T, K, rho, dz, dzh, kw["p_full"], dt, f) - T)
             assert np.all(np.abs(energy_made(kw, run(name, kw))) > 1e-4)
+
+
+@pytest.mark.parametrize("name", list(SCHEMES))
+def test_energy_closes_in_single_precision(name):
+    """The finite-volume cores run in 32 bit: the heat must not drown in the rounding of T."""
+    kw = column("convective", ncol=16)
+    out = run(name, {k: x.astype(jnp.float32) for k, x in kw.items()})
+    assert out.dT_dt.dtype == jnp.float32
+    made = energy_made(kw, jax.tree.map(lambda x: x.astype(jnp.float64), out))
+    print(name, "32 bit: mean %.4f, rms %.4f W/m2" % (made.mean(), np.sqrt((made ** 2).mean())))
+    assert np.max(np.abs(made)) < 0.1
 
 
 def test_a_dry_adiabat_stays():
@@ -96,9 +107,9 @@ def test_a_dry_adiabat_stays():
     T = kw["T"]
     z_full, z_half = compute_heights_from_sigma(T, kw["p_half"])       # dry
     dz, dzh = z_half[:, :-1] - z_half[:, 1:], z_full[:, :-1] - z_full[:, 1:]
-    new = implicit_vertical_diffusion_dse(T, jnp.full_like(dzh, 30.0), compute_rho(T, kw["p_full"]),
-                                          dz, dzh, z_full, DT, jnp.zeros(T.shape[0]))
-    assert float(jnp.max(jnp.abs(new - T))) < 5e-3
+    dT = dry_static_energy_diffusion_increment(
+        T, jnp.full_like(dzh, 30.0), compute_rho(T, kw["p_full"]), dz, dzh, z_full, DT, jnp.zeros(T.shape[0]))
+    assert float(jnp.max(jnp.abs(dT))) < 5e-3
 
 
 @pytest.mark.parametrize("name", list(SCHEMES))

@@ -76,7 +76,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     diagnostic_heat_flux_full,
     implicit_vertical_diffusion,
-    implicit_vertical_diffusion_dse,
+    dry_static_energy_diffusion_increment,
 )
 
 # Machine-checked scheme contract (see tests/test_physics_contracts.py).
@@ -103,9 +103,9 @@ __physics_contract__ = {
     "sign_convention": (
         "Down-gradient eddy diffusion, Km = l^2*|S|*f_m >= 0, Kh = l^2*|S|*f_h "
         ">= 0; stability functions enhance mixing for Ri<0 (unstable) and "
-        "suppress it for Ri>0 (stable). The column budget is OPEN: the surface "
-        "flux (shflx > 0 upward, lhflx > 0 upward/moistening) is injected as "
-        "the bottom boundary condition, top is zero-flux; z increases upward."
+        "suppress it for Ri>0 (stable). Column water and energy change only by "
+        "the surface flux (shflx > 0 upward, lhflx > 0 upward/moistening), the "
+        "bottom boundary condition; top is zero-flux; z increases upward."
     ),
     "conserves": ["moisture", "energy"],   # c_pd T + KE + L_v q against the surface fluxes
     "differentiable": True,
@@ -390,7 +390,7 @@ def louis_turbulence(
     # stays neutral and mixing makes no energy; moisture and momentum stay in physical space.
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, Km_half, rho, dz_layer, dz_half, dt, sflx_v)
-    T_new = implicit_vertical_diffusion_dse(
+    dT_mix = dry_static_energy_diffusion_increment(
         T, Kh_half, rho, dz_layer, dz_half, z_full, dt, sflx_T,
     )
     q_new = implicit_vertical_diffusion(q_v, Kh_half, rho, dz_layer, dz_half, dt, sflx_q)
@@ -398,7 +398,7 @@ def louis_turbulence(
     du_dt = (u_new - u) / dt
     dv_dt = (v_new - v) / dt
     # The kinetic energy the mixing and the surface stress take out returns as heat.
-    dT_dt = (T_new - T) / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
+    dT_dt = dT_mix / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
 
     # Q1 diagnostic (LES-suite): local down-gradient heat flux F = -Kh·∂θ/∂z (γ=0)
     # with the final (entrainment-augmented) Kh_half.  θ = T·exner_pref [=T/Π].

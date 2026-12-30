@@ -34,7 +34,7 @@ __physics_contract__ = {
         "Implicit (backward-Euler) flux-form vertical diffusion of a column "
         "scalar via the Thomas tridiagonal algorithm; no-flux top boundary "
         "and a prescribed surface-flux bottom boundary. A theta variant "
-        "diffuses potential temperature so a dry adiabat stays neutral."
+        "diffuses potential temperature or dry static energy so a dry adiabat stays neutral."
     ),
     "inputs": {
         "phi": "same as diffused field (m/s, K, or kg/kg)",
@@ -184,7 +184,7 @@ def implicit_vertical_diffusion_theta(
     π = (p/p_ref)^κ relating T = π θ varies with height, so redistributing θ
     redistributes enthalpy unequally between layers.  This is an accepted
     approximation here: its callers close the energy themselves, or should.
-    :func:`implicit_vertical_diffusion_dse` mixes dry static energy instead
+    :func:`dry_static_energy_diffusion_increment` mixes dry static energy instead
     and conserves ``Σ ρ dz c_p T``.
 
     This helper:
@@ -242,7 +242,7 @@ def implicit_vertical_diffusion_theta(
     return theta_new * exner
 
 
-def implicit_vertical_diffusion_dse(
+def dry_static_energy_diffusion_increment(
     T: jax.Array,
     K_half: jax.Array,
     rho: jax.Array,
@@ -252,22 +252,27 @@ def implicit_vertical_diffusion_dse(
     dt: float,
     surface_flux_T: jax.Array,
 ) -> jax.Array:
-    """Implicit vertical diffusion of temperature via dry static energy.
+    """Temperature change [K] of one step of implicit diffusion of dry static energy.
 
     Mixes ``s/c_p = T + g z/c_p``, which like potential temperature is uniform
-    on a dry adiabat.  The heights are fixed during the step, so the flux form
-    gives ``Σ ρ dz c_p (T_new - T) = dt * c_p * surface_flux_T`` to round-off:
-    mixing makes no energy (potential temperature does, the work against
-    buoyancy that no store pays for).  CAM's ``compute_vdiff`` and
-    ``holtslag_boville`` mix the same variable.
+    on a dry adiabat.  The heights are fixed during the step, so the change of
+    ``s/c_p`` is the change of ``T`` and the flux form gives
+    ``Σ ρ dz c_p dT = dt * c_p * surface_flux_T`` to round-off: mixing makes no
+    energy (potential temperature does, the work against buoyancy that no store
+    pays for).  :func:`cam_compute_vdiff` below mixes the same variable.
 
-    Arguments and return value as :func:`implicit_vertical_diffusion_theta`,
+    The system is solved for the change itself, ``A dT = dt * (convergence of the
+    flux of s now) + surface flux``: in 32 bit, ``s_new - s`` would lose it in the
+    rounding of ``s``.  Arguments as :func:`implicit_vertical_diffusion_theta`,
     with the full-level heights ``z_full`` [m] in place of the pressure.
     """
-    s_over_cp = T + constants.g * jnp.asarray(z_full, T.dtype) / constants.c_pd
-    s_new = implicit_vertical_diffusion(
-        s_over_cp, K_half, rho, dz, dz_half, dt, surface_flux_T)
-    return T + (s_new - s_over_cp)
+    ds = (T[:, :-1] - T[:, 1:]) + constants.g / constants.c_pd * (z_full[:, :-1] - z_full[:, 1:])
+    down = 0.5 * (rho[:, :-1] + rho[:, 1:]) * K_half * ds / dz_half      # flux of s/c_p, positive downward
+    into = jnp.pad(down, ((0, 0), (1, 0))) - jnp.pad(down, ((0, 0), (0, 1)))
+    into = into.at[:, -1].add(surface_flux_T)
+    explicit = (dt * into / (rho * dz)).astype(T.dtype)
+    return implicit_vertical_diffusion(
+        explicit, K_half, rho, dz, dz_half, dt, jnp.zeros_like(surface_flux_T))
 
 
 def diagnostic_heat_flux_full(
