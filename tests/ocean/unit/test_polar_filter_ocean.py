@@ -6,18 +6,16 @@ poles), so explicit advection/metric terms violate CFL poleward and the cold-sta
 blows up regardless of integrator.  ``LatLonCGridOceanModel._apply_polar_filter``
 truncates the zonal Fourier modes above the per-latitude CFL cap poleward of the
 cutoff, reusing the shared ``grids.polar_filter`` (already used by the atmosphere
-C-grid).  It is mask-aware (land filled with the ocean zonal mean before the FFT,
-restored after) and exactly conserves the per-latitude ocean zonal mean.
+C-grid).  It filters the currents and leaves temperature, salinity and sea level alone.
 
 Tests (direct on the leaf ``_apply_polar_filter`` + the ``step`` gate):
-  * tracer (T,S) per-latitude ocean zonal mean is conserved to round-off;
-  * land cells are bit-unchanged;
-  * a high zonal-wavenumber mode poleward of the cutoff is damped;
-  * a sub-cutoff (equatorward) latitude is left ~unchanged (full passband);
+  * T, S and sea level come back bit for bit;
+  * the zonal mean of u over the wet faces of a row is kept, land is unchanged;
+  * a high zonal-wavenumber mode poleward of the cutoff is damped, a low one kept;
+  * a latitude equatorward of the cutoff is left ~unchanged (full passband);
   * the periodic u-face wrap column is preserved (u[:, n_lon] == u[:, 0]);
-  * all prognostic field shapes are preserved;
-  * gating: default config has the filter OFF (bit-exact legacy); a poleward
-    high-k mode survives a step with the filter off and is damped with it on.
+  * gating: off by default; a poleward high-k mode of u survives a step with the
+    filter off and is damped with it on.
 """
 
 from __future__ import annotations
@@ -63,80 +61,65 @@ def test_default_filter_off():
     assert cfg.polar_filter.polar_filter_cutoff_lat_deg == pytest.approx(60.0)
 
 
-def _set_T(state, arr):
-    return state._replace(T=state.T.replace(data=jnp.asarray(arr)))
+def _with(state, name, arr):
+    return state._replace(**{name: getattr(state, name).replace(data=jnp.asarray(arr))})
 
 
-def test_tracer_zonal_mean_conserved():
-    """Per-latitude, per-level OCEAN zonal mean of T,S preserved to round-off."""
-    grid, state, model = _model()
-    land = np.asarray(state.land_mask.data)  # (n_lat, n_lon)
+def _wave(state, name, j, k_hi, k_lo=3):
+    x = np.array(getattr(state, name).data)
+    n = state.T.data.shape[1]
+    lon = np.arange(x.shape[1])
+    x[j, :, 0] = 0.3 + 0.1 * np.cos(2 * np.pi * k_hi * lon / n) + 0.1 * np.cos(2 * np.pi * k_lo * lon / n)
+    return _with(state, name, x)
+
+
+def _row(grid, lat):
+    return int(np.argmin(np.abs(np.rad2deg(np.asarray(grid.lat)) - lat)))
+
+
+def test_heat_salt_and_sea_level_are_left_alone():
+    """Budget: the filter moves no heat, salt or water, through land, sills or at all."""
+    _, state, model = _model()
     rng = np.random.default_rng(0)
-    T = np.array(state.T.data)
-    T = T + rng.standard_normal(T.shape) * 2.0  # rich zonal structure
-    state = _set_T(state, T)
-
+    for name in ("T", "S", "eta", "u", "v"):
+        x = np.array(getattr(state, name).data)
+        state = _with(state, name, x + 0.1 * rng.standard_normal(x.shape))
     out = model._apply_polar_filter(state, 900.0)
-    To = np.asarray(out.T.data)
-
-    w = land[:, :, None]
-    cnt = np.maximum(w.sum(axis=1, keepdims=True), 1.0)
-    mean_in = (T * w).sum(axis=1, keepdims=True) / cnt
-    mean_out = (To * w).sum(axis=1, keepdims=True) / cnt
-    assert np.allclose(mean_in, mean_out, atol=1e-9, rtol=0), \
-        np.abs(mean_in - mean_out).max()
+    for name in ("T", "S", "eta"):
+        np.testing.assert_array_equal(getattr(out, name).data, getattr(state, name).data)
+    for name in ("u", "v"):
+        assert np.abs(np.asarray(getattr(out, name).data - getattr(state, name).data)).max() > 0.01
 
 
-def test_land_cells_unchanged():
-    """Land cells are restored bit-exactly to their input value."""
-    grid, state, model = _model()
-    land = np.asarray(state.land_mask.data)
-    assert land.min() < 0.5, "test needs some land cells (raise land threshold?)"
-    T = np.array(state.T.data)
-    T[land < 0.5, :] = -999.0  # sentinel on land
-    state = _set_T(state, T)
-    out = np.asarray(model._apply_polar_filter(state, 900.0).T.data)
-    assert np.all(out[land < 0.5, :] == -999.0)
+def test_row_mean_of_u_is_kept_and_land_is_unchanged():
+    _, state, model = _model()
+    wet = np.asarray(state.u_mask.data)[:, :-1] > 0.5
+    assert not wet.all()
+    u = np.random.default_rng(0).standard_normal(state.u.data.shape)
+    u[:, -1] = u[:, 0]
+    out = np.asarray(model._apply_polar_filter(_with(state, "u", u), 900.0).u.data)[:, :-1]
+    u = u[:, :-1]
+    np.testing.assert_array_equal(out[~wet], u[~wet])
+    n = np.maximum(wet.sum(1), 1)[:, None]
+    np.testing.assert_allclose((out * wet[..., None]).sum(1) / n, (u * wet[..., None]).sum(1) / n, atol=1e-6)
 
 
 def test_highk_poleward_damped():
-    """A high zonal-wavenumber mode poleward of the cutoff is damped; a low-k
-    mode at the same latitude is kept."""
     grid, state, model = _model(land_lat_threshold=89.0)  # full-ocean band at 71
-    lat_deg = np.rad2deg(np.asarray(grid.lat))
-    j = int(np.argmin(np.abs(lat_deg - 71.0)))  # poleward of 60 cutoff
-    assert abs(lat_deg[j]) > 60.0
-    n_lon = grid.n_lon
-    lon = np.arange(n_lon)
-    k_hi, k_lo = 20, 3  # k_max(71 deg, dt=900) ~ 12 -> hi cut, lo kept
-    T = np.array(state.T.data)
-    T[j, :, 0] = 10.0 + np.cos(2 * np.pi * k_hi * lon / n_lon) \
-        + np.cos(2 * np.pi * k_lo * lon / n_lon)
-    state = _set_T(state, T)
-    out = np.asarray(model._apply_polar_filter(state, 900.0).T.data)
-
-    amp_in = np.abs(np.fft.rfft(T[j, :, 0]))
-    amp_out = np.abs(np.fft.rfft(out[j, :, 0]))
-    assert amp_out[k_hi] < 0.1 * amp_in[k_hi]          # high-k strongly damped
-    assert amp_out[k_lo] > 0.9 * amp_in[k_lo]          # low-k preserved
-    # zonal mean (k=0) kept; tol is float32 (model compute precision) FFT round-trip
-    assert amp_out[0] == pytest.approx(amp_in[0], rel=1e-4)
+    j, k_hi, k_lo = _row(grid, 71.0), 20, 3  # k_max(71 deg, dt=900) ~ 12
+    state = _wave(state, "u", j, k_hi, k_lo)
+    out = model._apply_polar_filter(state, 900.0)
+    a, b = (np.abs(np.fft.rfft(np.asarray(s.u.data)[j, :-1, 0])) for s in (state, out))
+    assert b[k_hi] < 0.1 * a[k_hi] and b[k_lo] > 0.9 * a[k_lo]
+    assert b[0] == pytest.approx(a[0], rel=1e-4)
 
 
 def test_equatorward_unchanged():
-    """A latitude equatorward of the cutoff is left ~unchanged (full passband)."""
     grid, state, model = _model(land_lat_threshold=89.0)
-    lat_deg = np.rad2deg(np.asarray(grid.lat))
-    j = int(np.argmin(np.abs(lat_deg - 0.0)))  # equator, well within cutoff
-    assert abs(lat_deg[j]) < 60.0
-    n_lon = grid.n_lon
-    lon = np.arange(n_lon)
-    T = np.array(state.T.data)
-    T[j, :, 0] = 20.0 + np.cos(2 * np.pi * 18 * lon / n_lon)  # high-k at equator
-    state = _set_T(state, T)
-    out = np.asarray(model._apply_polar_filter(state, 900.0).T.data)
-    # full passband equatorward -> identity up to float32 FFT round-trip
-    assert np.allclose(out[j, :, 0], T[j, :, 0], atol=1e-3)
+    j = _row(grid, 0.0)
+    state = _wave(state, "u", j, 18)
+    out = np.asarray(model._apply_polar_filter(state, 900.0).u.data)
+    np.testing.assert_allclose(out[j], np.asarray(state.u.data)[j], atol=1e-6)
 
 
 def test_u_wrap_and_shapes_preserved():
@@ -156,29 +139,11 @@ def test_u_wrap_and_shapes_preserved():
 
 
 def test_step_gating_off_vs_on():
-    """A poleward high-k surface mode survives a step with the filter OFF and is
-    damped with it ON."""
-    n_lon = 48
-    lon = np.arange(n_lon)
-    k_hi = 20
-
-    def _seed(grid, state):
-        lat_deg = np.rad2deg(np.asarray(grid.lat))
-        j = int(np.argmin(np.abs(lat_deg - 71.0)))
-        T = np.array(state.T.data)
-        T[j, :, 0] += np.cos(2 * np.pi * k_hi * lon / n_lon)
-        return _set_T(state, T), j
-
-    g0, s0, m0 = _model(use_polar_filter=False, land_lat_threshold=89.0,
-                        n_lon=n_lon)
-    s0, j = _seed(g0, s0)
-    out0 = np.asarray(m0.step(s0, 900.0).T.data)
-    amp_off = np.abs(np.fft.rfft(out0[j, :, 0]))[k_hi]
-
-    g1, s1, m1 = _model(use_polar_filter=True, land_lat_threshold=89.0,
-                        n_lon=n_lon)
-    s1, j = _seed(g1, s1)
-    out1 = np.asarray(m1.step(s1, 900.0).T.data)
-    amp_on = np.abs(np.fft.rfft(out1[j, :, 0]))[k_hi]
-
-    assert amp_on < 0.2 * amp_off  # filter ON strongly damps the poleward high-k
+    """A poleward high-k mode of u survives a step with the filter OFF and is damped with it ON."""
+    amp = []
+    for on in (False, True):
+        grid, state, model = _model(use_polar_filter=on, land_lat_threshold=89.0)
+        j = _row(grid, 71.0)
+        out = np.asarray(model.step(_wave(state, "u", j, 20), 900.0).u.data)
+        amp.append(np.abs(np.fft.rfft(out[j, :-1, 0]))[20])
+    assert amp[1] < 0.2 * amp[0]

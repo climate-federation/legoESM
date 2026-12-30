@@ -44,7 +44,6 @@ from legoesm.grids.latlon import ensure_geometry as _ensure_geometry
 from legoesm.grids.operators_latlon_cgrid import compute_vertex_mask, fold_pivot_half_row
 from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
-    fourier_filter,
     fourier_filter_3d,
 )
 from legoesm.ocean.advection_som import som_advect_tracers
@@ -16479,7 +16478,7 @@ class LatLonCGridOceanModel:
 
     def _apply_polar_filter(self, state: LatLonCGridOceanState, dt: float,
                             *, grid=None) -> LatLonCGridOceanState:
-        """Apply the mask-aware Fourier polar filter to the prognostic fields.
+        """Apply the mask-aware Fourier polar filter to the currents.
 
         A global lat-lon ocean has ``dx = R*dlon*cos(lat) -> 0`` at the poles, so
         explicit advection/metric terms violate CFL poleward and the cold-start
@@ -16489,50 +16488,39 @@ class LatLonCGridOceanModel:
         Fourier wavenumbers above the CFL cap ``k_max = sf*sqrt(3)*R*cos(lat)/
         (c_max*dt)``.
 
+        TEMPERATURE, SALINITY AND SEA LEVEL ARE NOT FILTERED.  A Fourier filter
+        along a row of an ocean mixes through land, islands and sills, and with the
+        2-D land mask also what is stored below the sea floor: +2.5e5 W/m2 in the
+        global mean at the first step from a real ocean state.  Smoothing the sea
+        level moves water between columns without its heat and salt.  The filtered
+        currents carry all three in flux form, which conserves them.
+
         MASK-AWARE: a naive zonal FFT over a basin with continents would smear
-        land zeros into adjacent ocean and couple basins across land.  So for each
-        field, land cells are first filled with the per-latitude (per-level) OCEAN
-        zonal mean, the filter is applied, and land cells are then restored to
-        their original value.
+        land zeros into adjacent ocean.  So land faces are first filled with the
+        per-latitude (per-level) zonal mean of the wet faces, the filter is applied,
+        and land is restored to its original value.  The mean over the wet faces of
+        the row is kept (no spurious net zonal current); the filter does take
+        kinetic energy.
 
-        CONSERVATION: the ``k=0`` (zonal-mean) mode is never truncated, so the
-        filter preserves the zonal mean of the *filled* field; but discarding the
-        filtered values that landed on land positions perturbs the OCEAN-only zonal
-        mean, so we add back the per-latitude ocean-mean deficit, restoring the
-        exact per-latitude WET-CELL zonal MEAN.  Because cell area is constant in
-        longitude within a row, for ``eta`` this conserves the per-row ocean volume
-        exactly, and for ``u`` it preserves the zonal-mean flow (no spurious net
-        zonal current).  For ``T``/``S`` it conserves the per-row, per-level
-        unweighted wet-cell mean, which equals the area·thickness-weighted tracer
-        content EXACTLY only where the layer thickness is zonally uniform (full
-        cells, rigid lid); under partial cells / z* ``eta`` the per-row content is
-        conserved only approximately (residual bounded by the partial-cell/z*
-        thickness fraction).  This is a stability filter, not a flux operator, and
-        runs after the conservation fixer; the residual is small and acceptable.
+        The 2-D face masks are used at every level, as ``momentum_face_mask="2d"``
+        does: velocities below the shallower sea floor are read as water.
 
-        Vertical masking: 2D ``land_mask``/``u_mask``/``v_mask`` are used at every
-        level (not the partial-cell 3D wet mask).  Below-seafloor slots are inert
-        in the dynamics, so filtering them is harmless for the prognostic update;
-        if a future diagnostic reads those slots, switch to ``compute_face_masks_3d``.
-
-        Dynamical caveat: filtering prognostic ``u``/``v``/``eta`` every step is a
-        standard polar-filter practice but the latitude-dependent zonal filter does
-        not commute with meridional differencing, so it can perturb discrete
-        geostrophic balance poleward of the cutoff.  This is validated by the
-        cold-start run + a visual/noise check, not asserted a priori.
+        Dynamical caveat: the latitude-dependent zonal filter does not commute with
+        meridional differencing, so it can perturb discrete geostrophic balance
+        poleward of the cutoff.
 
         Staggering:
-          * ``T``, ``S`` cell-centered (n_lat, n_lon, nlev) -> cell mask, land_mask
-          * ``v`` v-face       (n_lat+1, n_lon, nlev)        -> v-face mask, v_mask
-          * ``u`` u-face       (n_lat, n_lon+1, nlev)        -> cell mask on the
-            periodic interior ``u[:, :-1]`` (last col == first), then re-wrapped
-          * ``eta`` 2D cell-centered (n_lat, n_lon)          -> cell mask, land_mask
+          * ``v`` v-face (n_lat+1, n_lon, nlev) -> v-face mask, v_mask
+          * ``u`` u-face (n_lat, n_lon+1, nlev) -> cell mask on the periodic
+            interior ``u[:, :-1]`` (last col == first), then re-wrapped
 
         LIMITATION: even mask-aware, a lat-lon grid cannot be fully faithful in
         the land-locked Arctic (residual cross-pole basin coupling); the faithful
         OMIP path uses the ORCA tripole.  This keeps the lat-lon grid STABLE and
         good for a tropics/mid-lat/SH comparison.
         """
+        if getattr(self.config, "prescribed_flow", None) is not None:
+            return state    # filtering a held flow would walk it away from its values
         cfg = self.config
         # SPMD: default ``grid=None`` → ``self.grid`` (bit-identical
         # single-device path); a band-local grid is injected by a future
@@ -16577,42 +16565,16 @@ class LatLonCGridOceanModel:
             filt = filt + (zmean - filt_mean)
             return jnp.where(wet > 0.0, filt, data)
 
-        def _masked_filter_2d(data, wet2d, fmask):
-            wet = wet2d
-            ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
-            zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
-            filled = jnp.where(wet > 0.0, data, zmean)
-            filt = fourier_filter(filled, _grid, fmask)
-            filt_mean = jnp.sum(filt * wet, axis=1, keepdims=True) / ocean_cnt
-            filt = filt + (zmean - filt_mean)
-            return jnp.where(wet > 0.0, filt, data)
-
-        land = state.land_mask.data    # (n_lat, n_lon) 1=ocean
         u_mask = state.u_mask.data     # (n_lat, n_lon+1)
         v_mask = state.v_mask.data     # (n_lat+1, n_lon)
 
-        T = _masked_filter_3d(state.T.data, land, mask_c)
-        S = _masked_filter_3d(state.S.data, land, mask_c)
-        # Prescribed-flow lever (STATIC config gate): filter TRACERS only.
-        # Filtering the pinned u/v/eta would UNPIN the prescribed circulation
-        # (repeated zonal Fourier truncation walks a "frozen" flow away from
-        # the held values step after step); the pinned flow needs no polar
-        # CFL filter because it never evolves.  T/S keep the stability filter
-        # — their advection under "frozen" still crosses converging meridians.
-        if getattr(self.config, "prescribed_flow", None) is not None:
-            return state._replace(
-                T=state.T.replace(data=T), S=state.S.replace(data=S))
         v = _masked_filter_3d(state.v.data, v_mask, mask_v)
         # u-face is periodic with a duplicated wrap column (u[:, n_lon] == u[:, 0]);
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
         u_int = _masked_filter_3d(state.u.data[:, :-1], u_mask[:, :-1], mask_c)
         u = jnp.concatenate([u_int, u_int[:, 0:1]], axis=1)
-        eta = _masked_filter_2d(state.eta.data, land, mask_c)
-
         return state._replace(
-            T=state.T.replace(data=T), S=state.S.replace(data=S),
-            u=state.u.replace(data=u), v=state.v.replace(data=v),
-            eta=state.eta.replace(data=eta))
+            u=state.u.replace(data=u), v=state.v.replace(data=v))
 
     def _apply_freeze_floor(self, state: LatLonCGridOceanState
                             ) -> LatLonCGridOceanState:
