@@ -486,9 +486,7 @@ def test_chunked_grad_equals_single_batch_slow():
         target=jnp.asarray(observed, dtype=jnp.float64),
         extractor=tcp._soc_extractor, weight=1.0)}
     bundle = {"table": table, "losses": losses, "cover_weight": cover}
-    # Two years, a 6 h step (keeps daylight): the split arithmetic does not
-    # depend on either, and the run time was most of this test's cost.
-    spin = {"n_spinup": 2, "n_verify": 2, "dt": 21600.0, "n_layers": 6,
+    spin = {"n_spinup": 4, "n_verify": 2, "dt": 7200.0, "n_layers": 6,
             "soil_depth": 2.0}
     params = tcp.build_carbon_trainables(som_only=True)
 
