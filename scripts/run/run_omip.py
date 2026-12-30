@@ -2938,8 +2938,8 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         state["enable_freeze_cap"] = False
         # Rheology + ITD are CLI-selectable (--ice-dynamics / --ice-categories
         # and the --ice-* parameter overrides).  The defaults reproduce the
-        # historical slab (dynamics="none", n_categories=1) bit-for-bit, so an
-        # existing command line is unaffected; a run that wants FESOM-like ice
+        # historical slab (dynamics="none", n_categories=1); its freezing point
+        # is --ice-freeze-scheme.  A run that wants FESOM-like ice
         # asks for it explicitly.  stability_scheme only takes effect if
         # bulk_scheme is switched to a MOST-family scheme.
         _ice_dynamics = str(args.ice_dynamics)
