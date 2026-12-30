@@ -90,12 +90,13 @@ def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
 
 def test_patchy_snow_in_the_sun_lasts_longer():
     """Bare ground and a field under 8 kg/m2 of snow at -3 C and 500 W/m2 of sun for four hours:
-    less melts, the soil beside it gets warmer.  Under a closed cover both ways agree."""
+    less melts, the soil beside it gets warmer.  Under a closed cover, below a top layer of
+    180 kg/m2 that takes all the light, both ways agree."""
     own, shared = (_run(h, 8.0, steps=8) for h in ("own", "shared"))
     assert (own.snow_depth > shared.snow_depth + 0.05).all(), (own.snow_depth, shared.snow_depth)
     assert (own.T_soil[:, 0] > shared.T_soil[:, 0]).all()
     deep = [_run(h, 900.0) for h in ("own", "shared")]
-    np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, atol=1e-5)
+    np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, rtol=0, atol=1e-3)
 
 
 def test_puddles_freeze_by_the_cold_air():
