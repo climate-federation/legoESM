@@ -104,6 +104,11 @@ All notable changes to legoESM. Format roughly follows
   reproduce or extend an older run name it. Restarts record the scheme and warn when it changes.
   **Results change.**
 
+- **The same freezing point in the coupled driver over a dynamic ocean and in the JRA55 lane of
+  `run_omip.py` (#3483).** `CoupledConfig.ice_freeze_scheme` / `--ice-freeze-scheme`, default `unesco`,
+  `constant` = the fixed value; a slab ocean keeps the fixed value. In `run_omip.py` it also sets the
+  temperature floor and `--frazil`, which now uses the pressure of the actual cell. **Results change.**
+
 - **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
   (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
   Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
