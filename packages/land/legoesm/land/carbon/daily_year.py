@@ -1,0 +1,95 @@
+"""The carbon pools of a year in two steps a day, driven by the photosynthesis of an hourly run.
+
+The carbon pools act on the hourly land model through their leaf area, and the model on the pools through
+photosynthesis and temperature.  A year of all places through the hourly model with its gradient takes a graphics
+card most of an hour, the pools alone take a few processor cores a second.  So plant parameters can be fitted here
+first, with the photosynthesis of the hourly model written as
+
+    GPP = potential(month, place) * (1 - exp(-0.5 LAI)) * capacity^0.45 * slope^0.15
+
+(LAI of the plant-covered part, capacity and slope: ``leaf_capacity_scale`` and ``stomatal_slope_scale``).  The
+potential comes from the monthly means of an hourly run, whatever its parameters
+(:func:`potential_photosynthesis`).  An hourly run with the fitted parameters shows what is left out, a wetter soil
+under fewer leaves or another canopy temperature, and gives the next potential.
+
+Each day has a step in the light, with the photosynthesis of the day, and one in the dark without any: the hourly
+model calls the carbon step in every hour, so a night's respiration is paid from the labile pool there and here.
+
+SIGN CONVENTION: as :func:`legoesm.land.carbon.carbon_cycle.step_carbon`, whose steps these are; the budget
+of every step closes there, and the returned CO2 flux is positive upward.
+
+KNOWN DIFFERENCES from the hourly model, four free years at 4,184 places of the 2 degree grid, squared error over the
+variance of the hourly run: with the parameters that gave the potential .3 to 1 % for leaf area, .1 to .3 % for
+photosynthesis; with leaf capacity 6 % and leaf area a quarter lower .3 to .9 % and .2 to .6 %; with 17 % and two
+thirds lower up to 6 and 7 %.
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from legoesm.core.solar import half_day_angle, solar_declination
+from legoesm.land.carbon.carbon_cycle import step_carbon
+from legoesm.land.carbon.fire import burning_at
+from legoesm.land.observation_operators import DAYS_IN_MONTH, SECONDS_PER_DAY
+
+__physics_contract__ = {
+    "summary": "One year of the DALEC990 pools in a light and a dark step a day with photosynthesis scaled from an hourly run.",
+    "inputs": {"pools": "CarbonState [gC/m2]", "potential": "photosynthesis under a closed canopy [gC/m2/day], (12, place)",
+               "temperature, precipitation": "of the air [K] and [kg/m2/s], means of every day, (365, place)"},
+    "outputs": {"leaf_carbon": "monthly mean [gC/m2]", "gpp": "monthly mean [gC/m2/day]", "end": "CarbonState [gC/m2]", "co2": "net flux of the year [kgCO2/m2]"},
+    "sign_convention": "gpp positive into the plants, co2 positive to the atmosphere",
+    "conserves": "carbon: end - start = -co2, in carbon",
+    "differentiable": True,
+    "reference": "fitted to hourly free runs of this land model with five parameter sets, 2016-2019",
+    "idealized_test": "tests/land/unit/test_daily_year.py",
+}
+
+# --- response of monthly photosynthesis in the hourly model (five free runs, 4,692 places: 96 to 99.9 % of the changes) ---
+_EXTINCTION = 0.5                 # of light in the leaves, per LAI [1]
+_CAPACITY_POWER = 0.45            # with the slope's: .5 along the move of both that the runs share
+_SLOPE_POWER = 0.15
+# --- numerics ---
+_SHORTEST_PART = 0.05             # of a day that counts as light or as dark, so that polar days and nights keep both steps
+_BARE = 1e-3                      # LAI below which a run says nothing about the potential
+
+
+def _use_of_light(lai, capacity_scale, slope_scale):
+    return -jnp.expm1(-_EXTINCTION * lai) * capacity_scale ** _CAPACITY_POWER * slope_scale ** _SLOPE_POWER
+
+
+def potential_photosynthesis(gpp, lai, capacity_scale, slope_scale):
+    """What photosynthesis [gC/m2/day] would be under a closed canopy with the table's leaves, from what an hourly run had; 0 where it had no leaves."""
+    leafy = lai > _BARE
+    return jnp.where(leafy, gpp / _use_of_light(jnp.where(leafy, lai, 1.0), capacity_scale, slope_scale), 0.0)
+
+
+def daily_year(pools, config, potential, temperature, precipitation, lat, burned_area=None):
+    """(monthly leaf carbon [gC/m2], monthly photosynthesis [gC/m2/day], net CO2 of the year [kgCO2/m2]), end pools.
+
+    ``burned_area`` (12, place) is given exactly when ``config.fire`` is.
+    """
+    n = lat.shape[0]
+    days = sum(DAYS_IN_MONTH)
+    month = jnp.repeat(jnp.arange(12), jnp.asarray(DAYS_IN_MONTH), total_repeat_length=days)
+    none = jnp.zeros(n)
+
+    @jax.checkpoint
+    def day(pools, xs):
+        doy, m, warmth, rain = xs
+        gpp = potential[m] * _use_of_light(pools.C_fol / config.LCMA, config.leaf_capacity_scale, config.stomatal_slope_scale)
+        light = half_day_angle(lat, solar_declination(doy + 1.0)) / jnp.pi
+        light = jnp.clip(light, _SHORTEST_PART, 1.0 - _SHORTEST_PART)
+        co2 = none
+        for part, rate in ((light, gpp / light), (1.0 - light, none)):
+            dt = part * SECONDS_PER_DAY
+            pools, flux = step_carbon(
+                pools, none, warmth, none, none, lat, doy, rain, config, dt, gpp_override=rate / SECONDS_PER_DAY,
+                burning=None if burned_area is None else burning_at(burned_area, doy, dt))
+            co2 = co2 + flux * dt
+        return pools, (pools.C_fol, gpp, co2)
+
+    end, (leaf_carbon, gpp, co2) = jax.lax.scan(day, pools, (jnp.arange(days, dtype=lat.dtype), month, temperature, precipitation))
+    monthly = lambda daily: jnp.zeros((12, n)).at[month].add(daily) / jnp.asarray(DAYS_IN_MONTH)[:, None]  # noqa: E731
+    return (monthly(leaf_carbon), monthly(gpp), co2.sum(0)), end

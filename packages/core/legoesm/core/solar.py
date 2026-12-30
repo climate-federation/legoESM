@@ -254,6 +254,14 @@ def solar_declination(
     return obliquity_rad * jnp.sin(2.0 * jnp.pi * (day_of_year - _SOLSTICE_OFFSET_DAYS) / _DAYS_PER_YEAR)
 
 
+def half_day_angle(lat: jnp.ndarray, declination: jnp.ndarray) -> jnp.ndarray:
+    """Half the day length as an angle [radians]: 0 in the polar night, pi on the polar day."""
+    lat = jnp.clip(lat, -0.5 * jnp.pi + 1e-6, 0.5 * jnp.pi - 1e-6)   # tan is finite at the poles
+    x = -jnp.tan(lat) * jnp.tan(declination)
+    rises = jnp.abs(x) < 1.0
+    return jnp.where(rises, jnp.arccos(jnp.where(rises, x, 0.0)), jnp.where(x > 0.0, 0.0, jnp.pi))
+
+
 def cos_zenith_angle(
     lat: jnp.ndarray,
     lon: jnp.ndarray,

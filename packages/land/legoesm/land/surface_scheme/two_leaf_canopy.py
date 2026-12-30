@@ -29,7 +29,7 @@ import jax.numpy as jnp
 from legoesm.core.bulk_flux import surface_reference_state
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
-from legoesm.core.solar import CIRCULAR_ORBIT_OBLIQUITY_DEG, solar_declination
+from legoesm.core.solar import CIRCULAR_ORBIT_OBLIQUITY_DEG, half_day_angle, solar_declination
 from legoesm.land.canopy.config import (
     CLM5_LEAF_WIDTH,
     CanopyConfig,
@@ -270,13 +270,8 @@ def photoperiod_factor(lat, doy):
     declination is ``core.solar.solar_declination``'s single harmonic with its own
     maximum (23.45 degrees), not CLM's orbit (at most 0.26 degrees apart).
     """
-    lat = jnp.clip(lat, -0.5 * jnp.pi + 1e-6, 0.5 * jnp.pi - 1e-6)   # tan is finite at the poles
-    def half_day(declination):
-        x = -jnp.tan(lat) * jnp.tan(declination)
-        rises = jnp.abs(x) < 1.0                     # else polar night (0) or polar day (pi)
-        return jnp.where(rises, jnp.arccos(jnp.where(rises, x, 0.0)), jnp.where(x > 0.0, 0.0, jnp.pi))
-    longest = half_day(jnp.sign(lat) * CIRCULAR_ORBIT_OBLIQUITY_DEG * constants.DEG_TO_RAD)
-    return jnp.clip((half_day(solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
+    longest = half_day_angle(lat, jnp.sign(lat) * CIRCULAR_ORBIT_OBLIQUITY_DEG * constants.DEG_TO_RAD)
+    return jnp.clip((half_day_angle(lat, solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
 
 
 def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, leaf_stress_fn):

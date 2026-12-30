@@ -94,7 +94,7 @@ output:
   - name: monthly
     freq: monthly
     average: mean
-    vars: [GPP, NBP, LAI, reverted, reverted_carbon, held_water, held_energy]
+    vars: [GPP, NBP, LAI, T_air, precip, reverted, reverted_carbon, held_water, held_energy]   # the first five but NBP drive the fit in daily steps
   - name: annual
     freq: annual
     average: mean
