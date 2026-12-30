@@ -248,9 +248,22 @@ class TestSaltMassConservation:
         # close and nothing compensates chemically.
         with pytest.raises(ValueError, match="fix_eta_drift"):
             self._setup("real_freshwater", fix_eta_drift=False)
-        # ...and the same config is still ACCEPTED under the virtual closure,
-        # so the guard is scoped to real mode rather than a blanket ban.
+        # The default closure is there without water too: refused when water arrives.
         self._setup("virtual_salt_flux", fix_eta_drift=False)
+        with pytest.raises(ValueError, match="needs fix_eta_drift=True"):
+            self._run("virtual_salt_flux", fix_eta_drift=False)
+
+    @pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
+    def test_ab2_refuses_water_on_a_moving_volume(self, closure):
+        """It extrapolates the dilution but not the thickness: rain would remove salt."""
+        import jax.numpy as jnp
+        from legoesm.ocean.freshwater import FreshwaterForcing
+        _, _, st, model, _ = self._setup(closure, outer_integrator="ab2",
+                                         barotropic_solver="implicit_cn")
+        model.step(st, 300.0)
+        rain = FreshwaterForcing(*[jnp.full(st.eta.data.shape, 1e-5)] * 4)
+        with pytest.raises(ValueError, match="outer_integrator='ab2'"):
+            model.step(st, 300.0, freshwater=rain)
 
     def test_nemo_literal_continuity_admits_the_unprojected_real_closure(self):
         """Decision 35: NEMO adds emp locally (sshwzv.f90:137) and never

@@ -165,6 +165,7 @@ from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.freshwater import (
+    check_moving_volume_takes_the_water,
     fixer_config,
     freshwater_eta_tendency,
     net_freshwater_flux,
@@ -8382,6 +8383,8 @@ class LatLonCGridOceanModel:
         F_slow_eta = None
         _F_fw_rate_now = None
         if freshwater is not None and _cfg_b.freshwater_closure != "none":
+            if not volume_is_fixed(_cfg_b, _zc):
+                check_moving_volume_takes_the_water(_cfg_b)
             F_slow_eta = freshwater_eta_tendency(
                 freshwater, _cfg_b.rho_0,
             ) * state.land_mask.data

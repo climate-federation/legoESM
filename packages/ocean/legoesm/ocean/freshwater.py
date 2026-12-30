@@ -247,6 +247,26 @@ def volume_is_fixed(config, z_coord=None) -> bool:
             or bool(getattr(z_coord, "linear_free_surface", False)))
 
 
+def check_moving_volume_takes_the_water(config) -> None:
+    """Refuse a step with water whose layers would not get all of it, or not once.
+
+    The C-grid cores call it when water arrives on a moving volume: a model without water
+    may use these options."""
+    barotropic = config.barotropic
+    if (not config.fix_eta_drift and barotropic.barotropic_solver == "explicit_substep"
+            and barotropic.barotropic_continuity_evaluation != "nemo_literal"):
+        raise ValueError(
+            "water through the surface needs fix_eta_drift=True with the split-explicit "
+            "solver: the filter average of the substeps gives the layers only a part of it "
+            "(about 55 % at 20 substeps), while heat and salt are diluted by all of it "
+            "(#1484, #3434). Or use barotropic_solver='implicit_cn'.")
+    if config.outer_integrator == "ab2":
+        raise ValueError(
+            "water through the surface does not go with outer_integrator='ab2' on a moving "
+            "volume: AB2 extrapolates the dilution of heat and salt, but not the thickness "
+            "of the layers, so rain would remove salt (#3434).")
+
+
 def fixer_config(config, freshwater, z_coord=None):
     """The conservation fixer's config for a step that receives ``freshwater``.
 
