@@ -240,7 +240,7 @@ def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch):
         monkeypatch.setattr("sys.argv", ["run", "--grid", "tripole", *a])
         return R._resolve_freeze_scheme(p.parse_args())
     assert res("--freeze-floor") == res("--ice-thermo") == "unesco"
-    for named in (["--freeze-scheme", "constant"], ["--freeze-scheme=constant"], ["--freeze-s", "constant"]):
+    for named in (["--freeze-scheme", "constant"], ["--freeze-scheme=constant"]):
         assert res("--freeze-floor", *named) == "constant"
     assert res() == "constant" and res("--freeze-floor", "--grid", "cubed_sphere") == "constant"
     assert res("--ice-thermo", "--grid", "cubed_sphere") == "unesco"

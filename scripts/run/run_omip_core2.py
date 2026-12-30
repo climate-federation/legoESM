@@ -4949,7 +4949,7 @@ def _resolve_freeze_scheme(args):
     """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
     reads it (the cube has no freeze floor), else the parser's ``"constant"``."""
     read = args.ice_thermo or (args.freeze_floor and args.grid != "cubed_sphere")
-    given = any(f.startswith("freeze_s") for f in _cli_flags_given())   # or argparse's short forms
+    given = "freeze_scheme" in _cli_flags_given()
     return DRIVER_FREEZE_SCHEME if read and not given else args.freeze_scheme
 
 
