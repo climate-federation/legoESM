@@ -1004,7 +1004,7 @@ values = lambda x: dict(parameters={k: np.full(5, x * getattr(T.CarbonConfig(), 
 seen = dict(LAI=np.full((12, 5), 2.), biomass=np.full((1, 5), 9000.), TROPOMI=np.where(np.arange(12)[:, None] > 4, .4, np.nan) * np.ones(5), GRACE=np.sin(np.arange(12.))[:, None] * np.ones(5))
 rows = [(ex.batch([y], [ex.forcing(y, place)], place, None), seen, dict(LAI=np.ones(5), biomass=np.full(5, 1e-7), TROPOMI=30., GRACE=1e-3), np.full((12, 5), .06)) for y in (2001, 2002)]
 gradient, laid_out = T.shared_out(values(1.), rows, start)
-assert len(jax.devices()) == 7 and all(len(batch.potential.sharding.device_set) == 5 for batch, *_ in laid_out)
+assert len(jax.devices()) == 7 and all([part.data.shape for part in batch.potential.addressable_shards] == [(365, 1)] * 5 for batch, *_ in laid_out)
 for x in (1., 1.1):
     (_, aux), slopes = gradient(values(x), laid_out, start)
     (_, plain_aux), plain = T.misfit_gradient(values(x), rows, start)
