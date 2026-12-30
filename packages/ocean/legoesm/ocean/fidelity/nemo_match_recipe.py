@@ -326,6 +326,8 @@ def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
         visbeck=VisbeckConfig(enabled=False),
         treguier=_treguier,
         slope_scheme="centered",
+        # As NEMO (trazdf.F90): explicit, this term is unstable in the metre-thin top layers.
+        implicit_K33=cfg.implicit_vertical_mixing,
     )
 
 

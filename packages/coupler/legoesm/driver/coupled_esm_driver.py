@@ -1010,7 +1010,7 @@ class CoupledESMDriver:
             gm_redi=GMRediConfig(
                 kappa_GM=600.0, kappa_Redi=600.0, S_max=0.005,
                 visbeck=VisbeckConfig(enabled=False),
-                slope_scheme="centered",
+                slope_scheme="centered", implicit_K33=True,
             ),
             physics=physics,
         )

@@ -90,7 +90,8 @@ def main():
         implicit_vertical_mixing=True, tracer_advection="tvd",
         eos="wright", freshwater_closure="virtual_salt_flux", S_ref=35.0,
         gm_redi=GMRediConfig(kappa_GM=2400.0, kappa_Redi=2400.0, S_max=0.01,
-            visbeck=VisbeckConfig(enabled=False), slope_scheme="centered"),
+            visbeck=VisbeckConfig(enabled=False), slope_scheme="centered",
+            implicit_K33=True),
         physics=physics)
     if oc.lateral_viscosity.A_h is None:
         from legoesm.grids.tripole import DEFAULT_MIN_DX_M

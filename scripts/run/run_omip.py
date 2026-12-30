@@ -2051,6 +2051,10 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             bathy_gm_redi = (
                 gm_redi if gm_redi is not None else _DEFAULT_BATHY_GM_REDI
             )
+            if implicit_vertical_mixing:
+                # Explicit, the vertical part of Redi is unstable in the metre-thin top
+                # layers; the implicit vertical solve takes it, as in NEMO.
+                bathy_gm_redi = bathy_gm_redi._replace(implicit_K33=True)
             _A_h = A_h_override if A_h_override is not None else 2.0e5
             _B_h = B_h_override if B_h_override is not None else 5.0e9
             _K_h = K_h_override if K_h_override is not None else 1e3

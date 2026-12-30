@@ -556,6 +556,7 @@ def main():
             S_max=args.s_max if args.s_max is not None else S_MAX,
             visbeck=VisbeckConfig(enabled=False),
             slope_scheme="centered",
+            implicit_K33=True,
         ),
         physics=physics,
     )
