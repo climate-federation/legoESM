@@ -67,7 +67,8 @@ the band); 0.0 is the hard scheme exactly:
 ``conv_n2_width`` (N^2 < Ri_conv), ``bl_edge_width`` (sigma < 1),
 ``nonlocal_gate_width`` (B_f > 0 gate of the non-local term),
 ``stability_branch_width`` (stable/unstable velocity scales on the sign of B_f;
-the two branches weigh 1/2 each at B_f = 0) and ``zeta_join_width``
+the two branches weigh 1/2 each at B_f = 0, where the value is continuous but a
+kink stays: both forms are functions of |zeta|) and ``zeta_join_width``
 (weak-unstable/convective join at zeta_m, zeta_s).  Two more condition the
 gradient of the "legacy" depth search: ``n2_floor_width`` (smooth positive part
 of N^2 in the V_t^2 N, bounding dN/dN^2) and ``crossing_weight_floor`` (additive

@@ -83,7 +83,7 @@ CONV_TRAIN = {"n2_mode": "adiabatic", "sigmoid_sharpness": 1e7}
 
 # Eddy mixing.  Explicit, the vertical part of the Redi mixing is unstable on the ~1 m top layers
 # at dt 1800 s (+102 degC in one step); it belongs in the implicit vertical solve.
-GM_REDI_TRAIN = {"implicit_K33": True}
+GM_REDI_TRAIN = {"implicit_K33": True, "slope_scheme": "triads", "kappa_GM": 800.0, "kappa_Redi": 800.0}
 
 # River water, rain and evaporation change the sea level and dilute by volume; no salt is added or
 # removed.  The virtual salt flux at a fixed 35 g/kg freshened river mouths too much (test 2026-12-25).
@@ -93,20 +93,29 @@ FRESHWATER = {"freshwater_closure": "real_freshwater", "normalize_freshwater": F
 # adjoint disagreed with finite differences.
 LARGE_YEAGER_TRAIN = {"large_yeager_dthv_width": 0.3, "large_yeager_neutral_width": 0.03}
 
+# The schemes the settings above belong to.
+SCHEMES_TRAIN = {"vertical_mixing": "kpp", "convection": "enhanced_diffusion", "visbeck": False}
+
+TRAIN_CHOICES = {"schemes": SCHEMES_TRAIN, "momentum": {**EQ_VISC_TRAIN, **MOMENTUM_TRAIN},
+                 "kpp": {**KPP_TRAIN_WIDTHS, **KPP_SCHEME_TRAIN}, "convection": CONV_TRAIN,
+                 "gm_redi": GM_REDI_TRAIN, "water": FRESHWATER}
+
 
 def model_choices(config):
     """The settings above as a built model carries them, group by group."""
     ph = config.physics
-    return {"momentum": {k: config.flat_get(k) for k in (*EQ_VISC_TRAIN, *MOMENTUM_TRAIN)},
-            "kpp": {k: getattr(ph.vertical_mixing.kpp, k) for k in (*KPP_TRAIN_WIDTHS, *KPP_SCHEME_TRAIN)},
+    return {"schemes": {"vertical_mixing": ph.vertical_mixing.scheme, "convection": ph.convection.scheme,
+                        "visbeck": config.gm_redi.visbeck.enabled},
+            "momentum": {k: config.flat_get(k) for k in TRAIN_CHOICES["momentum"]},
+            "kpp": {k: getattr(ph.vertical_mixing.kpp, k) for k in TRAIN_CHOICES["kpp"]},
             "convection": {k: getattr(ph.convection.enhanced_diffusion, k) for k in CONV_TRAIN},
-            "gm_redi": {k: getattr(config.gm_redi, k) for k in GM_REDI_TRAIN}}
+            "gm_redi": {k: getattr(config.gm_redi, k) for k in GM_REDI_TRAIN},
+            "water": {k: config.flat_get(k) for k in FRESHWATER}}
 
 
-def require_model_choices(config):
-    """Refuse a built model that does not carry the settings above."""
-    want = {"momentum": {**EQ_VISC_TRAIN, **MOMENTUM_TRAIN}, "kpp": {**KPP_TRAIN_WIDTHS, **KPP_SCHEME_TRAIN},
-            "convection": CONV_TRAIN, "gm_redi": GM_REDI_TRAIN}
+def require_model_choices(config, forced=True):
+    """Refuse a built model that does not carry the settings above (water only if ``forced``)."""
+    want = {g: d for g, d in TRAIN_CHOICES.items() if forced or g != "water"}
     got = model_choices(config)
     bad = {f"{g}.{k}": (got[g][k], v) for g, d in want.items() for k, v in d.items() if got[g][k] != v}
     if bad:
@@ -116,7 +125,7 @@ def require_model_choices(config):
 def model_setup(config):
     """What gives a training's saved raw numbers their meaning: model choices and parameter limits."""
     from legoesm.training.trainable_ocean_params import LATLON_DYNAMICS_TRAINABLE
-    return {**model_choices(config), "A_h_floor": config.flat_get("A_h_floor"),
+    return {**model_choices(config), "bulk_flux": LARGE_YEAGER_TRAIN, "A_h_floor": config.flat_get("A_h_floor"),
             "limits": {s.constraint.name: [s.constraint.min_val, s.constraint.max_val]
                        for s in LATLON_DYNAMICS_TRAINABLE}}
 
@@ -1464,7 +1473,7 @@ def main(argv=None):
                         iwm_forcing=getattr(model, "_iwm_forcing", None))
     base_cfg = model.config
     if not (extra or os.environ.get("OWB_KPP_OVERRIDE") or os.environ.get("OWB_CONV_SHARPNESS")):
-        require_model_choices(base_cfg)
+        require_model_choices(base_cfg, forced=a.forcing != "none")
     kpp, conv = base_cfg.physics.vertical_mixing.kpp, base_cfg.physics.convection.enhanced_diffusion
     print(f"[{label}] resolved KPP config: {kpp}; vertical mixing "
           f"{base_cfg.physics.vertical_mixing.scheme}; convection {conv}; probe argv {extra}", flush=True)
@@ -1948,9 +1957,9 @@ def main(argv=None):
                "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn),
                "model_setup": setup}
     energy_start = {n: float(v) for n, v in params.as_dict().items()}
+    excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
+    ck_meta["command"] = {k: v for k, v in saved_args(a).items() if k not in excluded}
     if a.energy_stage2:
-        excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
-        ck_meta["energy_config"] = {k: v for k, v in saved_args(a).items() if k not in excluded}
         ck_meta.update(energy_source=energy_source, normalizers=std,
                        noise_recipe="fold_in(PRNGKey(seed*1000+sample_index), epoch); redraw r of a "
                                     "rejected gradient: fold_in(that, 1000 + r)",

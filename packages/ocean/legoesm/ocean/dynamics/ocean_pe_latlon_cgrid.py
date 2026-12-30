@@ -137,7 +137,9 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     vertex_coriolis,
     vface_zonal_cos_lat,
     viscous_tendency_cgrid,
+    face_wall_gates,
     wall_faces,
+    wall_vertex_gate,
     wkb_first_baroclinic_wave_speed,
 )
 from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight
@@ -4398,6 +4400,10 @@ def _bc_horizontal_viscosity(
                 A_smag_h, _cap_h[..., None] if A_smag_h.ndim == 3 else _cap_h)
             A_smag_q = jnp.minimum(
                 A_smag_q, _cap_q[..., None] if A_smag_q.ndim == 3 else _cap_q)
+        if getattr(grid, "face_nlev_u", None) is not None:
+            # No shear stress across a depth-limited wall (free slip along it).
+            A_smag_q = A_smag_q * wall_vertex_gate(
+                *face_wall_gates(grid, u.shape[-1], A_smag_q.dtype))
         _smag_lap_u, _smag_lap_v = viscous_tendency_cgrid(
             u, v, grid, A_smag_h, A_smag_q,
             mask=mask, u_mask=u_mask, v_mask=v_mask)

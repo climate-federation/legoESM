@@ -375,9 +375,10 @@ def _trainer_config():
         convection=ph.convection._replace(
             enhanced_diffusion=ph.convection.enhanced_diffusion._replace(**T.CONV_TRAIN)),
         vertical_mixing=ph.vertical_mixing._replace(
-            kpp=ph.vertical_mixing.kpp._replace(**T.KPP_TRAIN_WIDTHS, **T.KPP_SCHEME_TRAIN)))
+            scheme="kpp", kpp=ph.vertical_mixing.kpp._replace(**T.KPP_TRAIN_WIDTHS, **T.KPP_SCHEME_TRAIN)))
+    ph = ph._replace(convection=ph.convection._replace(scheme="enhanced_diffusion"))
     return LatLonCGridOceanConfig().replace_flat(physics=ph, gm_redi=GMRediConfig(**T.GM_REDI_TRAIN),
-                            **T.EQ_VISC_TRAIN, **T.MOMENTUM_TRAIN)
+                            **T.EQ_VISC_TRAIN, **T.MOMENTUM_TRAIN, **T.FRESHWATER)
 
 
 def test_trainer_choices_reach_the_model_and_nothing_else_is_trained():
@@ -406,7 +407,11 @@ def test_trainer_choices_reach_the_model_and_nothing_else_is_trained():
         dict(A_h_eq_boost=4.0), dict(A_h_eq_sigma_deg=4.0), dict(A_h_scale_placement="outside"),
         dict(B_h_barotropic=1e14), dict(vertical_momentum_scheme="centered_full"),
         dict(momentum_advection="flux_form"), dict(ke_gradient_scheme="centered"),
-        dict(gm_redi=good.gm_redi._replace(implicit_K33=False)))]
+        dict(gm_redi=good.gm_redi._replace(implicit_K33=False)),
+        dict(gm_redi=good.gm_redi._replace(visbeck=good.gm_redi.visbeck._replace(enabled=True))),
+        dict(physics=good.physics._replace(convection=good.physics.convection._replace(scheme="none"))),
+        dict(physics=good.physics._replace(vertical_mixing=good.physics.vertical_mixing._replace(scheme="constant"))),
+        dict(freshwater_closure="virtual_salt_flux"))]
     for cfg in bad + [with_kpp(bl_edge_width=0.0), with_kpp(crossing_linear_interp=False), with_kpp(n2_mode="insitu_signed")]:
         with pytest.raises(ValueError, match="model setup differs"):
             T.require_model_choices(cfg)

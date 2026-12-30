@@ -4642,11 +4642,11 @@ def per_level_viscosity_masks(
     if getattr(grid, "face_nlev_u", None) is not None:
         gu, gv = face_wall_gates(grid, cell.shape[-1], dtype)
         um3, vm3 = um3 * gu, vm3 * gv
-        vx3 = vx3 * _wall_vertex_gate(gu, gv)
+        vx3 = vx3 * wall_vertex_gate(gu, gv)
     return cell, um3, vm3, vx3
 
 
-def _wall_vertex_gate(gu, gv):
+def wall_vertex_gate(gu, gv):
     """A vertex touching a walled face is dry at that level (free-slip along the
     wall, as at a coast).  Vertex (r, c) touches u[r-1, c], u[r, c], v[r, c-1],
     v[r, c]; single-device periodic layout."""

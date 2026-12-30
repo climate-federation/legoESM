@@ -4173,6 +4173,27 @@ class LatLonCGridOceanModel:
                 "implicit vertical friction and the GM/Redi triads build their level "
                 "masks without them (momentum lost into closed levels, tracer flux "
                 "through the wall).")
+        _lv_walls = self.config.lateral_viscosity
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and (is_active(_lv_walls.C_smag) or is_active(_lv_walls.C_leith)
+                     or getattr(self.config, "backscatter", None) is not None
+                     or self.config.lateral_friction_scheme != "none"
+                     or self.config.lateral_side_bc != "free_slip"
+                     or self.config.lateral_viscosity_operator != "vector_laplacian")):
+            raise ValueError(
+                "depth-limited face walls: of the lateral friction only A_h, B_h and "
+                "C_smag_lap with the free-slip 'vector_laplacian' operator honour them; "
+                "C_smag, C_leith, backscatter, another lateral_friction_scheme, "
+                "lateral_side_bc or lateral_viscosity_operator would carry momentum "
+                "through them.")
+        _vm_walls = getattr(self.config.physics, "vertical_mixing", None)
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and _vm_walls is not None and _vm_walls.scheme == "tke"
+                and _vm_walls.tke.tke_shear_evaluation_stage != "implicit_solve_state"):
+            raise ValueError(
+                "depth-limited face walls: the step-entry TKE shear builds its face "
+                "masks without the walls; use tke_shear_evaluation_stage="
+                "'implicit_solve_state'.")
         if ((getattr(self.grid, "face_nlev_u", None) is None)
                 != (getattr(self.grid, "face_nlev_v", None) is None)):
             raise ValueError(
@@ -13570,7 +13591,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "step-entry face-native shear requires z_coord.is_active "
                 "for NEMO face masks.")
-        u_mask, v_mask = compute_face_masks_3d(is_active, self.grid)
+        u_mask, v_mask = compute_face_masks_3d(is_active)
         metric_source = getattr(
             tke_cfg, "tke_shear_metric_source", "tpoint_jacobian")
         fold_top_v = bool(getattr(tke_cfg, "nemo_sh2_fold_top_v", False))

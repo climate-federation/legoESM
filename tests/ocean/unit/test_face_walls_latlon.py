@@ -399,6 +399,40 @@ def test_narrow_row_mixing_does_not_cross_walls(name):
     assert out[True].max() <= 1e-12
 
 
+def test_smagorinsky_friction_does_not_cross_walls():
+    """Water moving along a wall does not drag the resting water behind it."""
+    dv = {}
+    for walls in (True, False):
+        grid, z, s = _setup(walls)
+        v = np.zeros((N_LAT + 1, N_LON, NLEV)); v[1:-1, :4, K_WALL:] = 0.3
+        s = s._replace(v=s.v.replace(data=jnp.asarray(v)))
+        on, off = (_model(grid, z, C_smag_lap=c).tendencies(s, dt=1800.0).dv_dt.data for c in (0.15, 0.0))
+        dv[walls] = np.abs(np.asarray(on - off))[1:-1, 4:, K_WALL:]
+    assert dv[False].max() > 1e-9
+    assert dv[True].max() == 0.0
+
+
+@pytest.mark.parametrize("flat", [dict(C_smag=0.06), dict(C_leith=1.0), dict(lateral_side_bc="no_slip"),
+                                  dict(lateral_viscosity_operator="flux_divergence",
+                                       lateral_viscosity_mask_levels="surface")])
+def test_walls_refuse_friction_that_ignores_them(flat):
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="lateral friction"):
+        _model(grid, z, **flat)
+
+
+def test_walls_refuse_step_entry_tke_shear():
+    from legoesm.ocean.physics.combined import OceanPhysicsConfig
+    ph = OceanPhysicsConfig()
+    vm = ph.vertical_mixing
+    ph = ph._replace(lateral_mixing=ph.lateral_mixing._replace(scheme="none"),
+                     vertical_mixing=vm._replace(scheme="tke", tke=vm.tke._replace(
+        tke_shear_evaluation_stage="nemo_face_native_now2")))
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="step-entry TKE shear"):
+        _model(grid, z, physics=ph)
+
+
 # ---------------------------------------------------------------- configuration
 
 def test_half_configured_walls_are_refused():
