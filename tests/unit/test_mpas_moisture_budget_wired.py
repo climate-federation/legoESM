@@ -68,6 +68,8 @@ class _Accum:
 
 
 class _Diag:
+    condensate_mass = ("q_c", "q_i")        # the run's microphysics declaration
+
     def __init__(self):
         self.moisture_tracker = MoistureBudgetTracker()
 
@@ -175,6 +177,27 @@ def test_rank0_publishes_the_global_number_from_gathered_fields():
     assert rdiag.moisture_tracker.residual[-1] == pytest.approx(
         sdiag.moisture_tracker.residual[-1], rel=1e-12)
 
+
+
+@pytest.mark.parametrize("global_fields", (False, True))
+def test_cloud_in_the_air_is_storage_not_a_leak(global_fields):
+    """Vapour turns into cloud, ice and hail and stays: the residual is zero on
+    the serial path (from the state) and on rank 0 (from the gather).  A tracer
+    that is no mass of its own (rime inside the ice) is not counted."""
+    ncol, nlev = 16, 4
+    d, diag = _Driver(ncol, nlev, voronoi_layout=object() if global_fields else None), _Diag()
+    d._mpi_world_size, d._grid_global = 2 if global_fields else 1, _Grid(ncol)
+    kw = _kw(ncol, precip_mm_day=0.0, hfls_w_m2=0.0, evspsbl=jnp.zeros((ncol,)))
+    f = lambda x: jnp.full((ncol, nlev), x)
+    for day, x in ((0.0, 5e-4), (1.0, 1e-3)):
+        tr = {"q_v": 0.01 - 3 * x, "q_c": x, "q_i": x, "q_h": x, "q_s": 5 * x}
+        if global_fields:
+            kw = {**kw, "q_v": f(tr["q_v"]), "p_s": d.state.p_s.data, "condensate": f(3 * x)}
+        else:
+            d.state.tracers = {k: _Field(f(v)) for k, v in tr.items()}
+        d._feed_mpas_moisture_budget(day, diag, kw, global_fields=global_fields)
+    assert abs(diag.moisture_tracker.residual[-1]) < 1e-3
+    assert diag.moisture_tracker.dW_dt[-1] == pytest.approx(0.0, abs=1e-8)
 
 
 def test_a_dry_run_is_skipped_not_crashed():

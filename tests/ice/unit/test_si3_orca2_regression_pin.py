@@ -61,9 +61,14 @@ PROVENANCE = (FIXTURE / "provenance.json").read_text()
 
 _bits = GEN._bits
 
-_MAIN_EQUIVALENT_O17_HARD_DIGEST = (
-    "d5f53f53e308321652d08e135bf8b0334b6fdcd3daaed7614e19fd69a6e4089f"
-)
+# Digest of the 1,209 output leaves of the full step, measured on an AMD EPYC 7763
+# with JAX 0.10.0 / NumPy 2.4.4 and with JAX 0.9.2 / NumPy 2.2.6, both at 0817e1d028
+# and on main of 2026-12-29: the leaves have not moved in between.  It replaces
+# d5f53f53e308... of 0817e1d028, which names no versions and could not be reproduced.
+# Like the stored snapshots of this file it belongs to the libraries too: with
+# JAX 0.10.2 / NumPy 2.4.6 the o15 snapshot fails, and the eager and the compiled
+# step differ by round-off.
+_O17_HARD_DIGEST = "ec9b3ff3d9a149e35cbbf08b15acf2dcab9cf1c8bc22c408c732907870afa106"
 
 
 def _assert_bitwise(expected: dict, actual: dict) -> None:
@@ -171,7 +176,8 @@ def test_o17_step_executes_under_jit_and_matches_eager_main_pin(pin_policy) -> N
 
     assert len(jax.tree_util.tree_leaves(compiled)) == 1209
     _assert_tree_bitwise(eager, compiled)
-    assert _tree_digest(compiled) == _MAIN_EQUIVALENT_O17_HARD_DIGEST
+    assert _tree_digest(compiled) == _O17_HARD_DIGEST, (
+        f"JAX {jax.__version__}, NumPy {np.__version__}")
 
 
 def test_prather_tracer_dispatch_explicitly_includes_kt_parity() -> None:

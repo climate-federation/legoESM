@@ -140,9 +140,8 @@ def sfno_arch_config(variant: str, *, nlev: int,
         embed_dim=int(kw["sfno_embed_dim"]),
         n_blocks=int(kw["sfno_n_blocks"]),
         mlp_expansion=int(kw["sfno_mlp_expansion"]),
-        # A full next state, NOT a residual on top of the input:
-        # SFNOConfig defaults this True, which would add the input state to
-        # the output and destroy the rollout in one step.
+        # The network does not add its input to its output; the emulator does,
+        # in physical units, when its ``change_scale`` is set.
         residual_prediction=False,
         dropout=float(kw["sfno_dropout"]),
         learned_position_embedding=bool(kw["learned_position_embedding"]),

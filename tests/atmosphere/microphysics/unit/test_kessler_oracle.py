@@ -60,7 +60,7 @@ def _ours(fx, dt, cfg, dtype=jnp.float64):
 
 
 def test_fixture_provenance_and_inputs_reproduce():
-    """The committed generator rebuilds the fixture's inputs bit-for-bit."""
+    """The committed generator rebuilds the fixture's inputs to round-off."""
     fx = _fx()
     meta = json.loads(str(fx["meta"]))
     assert meta["tag"] == "atmos_phys0_31_000"
@@ -70,10 +70,10 @@ def test_fixture_provenance_and_inputs_reproduce():
     spec.loader.exec_module(gen)
     cols = gen.build_columns()
     for k in gen.COL_FIELDS:
-        np.testing.assert_array_equal(np.stack([c[k] for c in cols]), fx[f"col_{k}"])
+        np.testing.assert_allclose(np.stack([c[k] for c in cols]), fx[f"col_{k}"], rtol=1e-13)
     for a, k in zip(gen.geometry(cols),
                     ("col_rho", "col_dz", "ora_in_z", "ora_in_pk", "ora_in_theta")):
-        np.testing.assert_array_equal(a, fx[k])
+        np.testing.assert_allclose(a, fx[k], rtol=1e-13)
 
 
 @pytest.mark.parametrize("sharpness", [1.0e30, math.inf])

@@ -84,7 +84,7 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, OceanZStarCoordinate, compute_ocean_jacobian,
 )
-from legoesm.grids.halo_latlon import refuse_split_latitude
+from legoesm.grids.halo_latlon import pad_with_pole_bc_lat, refuse_split_latitude
 
 __physics_contract__ = {
     "summary": (
@@ -2011,6 +2011,18 @@ def nemo_kappa_gm_to_faces(kappa_t, u_surf_mask, v_surf_mask):
     return kappa_u, kappa_v
 
 
+def _vface_mean(f):
+    """Mean of the two cells at each v-face, across latitude cuts and a y-wrap."""
+    f = pad_with_pole_bc_lat(f)
+    return 0.5 * (f[:-1] + f[1:])
+
+
+def _open_faces(wet):
+    """u- and v-faces with water on both sides; the pole rows and the fold are walls."""
+    wet = wet.astype(jnp.result_type(float))
+    return interp_cell_to_uface(wet) == 1.0, _vface_mean(wet) == 1.0
+
+
 def compute_isopycnal_slopes_latlon_cgrid(
     rho: jnp.ndarray,
     mask: jnp.ndarray,
@@ -2073,6 +2085,14 @@ def compute_isopycnal_slopes_latlon_cgrid(
         eos_fn, rho_0, g,
     )
 
+    # A face or interface at the sea floor has no gradient, like one at the
+    # coast: the cell behind it holds a fill value, not water.
+    is_active = getattr(z_coord, "is_active", None)
+    if is_active is not None:
+        u_open, v_open = _open_faces(is_active & (mask[:, :, jnp.newaxis] > 0))
+        drho_dx_u = jnp.where(u_open, drho_dx_u, 0.0)
+        drho_dy_v = jnp.where(v_open, drho_dy_v, 0.0)
+
     # Average face gradients to cell centers.
     # u-face j is between cell (j-1) and cell j, so cell j's gradient
     # is the average of face j (west) and face j+1 (east).
@@ -2095,6 +2115,10 @@ def compute_isopycnal_slopes_latlon_cgrid(
     # bounded for |S| → ∞ (taper decays faster than S grows).
     S_x_raw = -drho_dx_half / drho_dz_safe
     S_y_raw = -drho_dy_half / drho_dz_safe
+    if is_active is not None:
+        w_open = is_active[:, :, 1:]
+        S_x_raw = jnp.where(w_open, S_x_raw, 0.0)
+        S_y_raw = jnp.where(w_open, S_y_raw, 0.0)
     if slope_density != "neutral":
         S_x_raw = jnp.clip(S_x_raw, -cfg.S_max, cfg.S_max)
         S_y_raw = jnp.clip(S_y_raw, -cfg.S_max, cfg.S_max)
@@ -2164,6 +2188,49 @@ def compute_isopycnal_slopes_latlon_cgrid(
     return S_x_t, S_y_t, taper
 
 
+def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
+                             layer_thickness=None):
+    """Thicknesses that make a GM/Redi flux divergence conserve tracer content.
+
+    The model multiplies the tendency by the thickness its tracer update stores
+    content with, so the fluxes have to be divided by that same thickness, and
+    each face may carry one transport only (the MPAS operator does the same).
+
+    Parameters
+    ----------
+    layer_thickness : (n_lat, n_lon, nlev) or None
+        Thickness of the tracer update the tendency is added to.  ``None``: the
+        live thickness of the coordinate at ``jacobian``.
+
+    Returns
+    -------
+    h : (n_lat, n_lon, nlev)
+        Cell thickness; 1 in cells without water, whose tendency is zero, so
+        that a division needs no floor.
+    h_u, h_v : (n_lat, n_lon+1, nlev), (n_lat+1, n_lon, nlev)
+        Harmonic mean of the two cells at a face; 0 unless both hold water.
+    w_open : (n_lat, n_lon, nlev-1) bool
+        Interfaces with water on both sides (False at the sea floor).
+    """
+    is_active = getattr(z_coord, "is_active", None)
+    if layer_thickness is None:
+        dz = z_coord.dz_ref if is_active is None else z_coord.h_partial
+        layer_thickness = dz * jacobian[:, :, jnp.newaxis]
+    wet = jnp.broadcast_to(mask[:, :, jnp.newaxis] > 0, layer_thickness.shape)
+    if is_active is not None:
+        wet = wet & is_active
+    u_open, v_open = _open_faces(wet)
+    u_open = u_open & (u_mask[:, :, jnp.newaxis] > 0)
+    v_open = v_open & (v_mask[:, :, jnp.newaxis] > 0)
+    h = jnp.where(wet, layer_thickness, 1.0)
+    # 1 / mean(1/h) is the harmonic mean.
+    h_u = jnp.where(
+        u_open, 1.0 / jnp.where(u_open, interp_cell_to_uface(1.0 / h), 1.0), 0.0)
+    h_v = jnp.where(
+        v_open, 1.0 / jnp.where(v_open, _vface_mean(1.0 / h), 1.0), 0.0)
+    return h, h_u, h_v, wet[:, :, :-1] & wet[:, :, 1:]
+
+
 # =====================================================================
 # Tracer tendency (single tracer)
 # =====================================================================
@@ -2180,6 +2247,8 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     grid: LatLonGrid,
     kappa_GM,
     kappa_Redi,
+    *,
+    layer_thickness: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """GM+Redi tendency for a single tracer on the lat-lon C-grid.
 
@@ -2208,13 +2277,17 @@ def gm_redi_tracer_tendency_latlon_cgrid(
         interfaces where the centered scheme evaluates all fluxes).
     kappa_Redi : float, (n_lat, n_lon), or (n_lat, n_lon, nlev-1)
         Redi isopycnal diffusivity [m^2/s].  Same three forms as ``kappa_GM``.
+    layer_thickness : (n_lat, n_lon, nlev) or None
+        See :func:`_tracer_storage_geometry`; ``sum(area * h * tendency)`` is
+        zero to round-off for this thickness.
 
     Returns
     -------
     tendency : (n_lat, n_lon, nlev)
     """
     nlev = q.shape[-1]
-    dz_actual = z_coord.dz_ref * jacobian[:, :, jnp.newaxis]  # (n_lat, n_lon, nlev)
+    h, h_u, h_v, w_open = _tracer_storage_geometry(
+        z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)
     dz_half = z_coord.dz_half_ref * jacobian[:, :, jnp.newaxis]  # (n_lat, n_lon, nlev-1)
 
     # The centered scheme evaluates ALL fluxes (F_x/F_y/F_z) at the nlev-1
@@ -2248,6 +2321,15 @@ def gm_redi_tracer_tendency_latlon_cgrid(
 
     # --- Vertical tracer gradient at interfaces ---
     dq_dz_half = (q_filled[:, :, :-1] - q_filled[:, :, 1:]) / jnp.maximum(dz_half, _EPS_DIV)
+
+    # Below the sea floor q is a fill value: no gradient across such a face
+    # (the slopes above are closed the same way).
+    is_active = getattr(z_coord, "is_active", None)
+    if is_active is not None:
+        u_open, v_open = _open_faces(is_active & (mask[:, :, jnp.newaxis] > 0))
+        dq_dx_u = jnp.where(u_open, dq_dx_u, 0.0)
+        dq_dy_v = jnp.where(v_open, dq_dy_v, 0.0)
+        dq_dz_half = jnp.where(is_active[:, :, 1:], dq_dz_half, 0.0)
 
     # ================================================================
     # Horizontal fluxes — computed at INTERFACES for exact cancellation
@@ -2289,14 +2371,14 @@ def gm_redi_tracer_tendency_latlon_cgrid(
 
     # Interpolate cell-center fluxes to faces for divergence.
     F_x_u = interp_cell_to_uface(F_x_full)  # (n_lat, n_lon+1, nlev)
-    F_y_v = interp_cell_to_vface(F_y_full)   # (n_lat+1, n_lon, nlev)
+    F_y_v = _vface_mean(F_y_full)            # (n_lat+1, n_lon, nlev)
 
     # Apply face masks (zero flux through land boundaries).
     F_x_u = F_x_u * u_mask[:, :, jnp.newaxis]
     F_y_v = F_y_v * v_mask[:, :, jnp.newaxis]
 
-    # Single conservative FV divergence.
-    dq_h = divergence_cgrid(F_x_u, F_y_v, grid)
+    # One transport per face, divided by the thickness of the cell.
+    dq_h = divergence_cgrid(F_x_u * h_u, F_y_v * h_v, grid) / h
 
     # ================================================================
     # Vertical flux at interfaces
@@ -2308,8 +2390,8 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     F_z = ((kappa_Redi_b + kappa_GM_b) * (S_x * dq_dx_half + S_y * dq_dy_half)
            + kappa_Redi_b * S2_half * dq_dz_half)
 
-    # Vertical flux divergence via shared helper (zero-flux BCs at surface/bottom).
-    dq_vert = vertical_flux_divergence(F_z, dz_actual, EPS)
+    # Zero flux at the surface, at the bottom and through the sea floor.
+    dq_vert = vertical_flux_divergence(jnp.where(w_open, F_z, 0.0), h, eps=0.0)
 
     # ================================================================
     # Total tendency, masked
@@ -3779,6 +3861,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     double_diag_steep: float = 0.0,
     veros_triad_weights: bool = False,
     adjoint_stabilization: str = "none",
+    layer_thickness: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Triad-based GM+Redi tracer tendency on the lat-lon C-grid.
 
@@ -3858,7 +3941,6 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     _sg_slopes = adjoint_stabilization == "stop_gradient_slopes"
     _sg_taper = adjoint_stabilization == "stop_gradient_taper"
     n_lat, n_lon, nlev = q.shape
-    dz_actual = z_coord.dz_ref * jacobian[:, :, jnp.newaxis]
     dz_half = z_coord.dz_half_ref * jacobian[:, :, jnp.newaxis]
 
     # Per-level face/interface activity (partial-cell coords): Veros masks the
@@ -4299,7 +4381,9 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     F_y_v = F_y_v * v_mask[:, :, jnp.newaxis] * v_mask_lvl
 
     # Horizontal divergence (single conservative call).
-    dq_h = divergence_cgrid(F_x_u, F_y_v, grid)
+    h, h_u, h_v, _ = _tracer_storage_geometry(
+        z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)
+    dq_h = divergence_cgrid(F_x_u * h_u, F_y_v * h_v, grid) / h
 
     # -----------------------------------------------------------------
     # 5. W-FACE triads — flux F_z at (n_lat, n_lon, nlev-1)
@@ -4370,7 +4454,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     # face-activity note above) — required for tracer conservation.
     F_z = F_z * w_mask_if
 
-    dq_vert = vertical_flux_divergence(F_z, dz_actual, EPS)
+    dq_vert = vertical_flux_divergence(F_z, h, eps=0.0)
 
     tendency = (dq_h + dq_vert) * mask[:, :, jnp.newaxis]
     if return_fluxes:
@@ -4661,6 +4745,7 @@ def gm_redi_tracer_tendency_latlon(
     redi_final_update_evaluation_override: str | None = None,
     redi_rhs_accumulator_override: jnp.ndarray | None = None,
     eos_depth: str = "insitu",
+    layer_thickness: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Top-level GM/Redi for lat-lon C-grid.  ``kappa_redi_v_override``:
     NEMO's independently-evaluated ahtv (nn_aht_ijk_t=20 static lat-scaling
@@ -4685,6 +4770,10 @@ def gm_redi_tracer_tendency_latlon(
         Kmm sea-surface height consumed by ``traldf_iso``'s live T-thickness
         divisor. On WS-RK3 this is the stage-2 output entering stage 3, not
         the step-entry height used by the once-per-step slope calculation.
+    layer_thickness : (n_lat, n_lon, nlev) or None
+        Thickness of the tracer update this tendency is added to, for the
+        "triads" and "centered" schemes (:func:`_tracer_storage_geometry`).
+        ``None``: the live thickness at ``eta``.
     H_bathy : (n_lat, n_lon)
         Bottom depth (positive).
     grid : LatLonGrid
@@ -4953,6 +5042,7 @@ def gm_redi_tracer_tendency_latlon(
             double_diag_kappa=_ddk, double_diag_steep=cfg.K_iso_steep,
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
+            layer_thickness=layer_thickness,
         )
         dS_dt = gm_redi_tracer_tendency_triads_latlon_cgrid(
             S, rho, mask, u_mask, v_mask,
@@ -4964,15 +5054,18 @@ def gm_redi_tracer_tendency_latlon(
             double_diag_kappa=_ddk, double_diag_steep=cfg.K_iso_steep,
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
+            layer_thickness=layer_thickness,
         )
     elif scheme == "centered":
         dT_dt = gm_redi_tracer_tendency_latlon_cgrid(
             T, S_x, S_y, mask, u_mask, v_mask,
             z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff,
+            layer_thickness=layer_thickness,
         )
         dS_dt = gm_redi_tracer_tendency_latlon_cgrid(
             S, S_x, S_y, mask, u_mask, v_mask,
             z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff,
+            layer_thickness=layer_thickness,
         )
         # --- Near-surface horizontal diffusion complement ---
         # In the mixed layer, DM95 tapers Redi to zero, leaving no
@@ -4990,6 +5083,8 @@ def gm_redi_tracer_tendency_latlon(
             complement = jnp.where(
                 jnp.abs(z_full) < cfg.surface_complement_depth, 1.0, 0.0
             )  # (nlev,) — broadcast over (n_lat, n_lon)
+            _h, _h_u, _h_v, _ = _tracer_storage_geometry(
+                z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)
             for q_field, tend_ref in [(T, 'dT_dt'), (S, 'dS_dt')]:
                 q_filled = neumann_fill_cgrid(q_field, mask)
                 dq_dx_u = gradient_x_cgrid(q_filled, grid) * u_mask[:, :, jnp.newaxis]
@@ -5004,7 +5099,8 @@ def gm_redi_tracer_tendency_latlon(
                 # array kappa); INERT for ACC, which uses slope_scheme="triads".
                 F_x = cfg.kappa_Redi * complement * dq_dx_u
                 F_y = cfg.kappa_Redi * complement * dq_dy_v
-                dq_complement = divergence_cgrid(F_x, F_y, grid) * mask[:, :, jnp.newaxis]
+                dq_complement = divergence_cgrid(
+                    F_x * _h_u, F_y * _h_v, grid) / _h * mask[:, :, jnp.newaxis]
                 if tend_ref == 'dT_dt':
                     dT_dt = dT_dt + dq_complement
                 else:
@@ -5821,6 +5917,7 @@ def _dynamic_enthalpy_dissipation_wgrid(
     g,
     rho_0,
     *,
+    h_faces,
     K_33=None,
     dq_dz_w=None,
 ):
@@ -5862,17 +5959,22 @@ def _dynamic_enthalpy_dissipation_wgrid(
     sign convention — both store ``+K·∇q``).
 
     Returns ``P_diss_X`` (n_lat, n_lon, nlev-1) [m²/s³]; the EKE SOURCE is
-    ``-P_diss_X``.  ``int_drhodX``, ``F_*`` are this tracer's fields.
+    ``-P_diss_X``.  ``int_drhodX``, ``F_*`` are this tracer's fields and
+    ``h_faces`` is ``(h_u, h_v)`` of :func:`_tracer_storage_geometry`: the
+    tracer moves ``h_u F_x`` through a face.  The work is divided by ``dz_cell``,
+    the measure in which the eddy energy is stored (``sum(E dz_w)``), not by the
+    tracer thickness; the vertical term is in that measure already.
     """
     n_lat, n_lon, nlev = int_drhodX.shape
     # ---- HORIZONTAL: 0.5·g/ρ₀·(∇int·F) averaged to cell centres ----
     dX_dx_u = gradient_x_cgrid(int_drhodX, grid)        # (n_lat, n_lon+1, nlev)
     dX_dy_v = gradient_y_cgrid(int_drhodX, grid)        # (n_lat+1, n_lon, nlev)
-    fx = dX_dx_u * F_x_u
-    fy = dX_dy_v * F_y_v
+    h_u, h_v = h_faces
+    fx = dX_dx_u * F_x_u * h_u
+    fy = dX_dy_v * F_y_v * h_v
     diss_h_cell = 0.5 * (g / rho_0) * (
         (fx[:, :-1, :] + fx[:, 1:, :]) + (fy[:-1, :, :] + fy[1:, :, :])
-    ) * mask[:, :, jnp.newaxis]                          # (n_lat, n_lon, nlev)
+    ) / jnp.maximum(dz_cell, _EPS_DIV) * mask[:, :, jnp.newaxis]  # (n_lat, n_lon, nlev)
     # interior W-grid mapping (Veros dissipation_on_wgrid interior 0.5·(c[:-1]+c[1:])).
     P_h_w = 0.5 * (diss_h_cell[:, :, :-1] + diss_h_cell[:, :, 1:])
     # ---- VERTICAL: +g/ρ₀·fxa·(F_z [+ K_33·dq/dz]) ----
@@ -5906,6 +6008,7 @@ def compute_realized_signed_conversions(
     rho_0: float = _RHO_0,
     g: float = constants.g,
     dt: float | None = None,
+    layer_thickness: jnp.ndarray | None = None,
 ):
     r"""Realized SIGNED GM-skew (``-P_diss_skew``) and Redi (``-P_diss_iso``) EKE
     sources [m²/s³] at the interior W-faces — the literal Veros energy conversions.
@@ -5938,6 +6041,9 @@ def compute_realized_signed_conversions(
     The dynamic-enthalpy contraction is the shared
     :func:`_dynamic_enthalpy_dissipation_wgrid`, summed over the T and S fluxes.
 
+    ``layer_thickness`` is the one handed to the tracer tendency
+    (:func:`_tracer_storage_geometry`), so that both see the same transports.
+
     Returns ``(neg_P_diss_skew, neg_P_diss_iso)``; each is ``None`` when its
     ``want_*`` flag is False.  Shapes ``(n_lat, n_lon, nlev-1)``.
     """
@@ -5956,6 +6062,8 @@ def compute_realized_signed_conversions(
     rho_filled = neumann_fill_cgrid(rho, mask)
     slope_density = getattr(cfg, "slope_density", "in_situ")
     dz_cell = z_coord.dz_ref * jacobian[:, :, jnp.newaxis]
+    h_faces = _tracer_storage_geometry(
+        z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)[1:3]
 
     # Dynamic-enthalpy integrands int_drhodT/S (Veros int_drhodT/S) at cell centres.
     z_full = jnp.asarray(z_coord.z_full_ref)[jnp.newaxis, jnp.newaxis, :]
@@ -6025,9 +6133,11 @@ def compute_realized_signed_conversions(
                                 double_diag_kappa=_skew_ddk)
         P_skew = (
             _dynamic_enthalpy_dissipation_wgrid(
-                int_drhodT, FxT, FyT, FzT, grid, dz_cell, mask, g, rho_0)
+                int_drhodT, FxT, FyT, FzT, grid, dz_cell, mask, g, rho_0,
+                h_faces=h_faces)
             + _dynamic_enthalpy_dissipation_wgrid(
-                int_drhodS, FxS, FyS, FzS, grid, dz_cell, mask, g, rho_0)
+                int_drhodS, FxS, FyS, FzS, grid, dz_cell, mask, g, rho_0,
+                h_faces=h_faces)
         )
         neg_skew = -P_skew * mask[:, :, jnp.newaxis]
 
@@ -6057,10 +6167,10 @@ def compute_realized_signed_conversions(
         P_iso = (
             _dynamic_enthalpy_dissipation_wgrid(
                 int_drhodT, FxTi, FyTi, FzTi, grid, dz_cell, mask, g, rho_0,
-                K_33=K33, dq_dz_w=dq_dzT)
+                h_faces=h_faces, K_33=K33, dq_dz_w=dq_dzT)
             + _dynamic_enthalpy_dissipation_wgrid(
                 int_drhodS, FxSi, FySi, FzSi, grid, dz_cell, mask, g, rho_0,
-                K_33=K33, dq_dz_w=dq_dzS)
+                h_faces=h_faces, K_33=K33, dq_dz_w=dq_dzS)
         )
         neg_iso = -P_iso * mask[:, :, jnp.newaxis]
 

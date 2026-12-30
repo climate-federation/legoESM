@@ -100,6 +100,10 @@ All notable changes to legoESM. Format roughly follows
 - **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
   itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
   in the same step. The snow itself is unchanged; one store of snow never had the term.
+- **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
+  rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
+  and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where
+  the water closes to 2e-11 mm/day. Only the report changes, not the model; `column_water` stays the vapour.
 - **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
   vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
   which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own
