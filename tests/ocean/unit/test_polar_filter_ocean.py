@@ -227,6 +227,31 @@ def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
     assert np.abs(np.asarray(pairs[1][0])[-4:]).max() == 0.0
 
 
+@pytest.mark.parametrize("momentum", ["euler", "rk3"])
+def test_an_internal_wave_at_the_pole_does_not_grow(momentum):
+    """A temperature wave of the grid scale drives currents that move it within one step;
+    unfiltered they multiply it by 1 - (2 c dt/dx)^2, about -3 here, every step."""
+    model, state, active, _ = _stepped(
+        K_h=0.0, A_h=0.0, bottom_drag_r=0.0, barotropic_solver="implicit_cn",
+        momentum_time_integrator=momentum, implicit_vertical_mixing=True, K_v=0.0)
+    z = np.cumsum(np.asarray(model.z_coord.dz_ref)) / 4000.0
+    wave = 0.01 * (-1.0) ** np.arange(96)[:, None] * np.sin(np.pi * z)
+    T = np.broadcast_to(20.0 - 18.0 * z, active.shape).copy()
+    T[-1] += wave
+    state = _with(_with(_with(state, "T", np.where(active, T, 0.0)),
+                        "S", np.full(T.shape, 35.0)), "eta", np.zeros(active.shape[:2]))
+
+    def size(s):
+        row = np.asarray(s.T.data)[-1, :, 2]
+        return np.abs(np.convolve(row, [-0.25, 0.5, -0.25], "valid")[50:60]).max()
+
+    first = size(state)
+    for _ in range(5):
+        state = model.step(state, _DT)
+    assert first > 5.0e-3
+    assert size(state) < 1.5 * first
+
+
 @pytest.mark.parametrize("solver", [dict(barotropic_solver="implicit_cn"),
                                     dict(barotropic_solver="implicit_unsplit",
                                          outer_integrator="ab2")], ids=["split", "unsplit"])

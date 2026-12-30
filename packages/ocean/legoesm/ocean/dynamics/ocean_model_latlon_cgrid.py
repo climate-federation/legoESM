@@ -7365,6 +7365,8 @@ class LatLonCGridOceanModel:
             _diss_du_incr = dt_mom * tend.du_diss.data
             _diss_dv_incr = dt_mom * tend.dv_diss.data
 
+        tend = self._filter_polar_tendency(tend, state, dt, _grid)
+
         # 2. Update tracers
         T_new = state.T.data + dt * tend.dT_dt.data
         S_new = state.S.data + dt * tend.dS_dt.data
@@ -8000,6 +8002,7 @@ class LatLonCGridOceanModel:
                                      momentum_only=True,
                                      precomputed_geom_density=_geom_density,
                                      grid=_grid, vertex_mask=_vmask, z_coord=z_coord, config=config)
+                td = self._filter_polar_tendency(td, state, dt, _grid)
                 _du = td.du_dt.data
                 _dv = td.dv_dt.data
                 _Fu = jnp.sum(_du * h_u_pre, axis=-1) / H_u_pre * state.u_mask.data
@@ -16535,7 +16538,8 @@ class LatLonCGridOceanModel:
                             *, grid=None, z_coord=None) -> LatLonCGridOceanState:
         """Keep the pole stable: filter the currents, mix tracer implicitly there.
 
-        Currents: a mask-aware Fourier filter.
+        Currents: a mask-aware Fourier filter, here and on their change within the step
+        (:meth:`_filter_polar_tendency`).
 
         A global lat-lon ocean has ``dx = R*dlon*cos(lat) -> 0`` at the poles, so
         explicit advection/metric terms violate CFL poleward and the cold-start
@@ -16582,6 +16586,27 @@ class LatLonCGridOceanModel:
         """
         if self.config.outer_integrator != "forward_euler":     # else done in the step
             state = self._mix_tracers_in_narrow_rows(state, dt, grid=grid, z_coord=z_coord)
+        u, v = self._filter_polar_currents(state.u.data, state.v.data, state, dt, grid)
+        return state._replace(
+            u=state.u.replace(data=u), v=state.v.replace(data=v))
+
+    def _filter_polar_tendency(self, tend, state, dt, grid=None):
+        """The filter on the change of the currents, before they carry any tracer.
+
+        Filtering the currents after the step is not enough: a tracer wave of the grid
+        scale makes a pressure gradient, and the currents it drives move the tracer in the
+        same step.  For an internal wave of speed c that multiplies the wave by
+        ``1 - (2 c dt / dx)^2`` a step, which grows beyond ``c dt / dx = 0.7``: at 89.5
+        degrees and 1800 s from 0.4 m/s on.
+        """
+        if not self.config.polar_filter.use_polar_filter:
+            return tend
+        du, dv = self._filter_polar_currents(
+            tend.du_dt.data, tend.dv_dt.data, state, dt, grid)
+        return tend._replace(du_dt=tend.du_dt.replace(data=du), dv_dt=tend.dv_dt.replace(data=dv))
+
+    def _filter_polar_currents(self, u, v, state, dt, grid=None):
+        """The mask-aware Fourier filter of :meth:`_apply_polar_filter` for one pair."""
         cfg = self.config
         # SPMD: default ``grid=None`` → ``self.grid`` (bit-identical
         # single-device path); a band-local grid is injected by a future
@@ -16629,13 +16654,11 @@ class LatLonCGridOceanModel:
         u_mask = state.u_mask.data     # (n_lat, n_lon+1)
         v_mask = state.v_mask.data     # (n_lat+1, n_lon)
 
-        v = _masked_filter_3d(state.v.data, v_mask, mask_v)
+        v = _masked_filter_3d(v, v_mask, mask_v)
         # u-face is periodic with a duplicated wrap column (u[:, n_lon] == u[:, 0]);
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
-        u_int = _masked_filter_3d(state.u.data[:, :-1], u_mask[:, :-1], mask_c)
-        u = jnp.concatenate([u_int, u_int[:, 0:1]], axis=1)
-        return state._replace(
-            u=state.u.replace(data=u), v=state.v.replace(data=v))
+        u_int = _masked_filter_3d(u[:, :-1], u_mask[:, :-1], mask_c)
+        return jnp.concatenate([u_int, u_int[:, 0:1]], axis=1), v
 
     def _apply_freeze_floor(self, state: LatLonCGridOceanState
                             ) -> LatLonCGridOceanState:
@@ -18313,6 +18336,7 @@ class LatLonCGridOceanModel:
         # 1. Explicit baroclinic tendency (NO surface PGF, NO implicit vmix).
         tend = self.tendencies(state, surface_forcing, sponge=sponge, dt=dt,
                                grid=_grid, vertex_mask=vertex_mask, z_coord=z_coord, config=config)
+        tend = self._filter_polar_tendency(tend, state, dt, _grid)
         du_n = dt * tend.du_dt.data
         dv_n = dt * tend.dv_dt.data
         dT_n = dt * tend.dT_dt.data    # noqa: N806 (T = temperature, domain convention)

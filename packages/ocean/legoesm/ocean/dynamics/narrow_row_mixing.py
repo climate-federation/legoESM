@@ -65,6 +65,8 @@ def _refuse_unsupported(config) -> None:
         "outer_integrator other than 'forward_euler' and 'ab2' (it advances tracers over "
         "another step than the rows are built for)":
             config.outer_integrator not in ("forward_euler", "ab2"),
+        "momentum_time_integrator='rk3_ws' (its stages do not filter the currents they build)":
+            config.momentum_time_integrator == "rk3_ws",
         "prescribed_flow (a held flow is not filtered, so its Courant number is unlimited)":
             config.prescribed_flow is not None,
     }
