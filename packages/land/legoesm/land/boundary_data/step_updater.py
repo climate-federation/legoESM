@@ -28,10 +28,10 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.land.param_providers import PFTParamProvider
-from legoesm.land.canopy.config import CanopyLandParams, PlantTiles
+from legoesm.land.canopy.config import LITTER_PERSISTENCE_DAYS, CanopyLandParams, PlantTiles
 from legoesm.land.soil_albedo import (
     soil_albedo_bounds, soil_albedo_broadband, wet_soil_albedo)
-from legoesm.land.global_surface_data import interp_annual, interp_monthly
+from legoesm.land.global_surface_data import decaying_maximum_monthly, interp_annual, interp_monthly
 
 from legoesm.land.boundary_data._internals import (
     CI_DEFAULT, ALF_DEFAULT,
@@ -223,7 +223,7 @@ def precompute_canopy_updater(gsd, *, glacier_alb=None, pft_root_params=None,
         glac_vis=jnp.asarray(_glac_vis), glac_nir=jnp.asarray(_glac_nir),
         bare_fb=bare_canopy_params(ncol, pft_root_params=pft_root_params,
                                    soil_bounds=True, canopy_structure=True,
-                                   plant_types=plant_types),
+                                   plant_types=plant_types)._replace(litter_LAI=jnp.zeros(ncol)),
         lut_root_depth=None if _rta is None else _rta["root_depth"],
         lut_theta_wp=None if _rta is None else _rta["theta_wp"],
         lut_theta_fc=None if _rta is None else _rta["theta_fc"],
@@ -338,6 +338,10 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
         return m
 
     LAI = _monthly_dom(pre.lai_monthly)
+    # The litter of the leaves outlives them, as at the flux towers (ec_site).
+    litter = decaying_maximum_monthly(jnp.nan_to_num(
+        pre.lai_monthly if pre.dom_idx is not None else _select_dom_monthly(pre.lai_monthly, dom_idx)),
+        doy, LITTER_PERSISTENCE_DAYS)
     hc_surf = _monthly_dom(pre.htop_monthly)
     SAI = _monthly_dom(pre.sai_monthly)
     hbot_surf = _monthly_dom(pre.hbot_monthly)
@@ -371,7 +375,8 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     av = wet_soil_albedo(dry_vis, sat_vis, theta_top)
     an = wet_soil_albedo(dry_nir, sat_nir, theta_top)
     lp = CanopyLandParams(
-        LAI=LAI, hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
+        LAI=LAI, litter_LAI=litter * is_veg,
+        hc=hc, fC4=fC4, FNonVeg=1.0 - is_veg,
         CI=full(CI_DEFAULT), kn=None,
         Vcmax25_C3_leaf=Vcmax25_C3, Vcmax25_C4_leaf=Vcmax25_C4,
         m_C3=full(M_C3) if pre.lut_slope is None else pre.lut_slope[dom_idx],

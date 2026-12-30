@@ -711,6 +711,13 @@ __param_spec__ = {
 }
 
 
+# Persistence of the litter on the ground [days].  The litter in the soil-evaporation
+# resistance follows a running maximum of the leaf area that decays over this time, so a
+# deciduous forest keeps it through the leaf-off season (it decomposes over months, not
+# with the live canopy).  The resistance was calibrated with it at the flux towers.
+LITTER_PERSISTENCE_DAYS = 180.0
+
+
 # ---------------------------------------------------------------------------
 # CanopyLandParams — spatially varying prescribed per-column fields
 # All array fields have shape (ncol,) and are provided externally

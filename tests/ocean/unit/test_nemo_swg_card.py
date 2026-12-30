@@ -198,11 +198,18 @@ def test_wet_mask_prediction_and_plant():
 
 
 def _card_digest(card):
-    """Apply the repository's certified-card digest contract to SWG."""
+    """Digest of the SWG card, as in test_nemo_vortex_card, with one exception.
+
+    The KPP constants ``gamma_T`` and ``gamma_S`` count to 15 digits only: they
+    are computed with a cube root, whose last bit depends on the machine's maths
+    library (6.327515494514709 or 6.32751549451471).
+    """
     import hashlib
+    import re
 
     handle = hashlib.sha256()
-    handle.update(repr(card.recipe.model_config).encode())
+    handle.update(re.sub(r"(?<=\bgamma_[TS]=)\d+\.\d+", lambda m: f"{float(m[0]):.15g}",
+                         repr(card.recipe.model_config)).encode())
     state = card.recipe.initial_state
     for name in ("T", "S", "u", "v", "eta", "uu_b", "vv_b", "land_mask",
                  "u_mask", "v_mask"):
@@ -232,12 +239,26 @@ def _card_digest(card):
 
 
 def test_parameterisation_keeps_shipped_card_digest_byte_identical(card):
-    # Re-pinned for the appended config fields; state, grid, coordinate, deck
-    # parameters, and every other hashed input remain guarded above.
+    # Re-pinned 2026-12-29 (KPP constants to 15 digits, see _card_digest).  Since the last
+    # pin (4fd5df9f15) only the printed configuration moved: options added with
+    # later features, and the CATKE bottom shear default.  None of them acts on
+    # this card: 20 wind-driven steps give the same bits as at that commit, and
+    # the digest without the configuration is unchanged.  That pin,
+    # fe1af39bae2bbbc0, is the old digest with gamma = 6.32751549451471.
     cfg = card.recipe.model_config
     assert cfg.nemo_qsr_stage3_kmm_source_association is True
     assert cfg.vmix_eos_use_config_rho0 is True
-    assert _card_digest(card) == "fe1af39bae2bbbc0"  # e3fd562b8 field order: fc9c61767d9911af
+    assert _card_digest(card) == "5a8f24014abca03f"
+
+    def digest_with_gamma(gamma):
+        mixing = cfg.physics.vertical_mixing
+        mixing = mixing._replace(kpp=mixing.kpp._replace(gamma_T=gamma, gamma_S=gamma))
+        return _card_digest(card._replace(recipe=card.recipe._replace(
+            model_config=cfg._replace(physics=cfg.physics._replace(vertical_mixing=mixing)))))
+
+    for last_bit in (6.327515494514709, 6.32751549451471):
+        assert digest_with_gamma(last_bit) == _card_digest(card)
+    assert digest_with_gamma(6.32751549451481) != _card_digest(card)
 
 
 def test_maddison_geometry_honours_domsiz_and_fixed_wind_period():

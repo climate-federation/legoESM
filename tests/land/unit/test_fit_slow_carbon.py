@@ -135,7 +135,7 @@ def test_new_rates_join_the_parameters_of_the_first_stage(tmp_path):
     land, place, kind = np.array([0, 2, 3]), np.array([2, 3]), np.array([4, 2])
     default = CarbonConfig()
     table = np.full((3, 17), default.tor_wood) * np.linspace(.8, 1.2, 17)
-    first = dict(place=place, lat=lat[place], lon=lon[place], by_type_place=land, update=40, identity=np.zeros(3), initial_C_wood=np.zeros(2),
+    first = dict(place=place, main_type=kind, lat=lat[place], lon=lon[place], by_type_place=land, update=40, identity=np.zeros(3), initial_C_wood=np.zeros(2),
                  tor_wood=table[[1, 2], kind], by_type_tor_wood=table, LCMA=np.full(2, 60.), by_type_LCMA=np.full((3, 17), 60.))
     np.savez(tmp_path / 'first.npz', **first)
     wood, soil = np.full((3, 17), 1.5), np.linspace(.6, 1.4, 51).reshape(3, 17)

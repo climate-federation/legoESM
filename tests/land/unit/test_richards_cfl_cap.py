@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import unittest
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
@@ -54,9 +55,12 @@ class TestRichardsCflCap(unittest.TestCase):
         sink = jnp.zeros((1, nl))
         sw = None
         theta_sat = float(hyd.theta_sat)
+        # Compiled: op by op, 200 steps take over 15 minutes and can use up the memory
+        # maps a process may have.
+        step = jax.jit(lambda psi, theta, sw: solve_richards(
+            psi, theta, grid, hyd, rcfg, flux_top, sink, _DT, surface_water=sw))
         for _ in range(200):
-            out = solve_richards(psi, theta, grid, hyd, rcfg, flux_top, sink, _DT,
-                                 surface_water=sw)
+            out = step(psi, theta, sw)
             psi, theta, sw = out.psi_new, out.theta_new, out.surface_water
             self.assertTrue(bool(jnp.all(jnp.isfinite(theta))))
             # theta_sat plus at most a tiny elastic ponding-storage margin.
