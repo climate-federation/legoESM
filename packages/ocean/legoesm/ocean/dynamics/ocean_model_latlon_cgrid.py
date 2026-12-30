@@ -11258,6 +11258,7 @@ class LatLonCGridOceanModel:
                     _T_gm_in, _S_gm_in, _eta_gm_in,
                     state_new.H_bathy.data,
                     _grid, _zc, gm_cfg,
+                    true_spacing=not _cfg_b.implicit_vmix_dzw_slot,
                     eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos,
                     mask=state.land_mask.data,
@@ -18339,7 +18340,8 @@ class LatLonCGridOceanModel:
             if gm_cfg.implicit_K33:
                 k33_iso = compute_isoneutral_K33_latlon(
                     state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
-                    _grid, _zc, gm_cfg, eos=_cfg_b.eos,
+                    _grid, _zc, gm_cfg, true_spacing=not _cfg_b.implicit_vmix_dzw_slot,
+                    eos=_cfg_b.eos,
                     eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,
                     rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,

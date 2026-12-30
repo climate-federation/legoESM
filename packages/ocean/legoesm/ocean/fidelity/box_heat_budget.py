@@ -359,6 +359,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             K33 = compute_isoneutral_K33_latlon(
                 state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
                 grid, z_coord, config.gm_redi,
+                true_spacing=True,                      # the solve below takes h_k
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, rho_0=config.constants.rho_0, g=config.constants.g,
                 omega=config.constants.Omega,

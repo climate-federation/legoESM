@@ -1513,7 +1513,7 @@ class TestImplicitK33AndKisoSteep:
         zc = create_partial_cell_coordinate(z_coord, H)
         cfg = cfg._replace(slope_scheme=scheme, implicit_K33=True)
         solve, operator = (compute_isoneutral_K33_latlon(
-            T, S, eta, H, grid, zc, cfg, mask=mask, for_vertical_solve=f) for f in (True, False))
+            T, S, eta, H, grid, zc, cfg, mask=mask, true_spacing=f) for f in (True, False))
         true = 0.5 * (zc.h_partial[..., :-1] + zc.h_partial[..., 1:])
         wet = np.asarray(zc.is_active[..., 1:])
         assert np.abs(np.asarray(solve - operator))[wet].max() > 0.1 * float(operator.max())
