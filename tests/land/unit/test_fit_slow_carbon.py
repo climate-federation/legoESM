@@ -40,7 +40,7 @@ def world(n=60, years=40):
     left = np.ones((years, n))
     cut = np.arange(n) % 9 == 0
     by_year[20:, cut], left[20, cut] = 14, .5
-    history = S.History(slow_flows(tape), np.linspace(0., 1., years), left, by_year, np.full(n, 800.),
+    history = S.History(slow_flows(tape), np.linspace(0., 1., years), left, np.full((1 + years, n), 30.), by_year, np.full(n, 800.),
                         np.where(np.arange(years) >= 30, .1, 0.), np.full((n, 17), CarbonConfig().tor_wood))
     leaf = sys.modules.get('fit_land_carbon') or __import__('fit_land_carbon')
     lat, lon = np.radians(r.uniform(-60, 70, n)), np.radians(r.uniform(0, 360, n))
@@ -135,7 +135,7 @@ def test_new_rates_join_the_parameters_of_the_first_stage(tmp_path):
     land, place, kind = np.array([0, 2, 3]), np.array([2, 3]), np.array([4, 2])
     default = CarbonConfig()
     table = np.full((3, 17), default.tor_wood) * np.linspace(.8, 1.2, 17)
-    first = dict(place=place, lat=lat[place], lon=lon[place], by_type_place=land, update=40, identity=np.zeros(3), initial_C_wood=np.zeros(2),
+    first = dict(place=place, main_type=kind, lat=lat[place], lon=lon[place], by_type_place=land, update=40, identity=np.zeros(3), initial_C_wood=np.zeros(2),
                  tor_wood=table[[1, 2], kind], by_type_tor_wood=table, LCMA=np.full(2, 60.), by_type_LCMA=np.full((3, 17), 60.))
     np.savez(tmp_path / 'first.npz', **first)
     wood, soil = np.full((3, 17), 1.5), np.linspace(.6, 1.4, 51).reshape(3, 17)

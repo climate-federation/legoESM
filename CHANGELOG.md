@@ -97,6 +97,10 @@ All notable changes to legoESM. Format roughly follows
   runs without it (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no
   layer falls that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
   A pressure of zero or less still stops the run.
+- **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
+  rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
+  and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where
+  the water closes to 2e-11 mm/day. Only the report changes, not the model; `column_water` stays the vapour.
 - **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
   vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
   which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own

@@ -733,6 +733,32 @@ def test_land_stress_reaches_the_momentum_tendency(mpas_mesh, sigma_coord,
     np.testing.assert_allclose(o_with, o_bulk, rtol=1e-10, atol=1e-14)
 
 
+@pytest.mark.parametrize("form", ["vector", "implicit"])
+def test_land_stress_takes_the_chosen_form_in_clubb(
+        monkeypatch, mpas_mesh, sigma_coord, state64, form):
+    """The land's stress reaches CLUBB as the tiles' flux, not as a prescribed one (which
+    "implicit" refuses), and slows the lowest wind in either form."""
+    from types import SimpleNamespace
+    from legoesm.atmosphere.physics.turbulence import clubb as clubb_mod
+    seen, real_core = [], clubb_mod.advance_clubb_core
+
+    def core(*args, **kwargs):
+        seen.append(kwargs["vector_sfc_stress"])
+        return real_core(*args, **kwargs)
+
+    monkeypatch.setattr(clubb_mod, "advance_clubb_core", core)
+    st = _windy(state64)
+    ncell, nlev = st.T.data.shape
+    cfg = clubb_mod.CLUBBConfig(prognostic=True, surface_stress=form)
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="clubb", clubb=cfg), 300.0, f_land=jnp.ones((ncell,)))
+    phys_state = SimpleNamespace(clubb_moments=clubb_mod.pack_clubb_moments(
+        clubb_mod.init_clubb_moments(ncell, nlev, cfg)))
+    u_low = np.asarray(st.u.data)[:, -1]
+    weak, strong = (np.sum(u_low * _du_low(fn(st, mpas_mesh, sigma_coord, phys_state,
+                                             forcing=_stress_forcing(ncell, tau)))) for tau in (0.01, 1.0))
+    assert set(seen) == {form == "vector"} and strong < weak < 0.0
+
+
 def test_land_stress_seed_follows_the_static_land_roughness(
         mpas_mesh, sigma_coord, mpas_state):
     """Before any valid land solve the drag is the neutral law of (z0m, d) at

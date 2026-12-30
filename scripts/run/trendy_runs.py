@@ -2,7 +2,8 @@
 """The TRENDY runs S0-S6 of the land driver (``run_lmip_biophys.py``), piece by piece (docs/land/gcb2026_trendy_runs.md).
 
 All runs start on January 1, 1701, from the state of the spin-up, whose configuration is their base: CO2,
-plant cover and burned area of 1700, weather of 1901-1920.  In each run some of these follow the calendar:
+plant cover, harvest and burned area of 1700, weather of 1901-1920.  In each run some of these follow the calendar
+(land use is plant cover and harvest):
 
     S0 nothing    S1 CO2             S2 CO2, climate       S3 CO2, climate, land use
     S4 land use   S5 CO2, land use   S6 climate, land use
@@ -46,6 +47,7 @@ FIRST_YEAR, FIRST_OWN_YEAR, LAST_YEAR = 1701, 1921, 2025
 CO2_FILE = "/work/bb1596/b381103/diffESM/data/gcb2026/forcing/CO2field/global_co2_ann_1700_2025.txt"
 TAPES = REPO / "config/output/gcb2026_trendy_runs.yaml"
 SUMS = {"NBP": 1, "c_gpp": 1, "c_r_auto": 1, "c_unmet_npp_deficit": 1, "c_r_het": 1, "c_fire": 1, "f_luc": 1,        # gC/m2/day
+        "wood_harvest": 1, "wood_not_found": 1, "crop_harvest": 1,
         "C_veg": 0, "C_lit": 0, "C_soil": 0, "C_product": 0}                                                         # gC/m2
 # Hours in which a column kept its carbon because the step failed or was not solved: they close, but nothing grew.
 STILL, STILL_CAP = ("step_held", "step_fallback", "reverted_carbon"), 0.05              # share of a year; 0.013 at most in 2007-2015
@@ -130,8 +132,9 @@ def leap(root, run, year, cover):
     """The last state of ``run`` becomes its state of January 1 of a later ``year``.
 
     The plants cleared in between are taken out and forgotten: as litter and products of many years at
-    once they would spoil the fluxes that follow.  Such a run gives fluxes of single years, not a budget;
-    the carbon of its finished years is checked here, because their last state leaves the list.
+    once they would spoil the fluxes that follow.  What people would have harvested in between stays.
+    Such a run gives fluxes of single years, not a budget; the carbon of its finished years is checked
+    here, because their last state leaves the list.
 
     cover : function year -> plant cover of every place ``(ncol, 17)``.
     """

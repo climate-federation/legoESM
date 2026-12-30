@@ -883,12 +883,14 @@ CLUBB_HOST_CHOICES = {
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
     "clubb_levels": ("levels", ("release", "cesm")),
     "clubb_friction_heating": ("friction_heating", ("local", "column")),
+    "clubb_surface_stress": ("surface_stress", ("vector", "implicit")),
 }
 # Of these, the ones that act only through the closure's cloud liquid and so need
 # clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
 # also rule the fluxes of heat and water.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
-    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
+    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating",
+    "clubb_surface_stress"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -3081,6 +3083,19 @@ class ExperimentConfig(NamedTuple):
     # many steps taken as CLM5's leaf iteration takes them (its own limit is 40).
     # None = the land CanopyConfig value (0 = off); needs a batch size above.
     land_canopy_retry_steps: int | None = None
+    # CLUBBConfig.surface_stress: "vector" | "implicit" (the coupled surface stress as an
+    # explicit source, or as CLUBB's own drag on the new wind).  None = the scheme default.
+    clubb_surface_stress: str | None = None
+    # Retention and conductivity of soil water: "reference" = van Genuchten of the reference
+    # soil of each texture class, one per column; "clm5" = CLM5's per layer, minerals mixed
+    # with organic matter (clm_surface_map.clm5_soil_hydraulics_config), supercooled water,
+    # frozen soil that conducts with its liquid water, the plants' wilting point and field
+    # capacity at the same suctions.  Needs a soil start file made with it.
+    land_soil_water_scheme: str = "reference"
+    # What holds the leaves back in dry soil (CanopyConfig.plant_water_stress): "soil" = the
+    # water of the root zone between two limits; "hydraulics" = CLM5's flow of water through
+    # roots, stem and leaves.  Needs CLM5's plant constants and more than one plant type.
+    land_plant_water_stress: str = "soil"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4044,6 +4059,21 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
             errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_plant_water_stress not in ("soil", "hydraulics"):
+            errors.append(f"Unknown land_plant_water_stress {self.land_plant_water_stress!r}; "
+                          "expected 'soil' or 'hydraulics'.")
+        if self.land_plant_water_stress == "hydraulics" and not (
+                self.use_multilayer_land and self.land_canopy_plant_constants == "clm5"
+                and self.land_canopy_plant_types > 1):
+            errors.append("land_plant_water_stress='hydraulics' requires use_multilayer_land, "
+                          "land_canopy_plant_constants='clm5' and land_canopy_plant_types > 1.")
+        if self.land_soil_water_scheme not in ("reference", "clm5"):
+            errors.append(f"Unknown land_soil_water_scheme {self.land_soil_water_scheme!r}; "
+                          "expected 'reference' or 'clm5'.")
+        if self.land_soil_water_scheme == "clm5" and not (
+                self.use_multilayer_land and self.land_soil_freeze_thaw):
+            errors.append("land_soil_water_scheme='clm5' requires use_multilayer_land (the land "
+                          "with soil layers) and land_soil_freeze_thaw (its supercooled water).")
         if self.land_ground_exchange not in ("sellers", "clm5"):
             errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
                           "expected 'sellers' or 'clm5'.")

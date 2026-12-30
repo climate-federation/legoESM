@@ -19,6 +19,7 @@ from typing import NamedTuple
 import jax
 
 from legoesm.core.smooth import validate_smoothing_width
+from legoesm.land.canopy.plant_hydraulics import PlantHydraulicsConfig
 from legoesm.land.canopy.sif import SIFConfig
 from legoesm.land.surface_params import N_PFT_CLM5
 
@@ -421,6 +422,12 @@ class CanopyConfig(NamedTuple):
     # certificate; where it fails too, the first attempt's answer stays.  0 = off.
     # Needs compact_batch_size > 0.  Appended.
     retry_steps: int = 0
+    # What holds the leaves back in dry soil: "soil" = the water of the root zone between two
+    # limits; "hydraulics" = CLM5's flow of water from the soil layers through roots, stem and
+    # leaves (``canopy.plant_hydraulics``), which also shares the uptake between the layers.
+    # Multilayer land with plant types of its own (``n_plant_types`` > 1) only.  Appended.
+    plant_water_stress: str = "soil"
+    plant_hydraulics: PlantHydraulicsConfig = PlantHydraulicsConfig()
 
     def validate(self) -> "CanopyConfig":
         """Fail-early check of the static string-dispatch fields.
@@ -458,6 +465,13 @@ class CanopyConfig(NamedTuple):
             value = getattr(self, name)
             if not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be an int >= 0, got {value!r}")
+        if self.plant_water_stress not in ("soil", "hydraulics"):
+            raise ValueError(f"unknown plant_water_stress {self.plant_water_stress!r}; "
+                             "expected 'soil' or 'hydraulics'")
+        if self.plant_water_stress == "hydraulics" and not (
+                self.n_plant_types > 1 and self.stomatal_model == "medlyn_clm"):
+            raise ValueError("plant_water_stress='hydraulics' needs n_plant_types > 1 and "
+                             "stomatal_model='medlyn_clm'")
         if self.retry_steps and not self.compact_batch_size:
             raise ValueError("retry_steps needs compact_batch_size > 0")
         if self.compact_batch_size and self.solve_group:
@@ -711,6 +725,13 @@ __param_spec__ = {
 }
 
 
+# Persistence of the litter on the ground [days].  The litter in the soil-evaporation
+# resistance follows a running maximum of the leaf area that decays over this time, so a
+# deciduous forest keeps it through the leaf-off season (it decomposes over months, not
+# with the live canopy).  The resistance was calibrated with it at the flux towers.
+LITTER_PERSISTENCE_DAYS = 180.0
+
+
 # ---------------------------------------------------------------------------
 # CanopyLandParams — spatially varying prescribed per-column fields
 # All array fields have shape (ncol,) and are provided externally
@@ -754,7 +775,7 @@ class CanopyLandParams(NamedTuple):
     # It drives the RuBP-regeneration-limited rate Wj in C3 and the
     # light-limited rate in C4; it is independent of Vcmax25.
     alf: jax.Array              # Quantum yield (typical: 0.3 for C3, 0.067 for C4)
-    TgC: jax.Array              # 30-day mean growth temperature [°C] for Vcmax acclimation
+    TgC: jax.Array              # mean growth temperature [°C] for Vcmax acclimation, unless the state carries it
 
     # ---- Radiative ----
     ALB_VIS: jax.Array          # Visible-band surface albedo (from MODIS)

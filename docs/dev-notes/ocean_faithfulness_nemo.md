@@ -6,6 +6,8 @@ commit messages; `OMIP_faithful.md`. Memories: [[omip-faithful-project]], [[omip
 [[omip-pipeline-coordinate-bugs]], [[omip-smag-cap-stabilizer]], [[omip-postmerge-packages-layout]],
 [[omip-cube-cdgrid-pivot]]. Branch `omip-faithful-nemo-comparison`.
 
+**Known defect in the tripole results (30 December 2026):** in June 2026 the tripole set-up always chose centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). If the loss stays as large, two years make about 0.2 K in the mean of the whole ocean; the effect on the scores is not measured.
+
 ## UPDATE 2026-06-14 (iter-L — interior-diagnostic battery + geothermal BC + 2-res matrix)
 **Diagnosis-driven.** The surface scorer hid the interior; built the **interior battery**
 `scripts/validate/diag_omip_nemo_battery.py` (horizontal T/S depth snapshots @ 0/100/300/1000 m,

@@ -375,9 +375,8 @@ def land_scheme_overrides(land_scheme: str) -> dict:
 def apply_couple_surface_radiation(coupled_cfg, args):
     """--couple-surface-radiation on the EFFECTIVE configuration (preset, land
     scheme and ocean start resolved).  Not given, it is on for a dynamic ocean
-    started from WOA only: the coarse slab_simple run blows up with it.  Asked
-    for, it acts wherever the coupler steps the land.  Where it cannot act it is
-    off and the log says why."""
+    started from WOA only.  Asked for, it acts wherever the coupler steps the
+    land.  Where it cannot act it is off and the log says why."""
     asked = args.couple_surface_radiation
     if asked is None:
         asked = args.ocean == "dynamic" and args.ocean_ic == "woa"
@@ -866,9 +865,11 @@ def build_parser():
                              "T/albedo back to atmosphere radiation, wherever the "
                              "coupler steps the land on --grid latlon (the log "
                              "says where it cannot act). Not given: on with "
-                             "--ocean dynamic --ocean-ic woa, else off. The "
-                             "slab-land skin feedback is stiff: with it the "
-                             "coarse slab_simple run blows up within two months. "
+                             "--ocean dynamic --ocean-ic woa, else off. At "
+                             "--resolution 18 a run with weather, flag on or "
+                             "off, stops within two months unless --a-h-scale "
+                             "is raised; 10 ran 90 days, with a jet about a "
+                             "third weaker (#3391). "
                              "The land absorbs what the radiation delivers with "
                              "the flag on or off.")
     parser.add_argument("--couple-surface-fluxes",

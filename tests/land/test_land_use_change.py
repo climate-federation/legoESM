@@ -23,9 +23,11 @@ from legoesm.land.land_use_change import (
     clear_plants,
     default_veg_carbon_density,
     eluc_step,
+    harvest,
     init_eluc_state,
     release_products,
     validate_luc_config,
+    yearly_harvest,
 )
 
 _FOREST, _CROP = 1, 15          # two PFT slots with very different biomass
@@ -251,3 +253,74 @@ def test_products_lose_nine_tenths_in_a_year_a_decade_and_a_century():
         total += released
     np.testing.assert_allclose(left, release_products(start, 100 * hour)[0], rtol=1e-12)
     np.testing.assert_allclose(total, release_products(start, 100 * hour)[1], rtol=1e-9)
+
+
+# --- harvest ------------------------------------------------------------------------------------------
+
+def test_harvested_wood_goes_where_clm5_and_luh2_send_it():
+    """Trees above the ground: 1000 for fuel, 2000 for timber, 400 cleared where as much grows back."""
+    cover = _cover({_RAINFOREST: 0.4, _GRASS: 0.4}, {_TEMPERATE: 0.5, _SHRUB: 0.0, 0: 0.5}, {_RAINFOREST: 0.25, _TEMPERATE: 0.25}, {_GRASS: 0.3, _MAIZE: 0.6})
+    of = lambda fuel, timber, regrown: np.asarray(yearly_harvest(*(jnp.full(4, x) for x in (fuel, timber, regrown)), cover).wood)
+    np.testing.assert_allclose(of(1000.0, 2000.0, 400.0), of(1000.0, 0.0, 0.0) + of(0.0, 2000.0, 0.0) + of(0.0, 0.0, 400.0), rtol=1e-14)
+    # Of 1.3 cut 0.3 stays as litter, and 0.3 of coarse roots per stem; nothing is lost, trees in the column or not.
+    fuel, timber, regrown = of(1000.0, 0.0, 0.0), of(0.0, 1000.0, 0.0), of(0.0, 0.0, 1000.0)
+    np.testing.assert_allclose(fuel, np.tile([300.0 + 300.0 / 1.3, 1000.0 / 1.3, 0.0, 0.0], (4, 1)), rtol=1e-14)
+    # CLM5: pprodharv10 = 1 for tropical and 0.75 for other trees; cleared stems 0.6, 0.4, 0 and 0.6, 0.3, 0.1.
+    np.testing.assert_allclose(timber[:2, 1:], np.array([[0.0, 1.0, 0.0], [0.0, 0.75, 0.25]]) * 1000.0 / 1.3, rtol=1e-14)
+    np.testing.assert_allclose(regrown[:3], [[300.0, 600.0, 400.0, 0.0], [300.0, 600.0, 300.0, 100.0], [300.0, 600.0, 350.0, 50.0]], rtol=1e-14)
+    np.testing.assert_allclose(timber[:, 0], fuel[:, 0], rtol=1e-14)
+    for x in (fuel, timber, regrown):
+        np.testing.assert_allclose(x.sum(-1), 1300.0, rtol=1e-14)
+    # 45 % of the growth of crops, which are two thirds of the plants of the last column.
+    np.testing.assert_allclose(yearly_harvest(*(jnp.zeros(4),) * 3, cover).crops, [0.0, 0.0, 0.0, 0.3], atol=1e-15)
+
+
+def test_harvest_takes_what_is_asked_for_never_more_than_there_is_and_loses_no_carbon():
+    """A year in hours without growth: 2 % of the wood, five times the wood, no wood at all, and nothing asked for."""
+    import jax
+    cover = _cover(*({_TEMPERATE: 0.5, _MAIZE: 0.5},) * 4)
+    asked = jnp.array([200.0, 50000.0, 200.0, 0.0])
+    yearly = yearly_harvest(asked, 0.0 * asked, 0.0 * asked, cover)
+    start, old = _pools(4)._replace(C_wood=jnp.array([13000.0, 13000.0, 0.0, 13000.0])), LandProducts(*(jnp.full(4, x) for x in (1.0, 2.0, 3.0)))
+    litter = 0.02                                                                                     # gC/m2 an hour
+
+    def hour(now, _):
+        carbon, products, wood, not_found, crops = harvest(*now, yearly, litter, 3600.0)
+        return (carbon, products), (wood, not_found, crops)
+    (new, products), (wood, not_found, crops) = jax.lax.scan(hour, (start, old), None, length=8760)
+    np.testing.assert_allclose(sum(new) + sum(products), sum(start) + sum(old), rtol=1e-12)
+    for name in ("C_lab", "C_fol", "C_root", "C_som_active", "C_som_slow", "C_som_passive"):
+        np.testing.assert_array_equal(getattr(new, name), getattr(start, name))
+    np.testing.assert_allclose((wood + not_found).sum(0), 1.3 * asked, rtol=1e-10)
+    np.testing.assert_allclose(wood.sum(0), [260.0, 13000.0, 0.0, 0.0], rtol=1e-4)
+    assert np.all(np.asarray(wood) >= 0) and np.all(np.asarray(not_found) >= 0) and np.all(np.asarray(new.C_wood) >= 0) and new.C_wood[1] < 13.0
+    np.testing.assert_allclose(crops.sum(0), 0.45 * 0.5 * litter * 8760, rtol=1e-10)
+    np.testing.assert_allclose(new.C_lit - 50.0, wood.sum(0) * (0.3 + 0.3 / 1.3) / 1.3 - crops.sum(0), rtol=1e-9)
+    np.testing.assert_allclose(products.C_year - 1.0, wood.sum(0) / 1.69 + crops.sum(0), rtol=1e-9)
+
+
+def test_crops_are_taken_from_the_litter_that_is_there():
+    yearly = yearly_harvest(*(jnp.zeros(3),) * 3, _cover(*({_MAIZE: 1.0},) * 3))
+    pools, products = _pools(3)._replace(C_lit=jnp.array([50.0, 1.0, 0.0])), LandProducts(*(jnp.zeros(3),) * 3)
+    new, products, _, _, crops = harvest(pools, products, yearly, 10.0, 3600.0)
+    np.testing.assert_allclose(crops, [4.5, 1.0, 0.0], rtol=1e-14)
+    np.testing.assert_allclose(new.C_lit, [45.5, 0.0, 0.0], rtol=1e-14)
+    np.testing.assert_array_equal(products.C_year, crops)
+
+
+def test_harvest_has_a_slope_with_and_without_wood():
+    import jax
+    from jax.test_util import check_grads
+    yearly = yearly_harvest(*(jnp.full(3, 500.0),) * 3, _cover(*({_TEMPERATE: 0.5, _MAIZE: 0.5},) * 3))
+    def products(wood, litter):
+        return sum(harvest(_pools(3)._replace(C_wood=wood), LandProducts(*(jnp.zeros(3),) * 3), yearly, litter, 3600.0)[1])
+    check_grads(products, (jnp.array([13000.0, 5.0, 0.05]), jnp.full(3, 0.02)), order=1, modes=["rev"], rtol=1e-6)
+    slope = jax.grad(lambda w: products(w, jnp.full(3, 0.02)).sum())(jnp.zeros(3))                    # all of the first wood is taken
+    np.testing.assert_allclose(slope, 1.0 - (0.3 * 1000.0 + 0.3 / 1.3 * 1000.0 + 0.3 * 500.0) / 1950.0, rtol=1e-12)
+
+
+def test_a_harvest_file_needs_clearing():
+    validate_luc_config(LandUseChangeConfig(scheme="clearing", harvest_file="wood.nc"))
+    for scheme in ("none", "bookkeeping"):
+        with pytest.raises(ValueError, match="needs scheme: clearing"):
+            validate_luc_config(LandUseChangeConfig(scheme=scheme, harvest_file="wood.nc"))

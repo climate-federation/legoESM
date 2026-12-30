@@ -284,6 +284,7 @@ def probe_latlon_cgrid(
                 eos_linear=getattr(config, "eos_linear", None),
                 mask=state.land_mask.data,
                 rho_0=config.constants.rho_0, g=config.constants.g,
+                omega=config.constants.Omega,
                 kappa_redi_override=kappa_redi_override,
                 kappa_redi_v_override=kappa_redi_v_override,
                 # #1226: same wall masks as the tendency call above.

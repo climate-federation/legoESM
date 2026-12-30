@@ -52,6 +52,10 @@ An experiment is fully described by a YAML file with this schema::
       land_cover_dataset: clm5 | luh2 | luh3 | hyde | pongratz | kk10  # default clm5
       cover_year: int             # optional: the plant cover of this year for the whole run
 
+    land_use_change:                   # optional
+      scheme: none | clearing | bookkeeping
+      harvest_file: <path or "">       # with clearing: what people take in the year of the plant cover, on the run's grid; "" -> nothing
+
     time:
       dt: float                        # seconds
       n_steps: int
@@ -473,10 +477,9 @@ def validate_config(data: dict) -> LMIPConfig:
     surfdata.setdefault("land_cover_dataset", "clm5")
     validate_land_cover_dataset(surfdata["land_cover_dataset"])
 
-    # E_LUC land-use-change bookkeeping (optional block; scheme fail-fast here,
-    # the numeric knobs are validated by validate_luc_config at run entry).
+    # Land-use change (optional block).
     luc = data.get("land_use_change") or {}
-    from legoesm.land.land_use_change import LUC_SCHEMES, LandUseChangeConfig
+    from legoesm.land.land_use_change import LUC_SCHEMES, LandUseChangeConfig, validate_luc_config
     if luc.get("scheme", "none") not in LUC_SCHEMES:
         raise ValueError(
             f"land_use_change.scheme={luc.get('scheme')!r} not in {LUC_SCHEMES}")
@@ -493,6 +496,7 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(
             f"land_use_change: unknown key(s) {sorted(_luc_unknown)}; "
             f"valid keys: {sorted(LandUseChangeConfig._fields)}")
+    validate_luc_config(LandUseChangeConfig(**luc))
 
     req("time", ("dt", "n_steps", "start_doy"))
     time = data["time"]

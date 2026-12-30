@@ -58,7 +58,7 @@ from legoesm.land.snow_column import (
     total_water,
 )
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
-from legoesm.land.soil_hydraulics import psi_from_theta, theta_from_psi
+from legoesm.land.soil_hydraulics import hydraulic_conductivity, psi_from_theta, theta_from_psi
 from legoesm.land.soil_thermal import (
     add_moved_water_heat,
     liquid_water_content,
@@ -123,6 +123,12 @@ from legoesm.land.canopy.interception import (
     wetted_fraction_per_water,
 )
 from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
+from legoesm.land.canopy.plant_hydraulics import (
+    LOWEST_POTENTIAL_M,
+    layer_uptake,
+    leaf_stress,
+    soil_to_root_conductance,
+)
 from legoesm.land.canopy.radiative_transfer import (
     bands_absorbing,
     broadband_albedo,
@@ -150,6 +156,8 @@ from legoesm.land.surface_scheme import (
 from legoesm.land.surface_scheme.patch_mosaic import (
     compute_plant_type_fluxes, flat_plant_types)
 from legoesm.land.surface_scheme.two_leaf_canopy import (
+    CLM5_TGC_EMA_TAU_S,
+    TGC_EMA_TAU_S,
     advance_TgC_ema,
     canopy_band_albedo,
     compute_prognostic_lai,
@@ -258,6 +266,20 @@ def resolve_plant_wilting_point(land_params, config):
                 _get(land_params, "theta_wp", scalar))
 
 
+def plant_water_limits(land_params, config):
+    """Soil water without use for the plants and enough for them, ``(wilting, enough)`` [m3/m3].
+
+    Per column, or per column and layer with ``config.plant_water_limits = "suction"``."""
+    if config.plant_water_limits == "suction":
+        from legoesm.land.soil_texture import wilting_field_capacity_of
+        return wilting_field_capacity_of(config.hydraulics)
+    if config.plant_water_limits != "volumetric":
+        raise ValueError(f"Unknown plant_water_limits {config.plant_water_limits!r}; "
+                         "expected 'volumetric' or 'suction'.")
+    return (resolve_plant_wilting_point(land_params, config),
+            _get(land_params, "theta_fc", config.theta_fc))
+
+
 def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
                               z_interface, ncol):
     """Root-zone soil-moisture evaporative efficiency ``beta_soil`` in
@@ -330,8 +352,7 @@ def land_tile_beta_soil(theta_soil, T_soil, config, land_params=None):
     root_depth = _get(land_params, "root_depth", config.root_depth)
     # Plant wilting point (transpiration extraction) drives this root-zone
     # availability; falls back to the soil wilting point when unset.
-    theta_wp   = resolve_plant_wilting_point(land_params, config)
-    theta_fc   = _get(land_params, "theta_fc", config.theta_fc)
+    theta_wp, theta_fc = plant_water_limits(land_params, config)
     beta_soil, _, _, _ = root_zone_moisture_stress(
         liquid_soil_water(theta_soil, T_soil, config),
         config.beta_min, root_depth, theta_wp, theta_fc,
@@ -400,7 +421,7 @@ def root_zone_beta_soil(
     root_frac : root-density weights summing to 1 along the layer axis;
         shape (n_layers,) (scalar params) or (ncol, n_layers) (spatial).
     theta_wp, theta_fc : wilting-point / field-capacity water content
-        [m3/m3]; scalar when ``spatial`` is False, else (ncol,) arrays.
+        [m3/m3]; scalar when ``spatial`` is False, else (ncol,) or (ncol, n_layers).
     beta_min : floor on availability [-].
     spatial : True when ``theta_wp``/``theta_fc`` are per-column arrays.
 
@@ -420,10 +441,11 @@ def root_zone_beta_soil(
     finding #6.
     """
     if spatial:
+        theta_wp, theta_fc = (v if v.ndim == 2 else v[:, None] for v in (theta_wp, theta_fc))
         denom = jnp.maximum(
-            theta_fc[:, None] - theta_wp[:, None], 1e-3,  # coeff-ok: theta-range divide-safety floor
+            theta_fc - theta_wp, 1e-3,  # coeff-ok: theta-range divide-safety floor
         )
-        beta_root = jnp.clip((theta - theta_wp[:, None]) / denom, 0.0, 1.0)
+        beta_root = jnp.clip((theta - theta_wp) / denom, 0.0, 1.0)
     else:
         denom = jnp.maximum(theta_fc - theta_wp, 1e-3)  # coeff-ok: theta-range divide-safety floor
         beta_root = jnp.clip((theta - theta_wp) / denom, 0.0, 1.0)
@@ -760,13 +782,12 @@ def _step_multilayer_land_impl(
     # Spatially-varying root zone params.
     root_depth = _get(lp, "root_depth", config.root_depth)
     theta_wp = _get(lp, "theta_wp", config.theta_wp)          # SOIL wilting point
-    theta_fc = _get(lp, "theta_fc", config.theta_fc)
     # PLANT wilting point drives the ROOT-ZONE transpiration / GPP stress and is
     # kept SEPARATE from the soil wilting point: deep-rooted vegetation extracts
     # water below the soil-evaporation cutoff.  Falls back to ``theta_wp`` (per-
     # column params first, then config) so an unset plant wp reproduces the
     # single-wilting-point behaviour exactly.
-    theta_wp_plant = resolve_plant_wilting_point(lp, config)
+    theta_wp_plant, theta_fc = plant_water_limits(lp, config)
 
     # Start-of-step skin temperature = top soil layer, or -- with the snow
     # thermal node on -- the snow-cover blend of the snow-surface node and the
@@ -1069,17 +1090,41 @@ def _step_multilayer_land_impl(
     # for the transpiration/bare-soil evaporation partition (f_veg).  Same
     # reduction the helper applies internally for beta_soil.
     w_frac_rz = jnp.clip(jnp.sum(root_frac * beta_root, axis=-1), 0.0, 1.0)
+    _hydraulics = getattr(config.surface_scheme, "plant_water_stress", "soil") == "hydraulics"
+    if _hydraulics and _tiles is None:
+        raise ValueError("plant_water_stress='hydraulics' needs land parameters with plant types "
+                         "(CanopyLandParams.tiles)")
+    _leaf_stress = None
     if _tiles is not None:
         # Every type's own roots and moisture thresholds in the column's one soil water.
         _lp_types = flat_plant_types(lp)
         _each = lambda v: jnp.broadcast_to(jnp.asarray(v), (ncol * _n_types,))
+        _limits = ((jnp.repeat(v, _n_types, axis=0) for v in (theta_wp_c, theta_fc_c))
+                   if config.plant_water_limits == "suction"           # the soil's, not the type's
+                   else (_each(v) for v in plant_water_limits(_lp_types, config)))
         _root_types = exponential_root_fraction(
             grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth)))
         _root_types = _root_types * root_zone_beta_soil(
             jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
-            _each(resolve_plant_wilting_point(_lp_types, config)),
-            _each(_get(_lp_types, "theta_fc", config.theta_fc)),
-            config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
+            *_limits, config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
+        if _hydraulics:
+            # Suction and conductivity of the liquid water alone (CLM5 smp_l, hk_l); the suction
+            # of the traces left in hard-frozen soil is bounded as there (smpmin).
+            _soil_of = lambda v: jnp.repeat(v, _n_types, axis=0)  # noqa: E731
+            _psi_liq = jnp.maximum(psi_from_theta(theta_avail, config.hydraulics),
+                                   LOWEST_POTENTIAL_M)
+            _K_liq = hydraulic_conductivity(_psi_liq, theta_avail, config.hydraulics)
+            if config.thermal.enable_freeze_thaw:
+                _K_liq = _K_liq * jnp.exp(soil_ice_log_impedance(T_soil, theta, config))
+            _plant_kind = jnp.asarray(_lp_types.pft_dom).astype(jnp.int32).reshape(-1)
+            _psi_types, _stem = _soil_of(_psi_liq), _each(_lp_types.SAI_dom)
+            _traits = config.surface_scheme.plant_hydraulics
+            _k_root = soil_to_root_conductance(
+                _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
+                grid.z_interface, _traits)
+            _leaf_stress = lambda *leaves: leaf_stress(  # noqa: E731
+                *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
+                _traits)
         _w_types = jnp.clip(jnp.sum(_root_types, axis=-1), 0.0, 1.0)
         w_frac_rz = jnp.sum(_tiles.share * _w_types.reshape(ncol, _n_types), axis=1)
 
@@ -1349,7 +1394,7 @@ def _step_multilayer_land_impl(
                 canopy_params=_standing(_lp_types._replace(
                     ALB_VIS=jnp.repeat(lp.ALB_VIS, _n_types),
                     ALB_NIR=jnp.repeat(lp.ALB_NIR, _n_types))),
-                w_frac_rz=_w_types, canopy_light=_light,
+                w_frac_rz=_w_types, canopy_light=_light, leaf_stress_fn=_leaf_stress,
                 fwet_per_supply=None, ground_bare_weight=(
                     None if _w_bare is None else _w_bare.reshape(-1)))
             if _wet_args is not None:
@@ -2031,11 +2076,19 @@ def _step_multilayer_land_impl(
         weight_norm = jnp.sum(_drawn_by[:, :, None] * weight_norm.reshape(
             ncol, _n_types, -1), axis=1)
     sink = weight_norm * E_pot_transp[:, None] / dz[None, :]
+    if _hydraulics:   # what each layer gives to (or, drier than the root, gets from) the roots
+        sink = jnp.sum(layer_uptake(
+            (_drawn_by * E_pot_transp[:, None]).reshape(-1) * rho_w, _tiles.share.reshape(-1),
+            _k_root, _psi_types, grid.z_node).reshape(ncol, _n_types, -1), axis=1) / (
+                rho_w * dz[None, :])
 
     # --- Frozen-soil ice impedance (CLM5 IceImpedance), freeze/thaw lanes only ---
     # At start-of-step T and water, held for the step.  Off -> original Richards path.
     _log_imped = (soil_ice_log_impedance(T_soil, theta, config)
                   if config.thermal.enable_freeze_thaw else None)
+    _log_liquid = (soil_log_liquid_conduction(T_soil, theta, config)
+                   if config.thermal.enable_freeze_thaw
+                   and config.thermal.supercooled is not None else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
     _pond, _richards = state.surface_water, config.richards
@@ -2056,6 +2109,7 @@ def _step_multilayer_land_impl(
         flux_top, sink, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
+        log_liquid_conduction=_log_liquid,
     )
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
@@ -2250,9 +2304,10 @@ def _step_multilayer_land_impl(
     if not _snow_node:
         T_snow_new = None
 
-    # --- Advance the 30-day TgC EMA (only when state carries it) ---
+    # --- Advance the growth temperature (only when state carries it) ---
     if state.TgC is not None:
-        TgC_new = advance_TgC_ema(state.TgC, forcing.T_lowest, dt)
+        TgC_new = advance_TgC_ema(state.TgC, forcing.T_lowest, dt, (
+            CLM5_TGC_EMA_TAU_S if has_clm5_plants(config) else TGC_EMA_TAU_S))
     else:
         TgC_new = None
 
@@ -2966,6 +3021,25 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+def soil_log_liquid_conduction(
+    T_soil: jnp.ndarray,
+    theta: jnp.ndarray,
+    config: MultiLayerLandConfig,
+) -> jnp.ndarray:
+    """ln(K of the liquid water alone / K of all water) per layer of frozen soil.
+
+    ``(2 b + 3) ln(theta_liq / theta)`` after Clapp and Hornberger, as CLM5
+    (SoilWaterMovementMod.F90), where ice does not count as water that conducts.
+    KNOWN DIFFERENCES: CLM5 takes the suction from the liquid alone too, which draws
+    water towards freezing soil; here the suction is that of all water.  Between layers
+    CLM5 takes K at the mean saturation, the solver here the geometric mean of both K.
+    The ratio is that of the start of the step, as the ice is in CLM5.
+    """
+    liq, _ = liquid_water_content(T_soil, theta, config.thermal)
+    return ((2.0 * config.hydraulics.b_ch + 3.0)
+            * jnp.log(jnp.maximum(liq, 1e-6) / jnp.maximum(theta, 1e-6)))
+
+
 def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
     """Raise a cold-start soil-water seed [m3/m3] to the Richards dry floor.
 
@@ -3003,8 +3077,9 @@ def init_multilayer_land_state(
         ``dry_floor(config.hydraulics)[1]``; smaller values raise an error
         rather than silently adding water on the first Richards step.
     TgC_init : float or None
-        Initial value of the 30-day air-temperature EMA in [°C].  Only
-        consumed by the two-leaf canopy surface scheme.  When ``None``,
+        Initial value of the air-temperature EMA in [°C].  Only
+        consumed by the two-leaf canopy surface scheme.  When ``None``, with
+        ``plant_constants="clm5"`` that of the soil 0.3 m deep; otherwise
         the state's ``TgC`` field is left as ``None`` and the canopy
         falls back to per-column ``CanopyLandParams.TgC`` (or to the
         instantaneous ``forcing.T_lowest - 273.15``).  Pass a numerical
@@ -3094,6 +3169,8 @@ def init_multilayer_land_state(
 
     if TgC_init is not None:
         TgC = jnp.full(ncol, TgC_init, dtype=_state_dtype)
+    elif has_clm5_plants(config):
+        TgC = growth_temperature_of_soil(T_soil, config).astype(_state_dtype)
     else:
         TgC = None
 
@@ -3173,6 +3250,21 @@ def land_skin_temperature(state: MultiLayerLandState,
     return _node_skin(state.T_snow, state.T_soil[:, 0],
                       snow_cover_fraction(jnp.maximum(state.snow_depth, 0.0),
                                           config.land_albedo), config.thermal)
+
+
+_GROWTH_T_DEPTH_M = 0.3
+
+
+def has_clm5_plants(config) -> bool:
+    """Do the plants follow CLM5, whose growth temperature the state carries?"""
+    return getattr(config.surface_scheme, "plant_constants", None) == "clm5"
+
+
+def growth_temperature_of_soil(T_soil, config):
+    """First guess of the plants' growth temperature [degC], the ten-day mean of the air: the
+    soil at the depth a ten-day wave reaches."""
+    z = make_soil_grid(config.soil_grid).z_node
+    return T_soil[:, jnp.argmin(jnp.abs(z - _GROWTH_T_DEPTH_M))] - constants.T_freeze
 
 
 def init_snow_temperature(state: MultiLayerLandState) -> MultiLayerLandState:

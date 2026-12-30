@@ -30,7 +30,7 @@ import jax.numpy as jnp
 
 from legoesm.land.carbon.carbon_cycle import step_carbon_differland
 from legoesm.land.multilayer_land import (
-    liquid_soil_water, resolve_plant_wilting_point, root_zone_beta_soil,
+    liquid_soil_water, plant_water_limits, root_zone_beta_soil,
     root_zone_moisture_stress)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.land.stomata_utils import compute_effective_beta
@@ -135,8 +135,8 @@ def multilayer_step_carbon_diagnostics(
         return fallback if v is None else v
 
     ncol = new_state.theta_soil.shape[0]
-    theta_wp = jnp.broadcast_to(resolve_plant_wilting_point(land_params, config), (ncol,))
-    theta_fc = jnp.broadcast_to(jnp.asarray(_lp("theta_fc", config.theta_fc)), (ncol,))
+    theta_wp, theta_fc = (v if jnp.ndim(v) == 2 else jnp.broadcast_to(jnp.asarray(v), (ncol,))
+                          for v in plant_water_limits(land_params, config))
     _, root_frac, _, _ = root_zone_moisture_stress(
         new_state.theta_soil, config.beta_min, _lp("root_depth", config.root_depth),
         theta_wp, theta_fc, make_soil_grid(config.soil_grid).z_interface, ncol)

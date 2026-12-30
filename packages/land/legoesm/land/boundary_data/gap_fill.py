@@ -161,6 +161,8 @@ def fill_land_param_gaps(land_params, gsd, f_land=None):
           else bare_land_surface_params(ncol))
     if getattr(land_params, "kn", None) is not None:
         fb = fb._replace(kn=jnp.zeros(ncol))                # bare soil has no leaves to decay over
+    if getattr(land_params, "litter_LAI", None) is not None:
+        fb = fb._replace(litter_LAI=jnp.zeros(ncol))        # nor their litter
 
     def _fill(v, f):
         v = jnp.asarray(v)
