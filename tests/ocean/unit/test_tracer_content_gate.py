@@ -130,7 +130,8 @@ class _Case:
         self.state = state._replace(H_bathy=state.H_bathy.replace(data=self.H),
                                     eta=state.eta.replace(data=eta))
         self.area, self.min_column = np.asarray(area * wet)[..., None], cfg.min_water_column_m
-        self.step = model(self.zc).step
+        self.model = model(self.zc)
+        self.step = self.model.step
 
     def run(self, fill_T=0.0, fill_S=0.0):
         s = self.state
@@ -258,10 +259,10 @@ def test_the_drivers_own_setup_keeps_heat_and_salt_and_has_a_gradient(name, tmp_
 
     def variance(kappa):
         cfg = case.cfg._replace(gm_redi=gm._replace(kappa_Redi=kappa))
-        return jnp.sum(weight * case.step(s0, DT, config=cfg).T.data ** 2) / weight.sum()
+        return jnp.sum(weight * case.model._step_impl(s0, DT, config=cfg).T.data ** 2) / weight.sum()
 
     k = float(gm.kappa_Redi)
-    slope = float(jax.grad(variance)(k))
+    slope, variance = float(jax.jit(jax.grad(variance))(k)), jax.jit(variance)
     h = 1e-3 * k
     assert slope != 0.0
     np.testing.assert_allclose(slope, float(variance(k + h) - variance(k - h)) / (2 * h),
