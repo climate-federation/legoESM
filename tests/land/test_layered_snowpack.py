@@ -511,7 +511,7 @@ def test_moved_water_heat_conducts_and_closes():
     th1 = th0.at[0, 0].add(0.02).at[0, 3].add(-up / grid.dz[3])
     E = lambda t, th: jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc), -1)   # noqa: E731
     for heat_top in (0.0, 5.0e3):
-        T1, sensible = add_moved_water_heat(T, th0, th1, jnp.zeros(1), jnp.zeros_like(T),
+        T1, sensible, _ = add_moved_water_heat(T, th0, th1, jnp.zeros(1), jnp.zeros_like(T),
                                             jnp.full(1, heat_top), grid, hc, tc, 1800.0)
         np.testing.assert_allclose(sensible, 0.0, atol=1e-6)
         np.testing.assert_allclose(E(T1, th1) - E(T, th0), heat_top, atol=1e-3)
@@ -536,7 +536,7 @@ def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
     hi = lo.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
     E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
     for old, new in ((lo, hi), (hi, lo)):
-        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), jnp.zeros_like(T),
+        T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.zeros(1), jnp.zeros_like(T),
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(sensible[0]) == pytest.approx(0.0, abs=1e-6)
         assert E(T1, new) - E(T, old) == pytest.approx(0.0, abs=1e-3)
@@ -556,7 +556,7 @@ def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():
     old = jnp.full_like(T, 0.2)
     new = old.at[0, 0].add(1e-3 / grid.dz[0])
     draw = jnp.zeros_like(T).at[0, 2].set(0.5)
-    T1, sensible = add_moved_water_heat(T, old, new, jnp.full(1, 2.0), draw, jnp.zeros(1),
+    T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.full(1, 2.0), draw, jnp.zeros(1),
                                         grid, hc, tc, 1800.0)
     x, c_w = np.asarray(T1[0]) - TF, tc.C_water_vol / constants.rho_water
     want = c_w * (2.0 * x[0] - 0.5 * x[2] - 0.5 * x[-1])
@@ -576,7 +576,7 @@ def test_water_flowing_through_makes_no_new_extremes(water_in):
     theta, E = jnp.full((1, 10), 0.2), lambda t: float(jnp.sum(soil_layer_enthalpy(t, theta, grid.dz, hc, tc)))
     for T in (jnp.full((1, 10), 290.0).at[0, 0].set(300.0), jnp.full((1, 10), 290.0).at[0, -1].set(300.0),
               jnp.linspace(300.0, 280.0, 10)[None, :]):
-        T1, sensible = add_moved_water_heat(T, theta, theta, jnp.full(1, water_in), jnp.zeros_like(T),
+        T1, sensible, _ = add_moved_water_heat(T, theta, theta, jnp.full(1, water_in), jnp.zeros_like(T),
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(T1.max()) < float(T.max()) + 1e-9 and float(T1.min()) > float(T.min()) - 1e-9
         c_w = tc.C_water_vol / constants.rho_water

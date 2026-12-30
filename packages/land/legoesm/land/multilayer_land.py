@@ -2153,9 +2153,34 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            T_soil_new, _moved_sensible = add_moved_water_heat(
-                T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * sink * dz,
-                snow_drain_sensible, grid, config.hydraulics, config.thermal, dt)
+            # Water counts from 0 degC, as for the air and the ocean.  Rain enters at the
+            # air's temperature, melt water and the pond at 0 degC; the ground's evaporation
+            # and the roots take water at the temperature of its layer, drainage at that of
+            # the lowest.  Water the dry floor supplied (refill) went through no surface.
+            _rain_in = jnp.maximum(infil_rain, 0.0) * dt
+            _on_top = _rain_in + melt_rate * dt + state.surface_water * rho_w
+            _rain_heat = _rain_in * (
+                jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)
+            _drawn = rho_w * dt * sink * dz                                         # kg/m2
+            _root_refill = rho_w * richards_out.refill_roots
+            _drawn_all = jnp.sum(_drawn, axis=-1)
+            _kept = 1.0 - _root_refill / jnp.where(_drawn_all > 0.0, _drawn_all, 1.0)
+            T_soil_new, _moved_sensible, _drained = add_moved_water_heat(
+                T_soil_new, theta, richards_out.theta_new,
+                _water_in + rho_w * richards_out.refill - _root_refill,
+                _drawn * _kept[:, None],
+                snow_drain_sensible, grid, config.hydraulics, config.thermal, dt,
+                offered=(_on_top, _rain_heat))
+            # What came with the rain and left with the vapour the air pays or gets, in this
+            # step; what drained goes to the river, with the pack's share of the runoff.
+            # Sign: + = into the soil, SH + = up.
+            _air_heat = (_moved_sensible + _drained) / dt
+            shflx = shflx - _air_heat
+            snow_ground_heat_applied = snow_ground_heat_applied + _air_heat
+            surface_out = surface_out._replace(runoff_heat=(
+                _drained + snow_drainage_heat
+                - constants.L_f * snow_drainage  # latent-ok: reference energy definition
+                - snow_drain_sensible) / dt)
 
     # --- Soil thermal diffusion (final, with converged G) ---
     # Semi-implicit surface conductance (Robin BC): the SimpleSEB scheme returns a
@@ -2626,7 +2651,9 @@ def _step_multilayer_land_impl(
                 snow_advected_heat - snow_drainage_heat
                 if snow_drain_sensible is None else
                 snow_advected_heat - snow_drainage_heat + snow_drain_sensible
-                + _moved_sensible)),
+                - _drained)),
+            runoff_heat=None if snow_drain_sensible is None else jnp.where(
+                _held_mask, 0.0, surface_out.runoff_heat),
             snow_ground_heat_applied=jnp.where(
                 _held_mask, -config.thermal.Q_geothermal, snow_ground_heat_applied))
 
