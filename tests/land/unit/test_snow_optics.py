@@ -90,14 +90,20 @@ def test_thin_snow_leaves_much_of_the_light_to_the_soil():
 
 @pytest.mark.parametrize("mu", [0.5, 1e-3, 0.0, -0.2])
 def test_slopes_of_the_absorbed_light_where_snow_begins_and_the_sun_sets(mu):
-    """No snow, a top layer alone, any sun: finite, and in the mass of snow the one-sided difference."""
+    """No snow, and a top layer alone, any sun: the slopes of what EVERY layer and the soil absorb are
+    finite, and in the mass of either layer, empty ones too, the one-sided differences."""
     base = jnp.asarray([[0.0, 0.0], [5.0, 0.0]])
-    under = lambda w, m: jnp.sum(so.snow_layer_albedo(w, jnp.full((2, 2), 100.0), jnp.full(2, m), jnp.full((2, 2), 0.2),   # noqa: E731
-                                                      layers=True)[1][..., -1])
-    by_mass, by_sun = jax.grad(under, (0, 1))(base, mu)
-    assert np.isfinite(by_mass).all() and np.isfinite(by_sun)
-    h, up = 1e-8, jnp.asarray([[1.0, 0.0], [0.0, 0.0]])
-    np.testing.assert_allclose(by_mass[0, 0], (under(base + h * up, mu) - under(base, mu)) / h, rtol=1e-3, atol=1e-5)
+    takes = lambda w, m: so.snow_layer_albedo(w, jnp.full((2, 2), 100.0), jnp.full(2, m), jnp.full((2, 2), 0.2),   # noqa: E731
+                                              layers=True)[1]
+    by_mass, by_sun = jax.jacrev(takes, (0, 1))(base, mu)                 # (column, band, light, layer; column, layer)
+    assert np.isfinite(by_mass).all() and np.isfinite(by_sun).all()
+    h, seen = 1e-8, 0.0
+    for column in (0, 1):
+        for layer in (0, 1):
+            fd = (takes(base.at[column, layer].add(h), mu) - takes(base, mu)) / h
+            np.testing.assert_allclose(by_mass[..., column, layer], fd, rtol=1e-3, atol=1e-5)
+            seen = max(seen, float(jnp.abs(fd[..., :2]).max()))
+    assert seen > 1e-3                                                    # the layers themselves, not the soil
 
 
 def test_growth_is_the_originals():
