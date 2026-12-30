@@ -552,7 +552,8 @@ def apply_bbl_adv_tendency(dT_dt, dS_dt, T, S, h_k, area, geom: BBLGeometry,
     ``nlev`` must be a static Python int (the per-level loop is unrolled).
     All scatter updates use ``.at[].add`` — pure JAX, jit/grad safe.
     """
-    a3 = area[..., None] * jnp.maximum(h_k, 1.0e-3)   # cell volumes — coeff-ok: thickness floor [m]
+    # 1 m where there is no water: nothing is exchanged there
+    a3 = area[..., None] * jnp.where(h_k > 0, h_k, 1.0)
     inv_v = 1.0 / a3
 
     def _apply(dpt, pt, tr, axis):
