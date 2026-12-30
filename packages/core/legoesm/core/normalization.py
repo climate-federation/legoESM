@@ -95,7 +95,8 @@ def compute_normalization_stats(
     return NormalizationStats(mean=mean, std=std)
 
 
-def save_normalization_stats(stats: NormalizationStats, path) -> None:
+def save_normalization_stats(stats: NormalizationStats, path,
+                             change_scale=None) -> None:
     """Persist per-channel stats to an ``.npz`` sidecar.
 
     The SFNO PE checkpoint (``eqx.tree_serialise_leaves``) serialises ONLY the
@@ -111,6 +112,11 @@ def save_normalization_stats(stats: NormalizationStats, path) -> None:
         Per-channel mean/std (jax or numpy arrays).
     path : str | os.PathLike
         Destination ``.npz`` file.  Parent directories must exist.
+    change_scale : sequence of float, optional
+        For a network whose output is the change of the state: the size of one
+        unit of each output channel (``SFNOPrimitiveEquationConfig``).  Networks
+        of both output forms have the same arrays, so the file says which one
+        its weights have; without it, the output is the whole next state.
     """
     mean = np.asarray(stats.mean, dtype=np.float64)
     std = np.asarray(stats.std, dtype=np.float64)
@@ -118,7 +124,16 @@ def save_normalization_stats(stats: NormalizationStats, path) -> None:
         raise ValueError(
             f"mean/std shape mismatch: mean {mean.shape} vs std {std.shape}."
         )
-    np.savez(path, mean=mean, std=std)
+    extra = ({} if change_scale is None
+             else {"change_scale": np.asarray(change_scale, dtype=np.float64)})
+    np.savez(path, mean=mean, std=std, **extra)
+
+
+def saved_change_scale(path) -> tuple | None:
+    """``change_scale`` of a file of :func:`save_normalization_stats`, or None."""
+    with np.load(path) as data:
+        return (tuple(data["change_scale"].tolist())
+                if "change_scale" in data else None)
 
 
 def load_normalization_stats(path) -> NormalizationStats:
