@@ -171,6 +171,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
             cfg.physics.get("calibrated_land_physics", False)),
         carbon_prognostic=bool(cfg.physics.get("carbon_prognostic", False)),
         carbon_parameters=cfg.physics["carbon_parameters"],
+        leaf_allocation=cfg.physics["leaf_allocation"],
         use_prognostic_lai=cfg.physics.get("use_prognostic_lai", False),
         vc_max25=cfg.physics.get("vc_max25", None),
         g1=cfg.physics.get("g1", None),
@@ -619,8 +620,8 @@ def build_physics(args):
         # nested CarbonConfig: nothing else about the scheme changes, so with the
         # flag off this line never runs and every existing run is byte-identical.
         if getattr(args, "carbon_prognostic", False):
-            base_cfg = base_cfg._replace(
-                carbon=base_cfg.carbon._replace(scheme="differland"))
+            base_cfg = base_cfg._replace(carbon=base_cfg.carbon._replace(
+                scheme="differland", leaf_allocation=getattr(args, "leaf_allocation", "fixed")))
         _e_ice = getattr(args, "soil_ice_impedance_exponent", None)
         if _e_ice is not None:
             base_cfg = base_cfg._replace(richards=base_cfg.richards._replace(
@@ -1485,7 +1486,7 @@ def run(args) -> int:
                 "forcing": forcing_desc,
                 "dt": dt, "start_doy": args.start_doy,
                 "grid_type": args.grid_type, "surface_scheme": args.surface_scheme,
-                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
+                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters, "leaf_allocation": config.carbon.leaf_allocation,
                 "burned_area": _burned_area_of_run,
                 "land_use_change": _luc_scheme, "cover_year": args.cover_year or "of the run", "harvest": _harvest_file,
                 "n_devices": n_devices,
@@ -1540,7 +1541,7 @@ def run(args) -> int:
                 "n_devices": n_devices,
                 "forcing": ("synthetic" if synthetic else "CRU-JRA"),
                 "carbon_prognostic": _carbon_prognostic,
-                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters,
+                "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters, "leaf_allocation": config.carbon.leaf_allocation,
                 "burned_area": _burned_area_of_run, "harvest": _harvest_file,
                 "year_final": year_final, "doy_final": doy_int, "hour_final": hour_of_day,
             }

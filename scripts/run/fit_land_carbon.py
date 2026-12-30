@@ -101,7 +101,7 @@ WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants) 
 
 # Parameters the observations respond to. Litter and soil-carbon rates have no feedback on them:
 # they stay at their defaults until a soil-carbon observation is assimilated.
-PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
+PARAMETERS = ('half_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
 SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
@@ -141,14 +141,36 @@ def init_network(n_input, width, *, key):
     return init_dense_mlp(n_input, len(PARAMETERS) + len(INITIAL_POOLS), width, 3, key=key)
 
 
-def plant_defaults(pft):
-    """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig, and
-    CLM5's table for the leaves.
+def leaves(lai, cover):
+    """Leaf area of the plant-covered part, from that of the land; 0 where a main plant type covers nothing."""
+    return lai * (cover > 0.) / np.where(cover > 0., cover, 1.)
+
+
+def leaf_area_of_types(lai, pft, area, n_pft):
+    """Mean observed leaf area (year, month, place) at the places of every main plant type, by area; of all places for a type without any."""
+    seen = np.isfinite(lai)
+    place = np.where(seen, lai, 0.).sum((0, 1)) / np.maximum(seen.sum((0, 1)), 1)
+    weight = area * seen.any((0, 1)) * (pft == np.arange(n_pft)[:, None])
+    none = weight.sum(1) == 0
+    weight[none] = weight.sum(0)
+    return weight @ place / weight.sum(1)
+
+
+def plant_defaults(pft, leaf_area):
+    """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig,
+    CLM5's table for the leaves, and as much growth for leaves and reserve as the fixed shares give at the ``leaf_area`` of the type
+    (:func:`leaf_area_of_types`, of the training places).
 
     What a leaf area costs in a year is its carbon over its life, and the satellites see little more than this ratio: from one
     default for all plants the fit gave conifers needles of a quarter of their weight and shed them every year.
     """
-    return {name: getattr(CarbonConfig(), name) for name in PARAMETERS} | dict(
+    default = CarbonConfig()
+    fixed = default.f_fol + (1. - default.f_fol) * default.f_lab
+    half, (lo, hi) = leaf_area[pft] * fixed / (1. - fixed), __param_spec__['CarbonConfig']['params']['half_share_lai']['bounds']
+    if not np.all((lo < half) & (half < hi)):
+        raise ValueError(f'a leaf area of {leaf_area} for the plant types starts half_share_lai outside its range')
+    return {name: getattr(default, name) for name in PARAMETERS} | dict(
+        half_share_lai=half,
         leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
 
 
@@ -190,7 +212,7 @@ def prior(values, default):
     total = jnp.asarray(0.)
     for name, value in values['parameters'].items():
         base = default[name]
-        if name in ('f_fol', 'f_root', 'f_lab'):
+        if name in ('f_root', 'reserve_share'):
             d = jnp.log(value / (1 - value)) - jnp.log(base / (1 - base))
         elif name in ('Bday', 'Fday'):
             d = 2 * jnp.sin(jnp.pi * (value - base) / DAYS_PER_YEAR)
@@ -518,6 +540,8 @@ class Experiment:
         self.model, _, self.gsd, glacier, roots = build_land_model(self.args, grid)
         if not self.model.surface_scheme.use_prognostic_lai:
             raise ValueError('the fit needs leaf area from the leaf-carbon pool (use_prognostic_lai)')
+        if self.model.carbon.leaf_allocation != 'by_leaf_area':
+            raise ValueError('the fit needs a share of the leaves that follows their area (physics.leaf_allocation: by_leaf_area)')
         if any(getattr(self.model.carbon, p) != getattr(CarbonConfig(), p) for p in PARAMETERS):
             raise ValueError('the network starts from the default carbon parameters; the set-up has others')
         self.canopy = precompute_canopy_updater(self.gsd, glacier_alb=glacier, pft_root_params=roots,
@@ -530,6 +554,7 @@ class Experiment:
         self.woody = np.broadcast_to(np.asarray(self.model.carbon.woody, float), (self.n,))
         self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
         self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
+        self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
         with np.load(cfg['fluorescence_network']) as learned:
             self.fluorescence_network = dict(learned)
         self.held_towers = self.fluorescence_network['held_cells']
@@ -618,12 +643,7 @@ class DailyExperiment(Experiment):
 
     def __init__(self, cfg):
         super().__init__(cfg)
-        self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
         self.crowding = self.leaf_crowding()
-
-    def leaves(self, lai):
-        """Leaf area of the plant-covered part."""
-        return lai / np.where(self.cover > 0., self.cover, 1.)
 
     def leaf_crowding(self):
         """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
@@ -637,11 +657,12 @@ class DailyExperiment(Experiment):
         gpp, lai, gpp_dense, lai_dense = means = np.mean(means, axis=0)
         if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated & (self.cover > 0.)])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
-        return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
+        return np.asarray(leaf_crowding(gpp, leaves(lai, self.cover), gpp_dense, leaves(lai_dense, self.cover)))
 
     def parameters_of(self, source, year):
-        """The carbon configuration of the hourly run with the settings ``source``."""
-        used, (file, _, stamp) = CarbonConfig(), source['carbon_parameters'].rpartition(' md5 ')
+        """The carbon configuration of the hourly run with the settings ``source``; the fit reads only its leaf traits, so the leaves may have had either rule."""
+        file, _, stamp = source['carbon_parameters'].rpartition(' md5 ')
+        used = CarbonConfig(leaf_allocation=source.get('leaf_allocation', 'fixed'))      # older runs do not name it: their leaves had a fixed share
         if file:
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
@@ -656,7 +677,7 @@ class DailyExperiment(Experiment):
             (evaporation, storage, lai, *air), source = self.run_means('monthly', year, 'ET', 'water_storage', 'LAI', 'T_air', 'precip', folder=folder)
             used = self.parameters_of(source, year)
             slope = np.broadcast_to(used.stomatal_slope_scale, self.n)
-            runs.append((evaporation[:, places], storage[:, places], self.leaves(lai)[:, places], slope[places]))
+            runs.append((evaporation[:, places], storage[:, places], leaves(lai, self.cover)[:, places], slope[places]))
             weather.append(air)
             settings.append({k: v for k, v in source.items() if k != 'carbon_parameters'})
             others.append(air + [getattr(used, k) for k in PER_COLUMN_FIELDS if k != 'stomatal_slope_scale'])
@@ -677,7 +698,7 @@ class DailyExperiment(Experiment):
             'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
         used = self.parameters_of(source, year)
         crowding = np.repeat(self.crowding, observations.DAYS_IN_MONTH, axis=0)
-        potential = potential_photosynthesis(gpp, self.leaves(lai), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
+        potential = potential_photosynthesis(gpp, leaves(lai, self.cover), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
         light, warmth, in_light = (a[:, places] for a in (light, warmth, in_light))
         part = lambda total, share: np.where(share > 0., total / np.where(share > 0., share, 1.), warmth)
         kelvin = lambda factor: self.model.carbon.T_ref_ra + np.log(factor) / self.model.carbon.Q10_exp
@@ -777,7 +798,7 @@ def predictors(ex, climate, places, pft):
     return jnp.concatenate((static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(pft), ex.n_pft), climate[places]), axis=1)
 
 
-def save_parameters(path, ex, climate, network, reference, update, stamp):
+def save_parameters(path, ex, climate, network, reference, leaf_area, update, stamp):
     """Fitted values for every vegetated place, held-out ones included; pools as log-factors.
 
     ``by_type_*`` (land place, plant type), places in ``by_type_place``: the values under every main
@@ -785,7 +806,7 @@ def save_parameters(path, ex, climate, network, reference, update, stamp):
     """
     places, land = np.flatnonzero(ex.vegetated), np.flatnonzero(ex.land)
     def fitted(places, pft):
-        return place_values(network, reference, predictors(ex, climate, places, pft), plant_defaults(pft))
+        return place_values(network, reference, predictors(ex, climate, places, pft), plant_defaults(pft, leaf_area))
     values = fitted(places, ex.pft[places])
     by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
@@ -806,6 +827,7 @@ def train(cfg, out, stop_at=np.inf):
     layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
+    leaf_area = leaf_area_of_types(leaves(observed['LAI'], ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
@@ -813,13 +835,14 @@ def train(cfg, out, stop_at=np.inf):
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     climate = ex.climate()
-    known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places])
+    known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places], leaf_area)
     network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
-    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places)]             # what a network has been trained with, kept in its file
+    # What a network has been trained with, and what its outputs are and are counted from: kept in its file.
+    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int), leaf_area]
     if cfg['start_network']:
         network, reference, before = load_checkpoint((reference, reference, seen), Path(cfg['start_network']))
-        if not np.array_equal(before, seen):
-            raise ValueError(f"{cfg['start_network']} was trained in other years or at other places: some would count as held out here")
+        if not np.allclose(before, seen, rtol=1e-9, atol=0.):
+            raise ValueError(f"{cfg['start_network']} was trained for other parameters, with another leaf area, in other years or at other places: some would count as held out here")
     adam = optax.chain(optax.clip_by_global_norm(cfg['clip_norm']),
                        optax.adam(optax.cosine_decay_schedule(cfg['learning_rate'], cfg['updates']), b1=cfg['adam_b1']))
     opt, first = adam.init(eqx.filter(network, eqx.is_array)), 0
@@ -874,7 +897,7 @@ def train(cfg, out, stop_at=np.inf):
         with log.open('a') as f:
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
-        save_parameters(out / 'parameters.npz', ex, climate, network, reference, update + 1, stamp)
+        save_parameters(out / 'parameters.npz', ex, climate, network, reference, leaf_area, update + 1, stamp)
         save_checkpoint((network, reference, seen), out / 'network.eqx')
         save_checkpoint((network, opt, starts, np.asarray(update + 1), stamp), last)
         print(json.dumps(line), flush=True)
