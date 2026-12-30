@@ -57,13 +57,14 @@ def test_mass_weighted_theta_changes_only_through_lid_and_ground(config, closes)
     assert (residual < 1e-12) if closes else (residual > 1e-2), residual
 
 
+@pytest.mark.parametrize("w", [2.0, -2.0])             # rising and sinking
 @pytest.mark.parametrize("config,damps", [(UP, True), (CENTRED, False)])
-def test_a_saw_tooth_from_level_to_level_is_removed(config, damps):
-    """Uniform density and rising air, theta alternating about a straight
+def test_a_saw_tooth_from_level_to_level_is_removed(config, damps, w):
+    """Uniform density and moving air, theta alternating about a straight
     profile: what the centred difference leaves untouched."""
     saw = 5.0 * (-1.0) ** jnp.arange(NLEV)
     theta = jnp.broadcast_to(400.0 - 4.0 * jnp.arange(NLEV) + saw, (1, 1, NLEV))
-    omega = jnp.full((1, 1, NLEV + 1), 2.0).at[..., (0, -1)].set(0.0)
+    omega = jnp.full((1, 1, NLEV + 1), w).at[..., (0, -1)].set(0.0)
     rho, J = jnp.ones((1, 1, NLEV)), jnp.ones((1, 1))
     t = theta
     for _ in range(100):
@@ -100,6 +101,22 @@ def test_straight_profile_is_advected_exactly_and_rest_is_exact():
     rng = _random_column()
     theta_rest, _ = _update(UP, rng[0], 0.0 * rng[1], rng[2], rng[3])
     np.testing.assert_array_equal(theta_rest, rng[0])
+
+
+@pytest.mark.parametrize("w", [2.0, -2.0])
+def test_a_curved_profile_is_transported_by_theta_itself_at_fourth_order(w):
+    """theta cubic in height (exact for 4th-order interface values, not for
+    2nd-order ones); theta' of another shape only receives the change."""
+    k = jnp.arange(NLEV)
+    theta = jnp.broadcast_to(400.0 - 0.05 * k ** 3, (1, 1, NLEV))
+    perturbation = jax.random.normal(jax.random.PRNGKey(2), (1, 1, NLEV))
+    omega = jnp.full((1, 1, NLEV + 1), w).at[..., (0, -1)].set(0.0)
+    out = nh._theta_vertical_update(
+        theta, perturbation, omega, omega, jnp.ones((1, 1, NLEV)), 2.0,
+        _Heights(), jnp.ones((1, 1)), UP)
+    dtheta_dz = 0.05 * 3.0 * k ** 2 / 500.0             # level 0 is the top
+    np.testing.assert_allclose(((out - perturbation) / 2.0)[..., 2:-2],
+                               (-w * dtheta_dz)[None, None, 2:-2], rtol=1e-9)
 
 
 @pytest.mark.parametrize("width", [1.0e-3, 0.0])
