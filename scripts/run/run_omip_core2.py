@@ -7149,8 +7149,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(mirrors NEMO's RK3 / key_RK3) instead of forward-Euler -- the "
                         "NEMO-faithful fix for the cold-start adjustment blowup. 3x tendency cost.")
     p.add_argument("--freeze-floor", action="store_true",
-                   help="Floor ocean T at the seawater freezing point (~-1.8 C) each "
-                        "step -- a sea-ice thermodynamic surrogate. legoESM has no "
+                   help="Floor ocean T at the seawater freezing point (--freeze-scheme) "
+                        "each step. NOT heat-conserving: the heat it adds has no source, "
+                        "and freshening at the floor adds some too. "
+                        "A sea-ice thermodynamic surrogate. legoESM has no "
                         "prognostic ice, so high-lat (esp. Arctic) cells over-cool "
                         "3-5 C below NEMO (LIM ice caps SST). NEMO-faithful; removes "
                         "~half the Arctic SST RMSE. Off = bit-exact legacy.")

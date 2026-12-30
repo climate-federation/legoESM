@@ -1386,8 +1386,8 @@ def freezing_scheme_note(saved: str | None, current: str) -> str | None:
     if saved == current:
         return None
     made = (f"was made with the freezing point {saved!r}" if saved is not None else
-            "names no freezing point: it is older than #3483, when sea ice froze at a fixed "
-            "-1.8 C ('constant') unless --ice-freeze-scheme said otherwise")
+            "names no freezing point: made without sea ice, or before #3483, when ice froze at "
+            "a fixed -1.8 C ('constant') unless --ice-freeze-scheme said otherwise")
     return (f"WARNING: this archive {made}; this run uses {current!r}. If the two differ, "
             "the freezing point changes here and the run is no continuation.")
 
