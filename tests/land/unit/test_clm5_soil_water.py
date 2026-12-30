@@ -15,7 +15,7 @@ from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, moisture_capacity,
-    psi_from_theta, room_of_ice, theta_from_psi)
+    psi_from_theta, theta_from_psi)
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
     invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
@@ -242,17 +242,16 @@ def test_freezing_soil_draws_water_from_below(between):
 
 
 def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
-    """Melt water on 300 columns that are full or nearly so.  Ice takes 9 % more room than its water:
-    if that pushed the liquid out, it would seep back in every iteration, and half of the columns at
-    -1 C would never settle.  Half steps after ten settle most of the rest."""
+    """Melt water on 300 columns that are full or nearly so.  When the ice counted 9 % more than its
+    water it pushed liquid out, which seeped back in every iteration: half of the columns at -1 C
+    never settled."""
     rng = np.random.default_rng(3)
     n = 300
     soil, thermal = _soil(ncol=n), SoilThermalConfig(enable_freeze_thaw=True)
     T = jnp.asarray(TF + rng.uniform(-2.0, 0.5, (n, 1)) + rng.uniform(-0.2, 0.2, (n, 10)))
     theta = soil.theta_sat * jnp.asarray(rng.uniform(0.8, 1.0, (n, 10)))
     liquid = liquid_water_content(T, theta, thermal._replace(supercooled=soil))[0]
-    ice = room_of_ice(soil, liquid, theta - liquid, 0.1)
-    assert (soil.theta_sat - ice >= liquid * (1.0 - 1e-12)).all() and (ice >= 0.0).all()
+    ice = theta - liquid
     solve = lambda iterations, tolerance: solve_richards(                      # noqa: E731
         psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil,
         RichardsConfig(interface_conductivity="mean_wetness", max_iter=iterations, theta_tol=tolerance, pond_max=jnp.inf),
@@ -276,7 +275,28 @@ def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
     passed = 5e-8 - (out.surface_water[:, None] + jnp.cumsum((out.theta_new - liquid) * GRID.dz, 1))[:, :-1] / 1800.0
     open_pores = hydraulics_beside_ice(soil, ice, 0.1).theta_sat
     free = settled & (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
-    assert free.sum() > 150 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-3      # mm in the step
+    assert free.sum() > 200 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-3      # mm in the step
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.1])
+def test_full_frozen_soil_takes_in_no_more_than_its_pores(smoothing):
+    """Two days of melt water on nearly full ground at -1 C: freezing makes no new room, step after
+    step (up to the elastic 3e-5 of the pores under the weight of the water)."""
+    soil, thermal = _soil(), SoilThermalConfig(enable_freeze_thaw=True)
+    thermal = thermal._replace(supercooled=soil)
+    T, start = jnp.full((5, 10), TF - 1.0), 0.97 * soil.theta_sat
+
+    def step(theta, _):
+        liquid = liquid_water_content(T, theta, thermal)[0]
+        ice = theta - liquid
+        out = solve_richards(
+            psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, smoothing)), liquid, GRID, soil,
+            RichardsConfig(interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=0.0, ice_smoothing=smoothing),
+            jnp.full(5, 5e-8), jnp.zeros_like(theta), 100.0, surface_water=jnp.zeros(5), ice_volume=ice)
+        return theta - liquid + out.theta_new, None
+
+    end = jax.jit(lambda x: jax.lax.scan(step, x, None, length=1728)[0])(start)
+    assert (end <= soil.theta_sat * (1.0 + 1e-4)).all() and (((end - start) * GRID.dz).sum(1) > 5e-4).all()
 
 
 def test_evaporation_takes_ice_in_its_share():
