@@ -283,13 +283,16 @@ class TestSaltMassConservation:
         assert abs(old[6] - old[7]) > got[7]
 
 
-    def test_the_volume_fixer_leaves_the_water(self, monkeypatch):
+    @pytest.mark.parametrize("fix_eta_drift", [True, False])
+    def test_the_volume_fixer_leaves_the_water(self, monkeypatch, fix_eta_drift):
         """It holds the OLD volume: left on, it deletes the rain and the freshening."""
         import jax.numpy as jnp
         from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as core
         from legoesm.ocean.freshwater import FreshwaterForcing
         g, z, st, _, cfg = self._setup("virtual_salt_flux")
         cfg = cfg._replace(use_conservation_fixer=True, fix_volume=True, fix_salt=True, fix_heat=True)
+        if not fix_eta_drift:      # this solver delivers all the water itself
+            cfg = cfg.replace_flat(fix_eta_drift=False, barotropic_solver="implicit_cn")
         o = jnp.zeros(st.eta.data.shape)
         w = g.area_T * st.land_mask.data
 

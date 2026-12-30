@@ -24,8 +24,9 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max
+from legoesm.core.smooth import smooth_max, smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round as _sr
+from legoesm.ocean.vertical import VERTICAL_UPWIND_WIDTH_M_S
 from legoesm.thermo import latent_heat_fusion
 
 
@@ -250,12 +251,10 @@ def fixer_config(config, freshwater, z_coord=None):
     """The conservation fixer's config for a step that receives ``freshwater``.
 
     Its volume target is the OLD volume, so it would delete the water, and the
-    freshening with it (#1484).  On a free surface the sea level is already set to
-    the old volume plus the water; the fixer then corrects heat and salt only.
+    freshening with it (#1484).  On a moving volume it corrects heat and salt only.
     """
     if (freshwater is None or config.freshwater_closure == "none"
-            or volume_is_fixed(config, z_coord)
-            or not getattr(config, "fix_eta_drift", True)):
+            or volume_is_fixed(config, z_coord)):
         return config
     return config._replace(fix_volume=False)
 
@@ -300,6 +299,7 @@ def real_freshwater_dilution_tendencies(
     h_floor: float = 1e-10,
     F_entry: jnp.ndarray | None = None,
     entry_heat: jnp.ndarray | None = None,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Surface-dilution tracer tendencies of the real (volume) freshwater
     closure: the water enters the TOP cell, so the column stretch that the
@@ -359,6 +359,11 @@ def real_freshwater_dilution_tendencies(
         ``compute_omip2_surface_forcing``) must pass 0 for their share, or
         that heat is counted twice (codex review 2026-09-05).
 
+    upwind_width : float
+        Width [m/s] of the smooth change of the upwind side where ``W`` crosses
+        zero, as in the vertical advection (#2994); beyond half of it the upwind
+        cell is taken exactly.  0 gives the hard switch.
+
     Returns
     -------
     (dS_dt, dT_dt) : (..., nlev) tendencies [PSU/s, K/s], zero on land
@@ -387,8 +392,10 @@ def real_freshwater_dilution_tendencies(
     # ``entry_heat`` (see the parameter docs).
     S_below_cell = jnp.concatenate([S[..., 1:], S[..., -1:]], axis=-1)
     T_below_cell = jnp.concatenate([T[..., 1:], T[..., -1:]], axis=-1)
-    S_at_below = jnp.where(W_below >= 0.0, S, S_below_cell)
-    T_at_below = jnp.where(W_below >= 0.0, T, T_below_cell)
+    above = (jnp.where(W_below >= 0.0, 1.0, 0.0) if upwind_width == 0
+             else smoothstep_cubic(W_below / upwind_width + 0.5))
+    S_at_below = above * S + (1.0 - above) * S_below_cell
+    T_at_below = above * T + (1.0 - above) * T_below_cell
     flux_S_below = W_below * S_at_below
     flux_T_below = W_below * T_at_below
     # no transport crosses the surface: the entering water is a SOURCE in
