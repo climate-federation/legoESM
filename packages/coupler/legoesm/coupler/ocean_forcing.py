@@ -330,6 +330,27 @@ def blend_ice_ocean_forcing(
     return fw, sf
 
 
+def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
+    """Change of the ice, snow and pond mass [kg/m2/s], positive = growth, for
+    ``FreshwaterForcing.ice_mass_rate`` (NEMO ``snwice_fmass``, iceupdate.F90:191-193)."""
+    from legoesm.diagnostics.water_budget import ice_water_content
+
+    sea = jnp.asarray(ocean_mask) > 0.0
+
+    def mass(ice):
+        def f(name):        # 0 on land before any product: a NaN there stays out of values and gradients
+            x = getattr(ice, name, None)
+            if x is None:
+                return 0.0
+            return jnp.where(sea[..., None] if x.data.ndim > sea.ndim else sea, x.data, 0.0)
+        return ice_water_content(
+            f("h_ice"), f("concentration"), ocean_mask, h_snow=f("h_snow"),
+            h_pond=f("pond_area") * (f("pond_depth") + f("h_il")),
+            rho_ice=ice_config.rho_ice, rho_snow=ice_config.snow.rho_snow)
+
+    return (mass(new_ice) - mass(old_ice)) / dt
+
+
 def omip_sea_ice_surface_forcing(
     *,
     ice_state,
@@ -431,6 +452,10 @@ def omip_sea_ice_surface_forcing(
         sw_partition="prescaled",
         ice_owns_snow_reservoir=uses_new_physics(ice_config),
     )
+    if fw is not None:
+        wet = jnp.ones_like(ocean_sst_K) if ocean_mask is None else ocean_mask
+        fw = fw._replace(ice_mass_rate=ice_mass_rate(
+            ice_state, new_ice, ice_config, wet, dt))
     return new_ice, fw, sf
 
 
@@ -482,6 +507,7 @@ __all__ = [
     "ocean_heat_capacity",
     "surface_water_heat",
     "blend_ice_ocean_forcing",
+    "ice_mass_rate",
     "ice_ocean_forcing_from_ice_response",
     "omip_sea_ice_surface_forcing",
 ]

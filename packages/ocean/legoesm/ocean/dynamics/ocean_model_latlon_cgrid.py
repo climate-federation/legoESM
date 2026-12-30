@@ -50,6 +50,9 @@ from legoesm.grids.polar_filter import (
 from legoesm.ocean.advection_som import som_advect_tracers
 from legoesm.ocean.conservation import ocean_conservation_fixer, ocean_global_sum
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
+from legoesm.ocean.dynamics.cyclic_overlap import (
+    check_copies, drop_copies, drop_geometry_copies, fill_copies,
+    refuse_mpi_halo)
 from legoesm.ocean.dynamics.barotropic_common import (
     ascending_level_sum,
     coriolis_at_faces,
@@ -161,6 +164,7 @@ from legoesm.ocean.freshwater import (
     normalized_virtual_salt_flux,
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
+    remove_global_water_mean,
     resolve_runoff_spread_arg,
     runoff_spread_virtual_salt_tendency_3d,
     virtual_closure_temperature_twin,
@@ -4227,6 +4231,21 @@ class LatLonCGridOceanModel:
         else:
             self._physics_fn = None
 
+        # ORCA mesh with its two duplicated columns: a second model without
+        # them does every step (``_on_real_columns``); this one keeps the
+        # stored columns for states, forcing, output and restart files.
+        self._real_columns, self._built_config = None, self.config
+        if self.config.ew_cyclic_overlap:
+            check_copies(self.grid)
+            shape = self.grid.area_T.shape
+            self._real_columns = type(self)(
+                drop_geometry_copies(self.grid),
+                drop_copies(self.z_coord, *shape),
+                drop_copies(self.config, *shape)._replace(
+                    ew_cyclic_overlap=False),
+                iwm_forcing=drop_copies(iwm_forcing, *shape),
+                _nemo_ws_test_hooks=_nemo_ws_test_hooks)
+
     def _lat_dependent_constant_vmix(self) -> bool:
         """Static predicate: the MED-2 latitude-dependent CONSTANT background
         is selected (``vertical_mixing.scheme="constant"`` with
@@ -4311,6 +4330,9 @@ class LatLonCGridOceanModel:
         warms are tracer-guarded.  A cold rigid-lid cache then left to a
         traced first ``_step_impl`` step raises an actionable error.
         """
+        if self._real_columns is not None:
+            refuse_mpi_halo()
+        before = self._vertex_mask, self.rigid_lid_data
         self._ensure_vertex_mask(state)
         # Warm the rigid-lid island cache only when EVERY build input is
         # concrete: a partially-traced state (e.g. concrete H_bathy + traced
@@ -4321,6 +4343,11 @@ class LatLonCGridOceanModel:
                           state.u_mask.data, state.v_mask.data)
             if not any(isinstance(a, jax.core.Tracer) for a in _rl_inputs):
                 self._ensure_rigid_lid_data(state)
+        if self._real_columns is not None and (
+                self._vertex_mask is not before[0]
+                or self.rigid_lid_data is not before[1]):
+            self._real_columns.prime_step_caches(
+                drop_copies(state, *state.T.data.shape[:2]))
 
     def _ensure_rigid_lid_data(self, state):
         """Build + cache the static rigid-lid data from a CONCRETE state.
@@ -6076,8 +6103,6 @@ class LatLonCGridOceanModel:
                 ("polar_filter.use_polar_filter",
                  config.polar_filter.use_polar_filter),
                 ("freeze_floor", config.freeze_floor),
-                ("ew_cyclic_overlap",
-                 getattr(config, "ew_cyclic_overlap", False)),
             ) if on]
             if _post:
                 raise ValueError(
@@ -6205,6 +6230,17 @@ class LatLonCGridOceanModel:
                 "transport-selector arm) on this integrator.")
         if config.bbl_adv_option not in (0, 2):
             raise ValueError("bbl_adv_option must be 0 or 2")
+        if config.outer_integrator == "swe_rk3" and config.ew_cyclic_overlap:
+            raise ValueError(
+                "outer_integrator='swe_rk3' steps every stored column and "
+                "cannot run with ew_cyclic_overlap=True")
+        if config.bbl_adv_option == 2 and config.ew_cyclic_overlap:
+            # its faces are the pairs (i, i+1) without the periodic one, so
+            # the seam of the real columns would have no boundary-layer flow
+            raise ValueError(
+                "bbl_adv_option=2 has no exchange across the east-west seam "
+                "and cannot run with ew_cyclic_overlap=True; apply it after "
+                "the step (apply_bbl_adv_step), on the stored columns")
         if config.bbl_diffusive_option not in (0, 1):
             raise ValueError("bbl_diffusive_option must be 0 or 1")
         if config.bbl_adv_option == 2 and config.bbl_gamma_s <= 0.0:
@@ -8329,29 +8365,11 @@ class LatLonCGridOceanModel:
                 # shape-mismatches the injected band grid under lat SPMD and
                 # would subtract a per-band mean.
                 _g_eta = _grid if _grid is not None else self.grid
-                # RESTORING IS EXCLUDED FROM THE NORMALIZATION (codex round 2
-                # RED).  The flag exists to remove the CORE-II P-E+R imbalance,
-                # a forcing-dataset artifact.  SSS restoring is not part of
-                # that imbalance, and NEMO never normalizes its `erp`
-                # (sbcssr.F90 adds it straight to `emp`; the global correction
-                # in NEMO applies to the forcing fields, not the damping term).
-                # Normalizing the full net would subtract the restoring's own
-                # global mean from EVERY cell -- a spurious uniform water flux
-                # plus a globally weakened restoring, both silent.
-                #
-                # So: normalize the PHYSICAL net, then add the restoring rate
-                # back untouched.  When `restoring` is absent this is exactly
-                # the previous expression.
-                _fw_rest = getattr(freshwater, "restoring", None)
-                if _fw_rest is None:
-                    F_slow_eta = normalize_freshwater_net(
-                        F_slow_eta, _g_eta.area_T, state.land_mask.data)
-                else:
-                    _F_rest = (jnp.asarray(_fw_rest) / _cfg_b.rho_0
-                               ) * state.land_mask.data
-                    F_slow_eta = normalize_freshwater_net(
-                        F_slow_eta - _F_rest, _g_eta.area_T,
-                        state.land_mask.data) + _F_rest
+                F_slow_eta = remove_global_water_mean(
+                    F_slow_eta, freshwater, _cfg_b.rho_0,
+                    lambda F: normalize_freshwater_net(
+                        F, _g_eta.area_T, state.land_mask.data),
+                    _cfg_b.freshwater_closure)
             # barotropic_forcing_centred (#1226 item 3; NEMO ln_bt_fw=.FALSE.,
             # dynspg_ts.F90:415-421 ssh_frc = ((emp+emp_b) -
             # (rnf+rnf_b))/(2*rho0)): centre ONLY this eta/barotropic channel — NEMO's
@@ -16249,8 +16267,6 @@ class LatLonCGridOceanModel:
             new_state = self._apply_polar_filter(new_state, dt, grid=grid)
         if self.config.freeze_floor:
             new_state = self._apply_freeze_floor(new_state)
-        if getattr(self.config, "ew_cyclic_overlap", False):
-            new_state = self._apply_ew_cyclic_overlap(new_state)
         return new_state
 
     @partial(jax.jit, static_argnums=(0,))
@@ -16438,11 +16454,6 @@ class LatLonCGridOceanModel:
             new_state = self._apply_polar_filter(new_state, dt, grid=grid)
         if self.config.freeze_floor:
             new_state = self._apply_freeze_floor(new_state)
-        # ORCA east-west cyclic-overlap (tripole seam) — LAST, so the halo
-        # columns exactly mirror their overlap partners after every other
-        # post-step projection (static config-bool gate; default off).
-        if getattr(self.config, "ew_cyclic_overlap", False):
-            new_state = self._apply_ew_cyclic_overlap(new_state)
         return new_state
 
     def _carry_nemo_rk3_after_ssh(self, entry_state, new_state):
@@ -16652,104 +16663,6 @@ class LatLonCGridOceanModel:
         T_sfc_floored = jnp.maximum(T[..., 0], floor_c)
         T_floored = T.at[..., 0].set(T_sfc_floored)
         return state._replace(T=state.T.replace(data=T_floored))
-
-    def _apply_ew_cyclic_overlap(self, state: LatLonCGridOceanState
-                                 ) -> LatLonCGridOceanState:
-        """Slave the two longitude HALO columns to their ORCA 2-point
-        cyclic-overlap partners (``config.ew_cyclic_overlap``).
-
-        The ORCA tripole grid is periodic east-west with a 2-point overlap:
-        column ``0`` duplicates column ``nx-2`` and column ``nx-1`` duplicates
-        column ``1`` (same geographic longitude).  The C-grid operators apply
-        regular-grid roll-periodicity (period ``nx``), which is OFF BY ONE for
-        an ORCA grid (true period ``nx-2``) -- and the eORCA1 mesh marks the
-        halo columns LAND, so the east-west seam (lon ~72.5E on eORCA1) carries
-        a spurious wall and the two physical seam columns drift apart.
-
-        Re-imposing the overlap at the END of each step makes the seam-adjacent
-        physical columns see the correct cross-seam neighbour on the NEXT step:
-        the physical seam u-face (``u[:,1]``) gets the true ``(col1 - col_{nx-2})``
-        eta-gradient PGF + correct upwind tracers, reconnecting both barotropic
-        flow and tracer advection across the seam.
-
-        ALL prognostic fields are slaved (codex adversarial-review HIGH): the
-        barotropic solver carries ``U_old``/``u_prime`` forward (velocity is NOT
-        recomputed from scratch) and the seam u-face Coriolis term reads the
-        ``v`` halo via ``roll(V_bar_c, 1)`` -- so an unslaved velocity halo would
-        re-inject the seam every step, defeating the tracer fix.  EXCEPTION:
-        under ``config.prescribed_flow`` only T/S are slaved -- this call runs
-        AFTER the final re-pin and must not mutate the pinned u/v/eta (see the
-        gated return below).
-
-        Column rules (``nx = n_lon`` = cell count):
-        * cell-centred (T, S, eta) and v-faces (lat interfaces, also ``nx``
-          columns): ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]``.
-        * u-faces (lon interfaces, ``nx+1`` columns): ``u[:,0] <- u[:,nx-2]``
-          (west face of cell 0 == cell nx-2) and ``u[:,nx-1] <- u[:,1]`` (east
-          face of physical cell nx-2 == the seam face == ``u[:,1]``).  The last
-          face ``u[:,nx]`` is left to the model's internal ``u[:,nx]=u[:,0]``
-          wrap -- it feeds only the slaved halo cell, so it is harmless.
-
-        Requires the matching mask/bathy/IC overlap-fill at construction (so the
-        derived u/v face masks treat the reconnected seam as ocean and the halo
-        columns start consistent).  ORCA-OVERLAP-SPECIFIC: correct only on a grid
-        whose first/last columns DUPLICATE columns nx-2 / 1; WRONG on a genuinely
-        period-nx regular lat-lon grid.  Gated (default off) -> bit-exact for
-        every existing grid/config.
-        """
-        nx = state.T.data.shape[1]   # n_lon (cell count)
-
-        def _ovl_cell(a):
-            # cell-column fields (T, S, eta, v): axis-1 size nx.
-            a = a.at[:, 0].set(a[:, nx - 2])
-            a = a.at[:, nx - 1].set(a[:, 1])
-            return a
-
-        def _ovl_u(a):
-            # u-faces: axis-1 size nx+1. Slave the 2 halo seam faces.
-            a = a.at[:, 0].set(a[:, nx - 2])
-            a = a.at[:, nx - 1].set(a[:, 1])
-            return a
-
-        # Prescribed-flow lever (STATIC config gate; codex finding 4): slave
-        # TRACERS only — the same treatment as the polar filter.  This runs
-        # AFTER the final in-step re-pin, so slaving u/v/eta here could MUTATE
-        # the pinned circulation (an entry state whose halo columns don't
-        # satisfy the overlap identity would have its "frozen" flow silently
-        # rewritten at the seam every step, breaking the exact-hold contract;
-        # "zero" is trivially invariant).  The pinned flow needs no seam
-        # reconnection anyway — it never evolves, and the construction-time
-        # overlap-fill (mask/bathy/IC, documented above) already makes the
-        # entry halos consistent.  T/S keep the overlap: their advection under
-        # "frozen" still crosses the seam.  Chosen over re-pinning after the
-        # call because the pin values are locals of _step_impl — recomputing
-        # them at the _step_jitted call site would duplicate the pin logic.
-        # The TKE closure's carried state (en, avm_k/avt_k, dissl, surface avm)
-        # is column-local, but the seam face u[:,1] and the face-summed avm of
-        # zdf_sh2 read the halo column, so an unslaved halo carries its own
-        # TKE history into the physical seam column (measured: halo-vs-twin
-        # en differed by up to 7e-2 m2/s2 after 2 days).
-        tke_fields = {
-            name: f.replace(data=_ovl_cell(f.data))
-            for name in ("tke", "tke_avm", "tke_avt", "tke_dissl",
-                         "tke_avm_surface")
-            if (f := getattr(state, name, None)) is not None
-        }
-        if getattr(self.config, "prescribed_flow", None) is not None:
-            return state._replace(
-                T=state.T.replace(data=_ovl_cell(state.T.data)),
-                S=state.S.replace(data=_ovl_cell(state.S.data)),
-                **tke_fields,
-            )
-
-        return state._replace(
-            **tke_fields,
-            T=state.T.replace(data=_ovl_cell(state.T.data)),
-            S=state.S.replace(data=_ovl_cell(state.S.data)),
-            eta=state.eta.replace(data=_ovl_cell(state.eta.data)),
-            u=state.u.replace(data=_ovl_u(state.u.data)),
-            v=state.v.replace(data=_ovl_cell(state.v.data)),
-        )
 
     @staticmethod
     def _fixer_global_gains(columns, state, grid):
@@ -19248,6 +19161,59 @@ def _honour_meridional_periodicity(body):
             return body(self, *args, **kwargs)
     return wrapped
 
+
+def _hook_with_copies(hook, n_lat, n_lon, *fields):
+    """Hand a host accumulator the stored columns, as before the step."""
+    hook(*fill_copies(tuple(np.asarray(f) for f in fields), n_lat, n_lon))
+
+
+def _on_real_columns(body):
+    """With ``ew_cyclic_overlap``: run ``body`` without the duplicated columns.
+
+    The copies of every input are dropped, the model of the real columns does
+    the work with its own east-west period, and the copies of every output are
+    filled again (``cyclic_overlap``).
+    """
+    import copy
+    import functools
+
+    @functools.wraps(body)
+    def wrapped(self, state, *args, **kwargs):
+        real = self._real_columns
+        if real is None:
+            return body(self, state, *args, **kwargs)
+        refuse_mpi_halo()
+        shape = state.T.data.shape[:2]
+        if self.config is not self._built_config:
+            # a clone with other parameters (``da.control_vector.ParamModel``)
+            real = copy.copy(real)
+            real.config = drop_copies(self.config, *shape)._replace(
+                ew_cyclic_overlap=False)
+        for name in ("_trd_callback", "_col_callback"):
+            hook = getattr(self, name, None)
+            setattr(real, name, None if hook is None
+                    else partial(_hook_with_copies, hook, *shape))
+        grid = kwargs.pop("grid", None)
+        args, kwargs = drop_copies((args, kwargs), *shape)
+        if grid is not None:
+            kwargs["grid"] = drop_geometry_copies(grid, real.grid.total_area)
+        out = getattr(real, body.__name__)(
+            drop_copies(state, *shape), *args, **kwargs)
+        out = fill_copies(out, *shape)
+        if (self.config.prescribed_flow == "frozen"
+                and isinstance(out, type(state))):
+            # exact hold, also of copies that did not match at entry
+            out = out._replace(u=state.u, v=state.v, eta=state.eta)
+        return out
+    return wrapped
+
+
+for _name in ("_step_impl", "_ab2_step", "_leapfrog_step", "_nemo_mlf_step",
+              "_unsplit_ab2_step", "tendencies", "tendencies_with_diagnostics",
+              "diagnose_vertical_K", "seed_scan_carry", "_apply_polar_filter",
+              "_assert_runtime_invariants"):
+    setattr(LatLonCGridOceanModel, _name, _on_real_columns(
+        getattr(LatLonCGridOceanModel, _name)))
 
 # Every public path that reads a lat-axis halo helper must take topology from
 # its model config rather than an ambient caller scope.

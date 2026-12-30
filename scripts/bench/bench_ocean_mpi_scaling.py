@@ -1816,7 +1816,7 @@ def _uninstrumented_active_blocks(config, freshwater) -> list[str]:
     if getattr(config, "freeze_floor", False):
         active.append("freeze_floor (post-step SST clamp)")
     if getattr(config, "ew_cyclic_overlap", False):
-        active.append("ew_cyclic_overlap (post-step ORCA seam slave)")
+        active.append("ew_cyclic_overlap (copied columns dropped and filled)")
     if getattr(config, "outer_integrator", "forward_euler") == "ab2":
         active.append(
             "outer_integrator='ab2' (the step runs _ab2_step, NOT the "

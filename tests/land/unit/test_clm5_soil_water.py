@@ -1,0 +1,195 @@
+"""CLM5's soil water: properties per layer (SoilStateInitTimeConstMod.F90), water that stays
+liquid below freezing (SoilTemperatureMod.F90, PhaseChange_beta) and frozen soil that conducts
+with its liquid water (SoilWaterMovementMod.F90).  Run with JAX_ENABLE_X64=1."""
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm import constants
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
+from legoesm.land.config import MultiLayerLandConfig
+from legoesm.land.multilayer_land import (
+    plant_water_limits, root_zone_beta_soil, soil_log_liquid_conduction)
+from legoesm.land.richards import RichardsConfig, solve_richards
+from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta, theta_from_psi
+from legoesm.land.soil_thermal import (
+    SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
+    invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
+from legoesm.thermo import latent_heat_fusion
+
+pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
+
+GRID = make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0))
+TF = constants.T_freeze
+
+
+def _surface_map(ncol=5, seed=0):
+    rng = np.random.default_rng(seed)
+    sand = rng.uniform(5.0, 60.0, (ncol, 10))
+    return dict(pct_sand_levels=sand, pct_clay_levels=rng.uniform(5.0, 95.0 - sand),
+                organic=np.linspace(0.0, 1.0, ncol)[:, None] * np.linspace(140.0, 20.0, 10),
+                glacier_frac=np.zeros(ncol))
+
+
+def _by_hand(sand, clay, organic, z):
+    """One layer as written in SoilStateInitTimeConstMod.F90 (mm, mm/s)."""
+    om = min(organic / 130.0, 1.0)
+    watsat, bsw = 0.489 - 0.00126 * sand, 2.91 + 0.159 * clay
+    sucsat, xksat = 10.0 * 10.0 ** (1.88 - 0.0131 * sand), 0.0070556 * 10.0 ** (-0.884 + 0.0153 * sand)
+    om_watsat, om_b = max(0.93 - 0.1 * z / 0.5, 0.83), min(2.7 + 9.3 * z / 0.5, 12.0)
+    om_sucsat, om_hksat = min(10.3 - 0.2 * z / 0.5, 10.1), max(0.28 - 0.2799 * z / 0.5, xksat)
+    perc = 0.5 ** -0.139 * (om - 0.5) ** 0.139 if om > 0.5 else 0.0
+    uncon = (1.0 - om) + (1.0 - perc) * om
+    k_uncon = uncon / ((1.0 - om) / xksat + (1.0 - perc) * om / om_hksat) if om < 1.0 else 0.0
+    return ((1.0 - om) * watsat + om_watsat * om, (1.0 - om) * bsw + om * om_b,
+            -((1.0 - om) * sucsat + om_sucsat * om) / 1000.0,
+            (uncon * k_uncon + perc * om * om_hksat) / 1000.0)
+
+
+def _soil(**kw):
+    return clm5_soil_hydraulics_config(_surface_map(**kw), GRID.z_node, SoilHydraulicsConfig())
+
+
+def _thermal(soil, **kw):
+    return SoilThermalConfig(enable_freeze_thaw=True, supercooled=soil, **kw)
+
+
+def test_properties_are_clm5s():
+    m, soil, z = _surface_map(), _soil(), np.asarray(GRID.z_node)
+    level = np.minimum(np.searchsorted((0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.8289, 1.3828,
+                                        2.2961, 3.4331), z), 9)
+    for c in range(5):
+        for k, lev in enumerate(level):
+            hand = _by_hand(m["pct_sand_levels"][c, lev], m["pct_clay_levels"][c, lev], m["organic"][c, lev], z[k])
+            for name, want in zip(("theta_sat", "b_ch", "psi_sat", "K_sat"), hand):
+                np.testing.assert_allclose(getattr(soil, name)[c, k], want, rtol=1e-6, err_msg=f"{name} {c} {k}")
+    assert soil.retention_curve == "clapp_hornberger" and soil.theta_r == 0.0
+    ice_sheet = clm5_soil_hydraulics_config({**m, "glacier_frac": np.ones(5)}, z, SoilHydraulicsConfig())
+    np.testing.assert_allclose(ice_sheet.theta_sat, 0.489 - 0.00126 * m["pct_sand_levels"][:, level], rtol=1e-12)
+    with pytest.raises(ValueError, match="needs ORGANIC"):
+        clm5_soil_hydraulics_config({**m, "organic": None}, z, SoilHydraulicsConfig())
+
+
+CASES = [(c, share, below) for c in (0, 2, 4) for share in (0.5, 1.0) for below in (0.1, 0.5, 2.0, 10.0)]
+SOIL = SoilHydraulicsConfig(
+    retention_curve="clapp_hornberger", theta_r=0.0, theta_sat=jnp.array([[0.45], [0.0], [0.65], [0.0], [0.9]]),
+    b_ch=jnp.array([[6.0], [1.0], [4.5], [1.0], [2.9]]), psi_sat=jnp.array([[-0.2], [-1.0], [-0.1], [-1.0], [-0.0101]]))
+
+
+def _liquid_share(c, share, below, **kw):
+    pores = SOIL.theta_sat[c, 0]
+    one = SOIL._replace(theta_sat=pores, b_ch=SOIL.b_ch[c, 0], psi_sat=SOIL.psi_sat[c, 0])
+    return float(liquid_water_content(jnp.array(TF - below), share * pores, _thermal(one, **kw))[0] / pores)
+
+
+def _clm5_share(c, share, below):
+    suction = latent_heat_fusion(TF) * below / (constants.g * (TF - below))
+    return min(share, float((suction / -SOIL.psi_sat[c, 0]) ** (-1.0 / SOIL.b_ch[c, 0])))
+
+
+def test_hard_limit_is_clm5s_supercooled_water():
+    for case in CASES:
+        got = _liquid_share(*case, freeze_curve_width_K=1e-4, supercooled_min_rel_width=0.0)
+        np.testing.assert_allclose(got, _clm5_share(*case), rtol=2e-5, err_msg=str(case))   # 1e-6 K of 0.1 K
+
+
+# default minus CLM5, share of the pores, in the order of CASES (KNOWN DIFFERENCE)
+RECORDED_GAPS = (-0.0556571274, 0.0187399984, 0.00329111554, -3.31233854e-09, 0.167196059, 0.153210709, 0.0122842205, -2.2817617e-09,
+                 0.0212090955, 0.0598508264, 0.00566137469, -1.93437448e-09, 0.246292097, 0.194321537, 0.0146544797,
+                 -9.03797703e-10, 0.16848399, 0.117981388, 0.00839771711, 3.96578711e-10, 0.393566991, 0.252452099,
+                 0.0173908221, 1.42715551e-09)
+
+
+def test_smooth_default_keeps_its_recorded_gaps():
+    gaps = [_liquid_share(*case) - _clm5_share(*case) for case in CASES]
+    print("RECORDED_GAPS =", tuple(float(f"{g:.9g}") for g in gaps))
+    np.testing.assert_allclose(gaps, RECORDED_GAPS, rtol=1e-6, atol=1e-9)
+
+
+def test_liquid_water_rises_with_temperature_and_has_the_derivative_it_reports():
+    soil = _soil()
+    th = _thermal(soil)
+    T = jnp.linspace(TF - 40.0, TF + 5.0, 400)[:, None]
+    for c in range(5):
+        one = jax.tree.map(lambda x: x[c:c + 1, 3:4] if jnp.ndim(x) == 2 else x, th)
+        liq, slope = liquid_water_content(T, 0.7 * one.supercooled.theta_sat, one)
+        assert np.all(np.asarray(slope) >= 0.0) and np.all(np.diff(np.asarray(liq)[:, 0]) >= -1e-15)
+        assert np.all((np.asarray(liq) > 0.0) & (np.asarray(liq) <= 0.7 * float(one.supercooled.theta_sat[0, 0]) + 1e-15))
+        f = lambda t: liquid_water_content(t, 0.7 * one.supercooled.theta_sat, one)[0].sum()  # noqa: B023,E731
+        check_grads(f, (jnp.array([[TF - 0.7]]),), order=2, rtol=1e-4)
+        h = 1e-4
+        up, dn = (liquid_water_content(T + s, 0.7 * one.supercooled.theta_sat, one)[0] for s in (h, -h))
+        np.testing.assert_allclose(slope, (up - dn) / (2 * h), rtol=1e-4, atol=1e-7)
+
+
+def test_enthalpy_belongs_to_the_heat_capacity_and_inverts():
+    """d(enthalpy)/dT is the apparent heat capacity, and the inversion returns the temperature."""
+    soil = _soil()
+    th = _thermal(soil)
+    rng = np.random.default_rng(1)
+    theta = jnp.asarray(rng.uniform(0.2, 1.0, soil.theta_sat.shape)) * soil.theta_sat
+    for spread in (0.5, 5.0, 40.0):
+        T = TF + jnp.asarray(rng.uniform(-spread, 0.3 * spread, theta.shape))
+        E = soil_layer_enthalpy(T, theta, GRID.dz, soil, th)
+        slope = jax.jvp(lambda t: soil_layer_enthalpy(t, theta, GRID.dz, soil, th), (T,), (jnp.ones_like(T),))[1]
+        np.testing.assert_allclose(slope, compute_apparent_heat_capacity(T, theta, soil, th) * GRID.dz, rtol=1e-12)
+        np.testing.assert_allclose(invert_soil_layer_enthalpy(E, T + 3.0, theta, GRID.dz, soil, th), T, atol=1e-9)
+
+
+def test_frozen_soil_conducts_heat_by_its_own_share_of_ice():
+    """SoilTemperatureMod.F90:686-697 with the supercooled water of the soil's real water."""
+    soil = _soil()
+    th = _thermal(soil, scheme="clm5", organic_frac=0.0, freeze_curve_width_K=1e-3,
+                  supercooled_min_rel_width=0.0, kersten_smoothing_width=0.0)
+    for share in (0.15, 0.6, 1.0):
+        theta = share * soil.theta_sat
+        k = compute_thermal_conductivity(theta, soil, th, jnp.full(theta.shape, TF - 2.0))
+        suction = latent_heat_fusion(TF) * 2.0 / (constants.g * (TF - 2.0))
+        liquid = np.minimum(1.0, np.asarray((suction / -soil.psi_sat) ** (-1.0 / soil.b_ch)) / share)
+        pores = np.asarray(soil.theta_sat)
+        rho_b = 2700.0 * (1.0 - pores)
+        dry = (0.135 * rho_b + 64.7) / (2700.0 - 0.947 * rho_b)
+        wet = th.k_solid ** (1.0 - pores) * 0.57 ** (liquid * pores) * 2.29 ** ((1.0 - liquid) * pores)
+        np.testing.assert_allclose(k, share * wet + (1.0 - share) * dry, rtol=5e-3)
+
+
+def test_frozen_soil_conducts_with_its_liquid_water():
+    soil = _soil()
+    cfg = MultiLayerLandConfig(hydraulics=soil, thermal=_thermal(soil))
+    theta = 0.8 * soil.theta_sat
+    T = jnp.full(theta.shape, TF - 1.0)
+    log_k = soil_log_liquid_conduction(T, theta, cfg)
+    liq = liquid_water_content(T, theta, cfg.thermal)[0]
+    np.testing.assert_allclose(log_k, (2.0 * soil.b_ch + 3.0) * np.log(np.asarray(liq / theta)), rtol=1e-12)
+    np.testing.assert_allclose(soil_log_liquid_conduction(T + 40.0, theta, cfg), 0.0, atol=1e-9)
+    rain, none, dt = jnp.full(5, 2e-7), jnp.zeros_like(theta), 1800.0
+    run = lambda lk: solve_richards(psi_from_theta(theta, soil), theta, GRID, soil, RichardsConfig(), rain, none, dt,  # noqa: E731
+                                    log_impedance=none, log_liquid_conduction=lk)
+    open_, shut, same = run(None), run(log_k), run(none)
+    np.testing.assert_allclose(same.theta_new, open_.theta_new, rtol=1e-12)
+    assert np.all(np.asarray(shut.runoff_subsurface) < 0.2 * np.asarray(open_.runoff_subsurface))
+    for out in (open_, shut):              # water that came = water that stayed + ran off
+        kept = np.asarray(((out.theta_new - theta) * GRID.dz).sum(1)) * constants.rho_water
+        pond = 0.0 if out.surface_water is None else np.asarray(out.surface_water) * constants.rho_water
+        left = np.asarray(out.runoff_surface + out.runoff_subsurface) * dt
+        np.testing.assert_allclose(kept + pond + left, 2e-7 * dt * constants.rho_water, atol=1e-7)
+
+
+def test_plants_limits_are_per_layer_at_the_same_suctions():
+    soil = _soil()
+    cfg = MultiLayerLandConfig(hydraulics=soil, plant_water_limits="suction")
+    wp, fc = plant_water_limits(None, cfg)
+    assert plant_water_limits(None, cfg._replace(plant_water_limits="volumetric")) == (cfg.theta_wp, cfg.theta_fc)
+    with pytest.raises(ValueError, match="Unknown plant_water_limits"):
+        plant_water_limits(None, cfg._replace(plant_water_limits="tuned"))
+    assert wp.shape == fc.shape == (5, 10) and np.all(np.asarray(fc) > np.asarray(wp))
+    np.testing.assert_allclose(wp, theta_from_psi(jnp.asarray(-150.0), soil), rtol=1e-3)
+    root = jnp.full((5, 10), 0.1)
+    dry, wet = (root_zone_beta_soil(x, root, wp, fc, 0.0, spatial=True)[0] for x in (wp, fc))
+    np.testing.assert_allclose((dry, wet), (np.zeros(5), np.ones(5)), atol=1e-12)
+    flat = root_zone_beta_soil(fc, root, wp[:, 0], fc[:, 0], 0.0, spatial=True)
+    np.testing.assert_array_equal(flat[1], root_zone_beta_soil(
+        fc, root, jnp.broadcast_to(wp[:, :1], (5, 10)), jnp.broadcast_to(fc[:, :1], (5, 10)), 0.0, spatial=True)[1])

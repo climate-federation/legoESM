@@ -2516,6 +2516,17 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(thermal=clm5_soil_thermal_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_node))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    if config.land_soil_water_scheme == "clm5":
+        from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
+        from legoesm.land.soil_grid import make_soil_grid
+        _soil = clm5_soil_hydraulics_config(
+            surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+        # an ice sheet holds no supercooled water
+        _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
+        cfg = cfg._replace(
+            hydraulics=_soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
+                supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
+    logger.info("  land soil water retention and conductivity: %s", config.land_soil_water_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
     cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
@@ -2645,6 +2656,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
             stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
             plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
+            plant_water_stress=config.land_plant_water_stress,
             stomatal_model=("medlyn_clm" if _plants == "clm5"
                             else cfg.surface_scheme.stomatal_model),
             cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv,
@@ -2653,9 +2665,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     if cfg.surface_scheme.constant_latent_heat else "at the surface temperature")
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
-        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
-                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model,
-                    cfg.surface_scheme.sw_scheme)
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s, "
+                    "water stress from %s", config.land_canopy_plant_types, _plants,
+                    cfg.surface_scheme.stomatal_model, cfg.surface_scheme.sw_scheme,
+                    config.land_plant_water_stress)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -6161,8 +6174,12 @@ class ModelDriver:
 
             theta_wp = _or_cfg("theta_wp", cfg.theta_wp)
             theta_fc = _or_cfg("theta_fc", cfg.theta_fc)
+            if cfg.plant_water_limits == "suction":          # limits per soil layer
+                from legoesm.land.soil_texture import wilting_field_capacity_of
+                theta_wp, theta_fc = wilting_field_capacity_of(cfg.hydraulics)
+                rh_low = rh_low[:, None]
             theta_init = aridity_theta_init(
-                rh_low, theta_wp, theta_fc).reshape(-1, 1).astype(storage_dtype)
+                rh_low, theta_wp, theta_fc).reshape(rh_low.shape[0], -1).astype(storage_dtype)
         else:
             theta_init = (self.config.land_soil_moisture_init_frac
                           * cfg.hydraulics.theta_sat)

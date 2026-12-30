@@ -254,6 +254,16 @@ class FV3DuoConfig(NamedTuple):
     consv_te_adiabatic: bool = False
     #: NH target H=e+lid_pV (review 2026-12-16); False is literal FV3 e.
     consv_te_include_lid: bool = True
+    #: FV3 namelist ``p_fac``, ``hydrostatic=False`` only: a floor on the
+    #: layer's full pressure, as a fraction of its hydrostatic pressure
+    #: (nh_utils.F90:1307-1319).  A binding floor changes the thickness and
+    #: so the energy; only the global ``consv_te`` fixer, where it is on,
+    #: covers that (#2769).  KNOWN DIFFERENCE:
+    #: 0 (DEFAULT) = no floor; FV3's is 0.05, and at that value the results
+    #: are the same bits until a layer falls below 5 % of its hydrostatic
+    #: pressure.  At zero or less the thickness is NaN and the run stops,
+    #: at any ``p_fac``; FV3 would go on at its floor.
+    p_fac: float = 0.0
 
 
 def resolve_pgrad_beta(config: FV3DuoConfig) -> float:
@@ -683,6 +693,7 @@ class FV3DuoDynamicsModel:
             hydrostatic=config.hydrostatic,
             w_limiter=(None if config.hydrostatic else True),
             w_limiter_heat_return=config.w_limiter_heat_return,
+            p_fac=config.p_fac,
             out_shardings=step_out_shardings,
             batched=step_face_batched,
             zvir=self.zvir, sphum_index=(0 if config.moist else None),

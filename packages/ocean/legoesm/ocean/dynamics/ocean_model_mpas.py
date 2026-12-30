@@ -48,6 +48,7 @@ from legoesm.ocean.freshwater import (
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
     refuse_multiprocess_eta_normalization,
+    remove_global_water_mean,
     resolve_runoff_spread_arg,
 )
 from legoesm.ocean.mpas_config import (
@@ -1091,23 +1092,16 @@ class MPASOceanModel(IntegrationMixin):
                 _w_eta = area * mask
                 if _hr_owned_eta is not None:
                     _w_eta = _w_eta * _hr_owned_eta.astype(_w_eta.dtype)
-                # RESTORING IS EXCLUDED (codex round 2 RED; same fix as the
-                # lat-lon path).  The flag removes the CORE-II P-E+R imbalance,
-                # a forcing-dataset artifact; SSS restoring is not part of it,
-                # and NEMO never normalizes its `erp`.  Normalizing the full
-                # net would subtract the restoring's own global mean from every
-                # cell -- a spurious uniform water flux AND a globally weakened
-                # restoring, both silent.
-                _fw_rest = getattr(freshwater, "restoring", None)
-                _F_rest = (0.0 if _fw_rest is None
-                           else (jnp.asarray(_fw_rest) / config.rho_0) * mask)
-                _F_phys = F_slow_eta - _F_rest
-                _num_l = jnp.sum(_F_phys * _w_eta)
-                _den_l = jnp.sum(_w_eta)
-                if _hr_gsum_eta is not None:
-                    _num_l, _den_l = _hr_gsum_eta([_num_l, _den_l])
-                F_mean = _num_l / jnp.maximum(_den_l, 1e-10)
-                F_slow_eta = (_F_phys - F_mean * mask) + _F_rest
+
+                def _minus_mean(F):
+                    _num_l, _den_l = jnp.sum(F * _w_eta), jnp.sum(_w_eta)
+                    if _hr_gsum_eta is not None:
+                        _num_l, _den_l = _hr_gsum_eta([_num_l, _den_l])
+                    return F - _num_l / jnp.maximum(_den_l, 1e-10) * mask
+
+                F_slow_eta = remove_global_water_mean(
+                    F_slow_eta, freshwater, config.rho_0, _minus_mean,
+                    config.freshwater_closure)
 
         F_slow_u_data = tend.F_slow_u.data if tend.F_slow_u is not None else None
 
