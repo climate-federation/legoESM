@@ -5,7 +5,9 @@ tests/land/integration/test_fit_land_carbon_step.py.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace as NS
 
@@ -987,6 +989,31 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
         slope = T.misfit_gradient(values, rows, start)[1][group][name]
         assert np.all(np.asarray(slope)[[0, 1, 2, 4]] != 0)
         np.testing.assert_allclose(slope.sum(), (error(1e-5) - error(-1e-5)) / 2e-5, rtol=1e-5)
+
+
+def test_places_shared_out_over_devices_get_the_same_slopes(tmp_path):
+    """Five places on a machine with seven devices: five of them take one each.  In a process of its own, because JAX counts its devices once."""
+    code = """
+import sys
+from pathlib import Path
+import jax, numpy as np
+import test_fit_land_carbon as here
+T = here.T
+ex, place, _, start = here.daily_world(Path(sys.argv[1]))
+values = lambda x: dict(parameters={k: np.full(5, x * getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: np.linspace(-.2, .2, 5) for k in T.INITIAL_POOLS})
+seen = dict(LAI=np.full((12, 5), 2.), biomass=np.full((1, 5), 9000.), TROPOMI=np.where(np.arange(12)[:, None] > 4, .4, np.nan) * np.ones(5), GRACE=np.sin(np.arange(12.))[:, None] * np.ones(5))
+rows = [(ex.batch([y], [ex.forcing(y, place)], place, None), seen, dict(LAI=np.ones(5), biomass=np.full(5, 1e-7), TROPOMI=30., GRACE=1e-3), np.full((12, 5), .06)) for y in (2001, 2002)]
+gradient, laid_out = T.shared_out(values(1.), rows, start)
+assert len(jax.devices()) == 7 and all([part.data.shape for part in batch.potential.addressable_shards] == [(365, 1)] * 5 for batch, *_ in laid_out)
+for x in (1., 1.1):
+    (_, aux), slopes = gradient(values(x), laid_out, start)
+    (_, plain_aux), plain = T.misfit_gradient(values(x), rows, start)
+    assert np.all(np.asarray(plain['initial']['C_fol'])[[0, 1, 2, 4]] != 0)
+    jax.tree.map(lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-12), (aux, slopes), (plain_aux, plain))
+"""
+    env = {**os.environ, 'JAX_PLATFORMS': 'cpu', 'XLA_FLAGS': '--xla_force_host_platform_device_count=7', 'PYTHONPATH': os.pathsep.join([str(Path(__file__).parent), *sys.path])}
+    run = subprocess.run([sys.executable, '-c', code, str(tmp_path)], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path, monkeypatch):

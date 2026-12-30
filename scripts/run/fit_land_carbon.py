@@ -94,6 +94,7 @@ from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.surface_params import CLM5_PFT_NAMES
 from legoesm.ml.physics.model import apply_dense_mlp, init_dense_mlp
 from legoesm.ml.training import load_checkpoint, save_checkpoint
+from legoesm.parallel.column_shard import create_column_mesh, on_each_device, replicate, shard_columns_axis
 from legoesm.training.inert_params import assert_no_inert
 
 DAYS_PER_YEAR = 365                      # the forcing calendar has no leap days
@@ -414,6 +415,26 @@ def misfit_in_a_row(values, rows, start):
 
 run_year = eqx.filter_jit(forward_year)
 misfit_gradient = eqx.filter_jit(eqx.filter_value_and_grad(misfit_in_a_row, has_aux=True))
+
+
+def shared_out(values, rows, start):
+    """(:func:`misfit_gradient`, ``rows``) for a fit in daily steps with its places shared out over the devices of this machine; the total is left out.
+
+    Places are independent: every device takes its own and runs the days by itself.  As many devices take part as divide the places.
+    How a processor node gets a device for every core: config/lmip/gcb2026_leaf_area_fit_daily.yaml.
+    """
+    n = len(values['parameters'][PARAMETERS[0]])
+    mesh = create_column_mesh(max(k for k in range(1, len(jax.local_devices()) + 1) if n % k == 0))
+    if mesh.size == 1:
+        return misfit_gradient, rows
+    axes = lambda tree: jax.tree.map(lambda a: a.ndim - 1 if a.shape[-1:] == (n,) else -1, tree)
+    arrays, others = eqx.partition((values, rows, start), eqx.is_array)
+    def own(*arrays):
+        (_, aux), slopes = misfit_gradient(*eqx.combine(arrays, others))
+        return (None, aux), slopes
+    run = on_each_device(own, mesh, axes(arrays), axes(jax.eval_shape(own, *arrays)))
+    laid_out = jax.tree.map(lambda a, axis: replicate(a, mesh) if axis < 0 else shard_columns_axis(a, mesh, axis), arrays[1], axes(arrays[1]))
+    return lambda *args: run(*eqx.filter(args, eqx.is_array)), eqx.combine(laid_out, others[1])
 
 
 # --- data ------------------------------------------------------------------------------------
@@ -856,7 +877,7 @@ def train(cfg, out, stop_at=np.inf):
         first = int(first)
     if log.exists():                       # drop a line written without its checkpoint
         log.write_text(''.join(line + '\n' for line in log.read_text().splitlines()[:first]))
-    slowest, rows = 0., None
+    slowest, rows, gradient_of = 0., None, misfit_gradient
     for update in range(first, cfg['updates']):
         begin = time.time()
         if begin + 1.1 * slowest > stop_at:
@@ -865,14 +886,17 @@ def train(cfg, out, stop_at=np.inf):
         ys = layout(update)
         is_first = np.repeat(ys[0] == 0, n)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
+        at_start = jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0]))
         def row(one):
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
             return (ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction), *jax.tree.map(beside, (observed, weight, light)))
         if rows is None or cfg['steps'] == 'hourly':           # in daily steps the same years every time: they stay on the device
             rows = None                                        # frees the device of the last ones first
             rows = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, [row(one) for one in ys])
-        (_, (each, shares, ends)), g = misfit_gradient(values, rows, jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0])))
-        g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
+            if cfg['steps'] == 'daily':
+                gradient_of, rows = shared_out(values, rows, at_start)
+        (_, (each, shares, ends)), g = gradient_of(values, rows, at_start)
+        g, each, shares, ends = jax.tree.map(np.asarray, (g, each, shares, ends))
         bad, total = broken(shares).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
         steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
