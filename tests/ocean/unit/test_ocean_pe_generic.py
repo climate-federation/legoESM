@@ -31,12 +31,6 @@ from legoesm.ocean.vertical import create_ocean_z_star
 TEND_RTOL = 1e-13
 JIT_RTOL = 1e-12
 NO_LATERAL = dict(K_h=0.0, K_bih=0.0)
-# all_on dT/dS shift, core vs model, max|new-old|/max|old| (measured on PBS): the
-# core's lateral diffusion is thickness weighted, the models' is not.
-LATERAL_SHIFT = {("latlon", "dT_dt"): 1.8371864066963238e-07,
-                 ("latlon", "dS_dt"): 7.28375099276871e-08,
-                 ("mpas", "dT_dt"): 5.700068429009425e-08,
-                 ("mpas", "dS_dt"): 2.0672873015807817e-08}
 BUDGET_RTOL = 1e-13
 DT = 300.0
 LL_ALL_ON = dict(K_h=1.0e3, K_bih=1.0e13, implicit_vertical_mixing=False, A_v=1.0e-2,
@@ -148,20 +142,12 @@ def _mpas_case(mesh, z_coord, cname):
 
 # ------------------------------------------------------------ live oracle
 
-def _check_oracle(new, old, fields, cname, kind):
-    # all_on: dT/dS intentionally differ (thickness-weighted lateral diffusion,
-    # user decision); the shift is pinned.  no_lateral keeps the dT/dS oracle
-    # for explicit vertical diffusion + sponge.
+def _check_oracle(new, old, fields, cname):
     if cname in ("all_on", "no_lateral"):   # the tracer terms are active
         for f in ("dT_dt", "dS_dt"):
             assert float(jnp.max(jnp.abs(getattr(old, f).data))) > 0.0, f
     for f in fields:
-        if cname == "all_on" and f in ("dT_dt", "dS_dt"):
-            a, b = np.asarray(getattr(new, f).data), np.asarray(getattr(old, f).data)
-            shift = np.max(np.abs(a - b)) / np.max(np.abs(b))
-            np.testing.assert_allclose(shift, LATERAL_SHIFT[kind, f], rtol=1e-6)
-        else:
-            _close(getattr(new, f).data, getattr(old, f).data, f)
+        _close(getattr(new, f).data, getattr(old, f).data, f)
 
 
 @pytest.mark.parametrize("cname", ["default", "c2", "no_lateral", "all_on"])
@@ -169,7 +155,7 @@ def test_latlon_matches_model_tendency(grid, z_coord, cname):
     state, cfg, sponge = _latlon_case(grid, z_coord, cname)
     new = ll.latlon_ocean_pe_tendencies(state, grid, z_coord, cfg, sponge=sponge, dt=DT)
     old = ll._latlon_tendencies_outside_core(state, grid, z_coord, cfg, sponge=sponge, dt=DT)
-    _check_oracle(new, old, ("du_dt", "dv_dt", "dT_dt", "dS_dt", "deta_dt"), cname, "latlon")
+    _check_oracle(new, old, ("du_dt", "dv_dt", "dT_dt", "dS_dt", "deta_dt"), cname)
 
 
 @pytest.mark.parametrize("cname", ["default", "smc03", "ahh08", "no_lateral", "all_on"])
@@ -177,7 +163,7 @@ def test_mpas_matches_model_tendency(mesh, z_coord, cname):
     state, cfg, sponge = _mpas_case(mesh, z_coord, cname)
     new = mp.mpas_ocean_pe_tendencies(state, mesh, z_coord, cfg, sponge=sponge)
     old = mp._mpas_tendencies_outside_core(state, mesh, z_coord, cfg, sponge=sponge)
-    _check_oracle(new, old, ("du_dt", "dT_dt", "dS_dt", "deta_dt", "F_slow_u"), cname, "mpas")
+    _check_oracle(new, old, ("du_dt", "dT_dt", "dS_dt", "deta_dt", "F_slow_u"), cname)
 
 
 # ---------------------------------------------------------------- budgets
