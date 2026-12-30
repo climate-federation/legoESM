@@ -72,6 +72,8 @@ def test_the_vertical_part_of_redi_is_implicit_where_the_model_can():
     assert coupled.gm_redi.implicit_K33 and coupled.implicit_vertical_mixing
     assert not nemo_match_tripole_model_config(
         NEMOMatchTripoleRecipeConfig(implicit_vertical_mixing=False)).gm_redi.implicit_K33
+    asked = NEMOMatchTripoleRecipeConfig(implicit_vertical_mixing=False, gm_implicit_K33=True)
+    assert nemo_match_tripole_model_config(asked).gm_redi.implicit_K33     # the model refuses it
     assert not nemo_match_mpas_model_config().gm_redi.implicit_K33
 
 
@@ -112,11 +114,11 @@ def test_run_omip_keeps_the_explicit_form_when_it_is_named(tmp_path):
     _same_but_the_flag(named, tripole())
     assert named.gm_redi == _old_block()
 
-    for flags, want in (([], False), (["--implicit-vertical-mixing"], True)):
+    solve = "--implicit-vertical-mixing"
+    for flags, want in (([], False), ([solve], True), ([solve, "--no-gm-implicit-k33"], False)):
         args = R.parse_args(["--grid", "latlon", *flags])
-        assert args.gm_implicit_k33 is None
         assert R.build_config_from_args(args).gm_redi.implicit_K33 is want
-    assert R.parse_args(["--no-gm-implicit-k33"]).gm_implicit_k33 is False
+    assert R.parse_args([]).gm_implicit_k33 is None
 
 
 @pytest.mark.parametrize("treguier", [False, True])
@@ -181,7 +183,8 @@ def test_a_config_file_does_not_undo_the_choice():
     named = {**keys, "implicit_K33": False}
     assert merge(named, block, on, None) == merge(named, block, _old_block(), False) == block
     assert merge({}, None, on, None) is None
-    for args in ((named, block, on, True), ({}, None, on, False)):
+    for args in ((named, block, on, True), ({}, None, on, False),
+                 ({"implicit_K33": True}, on, _old_block(), False)):
         with pytest.raises(ValueError, match="conflicts with --config"):
             merge(*args)
 
@@ -254,7 +257,7 @@ def test_the_mpas_ocean_still_steps_with_the_drivers_defaults(solve):
     grid, z, config, model, _ = R._create_setup(
         "mpas", "ico2", 3, 4000.0, "none", "II", forcing_mode="jra55_do_tropical",
         implicit_vertical_mixing=solve)
-    assert config.gm_redi is not None
+    assert config.gm_redi is not None and not config.gm_redi.implicit_K33
     state = model.step(R._init_rest_state("mpas", grid, z, H_max=4000.0), 300.0)
     assert np.isfinite(np.asarray(state.T.data)).all()
 

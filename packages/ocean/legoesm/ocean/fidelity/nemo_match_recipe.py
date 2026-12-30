@@ -289,8 +289,9 @@ class NEMOMatchTripoleRecipeConfig:
     # because the field did not exist and could not be set.
     gm_kappa_min: float = 0.0
     # Vertical part of Redi in the implicit vertical solve, as NEMO (trazdf.F90): explicit,
-    # it is unstable in the metre-thin top layers.  False = the runs before #3468.
-    gm_implicit_K33: bool = True
+    # it is unstable in the metre-thin top layers.  None = where the vertical mixing is
+    # implicit; False = the runs before #3468.
+    gm_implicit_K33: bool | None = None
 
 
 def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
@@ -470,9 +471,10 @@ def nemo_match_tripole_model_config(
     if physics is None:
         physics = _default_match_physics()
     gm_redi = _nemo_match_gm_redi(cfg)
-    if gm_redi is not None and cfg.implicit_vertical_mixing:
-        # The MPAS ocean has only the explicit form.
-        gm_redi = gm_redi._replace(implicit_K33=cfg.gm_implicit_K33)
+    if gm_redi is not None:         # not in the shared block: the MPAS ocean refuses it
+        gm_redi = gm_redi._replace(implicit_K33=(
+            cfg.implicit_vertical_mixing if cfg.gm_implicit_K33 is None
+            else cfg.gm_implicit_K33))
     return LatLonCGridOceanConfig.from_flat(
         A_h=cfg.A_h,
         lateral_viscosity_mask_levels="per_level",

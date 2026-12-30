@@ -288,10 +288,11 @@ def build_iwm_config_from_args(args) -> "IWMConfig":
 
 def build_config_from_args(args) -> OMIPRunConfig:
     """Build the CLI-resolved OMIP config fragments used by the driver."""
+    k33 = getattr(args, "gm_implicit_k33", None)
+    if k33 is None:         # the vertical part of Redi goes where the vertical mixing is
+        k33 = bool(getattr(args, "implicit_vertical_mixing", False))
     return OMIPRunConfig(
-        # The vertical part of Redi goes where the vertical mixing is (#3468).
-        gm_redi=_DEFAULT_BATHY_GM_REDI._replace(
-            implicit_K33=bool(getattr(args, "implicit_vertical_mixing", False))),
+        gm_redi=_DEFAULT_BATHY_GM_REDI._replace(implicit_K33=k33),
         max_wallclock_seconds=args.max_wallclock_seconds,
         restart_buffer_seconds=args.restart_buffer_seconds,
         seed=args.seed,
