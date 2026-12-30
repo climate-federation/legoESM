@@ -1019,7 +1019,8 @@ def evaluate(cfg, out, stop_at=np.inf):
         print(f"{years[k]}: failed {int((shares['failed'][k] > 0).sum())} places, {time.time() - begin:.0f} s", flush=True)
         slowest = max(slowest, time.time() - begin)
     result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
-    trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
+    training = training_places(cfg, ex)
+    trained, held_year = np.isin(places, training[~places_of_fold(cfg, ex.pft[training])]), np.asarray(years) >= cfg['held_out_from']
     scores = {f'{arm}, {place} places, {when} years{"" if name == "LAI" else ", " + name}':
               score(predicted(name, {k: v[t][:, :, i][..., p] for k, v in result.items()}, seen, light[t][..., p]), target, place_weight(name, ex.area[places])[p])
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
