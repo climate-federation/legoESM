@@ -2474,9 +2474,9 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_
     # Flux form, thickness-weighted: div(h_face * mask_face * grad q) / h, so
     # sum(area * h * tendency) telescopes to zero.  The thickness is that of the
     # water: 0 on land and below the sea floor, so the min-rule face thickness, which
-    # sees the neighbours across the seam, the fold and a band cut, closes every face
-    # next to rock.  ``face_masks_2d`` (the state's) add walls between two wet cells;
-    # they hold the tripolar fold closed for the currents, tracer diffuses across it.
+    # sees the neighbours across the seam and a band cut, closes every face next to
+    # rock.  ``face_masks_2d`` (the state's) add the walls between two wet cells and
+    # keep the tripolar fold closed, as for the currents and in the shared core.
     # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
     def _rep(a):  # flat column index is n_tracers * k + tracer
         return a if a.shape[-1] == 1 else jnp.repeat(a, n_tracers, axis=-1)
@@ -2485,9 +2485,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_
     _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
     _h = _rep(h_k * _wet)
     _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
-    _um, _vm = face_masks_2d
-    _vm = apply_north_fold(_vm, jnp.ones_like(_vm[-1:]), grid)
-    _fm, _cm = (_um[..., jnp.newaxis], _vm[..., jnp.newaxis]), _rep(_wet)
+    _fm, _cm = tuple(m[..., jnp.newaxis] for m in face_masks_2d), _rep(_wet)
 
     def _lap(q):
         return thickness_weighted_laplacian(q, _gops, _hf, _fm, _h, _cm)

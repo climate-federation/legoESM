@@ -49,13 +49,13 @@ def _fp64():
     set_policy(old)
 
 
-def _latlon(option, tripole=False):
+def _latlon(option, tripole=None):
     from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.grids.tripole import create_synthetic_tripole
+    from legoesm.grids import tripole as synthetic
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.init_latlon_cgrid import replace_land_mask, rest_state_latlon_cgrid_ocean
     from legoesm.ocean.state import LatLonCGridOceanConfig
-    grid = (create_synthetic_tripole if tripole else create_latlon_grid)(12, 16)
+    grid = (getattr(synthetic, tripole) if tripole else create_latlon_grid)(12, 16)
     if tripole:     # its fold lies at the pole, where a face has no width: open it
         grid = grid._replace(dx_v=grid.dx_v.at[-1].set(grid.dx_v[-2]))
     z = create_ocean_z_star(6, H_max=3000.0)
@@ -69,7 +69,11 @@ def _latlon(option, tripole=False):
 
 
 def _tripole(option):
-    return _latlon(option, tripole=True)
+    return _latlon(option, tripole="create_synthetic_tripole")
+
+
+def _tripole_pivot(option):
+    return _latlon(option, tripole="create_synthetic_tripole_pivot")
 
 
 def _mpas(option):
@@ -119,6 +123,7 @@ def _advection_only(core):
 
 
 @pytest.mark.parametrize("core, name", [(c, n) for c in (_latlon, _tripole) for n in LATLON]
+                         + [(_tripole_pivot, "K_h and K_bih")]
                          + [(_mpas, n) for n in MPAS])
 def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
@@ -135,18 +140,18 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
-def test_heat_diffuses_across_the_tripolar_fold_but_not_through_a_wall():
-    """A warm cell in the top row warms its partner beyond the fold; a wall in the
-    state's face mask between two wet cells stays closed."""
+def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells():
+    """The state's face masks may close a face the sea floor leaves open.  The tripolar
+    fold is one: closed for the currents, so closed for the diffusion too."""
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _bc_tracer_tendencies
     model, state, z, _, cfg = _tripole(dict(K_h=1.0e3))
     grid = model(z).grid
     j, i = grid.n_lat - 1, 3
-    partner = int(grid.fold.perm_T[i])
     T = jnp.zeros(state.T.data.shape).at[j, i].set(1.0)
     um = state.u_mask.data.at[j, i + 1].set(0.0)      # wall to the eastern neighbour
     h = jnp.broadcast_to(jnp.asarray(z.dz_ref), T.shape)
-    dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]), z, h,
-                                  (um, state.v_mask.data))
-    assert float(dT[j, partner].min()) > 0.0 and float(dT[j, i - 1].min()) > 0.0
-    assert float(jnp.abs(dT[j, i + 1]).max()) == 0.0
+    dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
+                                  z, h, (um, state.v_mask.data))
+    assert float(dT[j, i - 1].min()) > 0.0
+    for closed in (i + 1, int(grid.fold.perm_T[i])):
+        assert float(jnp.abs(dT[j, closed]).max()) == 0.0
