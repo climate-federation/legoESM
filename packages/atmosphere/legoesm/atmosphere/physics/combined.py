@@ -273,7 +273,13 @@ def make_physics(
     convection bridge, in local cell order.
 
     The returned function calls each enabled physics module and sums
-    their tendencies.
+    their tendencies. In the hydrostatic 3-D and single-column hosts and
+    the hydrostatic MPAS host, active microphysics reads the state after
+    one full MYNN update (macmic or single-column microphysics sub-stepping
+    with MYNN is refused). At one macmic step, other turbulence schemes
+    keep their existing parallel split with microphysics, including on
+    spectral PE and nonhydrostatic CD-grid. The compiled column physics
+    pipeline is separate and retains its parallel split.
 
     Parameters
     ----------
@@ -1109,8 +1115,10 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     for a lane with NO turbulence scheme; ``None`` adds no surface exchange.
 
     ``cld_macmic_num_steps`` (CAM6 namelist ``cld_macmic_num_steps``, 3 for
-    CLUBB+MG2 at dtime=1800): 1 (default) is the byte-identical parallel
-    split of every module on the pre-physics state.  N > 1 ports the CAM
+    CLUBB+MG2 at dtime=1800): 1 (default) normally evaluates modules in
+    parallel on the pre-physics state. Microphysics reads the post-MYNN
+    state when MYNN is active. MPAS CLOUDSC also reads the Bechtold
+    increment and CUMASTRN hand-off. N > 1 ports the CAM
     ``tphysbc`` macro/micro loop: deep convection is applied to an
     intermediate state first (CAM ``physics_update`` after
     ``convect_deep_tend``), then turbulence (macrophysics) and microphysics
@@ -1261,10 +1269,13 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # IFS CLOUDSC (votes VC2-VC30): CUMASTRN's raw detrainment and mass
     # fluxes are THIS step's hand-off to CLOUDSC, so the convection runs
     # first and CLOUDSC once, at the full step, on the post-convection state
-    # (the IFS order, VC23/VC30); turbulence, radiation and GWD stay on the
-    # pre-physics state.  Only the MPAS column lane carries the advected
+    # (the IFS order, VC23/VC30). MYNN's increment is also applied before
+    # CLOUDSC. Turbulence, radiation and GWD read the pre-physics state.
+    # Only the MPAS column lane carries the advected
     # cloud fraction.
     _cloudsc = config.microphysics.scheme == "ifs_cloudsc"
+    _mynn_micro = (config.turbulence.scheme == "mynn25"
+                   and config.microphysics.scheme != "none")
     if _cloudsc:
         if model_type != "mpas":
             raise ValueError(
@@ -1411,8 +1422,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.convection.scheme != "none":
         _macmic_group.append("pre")
     if config.turbulence.scheme != "none":
-        # IFS lane: turbulence stays on the pre-physics state (VC30)
-        _macmic_group.append("once" if _cloudsc else "sub")
+        # In the IFS lane, MYNN and convection both read the pre-physics
+        # state and their combined increment is applied before CLOUDSC.
+        _macmic_group.append(("pre" if _mynn_micro else "once") if _cloudsc else "sub")
     if _sfc_bulk:
         _macmic_group.append("once")
     if config.microphysics.scheme != "none":
@@ -1430,6 +1442,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     if config.dry_adjustment.enabled:
         # CAM tphysbc: dadadj first, every later module on the adjusted state
         _macmic_group.append("first")
+    if _mynn_micro and tagged_fns.index(_micro_entry) != tagged_fns.index(_turb_entry) + 1:
+        raise AssertionError("microphysics must directly follow MYNN to read its update")
     if len(_macmic_group) != len(tagged_fns):
         raise AssertionError(
             f"macmic group map has {len(_macmic_group)} entries for "
@@ -1674,15 +1688,28 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             for k, v in first.tracer_tendencies.items():
                 combined_tracer_tends[k] = v.data
 
-        for _i_mod, (fn, accepts_ps, field_name) in enumerate(fns[1:], start=1):
+        t = first
+        for _i_mod, entry in enumerate(fns[1:], start=1):
+            fn, accepts_ps, field_name = entry
+            module_state, module_carry = state, phys_state
+            if (_mynn_micro and entry is _micro_entry
+                    and fns[_i_mod - 1] is _turb_entry):
+                # Only MYNN feeds microphysics here. Keep the original
+                # accumulation order and the original inputs of other modules.
+                module_state = _advance_state(
+                    state, t.du_dt.data, t.dv_dt.data if t.dv_dt is not None else None,
+                    t.dT_dt.data, t.dp_s_dt.data,
+                    {k: v.data for k, v in t.tracer_tendencies.items()}, dt,
+                    refresh_tofd=False)
+                module_carry = _carry_within_call(phys_state, field_val)
             if config.module_checkpoint:
                 fn = _remat_module(fn)
             if accepts_ps:
                 if getattr(fn, "_wants_forcing", False):
-                    t, field_val = fn(state, grid, sigma_coord,
-                                      phys_state=phys_state, forcing=forcing)
+                    t, field_val = fn(module_state, grid, sigma_coord,
+                                      phys_state=module_carry, forcing=forcing)
                 else:
-                    t, field_val = fn(state, grid, sigma_coord, phys_state=phys_state)
+                    t, field_val = fn(module_state, grid, sigma_coord, phys_state=module_carry)
                 if field_val is not None and field_name is not None:
                     # Match the first-iteration branch: dict updates
                     # (e.g., Bechtold's conv_prog_profile +
@@ -1698,8 +1725,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 if getattr(fn, "_wants_forcing", False):
                     _kw["forcing"] = forcing
                 if getattr(fn, "_wants_phys_state_ro", False):
-                    _kw["phys_state"] = phys_state
-                t = fn(state, grid, sigma_coord, **_kw)
+                    _kw["phys_state"] = module_carry
+                t = fn(module_state, grid, sigma_coord, **_kw)
             if _led is not None:
                 # ``.add`` not ``.set``: two modules can legitimately map to
                 # the same row (e.g. GWD and any future module on
@@ -1826,7 +1853,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return jnp.stack([u, v, state.T.data[:, -1], state.tracers["q_v"].data[:, -1],
                           state.p_s.data], axis=-1)
 
-    def _advance_state(state, du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends, dt_x):
+    def _advance_state(state, du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends, dt_x,
+                       *, refresh_tofd=True):
         """``state + dt_x * tendency`` (CAM ``physics_update``); ``phis`` fixed."""
         kw = dict(
             u=state.u.replace(data=state.u.data + dt_x * du_dt),
@@ -1843,7 +1871,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             }
         advanced = state._replace(**kw)
         return (refresh_tofd_state(advanced, tofd_halo_exchange)
-                if config.tofd_beljaars else advanced)
+                if refresh_tofd and config.tofd_beljaars else advanced)
 
     def _add_scaled(acc, r, w):
         """``acc + w * r`` over the ``_accumulate`` result tuple (None-aware).
@@ -1898,8 +1926,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
 
     def _accumulate_step(fns, groups, state, grid, sigma_coord, phys_state,
                          forcing, ledger_rows=None, held_rad=None):
-        """``_accumulate`` (N=1, byte-identical) or the CAM macmic loop (also
-        the IFS CLOUDSC order at N=1: convection, then CLOUDSC once).
+        """``_accumulate`` at N=1 or the CAM macmic loop (also used for
+        the IFS CLOUDSC order at N=1: Bechtold and optional MYNN, then CLOUDSC).
 
         ``held_rad``: the cached radiative heating [K/s] on a held-radiation
         step (radiation not in ``fns``); CAM's radiation_tend applies it to
