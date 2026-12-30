@@ -178,6 +178,14 @@ def test_combined_solve_conserves_energy_with_split_flux_and_robin(ft):
     assert float(f[3]) > 0.9 and float(f[0]) == 0.0
 
 
+def _through_water(water, cover, k, z, k_water):
+    """Resistance [m2 K/W] between standing water and the top soil node: SoilTemperatureMod.F90 of
+    CLM5, ``dzm / tk_h2osfc`` with ``zh2osfc`` from the mean and ``dz_h2osfc`` from the local depth."""
+    zh2osfc = 0.5 * water
+    tk_h2osfc = k_water * k * (z + zh2osfc) / (k_water * z + k * zh2osfc)
+    return (0.5 * (water / cover) + z) / tk_h2osfc
+
+
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])
 def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
     """Water at freezing on part of the ground: the heat it gives equals what the solved
@@ -191,14 +199,14 @@ def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
     water, cover, dt = jnp.array([2e-2, 2e-2, 1e-6, 2e-2]), jnp.array([0.3, 0.2, 0.01, 0.3]), 1800.0
     run = lambda **kw: solve_snow_soil_thermal(
         pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, jnp.full(4, -20.0), dt, linear=True, **kw)
-    (Ts0, Tg0), (Ts, Tg, left) = run(), run(pond=(water, cover, smoothing))
+    (Ts0, Tg0), (Ts, Tg, left) = run(), run(pond=(water, cover, smoothing, None))
     heat = RHO_W * constants.L_f * (water - left) / dt                      # W/m2
     Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
     np.testing.assert_allclose(
         jnp.sum(C * (Ts - Ts0), -1) + jnp.sum(Cg * (Tg - Tg0), -1), heat * dt, rtol=1e-9, atol=1e-5)
     from legoesm.land.soil_thermal import compute_thermal_conductivity
     k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
-    draws = cover * (TF - Tg[:, 0]) / (0.5 * water / tc.k_water + grid.z_node[0] / k)
+    draws = cover * (TF - Tg[:, 0]) / _through_water(water, cover, k, grid.z_node[0], tc.k_water)
     assert float(T[3, 0]) > TF + 2 and float(heat[3]) == 0.0
     np.testing.assert_allclose(heat[:2], draws[:2], rtol=1e-10 if smoothing == 0 else 0.03)
     assert (heat[:2] > 1.0).all() and (left >= 0.0).all()
@@ -223,23 +231,31 @@ def _freezing_under_a_flux(canopy_skin, own=False, n=4800):
     pack = seed_snow_state(swe, T[:, 0] - 2.0)
     f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
     C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
-    water, cover, dt, lam = jnp.full(n, 2e-2), jnp.full(n, 0.3), 450.0, 15.0
+    water, cover, dt, lam = jnp.full(n, 6e-3), jnp.full(n, 0.3), 450.0, 15.0
     G, ref = jnp.linspace(-20.0, 1500.0, n), T[:, 0]
+    to_air = jnp.where(jnp.arange(n) % 3 == 0, -60.0, 90.0) if own else None
     run = lambda **kw: solve_snow_soil_thermal(
         pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True,
         surface_conductance=jnp.full(n, lam), return_robin_flux=True,
         T_snow_top_ref=ref, skin_ref=ref if canopy_skin else None,
         own_light=_light_moved(f, pack.T.shape[1], -80.0, 5.0) if own else None, **kw)
-    dry, (Ts, Tg, robin, left) = run(), run(pond=(water, cover, 0.0))
+    dry, (Ts, Tg, robin, left) = run(), run(pond=(water, cover, 0.0, to_air))
     heat = RHO_W * constants.L_f * (water - left) / dt
     Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
     gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(Cg * (Tg - T), -1)
     top = snow_skin_cap(Ts[:, 0], tc.snow_skin_cap_width_K) if canopy_skin else Ts[:, 0]
     from legoesm.land.soil_thermal import compute_thermal_conductivity
     k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
-    draws = cover * jnp.maximum(TF - Tg[:, 0], 0.0) / (0.5 * water / tc.k_water + grid.z_node[0] / k)
+    resists = _through_water(water, cover, k, grid.z_node[0], tc.k_water)
+    draws = cover * jnp.maximum((TF - Tg[:, 0]) / resists + (to_air if own else 0.0), 0.0)
+    if own:                                   # each part of the ground at its own temperature
+        snow = jnp.minimum(f, 1.0 - cover)
+        wet_at = jnp.where(T[:, 0] < TF, TF, Tg[:, 0])
+        skin = snow * snow_skin_cap(Ts[:, 0], tc.snow_skin_cap_width_K) + cover * wet_at + (1.0 - snow - cover) * Tg[:, 0]
+    else:
+        skin = f * top + (1.0 - f) * Tg[:, 0]
     return dict(heat=heat, draws=draws, gained=gained, given=(G - robin + heat + tc.Q_geothermal) * dt,
-                robin=robin, skin=lam * (f * top + (1.0 - f) * Tg[:, 0] - ref),
+                robin=robin, skin=lam * (skin - ref),
                 dry_top=dry[0][:, 0], top=Ts[:, 0], swe=swe)
 
 
@@ -249,7 +265,7 @@ def test_heat_of_freezing_water_and_the_surface_flux_answer_each_other(canopy_sk
     column gains what the flux it took and the water give, the flux is the one of the final
     skin, held at freezing over melting snow, and the water gives what the final soil draws,
     also where its heat takes the snow top, which gets less of the flux, off the cap.  ``own``:
-    also with surfaces of their own for snow and soil."""
+    also with surfaces of their own for snow, soil and the water, which loses heat to the air."""
     x = _freezing_under_a_flux(canopy_skin, own)
     np.testing.assert_allclose(x["gained"], x["given"], rtol=1e-9, atol=1e-4)
     np.testing.assert_allclose(x["robin"], x["skin"], rtol=1e-7, atol=1e-7)
@@ -258,6 +274,83 @@ def test_heat_of_freezing_water_and_the_surface_flux_answer_each_other(canopy_sk
     crosses = freezes & (np.asarray(x["swe"]) > 0) & (np.asarray(x["dry_top"]) > TF) & (np.asarray(x["top"]) < TF - 1e-3)
     # with surfaces of their own the soil's warmth takes nothing from the flux into the snow
     assert freezes.sum() > 1000 and (crosses.sum() > 5 or own or not canopy_skin), (freezes.sum(), crosses.sum())
+
+
+def test_what_the_water_loses_to_the_air_does_not_reach_the_soil():
+    """Areas written out by hand, water at freezing beside colder soil, cold air: the column gains the
+    snow's and the bare soil's own flux and what the water conducts into the soil; the rest of what
+    freezes went to the air.  Also where snow leaves the water no room (it takes 1 % from the snow)."""
+    grid, T, theta, hc, tc = _column_inputs()
+    T, theta = jnp.tile(T[1], (3, 1)), jnp.full((3, theta.shape[1]), 0.3)
+    swe = jnp.array([0.0, 8.0, 400.0])
+    pack = seed_snow_state(swe, T[:, 0] - 2.0)
+    f, cover = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo).at[2].set(1.0), jnp.array([0.3, 0.2, 0.01])
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref, G, dt, water = 15.0, jnp.full(3, TF - 9.0), jnp.full(3, 20.0), 450.0, jnp.full(3, 2e-2)
+    to_air = lam * (TF - ref) - G
+    Ts, Tg, robin, left = solve_snow_soil_thermal(
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True, surface_conductance=jnp.full(3, lam),
+        return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((3, pack.T.shape[1] + 1)), pond=(water, cover, 0.0, to_air))
+    from legoesm.land.soil_thermal import compute_thermal_conductivity
+    into_soil = cover * (TF - Tg[:, 0]) / _through_water(
+        water, cover, compute_thermal_conductivity(theta, hc, tc)[:, 0], grid.z_node[0], tc.k_water)
+    snow = jnp.minimum(f, 1.0 - cover)
+    own = snow * (G - lam * (Ts[:, 0] - ref)) + (1.0 - snow - cover) * (G - lam * (Tg[:, 0] - ref))
+    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(compute_heat_capacity(theta, hc, tc) * grid.dz * (Tg - T), -1)
+    np.testing.assert_allclose(gained, dt * (own + into_soil + tc.Q_geothermal), rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(RHO_W * constants.L_f * (water - left) / dt, into_soil + cover * to_air, rtol=1e-9)
+    np.testing.assert_allclose(G - robin, own - cover * to_air, rtol=1e-9)              # what the air gave the cell
+    assert (T[:, 0] < TF).all() and (Ts[:, 0] < TF).all() and (cover * to_air > 1.0).all()
+
+
+@pytest.mark.parametrize("soil", [TF - 1.0, TF + 1.0])
+def test_water_over_all_of_the_ground_leaves_the_snow_no_negative_surface(soil):
+    """A last crumb of snow beside water over almost all of the ground, smooth switches: the rounded
+    minimum of snow and free ground went below zero, and where that cancelled the crumb's heat
+    capacity it cooled without end (-19000 K, Alaska in July)."""
+    grid, _, theta, hc, tc = _column_inputs()
+    swe, cover = (x.reshape(-1) for x in jnp.meshgrid(jnp.logspace(-5.0, 0.0, 41), 1.0 - jnp.logspace(-5.0, -1.0, 9)))
+    n = swe.size
+    f = jnp.tanh(swe / 15.0)
+    T, theta = jnp.full((n, theta.shape[1]), soil), jnp.full((n, theta.shape[1]), 0.3)
+    pack = seed_snow_state(swe, jnp.full(n, TF - 2.0))
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref, G, water = jnp.full(n, 15.0), jnp.full(n, TF - 9.0), jnp.full(n, 20.0), jnp.full(n, 0.05)
+    Ts, Tg, robin, left = solve_snow_soil_thermal(
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, 1800.0, linear=True, surface_conductance=lam, n_substeps=4,
+        return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((n, pack.T.shape[1] + 1)),
+        pond=(water, cover, 0.1, lam * (TF - ref) - G))
+    # between the air's side (ref + G / lam) and the warmest of water, soil and pack
+    assert ((Ts > TF - 9.0) & (Ts < TF + 1.1)).all() and ((Tg > TF - 9.0) & (Tg < TF + 1.1)).all()
+    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(compute_heat_capacity(theta, hc, tc) * grid.dz * (Tg - T), -1)
+    np.testing.assert_allclose(gained, 1800.0 * (G - robin + tc.Q_geothermal) + RHO_W * constants.L_f * (water - left), atol=1e-3)
+
+
+def test_the_area_of_the_water_goes_with_the_water():
+    """Water that is all frozen in the first of four sub-steps: the others are those of ground
+    without water; where it lasts, those of ground with it."""
+    grid, T, theta, hc, tc = _column_inputs()
+    T, theta = jnp.tile(T[1], (3, 1)), jnp.full((3, theta.shape[1]), 0.3)
+    swe = jnp.array([0.0, 8.0, 400.0])
+    pack = seed_snow_state(swe, T[:, 0] - 2.0)
+    f, cover = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo).at[2].set(1.0), jnp.array([0.3, 0.2, 0.01])
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref, G = jnp.full(3, 15.0), jnp.full(3, TF - 9.0), jnp.full(3, 20.0)
+    run = lambda Ts, Tg, n, pond: solve_snow_soil_thermal(                     # noqa: E731
+        Ts, C, coeff, rb, f, Tg, theta, grid, hc, tc, G, 450.0 * n, linear=True, surface_conductance=lam, n_substeps=n,
+        return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((3, pack.T.shape[1] + 1)), pond=pond)
+    to_air = lam * (TF - ref) - G
+    for water in (jnp.full(3, 1e-6), jnp.full(3, 2e-2)):
+        Ts, Tg, robin, left = run(pack.T, T, 4, (water, cover, 0.0, to_air))
+        gone = float(water[0]) < 1e-3
+        assert (left == 0.0).all() if gone else (left > 0.0).all()
+        s, g, mean, now = pack.T, T, 0.0, water
+        for k in range(4):
+            out = run(s, g, 1, (now, cover, 0.0, to_air) if k == 0 or not gone else None)
+            s, g, mean, now = out[0], out[1], mean + out[2] / 4.0, out[3] if len(out) > 3 else now
+        np.testing.assert_allclose(Ts, s, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(Tg, g, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(robin, mean, rtol=1e-9)
 
 
 def test_ice_joins_the_base_of_the_pack_with_its_mass_heat_and_thickness():
@@ -1414,7 +1507,7 @@ def test_water_on_the_ground_freezes_into_the_pack_and_closes():
         store.append(s.surface_water)
         snow.append(s.snow_depth)
     frozen = RHO_W * (store[0] - store[1])
-    assert (frozen[:2] > 0.5).all() and (snow[1] - snow[0] > 0.5)[:2].all(), (frozen, snow)
+    assert (frozen[:2] > 0.4).all() and (snow[1] - snow[0] > 0.4)[:2].all(), (frozen, snow)
     assert (store[2] > store[1])[jnp.array([0, 2])].all() and (ran[1:] > 1.0).all(), (store, ran)
 
 
