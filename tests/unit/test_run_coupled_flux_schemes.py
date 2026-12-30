@@ -342,7 +342,7 @@ _ON = ["--couple-surface-radiation"]
 
 
 @pytest.mark.parametrize("argv,want", [
-    (_SLAB, False),                             # not asked for: unstable there
+    (_SLAB, False),                             # not asked for
     (_SLAB + _ON, True),
     (["--preset", "slab_richards"] + _ON, True),
     (_SLAB + ["--no-couple-surface-radiation"], False),
