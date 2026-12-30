@@ -74,7 +74,8 @@ def test_a_saw_tooth_from_level_to_level_is_removed(config, damps):
         return float(jnp.abs(d2[..., 3:-3]).mean()) / 4.0
 
     # the upwind part alone removes it, at 4 coef |w| / (3 dz) per second
-    rate = 4.0 * config.theta_coef_3rd_order * 2.0 / (3.0 * 500.0) if damps else 0.0
+    assert UP.theta_coef_3rd_order == 0.25              # MPAS-A's value
+    rate = 4.0 * 0.25 * 2.0 / (3.0 * 500.0) if damps else 0.0
     np.testing.assert_allclose(alternating(t) / alternating(theta),
                                (1.0 - rate * 2.0) ** 100, rtol=0.02)
 
@@ -121,7 +122,13 @@ def test_the_model_steps_theta_on_both_vertical_paths(semi_implicit):
             s = core.model.step(s, 5.0)
         out[scheme] = (core, s)
     theta = {k: sh_synthesis_3d(c.grid, s.theta_prime_hat.data) for k, (c, s) in out.items()}
-    assert float(jnp.abs(theta["upwind3"] - theta["centred"]).max()) > 1e-8
+    # the choice moves theta' by a visible part of what the steps move it
+    start = sh_synthesis_3d(out["centred"][0].grid,
+                            out["centred"][0].state0.theta_prime_hat.data)
+    share = float(jnp.abs(theta["upwind3"] - theta["centred"]).max()
+                  / jnp.abs(theta["centred"] - start).max())
+    print("difference of the two schemes over the change in three steps:", share)
+    assert share > 1e-3
     core, s = out["upwind3"]
     np.testing.assert_allclose(core.model.compute_dry_mass(s),
                                core.model.compute_dry_mass(core.state0), rtol=1e-12)
@@ -149,13 +156,14 @@ def test_stretched_levels_are_refused():
 
 
 @pytest.mark.parametrize("bad", [dict(theta_coef_3rd_order=-0.25),
+                                 dict(theta_coef_3rd_order=1.5),
                                  dict(theta_coef_3rd_order=float("nan")),
                                  dict(theta_upwind_width_flux=-1.0)])
 def test_upwind_parameters_out_of_range_are_refused(bad):
     core = probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
     config = core.model.config._replace(theta_vertical_transport="upwind3", **bad)
-    with pytest.raises(ValueError, match="theta_coef_3rd_order"):
+    with pytest.raises(ValueError, match=next(iter(bad))):
         nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, config)
 
 
@@ -170,8 +178,18 @@ def test_the_level_check_survives_an_outer_jit():
         nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, config)
         return x
 
-    with pytest.warns(UserWarning):
-        build(1.0)
+    with pytest.warns(UserWarning):             # of dealiasing_fraction=0, which
+        build(1.0)                              # keeps the rest of init untraced
+
+    stretched = core.hc._replace(dz=core.hc.dz * jnp.linspace(1.2, 0.8, 10))
+
+    @jax.jit
+    def build_stretched(x):
+        nh.SpectralCompressibleEulerModel(core.grid, stretched, core.tm, config)
+        return x
+
+    with pytest.raises(ValueError, match="uniform"):
+        build_stretched(1.0)
 
 
 def test_unknown_transport_is_refused():

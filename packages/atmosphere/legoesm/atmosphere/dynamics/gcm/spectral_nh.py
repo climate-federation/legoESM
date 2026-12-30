@@ -1481,11 +1481,12 @@ class SpectralCompressibleEulerModel:
                 "spectral NH: unknown theta_vertical_transport "
                 f"{self.config.theta_vertical_transport!r}; expected "
                 "'centred' or 'upwind3'.")
-        if not (0.0 <= self.config.theta_coef_3rd_order <= 1.0
-                and self.config.theta_upwind_width_flux >= 0.0):
+        if not 0.0 <= self.config.theta_coef_3rd_order <= 1.0:
             raise ValueError(
                 "spectral NH: theta_coef_3rd_order must be in [0, 1] (a negative "
-                "one amplifies a saw-tooth) and theta_upwind_width_flux >= 0.")
+                "one amplifies a saw-tooth).")
+        if not self.config.theta_upwind_width_flux >= 0.0:
+            raise ValueError("spectral NH: theta_upwind_width_flux must be >= 0.")
         dz = height_coord.dz
         # numpy, not jnp: captured concrete levels stay concrete under an outer
         # jit; levels passed in as traced arguments cannot be checked
