@@ -305,6 +305,7 @@ def c3_assimilation(
     Vcmax25: jax.Array,
     TgC: jax.Array,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical FvCB C3 gross assimilation + dark respiration (Bonan ch. 11).
 
@@ -313,6 +314,8 @@ def c3_assimilation(
     rate ``A`` and dark respiration ``Rd`` separately (see :class:`LeafAssimilation`).
 
     Parameters as :func:`c3_photosynthesis` minus the parity-only ``Ps``/``alf``.
+    ``stress``: CLM5's plant water stress [0-1]; it holds back the carboxylation and the
+    dark respiration, not the electron transport nor the export of sugars.
     """
     # Acclimation only valid for TgC in [11, 35] degC; clip to the boundary
     # acclimation state outside (avoid unphysical Kattge & Knorr extrapolation).
@@ -341,6 +344,8 @@ def c3_assimilation(
     # Limited rates (Bonan eq. 11.28, 11.29, 11.32)
     Ci_safe = jnp.maximum(Ci, 1e-3)  # coeff-ok: div-by-zero guard on intercellular CO2 (mole fraction)
     Ac = Vcmax * (Ci_safe - GammaStar) / (Ci_safe + Kc * (1.0 + _OI / Ko))
+    if stress is not None:
+        Ac, Rd = stress * Ac, stress * Rd
     Aj = (J / 4.0) * (Ci_safe - GammaStar) / (Ci_safe + 2.0 * GammaStar)
     Ap = 0.5 * Vcmax
 
@@ -398,11 +403,13 @@ def c4_assimilation(
     APAR: jax.Array,
     Vcmax25: jax.Array,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical Collatz (1992)/SiB2 C4 gross assimilation + dark respiration.
 
     Shared kernel behind :func:`c4_photosynthesis` (net, floored) and the
     big-leaf C3/C4-blended solver.  Returns GROSS ``A`` and ``Rd`` separately.
+    ``stress``: as in :func:`c3_assimilation`.
     """
     item = (Tf - _T_REF) / 10.0
     q10_pow = jnp.power(_Q10_C4, item)
@@ -422,6 +429,8 @@ def c4_assimilation(
     # * 1e-6 [mol/umol] -> mol m-2 s-1, then * 1e6 to umol m-2 s-1: the two
     # unit factors cancel, so Ap = kp * Ci directly.
     Ac = Vcmax
+    if stress is not None:
+        Ac, Rd = stress * Ac, stress * Rd
     Aj = _ALPHA_C4 * APAR
     Ap = kp * Ci
 
@@ -471,6 +480,7 @@ def photosynthesis(
     alf: jax.Array,
     TgC: jax.Array,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Net AND gross assimilation for a mixed C3/C4 canopy.
 
@@ -486,6 +496,7 @@ def photosynthesis(
     Ps      : surface pressure [Pa] — parity only (unused by FvCB C3)
     alf     : legacy quantum yield — parity only (unused by FvCB C3)
     TgC     : growth temperature [degC] for acclimation
+    stress  : plant water stress [0-1] (see :func:`c3_assimilation`); None = none
     rd25    : canopy-integrated dark respiration at 25 degC [umol m-2 s-1]; None = a share of Vcmax25
 
     Returns
@@ -507,8 +518,8 @@ def photosynthesis(
     # Use the inner FvCB assimilation (which exposes a_gross + rd) so GROSS GPP
     # can be returned alongside NET An — without changing the single-value
     # c3/c4_photosynthesis wrappers relied on elsewhere.
-    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC, rd25)
-    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4, rd25)
+    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC, rd25, stress)
+    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4, rd25, stress)
     An_C3 = jnp.where(r_c3.a_gross - r_c3.rd < 0.0, 0.0, r_c3.a_gross - r_c3.rd)
     An_C4 = jnp.where(r_c4.a_gross - r_c4.rd < 0.0, 0.0, r_c4.a_gross - r_c4.rd)
     # Continuous weighted averages — fully differentiable wrt fC4

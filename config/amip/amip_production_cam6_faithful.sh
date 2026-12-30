@@ -42,6 +42,11 @@
 #          With --slope: its saturated part of the soil by month and its mean slope, for the
 #          water on the ground.
 #          sha256 2cad573ab20cf620667fbd21bf3888d1ff438f89749578d4505082b2eff98270
+#   SOIL  sand, clay and organic matter by level, soil colour and glaciers of the original's own
+#          surface file (0.9 x 1.25 degrees) with the plant cover above, in the 17-type form, by
+#          scripts/data/build_cam6_soil_surfdata.py.  Production reads CLM's file of 1.9 x 2.5
+#          degrees.
+#          sha256 ebe064b58e9da15103200a5ceb9463ada877398c777234a2db31dd2ea7743d09
 : "${CAM6_FORCING:=/work/bb1596/b309178/diffESM/legoesm_ap/data/cam6_forcing}"
 : "${GHG:=${CAM6_FORCING}/ghg_cam6_lbc_cfc11eq_zero5_c20261125.nc}"
 : "${OZONE:=${CAM6_FORCING}/ozone_cam6_waccm_zm5day_plev_1978-2014.nc}"
@@ -52,5 +57,6 @@ CAM6_SST=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sst_HadOIBl_bc_0.
 : "${AMIP_SST_OFFSET:=273.15}"
 : "${AMIP_LAND_MASK:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/sftlf_cesm_fv0.9x1.25_gx1v7.nc}"
 : "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/legoesm_surfdata_cam6ref1979_leafmonths.nc}"
+: "${CLM_SURFDATA:=/work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/surfdata_clm_0.9x1.25_cam6ref1979_17pfts.nc}"
 # shellcheck source=config/amip/amip_production.sh
 source "$(dirname "${BASH_SOURCE[0]}")/amip_production.sh"
