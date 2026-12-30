@@ -142,20 +142,24 @@ def _print_once(text: str) -> None:
     print(text, flush=True)
 
 
-def explicit_row_weight(config, grid, dt, bounds=None) -> jax.Array | None:
+def explicit_row_weight(config, grid, dt) -> jax.Array | None:
     """1 for the rows that mix explicitly, 0 for the narrow ones, shape (n_lat,);
-    ``None`` without the polar filter."""
+    ``None`` without the polar filter.
+
+    A step makes this choice once and hands it to the explicit operators and to the
+    implicit solve, so a row has one of them and never both or none.
+    """
     if not config.polar_filter.use_polar_filter:
         return None
-    rows, _ = _narrow(grid, dt, bounds or largest_diffusivities(config), jnp)
+    rows, _ = _narrow(grid, dt, largest_diffusivities(config), jnp)
     return jnp.where(rows, 0.0, 1.0)
 
 
-def implicit_row_number(config, grid, dt, bounds=None) -> tuple[jax.Array, jax.Array]:
-    """``nu dt / dx^2`` of the implicit solve per row, and which rows it is for."""
-    rows, dx2 = _narrow(grid, dt, bounds or largest_diffusivities(config), jnp)
+def implicit_row_number(config, grid, dt) -> jax.Array:
+    """``nu dt / dx^2`` of the implicit solve for every row."""
+    dx2 = (jnp.asarray(grid.cos_lat) * grid.radius * grid.dlon) ** 2
     nu = config.K_h + 4.0 * config.K_bih / dx2
     gm = config.gm_redi
     if gm is not None:
         nu = nu + gm.kappa_Redi
-    return jnp.where(rows, nu * dt / dx2, 0.0), rows
+    return nu * dt / dx2

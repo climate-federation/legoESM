@@ -432,6 +432,100 @@ def test_gradient_to_the_diffusivity_also_at_zero():
     check_grads(loss, (5.0e4,), order=1, modes=("rev",), eps=10.0, rtol=1e-3)
 
 
+_STEPPERS = {"euler": dict(barotropic_solver="implicit_cn"),
+             "ab2": dict(barotropic_solver="implicit_cn", outer_integrator="ab2"),
+             "unsplit": dict(barotropic_solver="implicit_unsplit", outer_integrator="ab2")}
+
+
+def _step_with(model, state, config, dt=_DT):
+    """One step of ``model`` on coefficients handed in, as a training run does it."""
+    c = model.config
+    step = (model._unsplit_ab2_step if c.barotropic_solver == "implicit_unsplit"
+            else model._ab2_step if c.outer_integrator == "ab2" else model._step_impl)
+    return step(state, dt, config=config)
+
+
+def _coefficients(config, K_h, kappa_Redi):
+    return config.replace_flat(K_h=K_h, gm_redi=GM._replace(
+        kappa_GM=0.0, kappa_Redi=kappa_Redi, implicit_K33=True))
+
+
+@pytest.mark.parametrize("stepper", _STEPPERS)
+@pytest.mark.parametrize("jit", [False, True], ids=["eager", "jit"])
+def test_coefficients_handed_to_the_step_act_like_those_of_the_model(stepper, jit):
+    """Stored: too little mixing for a narrow row.  Handed in: enough for four."""
+    model, state, active, _ = _stepped(
+        gm_redi=GM, implicit_vertical_mixing=True, **_STEPPERS[stepper])
+    weak = LatLonCGridOceanModel(
+        model.grid, model.z_coord, _coefficients(model.config, 10.0, 10.0))
+
+    def handed(K_h, kappa):
+        return _step_with(
+            weak, state, _coefficients(weak.config, K_h, kappa), 2.0 * _DT).T.data
+
+    def built(K_h, kappa):
+        own = LatLonCGridOceanModel.__new__(LatLonCGridOceanModel)
+        own.__dict__.update(weak.__dict__, config=_coefficients(weak.config, K_h, kappa))
+        return _step_with(own, state, None, 2.0 * _DT).T.data
+
+    wrap = jax.jit if jit else (lambda f: f)
+    a, b, without = (np.where(active, np.asarray(x), 0.0) for x in (
+        wrap(handed)(5.0e3, 4.0e3), wrap(built)(5.0e3, 4.0e3), wrap(handed)(5.0e3, 0.0)))
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-12)
+    assert np.abs(a - without)[-1].max() > 1e-3            # Redi acts in the last row
+
+
+@pytest.mark.parametrize("stepper", _STEPPERS)
+def test_gradient_to_coefficients_handed_to_the_step(stepper):
+    """Through ``config=`` against finite differences, in the narrow rows."""
+    model, state, active, _ = _stepped(
+        gm_redi=GM, implicit_vertical_mixing=True, **_STEPPERS[stepper])
+    wet = jnp.asarray(active[-1])
+
+    @jax.jit
+    def loss(x):
+        T = _step_with(
+            model, state, _coefficients(model.config, x[0], x[1]), 2.0 * _DT).T.data[-1]
+        return jnp.sum(jnp.where(wet, T, 0.0) ** 2)
+
+    x = jnp.array([2.0e3, 1.5e3])
+    grad = np.asarray(jax.grad(loss)(x))
+    for i in range(2):
+        e = jnp.zeros(2).at[i].set(1.0)
+        np.testing.assert_allclose(grad[i], (loss(x + e) - loss(x - e)) / 2.0, rtol=1e-4)
+        assert abs(grad[i]) > 1e-6
+
+
+@pytest.mark.parametrize("stepper", _STEPPERS)
+@pytest.mark.parametrize("stored, handed", [(10.0, 2.0e5), (2.0e5, 10.0), (2.0e5, 3.0e4)])
+def test_a_row_mixes_once_when_the_step_gets_other_coefficients(
+        stepper, stored, handed, monkeypatch):
+    """The rows closed for K_h, for GM/Redi and for its vertical part are the implicit ones."""
+    import legoesm.ocean.dynamics.ocean_model_latlon_cgrid as core
+    import legoesm.ocean.dynamics.ocean_pe_latlon_cgrid as pe
+    model, state, *_ = _stepped(
+        K_h=stored, gm_redi=GM, implicit_vertical_mixing=True, **_STEPPERS[stepper])
+    closed, implicit = [], []
+
+    def spy(module, name, note):
+        f = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, **kw: (note(a, kw), f(*a, **kw))[1])
+
+    for name in ("gm_redi_tracer_tendency_latlon", "compute_isoneutral_K33_latlon"):
+        spy(core, name, lambda a, kw: closed.append(np.asarray(kw["row_weight"]) == 0.0))
+    spy(pe, "_bc_tracer_tendencies", lambda a, kw: closed.append(np.asarray(a[-1]) == 0.0))
+    spy(core, "implicit_zonal_mixing", lambda a, kw: implicit.append(np.asarray(a[-1])))
+    config = _coefficients(model.config, handed, handed)
+    _step_with(model, state, config)
+    from legoesm.ocean.dynamics.narrow_row_mixing import may_be_narrow, narrow_rows
+    expected = narrow_rows(config, model.grid, _DT)
+    assert len(closed) == 3 and len(implicit) == 2                       # T and S, once
+    for rows in closed:
+        np.testing.assert_array_equal(rows, expected)
+    for rows in implicit:
+        np.testing.assert_array_equal(rows, expected[may_be_narrow(model.grid)])
+
+
 def test_rows_are_chosen_from_grid_step_and_configuration():
     """Sum of what can act at once, closures with their caps; no row at a short step; a
     trained coefficient counts with the end of its range, so nothing depends on its value."""
