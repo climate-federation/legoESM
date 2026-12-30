@@ -29,6 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.test_util import check_grads
 
 from legoesm import constants
 from legoesm.core.field import Field
@@ -251,3 +252,72 @@ def test_mpas_bbl_keeps_thin_partial_cell_run_stable():
     mu = float(jnp.max(jnp.abs(s.u.data)))
     assert np.isfinite(mu), f"BBL run went non-finite (mu={mu})"
     assert mu < 1.0, f"BBL run unphysically large at 5 steps: mu={mu:.3e}"
+
+
+# ---------------------------------------------------------------------------
+# Step length given: backward Euler per level
+# ---------------------------------------------------------------------------
+
+_DT = 1800.0
+_COLUMNS = {
+    "12.8 m, all in the band": jnp.full((9,), 12.8 / 9),
+    "200 m bottom cell": jnp.array([10.0] * 10 + [100.0] * 4 + [200.0]),
+    "5 m partial bottom cell": jnp.array([100.0, 100.0, 60.0, 30.0, 5.0]),
+}
+
+
+@pytest.mark.parametrize("r", [1.0e-3, 0.015, 0.5])
+@pytest.mark.parametrize("name", _COLUMNS)
+def test_with_dt_no_level_changes_sign_and_the_stress_is_the_momentum_lost(name, r):
+    """0.015 m/s in 12.8 m is 2.1 per step: the explicit form flips u and grows."""
+    h = _COLUMNS[name]
+    u = 0.5 * jnp.linspace(1.0, 0.4, h.size)
+    explicit = bbl_distributed_drag_face_column(u, h, r, 100.0)
+    drag = bbl_distributed_drag_face_column(u, h, r, 100.0, dt=_DT)
+    new = u + _DT * drag
+    assert np.all(np.asarray(new) > 0.0)
+    if r == 0.015 and name.startswith("12.8"):
+        assert np.all(np.asarray(u + _DT * explicit) < 0.0)
+    # the drag of the step acts on the new velocity: stress r u_new per band metre
+    band = -explicit * h / (r * u) * r
+    np.testing.assert_allclose(-jnp.sum(drag * h), jnp.sum(band * new), rtol=1e-12)
+    np.testing.assert_allclose(jnp.sum((u - new) * h) / _DT, jnp.sum(band * new), rtol=1e-12)
+
+
+def test_with_dt_gradient_in_r_matches_finite_difference():
+    h = _COLUMNS["12.8 m, all in the band"]
+    u = jnp.full_like(h, 0.5)
+    check_grads(lambda r: bbl_distributed_drag_face_column(u, h, r, 100.0, dt=_DT),
+                (0.015,), order=2, eps=1e-5)
+
+
+def test_latlon_step_keeps_a_fast_shallow_current_from_changing_sign():
+    """Whole lat-lon step, 13 m deep basin under a 100 m band: the current at every
+    level keeps its direction and decays (explicit drag: reversed after one step)."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        grid = create_latlon_grid(n_lat=16, n_lon=24)
+        z_coord = create_ocean_z_star(n_levels=4, H_max=13.0)
+        config = LatLonCGridOceanConfig.from_flat(
+            bottom_drag_r=2.5e-3, bottom_drag_bg_velocity=0.1, bottom_drag_bbl_thickness=100.0)
+        model = LatLonCGridOceanModel(grid, z_coord, config)
+        state = rest_state_latlon_cgrid_ocean(grid, z_coord, H_max=13.0)
+        # zonally uniform and at the equator, so neither pressure nor Coriolis turns it
+        u0 = 0.8 * jnp.exp(-((jnp.asarray(grid.lat) / 0.2) ** 2))[:, None, None]
+        state = state._replace(u=state.u.replace(data=jnp.broadcast_to(u0, state.u.data.shape)))
+        row = int(jnp.argmin(jnp.abs(jnp.asarray(grid.lat))))
+        speed = [float(state.u.data[row].min())]
+        for _ in range(3):
+            state = model.step(state, _DT)
+            assert float(state.u.data[row].min()) > 0.0
+            speed.append(float(state.u.data[row].max()))
+    finally:
+        set_policy(previous)
+    assert speed[0] > speed[1] > speed[2] > speed[3]
