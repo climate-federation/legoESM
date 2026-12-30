@@ -820,7 +820,7 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     import xarray as xr
     from legoesm.land.carbon.daily_year import leaf_crowding
     ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
-    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 6))
+    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 5, 6))                       # 5: a main plant type that covers nothing
     lai, gpp = rng.uniform(.3, 3., shape[1:]) * ex.cover, rng.uniform(1., 5., shape)
     runs = {'once': (gpp, lai), 'twice': (gpp * rng.uniform(1., 1.6, shape), 2 * lai)}
     for name, (g, a) in runs.items():

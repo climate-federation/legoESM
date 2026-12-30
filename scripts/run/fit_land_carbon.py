@@ -633,7 +633,7 @@ class DailyExperiment(Experiment):
                 raise ValueError(f'leaf_area_runs: the two runs must have the same weather, settings and carbon parameters in {year}')
             means.append(thin[:2] + dense[:2])
         gpp, lai, gpp_dense, lai_dense = means = np.mean(means, axis=0)
-        if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated])):
+        if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated & (self.cover > 0.)])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
         return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
 
