@@ -96,7 +96,7 @@ def test_heat_salt_and_sea_level_are_left_alone():
         assert np.abs(np.asarray(getattr(out, name).data - getattr(state, name).data)).max() > 0.01
 
 
-def _stepped(**cfg):
+def _stepped(floor=True, **cfg):
     """Random tracers over a stepped floor; islands and a sill cut the polar rows."""
     old = get_policy()
     set_policy(PrecisionPolicy.fp64())
@@ -111,8 +111,8 @@ def _stepped(**cfg):
         H = rng.uniform(1500.0, 4000.0, land.shape)
         H[-3:, 70:73] = 300.0                                  # a sill
         H = jnp.asarray(H * land)
-        zc = create_partial_cell_coordinate(z, H)
-        active = np.asarray(zc.is_active) & (land[..., None] > 0)
+        zc = create_partial_cell_coordinate(z, H) if floor else z
+        active = np.broadcast_to(getattr(zc, "is_active", True), (48, 96, 6)) & (land[..., None] > 0)
         state = _with(_with(state, "H_bathy", H), "eta", rng.uniform(-0.5, 0.5, land.shape) * land)
         state = _with(state, "T", np.where(active, rng.uniform(-1.0, 9.0, active.shape), -999.0))
         state = _with(state, "S", np.where(active, rng.uniform(33.0, 36.0, active.shape), 0.0))
@@ -237,6 +237,36 @@ def test_gradient_through_the_implicit_mixing():
 
     T = jnp.where(jnp.asarray(active), state.T.data, 0.0)
     check_grads(loss, (T, state.eta.data), order=1, modes=("rev",), rtol=1e-5)
+
+
+@pytest.mark.parametrize("floor", [False, True], ids=["shared core", "outside it"])
+def test_narrow_rows_close_the_zonal_mixing_and_only_that(floor):
+    """A tracer equal along the rows mixes bit for bit as without narrow rows; one that
+    varies only along the row does not mix explicitly inside them, steep floor included."""
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _outside_shared_core
+    from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+        gm_redi_tracer_tendency_latlon)
+    rng = np.random.default_rng(5)
+    zonal = np.broadcast_to(rng.uniform(4.0, 6.0, (1, 96, 1)), (48, 96, 6))
+    merid = np.broadcast_to(rng.uniform(4.0, 6.0, (48, 1, 1)), (48, 96, 6))
+    for option in (dict(K_h=2.0e5), dict(K_h=0.0, K_bih=1.0e15)):
+        model, state, active, _ = _stepped(floor, **option, implicit_vertical_mixing=True)
+        assert (_outside_shared_core(model.z_coord, model.config, {}) is None) != floor
+        off = model.config._replace(
+            polar_filter=model.config.polar_filter._replace(use_polar_filter=False))
+        full = LatLonCGridOceanModel(model.grid, model.z_coord, off)
+        for q, inside in ((merid, None), (zonal, 0.0)):
+            s = _with(_with(state, "T", q), "S", np.full(q.shape, 35.0))
+            a, b = (np.where(active, np.asarray(m.tendencies(s, dt=_DT).dT_dt.data), 0.0)
+                    for m in (model, full))
+            assert np.abs(b[-2:]).max() > 0.0
+            np.testing.assert_array_equal(a[-2:], b[-2:] if inside is None else 0.0)
+    w = jnp.ones(48).at[-3:].set(0.0)
+    dT = gm_redi_tracer_tendency_latlon(
+        jnp.asarray(zonal), jnp.full(zonal.shape, 35.0), state.eta.data, state.H_bathy.data,
+        model.grid, model.z_coord, GM._replace(K_iso_steep=5.0e4), mask=state.land_mask.data,
+        u_mask=state.u_mask.data, v_mask=state.v_mask.data, row_weight=w)[0]
+    assert np.abs(np.asarray(dT))[-2:].max() == 0.0 and np.abs(np.asarray(dT))[-6:-4].max() > 0.0
 
 
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
