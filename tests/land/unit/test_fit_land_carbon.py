@@ -98,7 +98,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
     monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
-    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
+    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, network=0, fold=[], series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world,
                 streams=dict(LAI=1., biomass=1.))
 
@@ -337,6 +337,52 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     assert not np.allclose(a['LCMA'], T.CarbonConfig().LCMA, rtol=1e-6)
 
 
+@pytest.mark.parametrize('steps', ['hourly', 'daily'])
+def test_a_fold_does_not_train_and_its_misfit_is_told(cfg, tmp_path, monkeypatch, steps):
+    """A fit without a fold ends where a fit ends in which the places of the fold fail in every year."""
+    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1, 'prior_weight': 0.}
+    world = cfg['world']; places = T.training_places(cfg, world)
+    folds = np.array([T.places_of_fold({**cfg, 'fold': [k, 5]}, world.pft[places]) for k in range(5)])
+    assert np.all(folds.sum(0) == 1) and not T.places_of_fold(cfg, world.pft[places]).any()
+    for kind in (0, 1):
+        assert np.ptp(folds[:, world.pft[places] == kind].sum(1)) <= 1
+    prior, held = T.prior, []
+    monkeypatch.setattr(T, 'prior', lambda values, default: held.append(len(values['parameters']['LCMA'])) or prior(values, default))
+    T.train({**cfg, 'fold': [1, 5]}, tmp_path / 'fold')
+    assert set(held) == {np.sum(~folds[1])}                          # nor does the prior ask for anything there
+    T.train(cfg, tmp_path / 'all')
+    world.failing = {(float(x), 0): 1. for y in range(2001, 2006) for x in world.forcing(y, places[folds[1]])[0]}
+    T.train({**cfg, 'fold': [1, 5], 'updates': 1}, tmp_path / 'both')          # a fold that fails stops no fit
+    monkeypatch.setattr(T, 'FAILED_SHARE', .5)
+    T.train(cfg, tmp_path / 'failing')
+    fold, all_places, failing = (np.load(tmp_path / k / 'parameters.npz') for k in ('fold', 'all', 'failing'))
+    for k in T.PARAMETERS:
+        np.testing.assert_allclose(fold[k], failing[k], rtol=1e-12, err_msg=k)
+    assert not np.allclose(fold['LCMA'], all_places['LCMA'], rtol=1e-6)
+    # Before the first step all networks are the same: the misfits of the five folds add up to that of the fit with all places.
+    first, whole = rows(tmp_path / 'fold')[0], rows(tmp_path / 'all')[0]
+    for k, v in whole['misfit_by_stream'].items():
+        np.testing.assert_allclose(first['misfit_by_stream'][k] + first['misfit_of_fold'][k], v, rtol=1e-12)
+        assert first['misfit_of_fold'][k] > 0 == whole['misfit_of_fold'][k]
+
+
+def test_a_run_takes_the_mean_of_fits_that_began_with_other_networks(cfg, tmp_path):
+    for k in (0, 1):
+        T.train({**cfg, 'network': k}, tmp_path / str(k))
+    files = [str(tmp_path / k / 'parameters.npz') for k in '01']
+    T.main(['--config', 'unread', '--out', str(tmp_path / 'mean'), '--mean-of', *files])
+    one, other, mean = (dict(np.load(f)) for f in (*files, tmp_path / 'mean/parameters.npz'))
+    assert set(mean) == set(one) and not np.allclose(one['LCMA'], other['LCMA'], rtol=1e-6)
+    for k in ('LCMA', 'by_type_LCMA', 'initial_C_fol'):
+        np.testing.assert_allclose(mean[k], (one[k] + other[k]) / 2, rtol=1e-14)
+    for k in ('place', 'main_type', 'by_type_place', 'update'):
+        np.testing.assert_array_equal(mean[k], one[k])
+    assert mean['identity'].dtype == one['identity'].dtype and not np.array_equal(mean['identity'], one['identity'])
+    np.savez(tmp_path / 'later.npz', **{**other, 'update': other['update'] + 1})
+    with pytest.raises(ValueError, match='number of updates'):
+        T.mean_parameters(tmp_path / 'x.npz', [files[0], tmp_path / 'later.npz'])
+
+
 def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit():
     """Pools count in the first year only; a place with little misfit left is measured by the mean one,
     to which a place that is left out already (NaN) adds nothing."""
@@ -465,7 +511,7 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
     differ = {'steps', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
     assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
-    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
+    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {**cfg, 'fold': [5, 5]}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
         with pytest.raises(ValueError):
             T.load_fit_config(tmp_path / 'c.yaml')
