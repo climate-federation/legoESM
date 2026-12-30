@@ -41,7 +41,6 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     gradient_y_cgrid,
     interp_cell_to_uface,
     interp_cell_to_vface,
-    interp_cell_to_vface_halo,
     interp_wface_to_center,
     laplacian_cgrid,
     min_cell_to_uface,
@@ -86,6 +85,7 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, OceanZStarCoordinate, compute_ocean_jacobian,
 )
+from legoesm.grids.operators_latlon_cgrid import interp_cell_to_vface_halo
 from legoesm.grids.halo_latlon import (
     band_pole_flags, pad_with_pole_bc_lat, refuse_split_latitude,
 )
