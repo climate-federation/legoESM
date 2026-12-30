@@ -128,6 +128,7 @@ def _advection_only(core):
 def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
     s0, s1 = case.run()
+    assert np.abs(np.asarray(s1.eta.data - s0.eta.data)).max() > 1e-3    # water moves
     if name != "advection only":
         assert np.abs(np.asarray(s1.T.data) - _advection_only(core))[case.active].max() > 1e-6
     for a, b in ((1.0, 1.0), (s0.T.data, s1.T.data), (s0.S.data, s1.S.data)):
@@ -140,11 +141,12 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
-def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells():
+@pytest.mark.parametrize("coef", [dict(K_h=1.0e3), dict(K_bih=1.0e13)])
+def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     """The state's face masks may close a face the sea floor leaves open.  The tripolar
     fold is one: closed for the currents, so closed for the diffusion too."""
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _bc_tracer_tendencies
-    model, state, z, _, cfg = _tripole(dict(K_h=1.0e3))
+    model, state, z, _, cfg = _tripole(coef)
     grid = model(z).grid
     j, i = grid.n_lat - 1, 3
     T = jnp.zeros(state.T.data.shape).at[j, i].set(1.0)
@@ -152,6 +154,6 @@ def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells():
     h = jnp.broadcast_to(jnp.asarray(z.dz_ref), T.shape)
     dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
                                   z, h, (um, state.v_mask.data))
-    assert float(dT[j, i - 1].min()) > 0.0
+    assert float(jnp.abs(dT[j, i - 1]).min()) > 0.0
     for closed in (i + 1, int(grid.fold.perm_T[i])):
         assert float(jnp.abs(dT[j, closed]).max()) == 0.0
