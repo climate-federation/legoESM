@@ -360,6 +360,9 @@ def main():
                    help="Override GM/Redi S_max slope limit (default: 0.005).")
     p.add_argument("--dt", type=float, default=None,
                    help="Override timestep [s] (default: 1200).")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction, default=True,
+                   help="Vertical part of Redi mixing in the implicit vertical solve; "
+                        "--no-gm-implicit-k33 = explicit, as before #3468.")
     p.add_argument("--no-bh-lat-scaling", action="store_true",
                    help="Disable cos⁴(lat) scaling on B_h.")
     p.add_argument("--a-h-merid", type=float, default=None,
@@ -556,6 +559,7 @@ def main():
             S_max=args.s_max if args.s_max is not None else S_MAX,
             visbeck=VisbeckConfig(enabled=False),
             slope_scheme="centered",
+            implicit_K33=args.gm_implicit_k33,
         ),
         physics=physics,
     )
@@ -614,6 +618,7 @@ def main():
         "S_ref": float(ocean_config.S_ref),
         "implicit_vertical_mixing": ocean_config.implicit_vertical_mixing,
         "kappa_GM": float(ocean_config.gm_redi.kappa_GM),
+        "gm_implicit_k33": ocean_config.gm_redi.implicit_K33,
         "kappa_Redi": float(ocean_config.gm_redi.kappa_Redi),
         "S_max": float(ocean_config.gm_redi.S_max),
         "slope_scheme": ocean_config.gm_redi.slope_scheme,

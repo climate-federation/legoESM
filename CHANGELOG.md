@@ -97,6 +97,14 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
+  (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
+  Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
+  when the vertical mixing is implicit, the coupled tripole ocean, `run_tripole_20yr.py` and
+  `run_comparison_latlon.py`. `GMRediConfig.implicit_K33` itself stays `False`; MPAS keeps the explicit
+  form. `--no-gm-implicit-k33` (coupled: the same) names the explicit form and gives the old results
+  bit for bit. **Results change.**
+
 - **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
   nothing there: the rain physics ran on `Nc_0`, the radiation on
   `Nc_default`. Both now read one number from the aerosol, as on the

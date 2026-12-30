@@ -17,8 +17,11 @@
 #
 # DROP names which group to REMOVE from the card:
 #   ocean  - the whole GM/Redi + operator set
-#   msck33 - only --gm-msc-stabilize (and with it the implicit_K33 pairing),
-#            the newest change and one that was NEVER RUNNABLE before today
+#   msck33 - only --gm-msc-stabilize, the newest change and one that was NEVER
+#            RUNNABLE before today.  When this card was run (August 2026) that also
+#            removed implicit_K33, and with it the vertical part of Redi.  Since
+#            #3468 the driver keeps that part implicit without the option, so a run
+#            today tests the stabilisation alone.
 #   ice    - the SI3 exchange set and bulk snow
 #   fchl   - linear forcing time interpolation and the SCRIP chlorophyll
 #
