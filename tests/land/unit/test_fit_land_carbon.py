@@ -763,8 +763,9 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     assert T.identity(cfg).tobytes() == seen[-1]
 
 
-def daily_world(tmp_path):
-    """An experiment in daily steps at five of eight columns (one without plants), whose hourly run used other leaf traits than the default."""
+def daily_world(tmp_path, share='leaf_share_lai'):
+    """An experiment in daily steps at five of eight columns (one without plants), whose hourly run used other leaf traits than the default
+    and the rule for the share of the leaves that ``share`` belongs to."""
     import hashlib
     import xarray as xr
     from legoesm.land.carbon import CarbonConfig
@@ -778,7 +779,7 @@ def daily_world(tmp_path):
     ex.cfg = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003)
     fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
     ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', leaf_allocation='by_leaf_area', fire=fire)), np.full(n, .02), {y: np.where(np.arange(12)[:, None] == y - 1995, .1, 0.) * np.ones(n) for y in (2001, 2002)}
-    np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5))
+    np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5), **{share: np.full(5, .3)})
     shape, factor = (365, 2, 4), lambda kelvin: np.exp(CarbonConfig().Q10_exp * (kelvin - CarbonConfig().T_ref_ra))
     light = np.full(shape, .6)
     light[0, 0, 1], light[1, 0, 1] = 0., 1.                                  # a day without sun and one without night
@@ -792,9 +793,10 @@ def daily_world(tmp_path):
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
 
-def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path):
+@pytest.mark.parametrize('share', ['leaf_share_lai', 'f_fol'])
+def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path, share):
     import xarray as xr
-    ex, place, run, _ = daily_world(tmp_path)
+    ex, place, run, _ = daily_world(tmp_path, share)
     potential, light, ground, rain = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
     absorbed, crowding = -np.expm1(-.5 * run['LAI']), np.repeat(ex.crowding[:, place], T.observations.DAYS_IN_MONTH, axis=0)
