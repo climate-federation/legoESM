@@ -7,7 +7,7 @@ and roughness of the ground).  All depths [m of water], all fluxes [m/s], positi
 
 KNOWN DIFFERENCES.  The switches are smooth over a relative band (``smoothing``; 0 = CLM5's
 hard minima).  The saturated area is given, by month: CLM5 finds it from its water table,
-which lies mostly at bedrock, below our 3 m of soil.  Its store has a temperature of its own;
+which the 3 m of the default soil do not hold (:mod:`~legoesm.land.water_table` does).  Its store has a temperature of its own;
 ours stands at freezing and freezes by the heat the top soil layer draws and, with
 ``snow_ground_heat = "own"``, by what its own surface loses to the air
 (``soil_thermal.solve_snow_soil_thermal``); it evaporates at the ground's mean rate.  Under a

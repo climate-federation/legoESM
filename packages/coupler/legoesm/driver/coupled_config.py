@@ -91,6 +91,9 @@ class CoupledConfig(NamedTuple):
     # (adcroft PGF + implicit_cn barotropic + implicit vmix + C_smag_lap=0.33).
     # Required when ocean_mode=="dynamic" and the ocean grid is tripole.
     tripole_mesh_path: str | None = None
+    # Vertical part of Redi mixing of that ocean in the implicit vertical solve; False =
+    # explicit, as before #3468 (unstable in thin top layers).
+    tripole_gm_implicit_k33: bool = True
     # Land
     land_mode: str = "slab"
     land_config: LandConfig | MultiLayerLandConfig = LandConfig()

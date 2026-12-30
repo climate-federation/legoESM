@@ -6469,6 +6469,25 @@ def test_land_soil_water_scheme_round_trip_and_refusal():
         assert "land_soil_water_scheme='clm5' requires" in _errors_of(on._replace(**{off: False}))
 
 
+def test_land_soil_column_round_trip_and_refusal():
+    """The land set-up's layers by default; CLM5's column needs its soil water, soil heat and ground water."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_column == "calibrated"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-column", "clm5")
+    assert on.land_soil_column == "clm5" and "land_soil_column" not in _errors_of(on)
+    assert build("--land-soil-column", "calibrated").land_soil_column == "calibrated"
+    assert "Unknown land_soil_column" in _errors_of(on._replace(land_soil_column="clm4"))
+    for off in (dict(land_soil_water_scheme="reference"), dict(land_soil_heat_scheme="calibrated"),
+                dict(land_surface_water_scheme="pond")):
+        assert "land_soil_column='clm5' requires" in _errors_of(on._replace(**off))
+
+
 def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
     """This model's ground exchange, one plant type and its own constants by default, CLM5's
     with five types in the CAM-like deck; refused where nothing reads them."""

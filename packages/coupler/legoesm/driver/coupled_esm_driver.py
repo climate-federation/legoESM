@@ -955,7 +955,7 @@ class CoupledESMDriver:
             barotropic_slow_forcing_depth_evaluation="min_rule_live",
         )
 
-    def _build_tripole_ocean_config(self):
+    def _build_tripole_ocean_config(self, gm_implicit_k33: bool = True):
         """The OMIP-validated tripole ``LatLonCGridOceanConfig`` — cloned VERBATIM
         from the standalone forced-ocean recipe (``run_omip.py`` tripole branch,
         the config validated by the 20-yr production run): adcroft PGF +
@@ -1015,7 +1015,7 @@ class CoupledESMDriver:
             gm_redi=GMRediConfig(
                 kappa_GM=600.0, kappa_Redi=600.0, S_max=0.005,
                 visbeck=VisbeckConfig(enabled=False),
-                slope_scheme="centered",
+                slope_scheme="centered", implicit_K33=gm_implicit_k33,
             ),
             physics=physics,
         )
@@ -1052,7 +1052,7 @@ class CoupledESMDriver:
             raise ValueError(f"ocean_dt_s must be > 0, got {cfg.ocean_dt_s!r}")
         _sd = get_policy().storage
 
-        ocfg = self._build_tripole_ocean_config()
+        ocfg = self._build_tripole_ocean_config(cfg.tripole_gm_implicit_k33)
         z_star = create_ocean_z_star(cfg.ocean_nlev, H_max=cfg.ocean_H_max_m)
 
         # NEMO land mask (1=ocean) + total wet-column bathymetry [m].

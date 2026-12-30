@@ -1491,7 +1491,9 @@ def test_wall_default_surface_is_frozen():
 # digest before (a9488055...).
 # 2026-12-30: + land_snow_ground_heat (land switch, default "shared" = as before); without it
 # the digest before (c60546d4...).
-_WALL_SURFACE_SHA256 = "2357d4789790336713e574290c01c3eb78656811ebaaa70c1ac7307719b8f654"
+# 2026-12-30: + land_soil_column (land switch, default "calibrated" = as before); without it the
+# digest before (2357d478...).
+_WALL_SURFACE_SHA256 = "7651fa58f1bc30a72dae3f7cd7f77e7fe84ed1bb91bd05d33583268ac46483af"
 
 
 def test_wall_leaf_types_are_scalar():

@@ -1252,6 +1252,30 @@ def test_clm5_soil_water_reaches_the_land_tile(monkeypatch):
     assert wilting.shape == enough.shape == soil.theta_sat.shape and float(wilting[0, 0]) < float(wilting[0, -1])
 
 
+def test_clm5_soil_column_reaches_the_land_tile(monkeypatch):
+    """``land_soil_column="clm5"``: CLM5's layers, rock below the depth of the surface file, none without it."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.soil_grid import CLM5_GRID
+    _patch_land_loaders(monkeypatch)
+    layers = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    cfg = _small_cfg()._replace(
+        land_surface_scheme="two_leaf", land_soil_freeze_thaw=True, land_soil_water_scheme="clm5",
+        land_soil_heat_scheme="clm5", land_soil_column="clm5", land_ice_sheet_firn_density_kg_m3=400.0)
+    tile = lambda: build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **layers})
+    with pytest.raises(ValueError, match="needs zbedrock"):
+        tile()
+    layers["bedrock_depth"] = np.array([1.0, 50.0, 0.0])
+    got = tile()["cfg"]
+    rock = np.asarray(got.thermal.bedrock)
+    assert got.soil_grid == CLM5_GRID and (~rock).sum(1).tolist() == [9, 20, 20]
+    for soil in (got.hydraulics, got.thermal.supercooled):
+        assert (np.asarray(soil.theta_sat)[rock] < 0.03).all()
+    assert (np.asarray(got.hydraulics.theta_sat)[~rock] > 0.3).all()
+
+
 def test_rain_snow_split_reaches_the_land_tile(monkeypatch):
     from legoesm.driver.model_driver import build_multilayer_land_tile
     _patch_land_loaders(monkeypatch)
