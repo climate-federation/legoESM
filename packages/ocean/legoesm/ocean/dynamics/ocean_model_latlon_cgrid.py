@@ -4229,7 +4229,7 @@ class LatLonCGridOceanModel:
         # ORCA mesh with its two duplicated columns: a second model without
         # them does every step (``_on_real_columns``); this one keeps the
         # stored columns for states, forcing, output and restart files.
-        self._real_columns = None
+        self._real_columns, self._built_config = None, self.config
         if self.config.ew_cyclic_overlap:
             check_copies(self.grid)
             shape = self.grid.area_T.shape
@@ -4325,11 +4325,8 @@ class LatLonCGridOceanModel:
         warms are tracer-guarded.  A cold rigid-lid cache then left to a
         traced first ``_step_impl`` step raises an actionable error.
         """
-        before = self._vertex_mask
+        before = self._vertex_mask, self.rigid_lid_data
         self._ensure_vertex_mask(state)
-        if self._real_columns is not None and self._vertex_mask is not before:
-            self._real_columns.prime_step_caches(
-                drop_copies(state, *state.T.data.shape[:2]))
         # Warm the rigid-lid island cache only when EVERY build input is
         # concrete: a partially-traced state (e.g. concrete H_bathy + traced
         # land_mask) would otherwise reach the cold host-side flood-fill and
@@ -4339,6 +4336,11 @@ class LatLonCGridOceanModel:
                           state.u_mask.data, state.v_mask.data)
             if not any(isinstance(a, jax.core.Tracer) for a in _rl_inputs):
                 self._ensure_rigid_lid_data(state)
+        if self._real_columns is not None and (
+                self._vertex_mask is not before[0]
+                or self.rigid_lid_data is not before[1]):
+            self._real_columns.prime_step_caches(
+                drop_copies(state, *state.T.data.shape[:2]))
 
     def _ensure_rigid_lid_data(self, state):
         """Build + cache the static rigid-lid data from a CONCRETE state.
@@ -6085,8 +6087,6 @@ class LatLonCGridOceanModel:
                 ("polar_filter.use_polar_filter",
                  config.polar_filter.use_polar_filter),
                 ("freeze_floor", config.freeze_floor),
-                ("ew_cyclic_overlap",
-                 getattr(config, "ew_cyclic_overlap", False)),
             ) if on]
             if _post:
                 raise ValueError(
@@ -19182,23 +19182,30 @@ def _on_real_columns(body):
     the work with its own east-west period, and the copies of every output are
     filled again (``cyclic_overlap``).
     """
+    import copy
     import functools
 
     @functools.wraps(body)
-    def wrapped(self, state, *args, grid=None, **kwargs):
+    def wrapped(self, state, *args, **kwargs):
         real = self._real_columns
         if real is None:
-            return body(self, state, *args, grid=grid, **kwargs)
+            return body(self, state, *args, **kwargs)
         shape = state.T.data.shape[:2]
+        if self.config is not self._built_config:
+            # a clone with other parameters (``da.control_vector.ParamModel``)
+            real = copy.copy(real)
+            real.config = drop_copies(self.config, *shape)._replace(
+                ew_cyclic_overlap=False)
         for name in ("_trd_callback", "_col_callback"):
             hook = getattr(self, name, None)
             setattr(real, name, None if hook is None
                     else partial(_hook_with_copies, hook, *shape))
-        if grid is not None:
-            grid = drop_geometry_copies(grid, real.grid.total_area)
+        grid = kwargs.pop("grid", None)
         args, kwargs = drop_copies((args, kwargs), *shape)
+        if grid is not None:
+            kwargs["grid"] = drop_geometry_copies(grid, real.grid.total_area)
         out = getattr(real, body.__name__)(
-            drop_copies(state, *shape), *args, grid=grid, **kwargs)
+            drop_copies(state, *shape), *args, **kwargs)
         out = fill_copies(out, *shape)
         if (self.config.prescribed_flow == "frozen"
                 and isinstance(out, type(state))):
@@ -19210,7 +19217,7 @@ def _on_real_columns(body):
 
 for _name in ("_step_impl", "_ab2_step", "_leapfrog_step", "_nemo_mlf_step",
               "_unsplit_ab2_step", "tendencies", "tendencies_with_diagnostics",
-              "diagnose_vertical_K"):
+              "diagnose_vertical_K", "seed_scan_carry", "_apply_polar_filter"):
     setattr(LatLonCGridOceanModel, _name, _on_real_columns(
         getattr(LatLonCGridOceanModel, _name)))
 

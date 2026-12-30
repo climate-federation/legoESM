@@ -61,7 +61,7 @@ def _stored_grid(geom):
         n_lon=N_LON + 2, lon=lon, fold=fold._replace(**perm))
 
 
-def _case(kind="regular", partial=False, **cfg_kw):
+def _case(kind="regular", partial=False, island=False, **cfg_kw):
     """(real model, stored model, state on the real columns, forcing)."""
     from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
     from legoesm.grids.tripole import create_synthetic_tripole
@@ -80,6 +80,8 @@ def _case(kind="regular", partial=False, **cfg_kw):
     land[0] = 0.0
     land[-1] = float(kind == "tripole")
     land[4:6, 7:9] = 0.0
+    if island:                        # stored twice: last real column + its copy
+        land[7, -1] = 0.0
     H = np.full((N_LAT, N_LON), 4000.0)
     if partial:
         H = rng.uniform(1500.0, 3900.0, H.shape)
@@ -199,6 +201,41 @@ def test_gradient_is_that_of_the_real_columns():
     assert np.isfinite(g).all() and np.abs(g[:, [0, -1]]).max() > 0
     np.testing.assert_allclose(q[:, 1:-1], g, rtol=1e-11, atol=1e-14)
     assert np.all(q[:, [0, -1]] == 0)          # the copies are not independent
+
+
+def test_scan_with_rigid_lid_and_an_island_that_is_stored_twice():
+    # the carry of the island modes must have the islands of the real columns
+    real, model, s, _ = _case(
+        island=True, barotropic_solver="rigid_lid", outer_integrator="ab2")
+    a, b = (m.integrate_scan(x, 3, DT)[0]
+            for m, x in ((real, s), (model, _stored(s))))
+    assert np.abs(np.asarray(a.u.data - s.u.data)).max() > 1e-4
+    _same(b, a, 1e-12)
+
+
+def test_polar_filter_sees_the_real_columns():
+    real, model, s, _ = _case(
+        use_polar_filter=True, polar_filter_cutoff_lat_deg=30.0,
+        polar_filter_safety_factor=0.05)
+    a, b = real.step(s, DT), model.step(_stored(s), DT)
+    plain = _case()[0].step(s, DT)
+    assert np.abs(np.asarray(a.T.data - plain.T.data)).max() > 1e-6
+    _same(b, a, 1e-13)
+
+
+def test_estimated_parameters_reach_the_step():
+    # 4D-Var clones the model and replaces its config with traced values
+    from legoesm.da.control_vector import ParamModel, augment_state
+    real, model, s, _ = _case(implicit_vertical_mixing=True)
+
+    def loss(m, x, cols):
+        return jax.grad(lambda k: jnp.sum(ParamModel(m).step(
+            augment_state(x, {"K_v": k}), DT).T.data[:, cols] ** 2))(1e-3)
+
+    want = float(loss(real, s, slice(None)))
+    assert abs(want) > 1e-6
+    np.testing.assert_allclose(
+        float(loss(model, _stored(s), slice(1, -1))), want, rtol=1e-9)
 
 
 def test_host_accumulators_get_the_stored_columns():
