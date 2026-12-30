@@ -288,7 +288,7 @@ def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, leaf_stress_fn):
     ratio, demand = [], []
     for part, s in zip(("Sun", "Sh"), stress):
         r = fluxes["gs_" + part] * fluxes["Rb_" + part] / share
-        E = jnp.maximum(fluxes["LE_" + part] - fluxes["LE_wet_" + part], 0.0) / lam
+        E = (fluxes["LE_" + part] - fluxes["LE_wet_" + part]) / lam
         ratio.append(r / s)
         demand.append(E * (r + 1.0) / (r + s))
     return leaf_stress_fn(*demand, *ratio, sunlit * LAI, (1.0 - sunlit) * LAI)

@@ -11,7 +11,8 @@ Potentials are heads of water [m], negative when dry, relative to free water at 
 and depths enter as gravity.  Flows are kg m-2 s-1 per ground area, positive from soil to leaf.
 
 KNOWN DIFFERENCES from CLM5: the conductance of a tissue follows its curve to the end (CLM5 cuts what is
-below 0.5 % of the largest to 0, a jump); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
+below 0.5 % of the largest to 0, a jump); the demand starts smoothly over ``demand_width`` (at most 4/27 of
+it is missing); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
 uppermost ``rootless_depth_m`` of the soil gives no water, CLM5's uppermost layer.
 """
 from __future__ import annotations
@@ -20,6 +21,8 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+from legoesm.core.smooth import positive_part_c1
 
 __physics_contract__ = {
     "summary": "plant water potentials and stress factor from the demand of the leaves (CLM5)",
@@ -43,6 +46,7 @@ __param_spec__ = {
             "fine_root_density_g_m3": "CLM5 constant (pftconMod root_density)",
             "rootless_depth_m": "geometry: CLM5's uppermost layer, which gives no water",
             "least_stress": "numerics: keeps the stomata of a dead dry plant differentiable",
+            "demand_width": "numerics: smooth start of the demand at zero transpiration",
         },
         "params": {},
     },
@@ -59,6 +63,7 @@ class PlantHydraulicsConfig(NamedTuple):
     fine_root_density_g_m3: float = 3.1e5    # [g biomass m-3]
     rootless_depth_m: float = 0.02
     least_stress: float = 0.01               # [-] KNOWN DIFFERENCE: left in a dead dry plant; CLM5 cuts below it to 0
+    demand_width: float = 1.0e-7             # [kg m-2 s-1] (0.25 W m-2); 0 = CLM5's switch at zero transpiration
 
 
 # --- Plant types, in the order of ``CLM5_PFT_NAMES`` (clm5_params.c171117; wheat for C3, corn for C4 crops) ---
@@ -66,7 +71,7 @@ PSI50_M = (150.0, 530.0, 400.0, 380.0, 250.0, 270.0, 340.0, 270.0, 200.0, 400.0,
            340.0, 340.0, 340.0, 340.0, 340.0)            # suction that halves a tissue's conductance
 ROOT_CONDUCTANCE = (0.0, 1.0e-11, 1.995e-10, 3.162e-10, 6.31e-9, 3.981e-9, 7.943e-9, 3.981e-9, 1.995e-8,
                     1.995e-10, 2.512e-10, 2.512e-10, 7.943e-10, 7.943e-10, 7.943e-10, 7.943e-10,
-                    7.943e-10)                           # krmax [1/s]
+                    7.943e-10)                           # krmax [m/s] (over a length it is a conductance; the file says 1/s)
 ROOT_PROFILE_BETA = (0.976, 0.976, 0.943, 0.943, 0.993, 0.966, 0.993, 0.966, 0.943, 0.964, 0.964, 0.914,
                      0.914, 0.943, 0.943, 0.943, 0.943)  # Jackson et al. 1996, per cm
 FINE_ROOT_PER_LEAF = (0.0,) + (1.5,) * 14 + (2.0, 2.0)   # [gC/gC], also root over plant area
@@ -112,7 +117,7 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
     """Conductance from every soil layer into the root [1/s] (kg m-2 s-1 per mm of head), ``(n, layers)``.
 
     ``kind``: plant type ``(n,)`` in the order of ``CLM5_PFT_NAMES``; areas [m2/m2]; ``conductivity``: of
-    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``."""
+    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``.  Never 0 in the deepest layer."""
     of = lambda table: jnp.asarray(table, psi_soil.dtype)[kind]  # noqa: E731
     dz, z_node = z_interface[1:] - z_interface[:-1], 0.5 * (z_interface[1:] + z_interface[:-1])
     root_frac = root_profile(of(ROOT_PROFILE_BETA), z_interface)
@@ -127,7 +132,8 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
             * ((leaf_area + stem_area) * per_leaf * of(ROOT_CONDUCTANCE))[:, None]) / (
                 cfg.lateral_root_length_m + z_node)
     soil, root = jnp.maximum(soil, _MIN_CONDUCTANCE), jnp.maximum(root, _MIN_CONDUCTANCE)
-    return jnp.where(z_node < cfg.rootless_depth_m, 0.0, soil * root / (soil + root))
+    rootless = (z_node < cfg.rootless_depth_m) & (z_node < z_node[-1])
+    return jnp.where(rootless, 0.0, soil * root / (soil + root))
 
 
 def _root_of_increasing(f, args, hi):
@@ -158,13 +164,11 @@ def plant_water(demand_sun, demand_shade, leaf_sun, leaf_shade, stem_area, heigh
     psi50_m = jnp.asarray(PSI50_M, psi_soil.dtype)[kind]
     demand = demand_sun + demand_shade
     total = jnp.sum(conductance, axis=-1)
-    total_safe = jnp.maximum(total, _MIN_CONDUCTANCE)
-    at_rest = jnp.where(total > 0.0, jnp.sum(conductance * (psi_soil - z_node), axis=-1) / total_safe,
-                        jnp.mean(psi_soil - z_node, axis=-1))
+    at_rest = jnp.sum(conductance * (psi_soil - z_node), axis=-1) / total
     def per_leaf(d, area):  # noqa: E306  demand over the largest conductance of the leaf [m]
         return jnp.where(area > 0.0, d / (per_m * jnp.where(area > 0.0, area, 1.0)), 0.0)
     pull_sun, pull_shade = per_leaf(demand_sun, leaf_sun), per_leaf(demand_shade, leaf_shade)
-    args = (demand_sun, demand_shade, pull_sun, pull_shade, total_safe, at_rest, height,
+    args = (demand_sun, demand_shade, pull_sun, pull_shade, total, at_rest, height,
             jnp.maximum(stem_area, _MIN_STEM_AREA), psi50_m)
 
     def left(psi, p50):
@@ -206,8 +210,11 @@ def stress_from_opening(opening, stomata_over_boundary):
 def leaf_stress(demand_sun, demand_shade, ratio_sun, ratio_shade, leaf_sun, leaf_shade, stem_area, height,
                 conductance, psi_soil, z_node, kind, cfg):
     """Factor on carboxylation and respiration of sunlit and shaded leaves that ask for ``demand`` (see
-    ``plant_water``); ``ratio``: unstressed stomatal over leaf boundary-layer conductance."""
-    water = plant_water(demand_sun, demand_shade, leaf_sun, leaf_shade, stem_area, height, conductance,
+    ``plant_water``; dew, below 0, asks for nothing); ``ratio``: unstressed stomatal over leaf
+    boundary-layer conductance."""
+    sharp = 1.0 / cfg.demand_width if cfg.demand_width else jnp.inf
+    asked = [positive_part_c1(d, sharp) for d in (demand_sun, demand_shade)]
+    water = plant_water(*asked, leaf_sun, leaf_shade, stem_area, height, conductance,
                         psi_soil, z_node, kind, cfg)
     return tuple(cfg.least_stress + (1.0 - cfg.least_stress) * stress_from_opening(o, r)
                  for o, r in ((water.open_sun, ratio_sun), (water.open_shade, ratio_shade)))
@@ -216,9 +223,9 @@ def leaf_stress(demand_sun, demand_shade, ratio_sun, ratio_shade, leaf_sun, leaf
 def layer_uptake(transpiration, area, conductance, psi_soil, z_node):
     """Water every layer gives to the root [kg m-2 s-1]; sums to ``transpiration`` ``(n,)`` of plants that cover
     ``area`` ``(n,)`` of the ground.  A layer drier than the root gets water from it (CLM5).
-    ``conductance`` from ``soil_to_root_conductance``: every layer with roots keeps CLM5's floor, so a column
-    with one layer below ``rootless_depth_m`` can always give what is asked."""
+    ``conductance`` from ``soil_to_root_conductance``: layers with roots keep CLM5's floor, so the column can
+    always give what is asked."""
     head = psi_soil - z_node
-    total = jnp.maximum(jnp.sum(conductance, axis=-1, keepdims=True), _MIN_CONDUCTANCE)
+    total = jnp.sum(conductance, axis=-1, keepdims=True)
     mean = jnp.sum(conductance * head, axis=-1, keepdims=True) / total
     return conductance * (_M_TO_MM * area[:, None] * (head - mean) + transpiration[:, None] / total)

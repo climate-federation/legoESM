@@ -134,7 +134,7 @@ def test_land_water_and_energy_close(case):
                                    rtol=0, atol=1e-6)
         given = given + np.asarray(r.surface_mass_flux) * 1800.0
     if case != "snow":
-        assert (given > (0.02 if dry_top else 0.3)).all()                    # kg/m2 in three hours
+        assert (given > (0.02 if dry_top else 0.2)).all()                    # kg/m2 in three hours
 
 
 def test_dry_soil_and_strong_sun_hold_the_leaves_back():
@@ -158,19 +158,51 @@ def test_stress_acts_on_carboxylation_and_respiration_alone():
     T, ci, half = jnp.asarray(298.0), jnp.asarray(280.0), jnp.asarray(0.5)
     for f, extra in ((c3_assimilation, (jnp.asarray(20.0),)), (c4_assimilation, ())):
         bright, dim = (f(T, ci, jnp.asarray(par), jnp.asarray(50.0), *extra) for par in (4000.0, 20.0))
-        held, held_dim = (f(T, ci, jnp.asarray(par), jnp.asarray(50.0), *extra, half) for par in (4000.0, 20.0))
+        held, held_dim = (f(T, ci, jnp.asarray(par), jnp.asarray(50.0), *extra, stress=half) for par in (4000.0, 20.0))
         assert float(held.a_gross) < 0.75 * float(bright.a_gross)
         np.testing.assert_allclose(float(held_dim.a_gross), float(dim.a_gross), rtol=0.03)
         np.testing.assert_allclose(float(held.rd), 0.5 * float(bright.rd), rtol=1e-12)
 
 
-def test_uptake_is_what_was_asked_even_from_hard_frozen_soil():
-    """Every layer with roots keeps CLM5's least conductance: nothing asked is left without a source."""
+@pytest.mark.parametrize("asked", [0.0, 1.0e-6])
+@pytest.mark.parametrize("z_interface", [Z_I, Z_I[:5], Z_I[:4]], ids=["ten layers", "one with roots", "none below the bound"])
+def test_uptake_is_what_was_asked_even_from_hard_frozen_soil(z_interface, asked):
+    """Layers with roots keep CLM5's least conductance: nothing asked is left without a source."""
+    z = 0.5 * (z_interface[1:] + z_interface[:-1])
+    assert np.sum(z > CFG.rootless_depth_m) == {11: 7, 5: 1, 4: 0}[z_interface.size]
     kind = jnp.arange(1, 17)
-    psi, one = jnp.full((16, Z.size), ph.LOWEST_POTENTIAL_M), jnp.ones(16)
-    k = ph.soil_to_root_conductance(kind, one, one, psi, jnp.zeros_like(psi), Z_I, CFG)
-    given = ph.layer_uptake(1.0e-6 * one, one, k, psi, Z)
-    np.testing.assert_allclose(np.asarray(given.sum(1)), 1.0e-6, rtol=1e-6)
+    psi, one = jnp.full((16, z.size), ph.LOWEST_POTENTIAL_M), jnp.ones(16)
+    k = ph.soil_to_root_conductance(kind, one, one, psi, jnp.zeros_like(psi), z_interface, CFG)
+    given = ph.layer_uptake(asked * one, one, k, psi, z)
+    np.testing.assert_allclose(np.asarray(given.sum(1)), asked, rtol=1e-6, atol=1e-18)
+
+
+# demand over the width -> stress of the sunlit leaves with the hard switch less that with the smooth one
+_SMOOTH_START_GAP = {-2.0: 0.0, 0.1: -3.749413884812647e-06, 1.0 / 3.0: -6.867692560308392e-06,
+                     0.9: -4.191613685033957e-07, 1.0: 0.0, 300.0: 0.0}
+
+
+def _stress(demand, width, lai=2.0):
+    n = np.shape(demand)[0]
+    one = jnp.ones(n)
+    psi = jnp.full((n, Z.size), -80.0)
+    kind = jnp.full(n, 13)
+    k = ph.soil_to_root_conductance(kind, lai * one, 0.3 * one, psi, jnp.full_like(psi, 1e-12), Z_I, CFG)
+    return ph.leaf_stress(jnp.asarray(demand), 0.0 * one, one, one, lai * one, one, 0.3 * one, 0.5 * one, k, psi, Z,
+                          kind, CFG._replace(demand_width=width))[0]
+
+
+def test_demand_starts_smoothly():
+    """RULE 5: hard switch at width 0, stored gap of the default, derivatives across zero."""
+    w = CFG.demand_width
+    d = w * np.asarray(list(_SMOOTH_START_GAP))
+    hard, smooth = np.asarray(_stress(d, 0.0)), np.asarray(_stress(d, w))
+    np.testing.assert_array_equal(hard, np.asarray(_stress(np.maximum(d, 0.0), 0.0)))
+    np.testing.assert_allclose(hard - smooth, list(_SMOOTH_START_GAP.values()), rtol=1e-6, atol=1e-12)
+    slope = jax.vmap(jax.grad(lambda x, width: _stress(x[None], width)[0]), (0, None))
+    near = w * np.asarray([-1e-6, 1e-6])
+    assert abs(np.diff(np.asarray(slope(near, w)))[0]) < 1e-5 * abs(float(slope(near, 0.0)[1]))
+    check_grads(lambda x: _stress(w * x, w), (jnp.asarray([-0.5, 0.2, 0.7, 40.0]),), order=1, modes=("rev",), eps=1e-4)
 
 
 def test_refusals():

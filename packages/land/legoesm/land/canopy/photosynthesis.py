@@ -303,8 +303,8 @@ def c3_assimilation(
     APAR: jax.Array,
     Vcmax25: jax.Array,
     TgC: jax.Array,
-    stress: jax.Array | None = None,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical FvCB C3 gross assimilation + dark respiration (Bonan ch. 11).
 
@@ -401,8 +401,8 @@ def c4_assimilation(
     Ci: jax.Array,
     APAR: jax.Array,
     Vcmax25: jax.Array,
-    stress: jax.Array | None = None,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical Collatz (1992)/SiB2 C4 gross assimilation + dark respiration.
 
@@ -478,8 +478,8 @@ def photosynthesis(
     Ps: jax.Array,
     alf: jax.Array,
     TgC: jax.Array,
-    stress: jax.Array | None = None,
     rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Net AND gross assimilation for a mixed C3/C4 canopy.
 
@@ -517,8 +517,8 @@ def photosynthesis(
     # Use the inner FvCB assimilation (which exposes a_gross + rd) so GROSS GPP
     # can be returned alongside NET An — without changing the single-value
     # c3/c4_photosynthesis wrappers relied on elsewhere.
-    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC, stress, rd25)
-    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4, stress, rd25)
+    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC, rd25, stress)
+    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4, rd25, stress)
     An_C3 = jnp.where(r_c3.a_gross - r_c3.rd < 0.0, 0.0, r_c3.a_gross - r_c3.rd)
     An_C4 = jnp.where(r_c4.a_gross - r_c4.rd < 0.0, 0.0, r_c4.a_gross - r_c4.rd)
     # Continuous weighted averages — fully differentiable wrt fC4
