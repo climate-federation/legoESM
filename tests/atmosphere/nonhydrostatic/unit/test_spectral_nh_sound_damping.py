@@ -143,8 +143,9 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     assert a[-1] - a[0] > 5.0
     model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
     crossing = float((core.hc.dz / reference_sound_speed(core.hc)).min())
-    np.testing.assert_allclose(model._sound_substep_max, limit * crossing, rtol=1e-6)
-    dt_max = cfg.n_acoustic_substeps * limit * crossing
+    # the horizontal wave shortens the vertical limit only slightly here
+    assert 0.99 * limit * crossing < model._sound_substep_max < limit * crossing
+    dt_max = cfg.n_acoustic_substeps * model._sound_substep_max
     model.step(core.state0, 0.99 * dt_max)
     with pytest.raises(ValueError, match="sound substep"):
         model.step(core.state0, 1.01 * dt_max)
@@ -166,8 +167,43 @@ def test_the_filter_refuses_what_it_cannot_do(bad):
         nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
 
 
-def test_balanced_flow_does_not_feel_the_filter():
-    """Solid-body wind in balance, 100 s with ws_rk3."""
+def _spectral_radius(x2, d):
+    """Of one sound substep for one wave: v1 = v - x p, p1 = p + x v1,
+    v2 = v1 - (d / x) (p1 - p), as a matrix on (p, v)."""
+    x = np.sqrt(x2)
+    return np.abs(np.linalg.eigvals(np.array(
+        [[1.0 - x2, x], [-x + d * x, 1.0 - d]]))).max()
+
+
+@pytest.mark.parametrize("factor", [1.0, 3000.0])
+def test_the_limit_counts_both_directions_of_one_wave(factor):
+    """On a small planet the shortest horizontal wave is as fast as the
+    vertical one: the limit is that of the wave with both."""
+    core, cfg = _rest(sound_damping=ALPHA)
+    model = nh.SpectralCompressibleEulerModel(
+        core.grid, core.hc, core.tm, cfg._replace(small_earth_factor=factor))
+    n_t = int(np.floor(cfg.dealiasing_fraction * core.grid.n_max))
+    a_p = float(model.grid.radius)
+    k2, width = n_t * (n_t + 1) / a_p ** 2, np.pi * a_p / n_t
+    kz2 = (2.0 / np.asarray(core.hc.dz)) ** 2
+    c = np.asarray(reference_sound_speed(core.hc))
+
+    def radius(dt):
+        return max(_spectral_radius((ci * dt) ** 2 * (k2 + z),
+                                    ALPHA * ci * dt * (k2 * width + z * 2.0 / np.sqrt(z)))
+                   for ci, z in zip(c, kz2))
+
+    dt = model._sound_substep_max
+    assert radius(0.999 * dt) <= 1.0 + 1e-12
+    assert radius(1.002 * dt) > 1.0
+    if factor > 1.0:                                     # the coupling matters
+        r = (ALPHA ** 2 + 1.0) ** 0.5 - ALPHA
+        assert dt < 0.9 * r * float((core.hc.dz / c).min())
+
+
+def test_the_filter_barely_moves_a_balanced_flow():
+    """Solid-body wind in balance, 100 s with ws_rk3.  It is not nothing: the
+    divergent wind of the start-up adjustment changes (rotational wind barely)."""
     out = []
     for damping in (0.0, ALPHA):
         core = probe.Spectral(argparse.Namespace(
@@ -180,8 +216,11 @@ def test_balanced_flow_does_not_feel_the_filter():
         out.append(s)
     moved = float(jnp.linalg.norm(out[1].vor_hat.data - out[0].vor_hat.data)
                   / jnp.linalg.norm(out[0].vor_hat.data))
-    print("relative change of the vorticity by the filter:", moved)
+    divergent = float(jnp.abs(sh_synthesis_3d(
+        core.grid, out[1].div_hat.data - out[0].div_hat.data)).max())
+    print("filter: relative vorticity change", moved, "divergence change", divergent)
     assert moved < 1e-4
+    assert divergent < 1e-7                              # 1/s
 
 
 def test_gradient_through_the_filtered_loop():

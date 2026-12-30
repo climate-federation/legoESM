@@ -22,12 +22,6 @@ def reference_sound_speed(height_coord):
                     * height_coord.theta_ref * height_coord.exner_ref)
 
 
-def filtered_substep_max(crossing_time, damping):
-    """Longest stable substep [s] with the filter: ``crossing_time`` (the limit
-    without it) times ``sqrt(1 + damping^2) - damping``."""
-    return crossing_time * (np.sqrt(1.0 + damping ** 2) - damping)
-
-
 def vertical_sound_substep_max(sound_damping, height_coord, jacobian) -> float:
     """Longest stable sound substep [s] of the explicit vertical: the shortest
     wave in the layer that sound crosses fastest.  Infinite for traced grids."""
@@ -37,7 +31,7 @@ def vertical_sound_substep_max(sound_damping, height_coord, jacobian) -> float:
     dz, theta, exner, J = (np.asarray(x, dtype=np.float64) for x in grid)
     crossing = J[..., None] * dz / np.sqrt(
         constants.c_pd / constants.c_vd * constants.R_d * theta * exner)
-    return filtered_substep_max(float(crossing.min()), sound_damping)
+    return float(crossing.min()) * (np.sqrt(1.0 + sound_damping ** 2) - sound_damping)
 
 
 def sound_filter_w(p_d, rho_air, dz, dt_s):

@@ -58,7 +58,9 @@ Time integration: split-explicit RK3.
     (T10, 600 s), in about 0.7 of the time, but it damps no sound, so start-up
     sound waves last longer.  Needs ``n_acoustic_substeps`` a multiple of 6.
     ``sound_damping`` adds the MPAS core's filter of sound waves to the sound
-    loop (off by default; it takes acoustic energy and this core returns none).
+    loop (off by default).  It takes acoustic energy and this core returns
+    none (RULE 0: a known sink; balanced flow, T10: 0.12 W/m^2 at 10 min,
+    0.02 W/m^2 at 2 h).  The substep limit is refused for a concrete dt only.
     Without it ws_rk3 over steep ground grows w alternating from level to level
     (our mountain gap, T42, explicit vertical: blow-up after 6.75 h against
     9.5 h for ssp_rk3, 11.75 h with the filter at 0.1; none of them is a clean
@@ -107,10 +109,8 @@ from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     squall_line_theta_fn as _squall_line_theta_fn,
 )
 from legoesm.atmosphere.dynamics.shared.sound_filter import (
-    filtered_substep_max,
     reference_sound_speed,
     sound_filter_w,
-    vertical_sound_substep_max,
 )
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_full
@@ -1555,29 +1555,35 @@ class SpectralCompressibleEulerModel:
             )
 
     def _longest_sound_substep(self) -> float:
-        """Longest stable sound substep [s] with the filter: the horizontal
-        limit ``c_s dt_s K < 2`` of the shortest retained wave and, with
-        explicit vertical acoustics, that of the thinnest layer.  Infinite
-        without the filter or for traced grids."""
+        """Longest stable sound substep [s] with the filter.  Infinite without
+        the filter or for traced grids.
+
+        A wave of horizontal wavenumber K and, with explicit vertical
+        acoustics, vertical wavenumber 2/dz is stable while
+        ``x^2 + 2 d <= 4``: ``x^2 = (c_s dt_s)^2 (K^2 + 4/dz^2)`` and
+        ``d = a c_s dt_s (K^2 width + 4/dz)`` (1 - d is the determinant of the
+        substep's amplification).  Both directions act on the same wave, so
+        their limits are not independent."""
         cfg = self.config
         if not cfg.sound_damping > 0.0:
             return float("inf")
         hc = self.height_coord
-        if any(isinstance(x, jax.core.Tracer)
-               for x in (hc.theta_ref, hc.exner_ref, hc.dz)):
+        grid = (hc.theta_ref, hc.exner_ref, hc.dz, self.terrain_metric.jacobian)
+        if any(isinstance(x, jax.core.Tracer) for x in grid):
             return float("inf")
         n_t, width = (float(x) for x in _filter_scales(self.grid, cfg))
-        k = float(np.sqrt(n_t * (n_t + 1.0))) / float(self.grid.radius)
-        limit = filtered_substep_max(
-            2.0 / (float(jnp.max(reference_sound_speed(hc))) * k),
-            0.5 * cfg.sound_damping * k * width)
+        k2 = n_t * (n_t + 1.0) / float(self.grid.radius) ** 2
+        c = np.asarray(reference_sound_speed(hc), dtype=np.float64)
+        inv_dz = np.zeros_like(c)
         if not cfg.semi_implicit_acoustic:
-            limit = min(limit, vertical_sound_substep_max(
-                cfg.sound_damping, hc, self.terrain_metric.jacobian))
-        return limit
+            inv_dz = 1.0 / (np.asarray(hc.dz, dtype=np.float64)
+                            * float(jnp.min(self.terrain_metric.jacobian)))
+        a = c ** 2 * (k2 + 4.0 * inv_dz ** 2)               # x^2 = a dt_s^2
+        b = 2.0 * cfg.sound_damping * c * (k2 * width + 4.0 * inv_dz)  # 2 d
+        return float(((np.sqrt(b ** 2 + 16.0 * a) - b) / (2.0 * a)).min())
 
     def _check_sound_substep(self, dt) -> None:
-        if isinstance(dt, jax.core.Tracer):
+        if isinstance(dt, jax.core.Tracer):          # as the MPAS core: unchecked
             return
         # every scheme's longest stage is at most dt
         dt_s = float(dt) / self.config.n_acoustic_substeps
