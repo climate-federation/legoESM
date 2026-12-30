@@ -120,11 +120,14 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     for name, v in moved['parameters'].items():
         lo, hi = T.__param_spec__['CarbonConfig']['params'][name]['bounds']
         assert np.all((v >= lo) & (v <= hi)) and np.ptp(v) > 0
-    # The same step away from the default costs more where the table values are well known, and less for wood.
+    # The network cannot take wood away from the plants: it starts as observed and is lost at the default rate.
+    first = T.with_first_pools(init_carbon_state((9,), T.CarbonConfig())._replace(C_wood=jnp.full(9, 9000.)), moved)
+    assert 'tor_wood' not in moved['parameters'] and np.all(first.C_wood == 9000.) and np.ptp(first.C_root) > 0
+    # The same step away from the default costs more where the table values are well known.
     step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}, default))
     for name, width in (('tor_root', 1.), ('LCMA', .35), ('leaf_lifespan', .35), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
         np.testing.assert_allclose(step('parameters', name, values['parameters'][name] * np.exp(.1)), (.1 / width) ** 2, rtol=1e-9)
-    np.testing.assert_allclose([step('initial', 'C_wood', jnp.full(9, .1)), step('initial', 'C_fol', jnp.full(9, .1))], [.05 ** 2, .1 ** 2], rtol=1e-9)
+    np.testing.assert_allclose(step('initial', 'C_fol', jnp.full(9, .1)), .1 ** 2, rtol=1e-9)
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x, default))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
