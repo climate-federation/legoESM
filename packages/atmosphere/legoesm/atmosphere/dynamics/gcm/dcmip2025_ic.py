@@ -29,6 +29,7 @@ References
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 
@@ -36,6 +37,9 @@ from legoesm import constants
 from legoesm.atmosphere.physics._shared import exner_function
 from legoesm.grids.vertical import create_height_coordinate_from_z_half
 from legoesm.thermo import saturation_mixing_ratio
+
+if TYPE_CHECKING:
+    from legoesm.grids.voronoi import VoronoiMesh
 
 
 # ==============================================================================
