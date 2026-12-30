@@ -498,9 +498,8 @@ def bbl_transports(T: jnp.ndarray, S: jnp.ndarray, geom: BBLGeometry,
         tr = facewidth * e3_bbl * (g*gamma) * max(0, zgdrho) * mgrh
 
     with the EXACT NEMO trabbl gating (eos_rab form): alpha/beta evaluated
-    per column at ITS OWN bottom pressure (thermobaricity preserved — the
-    canonical Wright-EOS derivatives, ``thermal_expansion_coeff`` /
-    ``haline_contraction_coeff``), AVERAGED across the face, then
+    per column at ITS OWN bottom depth (thermobaricity preserved — NEMO's
+    polynomial, ``nemo_roquet_alpha_beta``), AVERAGED across the face, then
 
         zgdrho = max(0, abar*(T_deep - T_shelf) - bbar*(S_deep - S_shelf))
 
