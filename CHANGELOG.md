@@ -97,6 +97,11 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
+  `lax` loop. Written out, XLA merged them into one kernel that took 64 s per
+  call (1152 columns, 20 levels, A100); as a loop it takes 0.7 ms. Values and
+  gradients are unchanged.
+
 - **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
   itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
   in the same step. The snow itself is unchanged; one store of snow never had the term.

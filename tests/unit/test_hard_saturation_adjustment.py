@@ -39,6 +39,7 @@ from legoesm import constants
 from legoesm.thermo import saturation_specific_humidity
 import functools
 
+from legoesm.atmosphere.physics.microphysics import _warm_rain
 from legoesm.atmosphere.physics.microphysics._warm_rain import (
     saturation_adjustment as _saturation_adjustment,
 )
@@ -326,6 +327,64 @@ def test_uncapped_grad_matches_finite_difference():
         fd = float((fn(x0 + h) - fn(x0 - h)) / (2.0 * h))
         np.testing.assert_allclose(g, fd, rtol=1e-4, atol=1e-9,
                                    err_msg=f"grad/FD mismatch d/d{name}")
+
+
+# --------------------------------------------------------------------------
+# The bisection is a lax loop with the values and gradients of the written-out
+# passes, and its program does not grow with the pass count
+# --------------------------------------------------------------------------
+def _unrolled_condensation(T, q_v, p, dt, q_sat, sat_fn, l_over_cp):
+    """Reference: the same solve with its passes in a Python loop."""
+    q_pos = jnp.maximum(q_v, 0.0)
+    lo, hi = jnp.clip(q_sat, 0.0, q_pos), q_pos
+    for _ in range(_warm_rain._HARD_SAT_BISECT_ITERS):
+        mid = 0.5 * (lo + hi)
+        f_mid = mid - sat_fn(T + l_over_cp * (q_pos - mid), p)
+        hi = jnp.where(f_mid > 0.0, mid, hi)
+        lo = jnp.where(f_mid > 0.0, lo, mid)
+    q_eq = jax.lax.stop_gradient(0.5 * (lo + hi))
+    q_new, dq_dt = jax.jvp(lambda t: sat_fn(t, p),
+                           (T + l_over_cp * (q_pos - q_eq),), (jnp.ones_like(T),))
+    q_eq = q_eq - (q_eq - q_new) / jax.lax.stop_gradient(1.0 + dq_dt * l_over_cp)
+    return (q_pos - jnp.clip(q_eq, 0.0, q_pos)) / dt
+
+
+@pytest.mark.parametrize("ice_curve", [False, True])
+def test_bisection_loop_matches_unrolled_passes(ice_curve):
+    sat_fn = (_warm_rain.mixed_phase_saturation_specific_humidity if ice_curve
+              else saturation_specific_humidity)
+    T, p, rh = (x.ravel() for x in jnp.meshgrid(
+        jnp.linspace(180.0, 315.0, 10), jnp.geomspace(200.0, 1.03e5, 8),
+        jnp.array([0.0, 0.9, 1.05, 1.5, 3.0]), indexing="ij"))
+    q_v = rh * jnp.minimum(sat_fn(T, p), 0.05)
+
+    def rate(solve):
+        def f(T, q_v, p):
+            l_cp = _warm_rain.drain_l_over_cp(T, ice_curve)
+            return solve(T, q_v, p, _DT, sat_fn(T, p), sat_fn=sat_fn, l_over_cp=l_cp)
+        return f
+
+    new, ref = rate(_warm_rain._hard_saturation_condensation), rate(_unrolled_condensation)
+    value = np.asarray(jax.jit(new)(T, q_v, p))
+    assert (value > 0.0).sum() > 100
+    np.testing.assert_allclose(value, jax.jit(ref)(T, q_v, p), rtol=1e-9, atol=1e-18)
+    grads = [jax.jit(jax.grad(lambda *a, f=f: jnp.sum(f(*a)), argnums=(0, 1, 2)))(T, q_v, p)
+             for f in (new, ref)]
+    for got, want in zip(*grads):
+        assert np.any(np.asarray(want) != 0.0)
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-18)
+
+
+def test_bisection_program_size_is_independent_of_pass_count(monkeypatch):
+    """Written out, the 30 passes became one GPU kernel of 64 s per call."""
+    x = jnp.ones((2, 3))
+
+    def size(passes):
+        monkeypatch.setattr(_warm_rain, "_HARD_SAT_BISECT_ITERS", passes)
+        return len(str(jax.make_jaxpr(lambda T, q, p: _warm_rain.hard_saturation_drain(
+            T, q, p, _DT))(280.0 * x, 0.02 * x, 9.0e4 * x)).splitlines())
+
+    assert size(30) == size(3)
 
 
 # --------------------------------------------------------------------------
