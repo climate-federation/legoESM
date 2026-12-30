@@ -100,10 +100,12 @@ DAYS_PER_YEAR = 365                      # the forcing calendar has no leap days
 WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants)   # modules that shape the stored weather
 
 # Parameters the observations respond to. Litter and soil-carbon rates have no feedback on them:
-# they stay at their defaults until a soil-carbon observation is assimilated.
-PARAMETERS = ('half_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
+# they stay at their defaults until a soil-carbon observation is assimilated. The turnover of wood is fitted
+# to the biomass by the second stage (fit_slow_carbon.py). Here the observations feel wood only by the respiration it
+# costs: free, its turnover and its first pool leave plants without the wood that they have.
+PARAMETERS = ('half_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
-INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
+INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root')
 SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
 
 # A place-year that fails or breaks one of the first three is left out of the update and logged;
@@ -193,7 +195,7 @@ def place_values(network, reference, predictors, default):
 
 
 # Expected spread around the default; 1 for all others. The table values of the leaf traits are well observed.
-PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'leaf_lifespan': .35, 'LCMA': .35, 'C_wood': 2.}
+PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'leaf_lifespan': .35, 'LCMA': .35}
 
 
 def steepness(slopes, values, is_first, misfit):

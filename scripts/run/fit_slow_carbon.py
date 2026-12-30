@@ -177,13 +177,18 @@ def read_tapes(paths, names, places):
     return out
 
 
+def wood_turnover(fitted, shape):
+    """(place, type) turnover of wood that the hourly runs had [1/day]: the first stage leaves it at the default, a file of this stage holds its own."""
+    return np.asarray(fitted['by_type_tor_wood']) if 'by_type_tor_wood' in fitted else np.full(shape, CarbonConfig().tor_wood)
+
+
 def write_parameters(path, fitted, place_type, land, wood, soil, litter):
     """The first stage's file with the new turnover rates added."""
     entries, default = {k: v for k, v in np.load(fitted).items()}, CarbonConfig()
     if not np.array_equal(entries['by_type_place'], land):
         raise ValueError(f'{fitted}: fitted at other places')
     row, to_soil = np.searchsorted(land, entries['place']), default.decomp_rate * litter
-    for name, table in (('tor_wood', entries['by_type_tor_wood'] * wood), ('tor_som_slow', default.tor_som_slow * soil),
+    for name, table in (('tor_wood', wood_turnover(entries, wood.shape) * wood), ('tor_som_slow', default.tor_som_slow * soil),
                         ('tor_som_passive', default.tor_som_passive * soil), ('decomp_rate', to_soil),
                         ('tor_litter', default.decomp_rate + default.tor_litter - to_soil)):
         entries |= {f'by_type_{name}': np.asarray(table), name: np.asarray(table)[row, place_type]}
@@ -251,7 +256,7 @@ def main(argv=None):
     if not np.array_equal(fitted['by_type_place'], land):
         raise ValueError(f'{a.fitted}: fitted at other places')
     history = History(slow_flows(tape), np.interp(years, [SPINUP_YEAR, *known], np.arange(len(known) + 1.)), np.stack(left), np.stack(harvest), np.stack(kind),
-                      of_trees.mean(0), observed_years, fitted['by_type_tor_wood'])
+                      of_trees.mean(0), observed_years, wood_turnover(fitted, (len(land), ex.n_pft)))
 
     month = leaf.driver_months(cfg, ex)[0]
     biomass = np.mean([np.asarray(month(f'{y}-07')['biomass'].value)[land] for y in seen_years], axis=0)     # NaN where a year is missing
