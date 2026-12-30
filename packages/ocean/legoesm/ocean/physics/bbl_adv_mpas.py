@@ -143,8 +143,8 @@ def apply_bbl_adv_tendency_mpas(dT_dt, dS_dt, T, S, h_k, area,
                                 geom: BBLGeometryMPAS, tr, *, nlev: int):
     """NEMO ``tra_bbl_adv`` 3-leg exchange on cells — ``.at[].add`` scatter
     over the edge's two cells; ``nlev`` static (unrolled loop)."""
-    # 1 m where there is no water: nothing is exchanged there
-    a3 = area[:, None] * jnp.where(h_k > 0, h_k, 1.0)
+    # any thickness will do where there is no water: nothing is exchanged there
+    a3 = area[:, None] * jnp.where(h_k > 0, h_k, 1.0e-3)  # coeff-ok: dry cells
     inv_v = 1.0 / a3
 
     c1, c2 = geom.c1, geom.c2
