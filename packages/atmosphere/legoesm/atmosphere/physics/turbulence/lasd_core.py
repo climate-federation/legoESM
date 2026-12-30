@@ -419,6 +419,20 @@ def beta_from_germano_moments(m1, m2):
     return max_real_root_beta(jnp.stack([ff, ee, dd, cc, bb, aa], -1))
 
 
+def safe_sqrt_strain(strain_mag_sq: jax.Array) -> jax.Array:
+    """``sqrt(strain_mag_sq)`` with AD-safe ``d/dx sqrt(0) = 0``.
+
+    Forward: zero where input is zero, ``sqrt(input)`` elsewhere
+    (preserves bit-exact zero on the rest state). Backward:
+    evaluates the gradient at a safe positive argument so
+    ``1/(2*sqrt)`` stays finite, then masks the zero-strain
+    contribution. Mirrors the double-where trick in
+    :func:`legoesm.core._smagorinsky_visc.compute_smagorinsky_ah_2d`.
+    """
+    safe = jnp.where(strain_mag_sq > 0.0, strain_mag_sq, 1.0)
+    return jnp.where(strain_mag_sq > 0.0, jnp.sqrt(safe), 0.0)
+
+
 # --------------------------------------------------------------------------- #
 def lasd_cs2(uc, vc, wc, S11, S22, S33, S12, S13, S23, Smag,
              delta, cs_max: float = 1.0, layout=None) -> jax.Array:
@@ -478,8 +492,8 @@ def lasd_cs2(uc, vc, wc, S11, S22, S33, S12, S13, S23, Smag,
 
     (S11h, S11d), (S22h, S22d), (S33h, S33d) = F12(S11), F12(S22), F12(S33)
     (S12h, S12d), (S13h, S13d), (S23h, S23d) = F12(S12), F12(S13), F12(S23)
-    S_h = jnp.sqrt(2.0*(S11h**2+S22h**2+S33h**2+2.0*(S12h**2+S13h**2+S23h**2)))
-    S_d = jnp.sqrt(2.0*(S11d**2+S22d**2+S33d**2+2.0*(S12d**2+S13d**2+S23d**2)))
+    S_h = safe_sqrt_strain(2.0*(S11h**2+S22h**2+S33h**2+2.0*(S12h**2+S13h**2+S23h**2)))
+    S_d = safe_sqrt_strain(2.0*(S11d**2+S22d**2+S33d**2+2.0*(S12d**2+S13d**2+S23d**2)))
     (SS11h, SS11d), (SS22h, SS22d) = F12(Smag*S11), F12(Smag*S22)
     (SS33h, SS33d), (SS12h, SS12d) = F12(Smag*S33), F12(Smag*S12)
     (SS13h, SS13d), (SS23h, SS23d) = F12(Smag*S13), F12(Smag*S23)
