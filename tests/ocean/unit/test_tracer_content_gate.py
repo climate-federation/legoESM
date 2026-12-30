@@ -149,12 +149,17 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
 def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
     """Explicit and implicit form of ``K33 dT/dz`` agree in a short step of the model; a
     form counted twice, or lost, would differ by the whole term.  The last two levels are
-    left out: there the two forms take the distance between cell centres differently."""
+    left out: above a partial bottom cell the explicit form divides by the distance of full
+    cells, the vertical solve by the true, shorter one, so it mixes more there."""
     from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
         compute_isoneutral_K33_latlon)
     from legoesm.ocean.physics.vertical_mixing import (
         build_dz_half, implicit_vertical_diffusion_ocean)
     cfg = GMRediConfig(slope_scheme=scheme, kappa_GM=0.0, kappa_Redi=1.0e5)
+    with pytest.raises(ValueError, match="implicit_K33 requires"):          # nor lost
+        model, _, z, _, _ = _latlon(dict(gm_redi=cfg._replace(implicit_K33=True),
+                                         implicit_vertical_mixing=False))
+        model(z)
     out = {}
     for implicit in (False, True):
         model, state, z, _, conf = _latlon(dict(gm_redi=cfg._replace(implicit_K33=implicit)))

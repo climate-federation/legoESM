@@ -6317,6 +6317,11 @@ class LatLonCGridOceanModel:
         # added (the backward-Euler RHS).  With explicit vertical mixing there
         # is no implicit solve to host it; reject the combination rather than
         # silently applying the forcing explicitly (dispatch discipline).
+        if (config.gm_redi is not None and config.gm_redi.implicit_K33
+                and not config.implicit_vertical_mixing):
+            raise ValueError(
+                "gm_redi.implicit_K33 requires implicit_vertical_mixing=True: the vertical "
+                "solve applies the part of Redi that the explicit operator leaves out.")
         if config.surface_forcing_implicit and not config.implicit_vertical_mixing:
             raise ValueError(
                 "surface_forcing_implicit=True requires "

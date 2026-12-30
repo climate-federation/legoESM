@@ -6193,8 +6193,10 @@ def compute_realized_signed_conversions(
             # K_33 vertical isoneutral diagonal (dropped from the explicit F_z when
             # implicit) — its dynamic-enthalpy dissipation is part of Veros's
             # P_diss_iso (diffusion.py:274-278).  K_33 = 0.25·kappa_Redi·Σ taper·S².
+            # The fluxes above are the triads' whatever the scheme, so is their diagonal.
             K33 = compute_isoneutral_K33_latlon(
-                T, S, eta, H_bathy, grid, z_coord, cfg, eos=eos,
+                T, S, eta, H_bathy, grid, z_coord,
+                cfg._replace(slope_scheme="triads"), eos=eos,
                 eos_linear=eos_linear, mask=mask, rho_0=rho_0, g=g,
                 kappa_redi_override=kappa_redi,
                 # #1226: same wall masks as this function's flux path.
