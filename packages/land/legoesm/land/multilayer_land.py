@@ -2220,6 +2220,7 @@ def _step_multilayer_land_impl(
     _less_evap = richards_out.flux_top - _flux_solve
     evap_bare = evap_bare - _less_evap * rho_w
     flux_top = flux_top + _less_evap
+    richards_out = richards_out._replace(flux_top=flux_top)      # of ice and liquid, as theta below
     if _ice is not None:
         _wet = richards_out.theta_new + _ice
         richards_out = richards_out._replace(
