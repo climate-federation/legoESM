@@ -9,10 +9,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.land import multilayer_land
 from legoesm.land.multilayer_land import seed_snow_layers, step_multilayer_land_with_diagnostics
 from legoesm.land.snow_column import SnowColumnConfig
+from legoesm.land.surface_water import covered_fraction
 from legoesm.surface_albedo import snow_cover_fraction
+from tests.land.test_layered_snowpack import _assert_store_step_closes
 from tests.land.unit.test_plant_types import _BARE, _COLD, _CROP, _lp, _snowy, _start, _surface
 
 pytestmark = pytest.mark.skipif(
@@ -86,6 +89,27 @@ def test_patchy_snow_in_the_sun_lasts_longer():
     assert (own.T_soil[:, 0] > shared.T_soil[:, 0]).all()
     deep = [_run(h, 900.0) for h in ("own", "shared")]
     np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, atol=1e-5)
+
+
+def test_puddles_freeze_by_the_cold_air():
+    """Water on ground just above freezing in air at -8 C: with a surface of its own it freezes into
+    the snow (CLM5 ``hs_h2osfc``), else only once the soil is frozen; as much as that surface loses to
+    the air, within a fifth (the soil takes some).  Water and energy close."""
+    lp = _LP()._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2))
+    night = _SUNNY._replace(T_lowest=jnp.full(3, 265.0), sw_down=jnp.zeros(3), cos_zenith=jnp.zeros(3),
+                            lw_down=jnp.full(3, 220.0), q_lowest=jnp.full(3, 0.0015))
+    frozen = {}
+    for heat in ("own", "shared"):
+        cfg = _snowy(2)._replace(snow_ground_heat=heat, surface_water_scheme="clm5")
+        s = seed_snow_layers(_start(cfg, 273.4, snow=4.0)._replace(surface_water=jnp.full(3, 0.01)), cfg)      # const-ok: just above freezing
+        s1, r, _, so = _step(s, night, cfg, lp)
+        _assert_store_step_closes(cfg, s, s1, r, so, night)
+        frozen[heat] = 1000.0 * np.asarray(s.surface_water - s1.surface_water)
+        loses = so.surface_conductance * (constants.T_freeze - so.surface_conductance_T_ref) - so.G_soil
+    wet = covered_fraction(jnp.full(3, 0.01), jnp.full(3, 0.2)) * (1.0 - snow_cover_fraction(jnp.full(3, 4.0), cfg.land_albedo))
+    want = np.asarray(wet * loses) * 1800.0 / constants.L_f
+    assert (frozen["own"][:2] > 5.0 * np.abs(frozen["shared"][:2])).all(), frozen
+    np.testing.assert_allclose(frozen["own"][:2], want[:2], rtol=0.2)
 
 
 def test_refused_where_it_would_not_act():

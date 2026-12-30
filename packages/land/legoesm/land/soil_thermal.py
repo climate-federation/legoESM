@@ -867,13 +867,15 @@ def solve_snow_soil_thermal(
     sub-step then solves :func:`robin_ground_flux`, the skin capped at freezing
     inside, so melting snow keeps the flux of a surface at 0 C.
 
-    ``pond``: ``(water, cover, smoothing)``, water [m, cell mean] that stands at
+    ``pond``: ``(water, cover, smoothing, to_air)``, water [m, cell mean] that stands at
     ``T_freeze`` on the part ``cover`` of the cell.  While the top soil layer is below
     freezing it draws heat from that water through half its depth and half the layer
-    (CLM5 ``tk_h2osfc``), and the water freezes by exactly that heat, never more than there
-    is.  The answers of the column and of the surface flux to that heat are solved with it, so
-    the soil stays below freezing.  ``smoothing``: width [K] of its onset and relative band of
-    its limit.
+    (CLM5 ``tk_h2osfc``); ``to_air`` [W/m^2 of the water, or None] is what the water's own
+    surface at ``T_freeze`` loses to the air (CLM5 ``hs_h2osfc``; negative: gains).  The water
+    freezes by the sum, never more than there is, and gives its heat of fusion to the top soil
+    layer, which bears the surface flux of the whole bare part.  The answers of the column and
+    of the surface flux to that heat are solved with it.  ``smoothing``: width [K] of its onset
+    and relative band of its limit.
 
     ``own_light`` ``(ncol, ns + 1)`` [W/m^2, cell mean]: pack and bare soil each have their OWN
     surface (CLM5 ``hs_top_snow``, ``hs_soil``).  ``own_light`` is the sunlight each snow layer
@@ -905,7 +907,7 @@ def solve_snow_soil_thermal(
     T_s, T_g = T_snow, T_soil
     robin = jnp.zeros_like(G_surface)
     if pond is not None:
-        left, pond_cover, _width = pond
+        left, pond_cover, _width, _to_air = pond
         _to_freeze = constants.rho_water * _L_F_FREEZE                 # J/m^3
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
@@ -955,10 +957,11 @@ def solve_snow_soil_thermal(
             G = _skin_flux(T_new)
         if pond is not None:
             answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
-            across = pond_cover / (
-                0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
+            resists = 0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0]
+            across = pond_cover / resists
+            _below = constants.T_freeze + (0.0 if _to_air is None else _to_air * resists)
             gives = jnp.zeros_like(left)
-            # The heat is what the soil draws at the temperature this heat leaves it at; exact at
+            # The heat is what soil and air draw at the temperature this heat leaves the soil at; exact at
             # once in a linear column, Newton steps where the surface flux answers over the cap.
             for _ in range(1 if skin_ref is None else _FREEZE_NEWTON_STEPS):
                 T_top, per_heat = T_new[:, ns], answer[:, ns]       # without the heat; per unit
@@ -967,8 +970,7 @@ def solve_snow_soil_thermal(
                                     (gives,), (jnp.ones_like(gives),))
                     T_top = T_top + (G - gives * dG) * dT_dG[:, ns]
                     per_heat = per_heat + dG * dT_dG[:, ns]
-                cold = positive_part_c1(constants.T_freeze - T_top,
-                                        1.0 / _width if _width else jnp.inf)
+                cold = positive_part_c1(_below - T_top, 1.0 / _width if _width else jnp.inf)
                 gives = min_rel(across * cold / (1.0 + across * per_heat),
                                 left * _to_freeze / dt_sub, _width)
             T_new = T_new + gives[:, None] * answer

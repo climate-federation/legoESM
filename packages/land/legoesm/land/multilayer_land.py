@@ -1199,6 +1199,7 @@ def _step_multilayer_land_impl(
     _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
     _own_light = None        # snow_ground_heat "own": sunlight of each snow layer and the soil
+    _bare_light = None       # and of a square metre of bare ground beyond the mean
     if config.snow_ground_heat not in ("shared", "own"):
         raise ValueError(f"Unknown MultiLayerLandConfig.snow_ground_heat "
                          f"{config.snow_ground_heat!r}; expected 'shared' or 'own'.")
@@ -1369,13 +1370,15 @@ def _step_multilayer_land_impl(
                 # Sunlight [W/m2 of the cell] beyond the ground's mean: the layers below the
                 # snow's top take what reaches them, the soil that through the snow and that beside
                 # it, each by its own brightness; the top layer the rest (less, snow is bright).
-                _below = 0.0
+                _below = _bare_light = 0.0
                 for ib, x in enumerate((_light.par_ground, _light.sw_ground - _light.par_ground)):
                     _down = jnp.sum(_share * x, axis=1) / jnp.maximum(1.0 - _ground_bands[ib], 1e-6)
                     _dif = _diffuse_share(forcing, ib)[:, None]
                     _takes = (1.0 - _dif) * _snow_takes[:, ib, 0, 1:] + _dif * _snow_takes[:, ib, 1, 1:]
-                    _below = _below + _down[:, None] * (f_snow[:, None] * _takes).at[:, -1].add(
-                        (1.0 - f_snow) * (_ground_bands[ib] - _soil_bands[ib]))
+                    _bare = _down * (_ground_bands[ib] - _soil_bands[ib])
+                    _bare_light = _bare_light + _bare
+                    _below = _below + (_down * f_snow)[:, None] * _takes
+                    _below = _below.at[:, -1].add((1.0 - f_snow) * _bare)
                 # none on an ice sheet: one brightness, and its snow takes no heat
                 _below = jnp.where(((lp.ice_sheet > 0.0) | _firn)[:, None], 0.0, _below)
                 _own_light = jnp.concatenate([-jnp.sum(_below, 1, keepdims=True), _below], axis=1)
@@ -2096,7 +2099,9 @@ def _step_multilayer_land_impl(
             state.surface_water,
             beside_snow(covered_fraction(state.surface_water, land_params.topographic_slope_deg),
                         f_pack, config.surface_water_smoothing),
-            config.surface_water_smoothing)
+            config.surface_water_smoothing,
+            None if _bare_light is None else surface_out.surface_conductance * (
+                constants.T_freeze - surface_out.surface_conductance_T_ref) - _G0 - _bare_light)
         T_pack_solved, T_soil_new, _robin_flux, *_unfrozen = solve_snow_soil_thermal(
             pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
             config.hydraulics, config.thermal, _G0, dt,
