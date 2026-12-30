@@ -315,8 +315,8 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
     def unobserved(values, rows, start, january):
-        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for _, batch, *_ in rows], axis=0)
-        return real(values, [(begins, batch, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for begins, batch, target, weight, light in rows], start, january)
+        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for _, _, batch, *_ in rows], axis=0)
+        return real(values, [(*which, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for *which, target, weight, light in rows], start, january)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in 'ab')
@@ -336,6 +336,23 @@ def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit(
     used = {**slopes, 'initial': {k: a * is_first for k, a in slopes['initial'].items()}}
     expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit[:-1].mean())
     np.testing.assert_allclose(T.steepness(slopes, values, is_first, misfit), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize('kind', ['value', 'slope'])
+def test_a_column_without_a_year_leaves_no_trace(cfg, tmp_path, monkeypatch, kind):
+    """The column before 2001 runs through 2005.  Where that year is not finite, in its value or only in its slope, 2004 and 2005 are left out and 2001 is not."""
+    monkeypatch.setattr(T, 'FAILED_SHARE', .05)
+    in_a_row = T.years_in_a_row
+    monkeypatch.setattr(T, 'years_in_a_row', lambda update, *a: in_a_row(update + 1, *a))
+    world = cfg['world']; places = T.training_places(cfg, world); mark = world.forcing(2005, places)[0, 7]
+    def balance(values, batch, start):
+        monthly, shares, end = leaf_balance(values, batch, start)
+        there, leaf = batch.forcing[0] == mark, monthly['LAI']
+        monthly['LAI'] = jnp.where(there, jnp.nan, leaf) if kind == 'value' else leaf + jnp.where(there, jnp.sqrt(jnp.where(there, 0., 1.) * leaf), 0.)      # the root of 0 has no slope
+        return monthly, shares, end
+    monkeypatch.setattr(T, 'forward_year', balance)
+    T.train({**cfg, 'updates': 1, 'window': 2, 'series': 3}, tmp_path)
+    assert rows(tmp_path)[0]['left_out'] == [[2004, int(places[7])], [2005, int(places[7])]]
 
 
 def test_too_many_failures_stop_the_fit_and_keep_the_last_checkpoint(cfg, tmp_path):
@@ -858,13 +875,13 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     # Two years in a row: columns 0-4 go through 2001 and 2002, columns 5-9 have no year and then 2001, which they begin from January.
     values = {**values, 'initial': {k: jnp.full(10, .2) for k in T.INITIAL_POOLS}}
     january = jax.tree.map(lambda a: 1.1 * a, start)
-    rows = [(np.arange(10) < 5, batch, observed, {k: w * (np.arange(10) < 5) for k, w in weight.items()}, light),
-            (np.arange(10) >= 5, ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
+    rows = [(np.arange(10) < 5, np.arange(10) < 5, batch, {k: np.where(np.arange(10) < 5, v, np.nan) for k, v in observed.items()}, weight, light),
+            (np.arange(10) >= 5, np.ones(10, bool), ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
     misfit = eqx.filter_jit(T.misfit_in_a_row)
     total, (each, _, ends) = misfit(values, rows, start, january)
     np.testing.assert_allclose(total, sum(np.sum(e) for e in each.values()), rtol=1e-12)
     assert all(e.shape == (2, 10) and np.all(e[0, 5:] == 0) for e in each.values())
-    alone = T.run_year(values, rows[0][1], jax.tree.map(lambda a: jnp.concatenate((a[5:], a[5:])), january))[2]        # 2001 in the first five columns
+    alone = T.run_year(values, rows[0][2], jax.tree.map(lambda a: jnp.concatenate((a[5:], a[5:])), january))[2]        # 2001 in the first five columns
     np.testing.assert_allclose(ends[1][1].C_wood[5:], alone[1].C_wood[:5], rtol=1e-12)
     for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
         moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023

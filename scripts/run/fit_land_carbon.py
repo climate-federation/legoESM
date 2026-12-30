@@ -375,13 +375,15 @@ def misfit_in_a_row(values, rows, start, january):
 
     A gradient through one year alone does not see that leaves of several years carry its changes on: with it the fit gave conifers
     needles that are shed every year.  ``rows``: for every year which columns begin the first year of the fit in it (they start from
-    ``january`` with the fitted pools), and the inputs of :func:`misfit`.
+    ``january`` with the fitted pools), which have a year at all, and the inputs of :func:`misfit`.
     """
-    parts = []
-    for k, (begins, batch, observed, weight, light) in enumerate(rows):
+    parts, column = [], lambda mark, a: mark.reshape((-1,) + (1,) * (a.ndim - 1))
+    for k, (begins, real, batch, observed, weight, light) in enumerate(rows):
         if k > 0:
-            start = jax.tree.map(lambda a, b: jnp.where(begins.reshape((-1,) + (1,) * (a.ndim - 1)), b, a), start, january)
+            start = jax.tree.map(lambda a, b: jnp.where(column(begins, a), b, a), start, january)
         own = {**values, 'initial': {name: jnp.where(begins, v, 0.) for name, v in values['initial'].items()}}
+        # No slope comes back from a column without a year, not even one that is not finite.
+        own, start = jax.tree.map(lambda a: jnp.where(column(real, a), a, jax.lax.stop_gradient(a)), (own, start))
         total, (each, _, shares, start) = misfit(own, batch, start, observed, weight, light)
         parts.append((total, each, shares, start))
     total, each, shares, ends = zip(*parts, strict=True)
@@ -798,19 +800,18 @@ def train(cfg, out, stop_at=np.inf):
             print(f'stopping before update {update}: not enough time left', flush=True)
             return
         ys = layout(update)
-        begins = np.repeat(ys == 0, n, axis=1)
+        begins, real = np.repeat(ys == 0, n, axis=1), np.repeat(ys >= 0, n, axis=1)
         is_first = begins.any(0)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
-        def row(first, one):                                   # a column without a year (-1) runs through the last one, with nothing observed
+        def row(first, there, one):                            # a column without a year (-1) runs through the last one, with nothing observed
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
             seen, weigh, glow = jax.tree.map(beside, (observed, weight, light))
-            return (first, ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction),
-                    {name: np.where(np.repeat(one >= 0, n), a, np.nan) for name, a in seen.items()}, weigh, glow)
+            return (first, there, ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction),
+                    {name: np.where(there, a, np.nan) for name, a in seen.items()}, weigh, glow)
         side = lambda chosen: jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in chosen))
-        (_, (each, shares, ends)), g = misfit_gradient(values, [row(*r) for r in zip(begins, ys, strict=True)], side(ys[0]),
+        (_, (each, shares, ends)), g = misfit_gradient(values, [row(*r) for r in zip(begins, real, ys, strict=True)], side(ys[0]),
                                                        side([0] * series) if window > 1 else None)
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        real = np.repeat(ys >= 0, n, axis=1)
         bad, total = (broken(shares) & real).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
         steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
