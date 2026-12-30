@@ -605,16 +605,16 @@ def _snowy_canopy_share(snocan, lp, lai, swe, config, depth):
         _canopy_snow_params(config), config.canopy_snow)
 
 
-def _pack_albedo(pack, lp, forcing, config):
+def _pack_albedo(pack, lp, forcing, config, *, layers=False):
     """``(ncol, band, light)`` brightness of the snow layers over the soil of ``lp``; None
-    where the snow's brightness follows its age."""
+    where the snow's brightness follows its age.  ``layers``: with what each layer absorbs."""
     if config.snow_scheme != "layered" or config.snow_column.albedo == "age":
         return None
     if pack.radius is None:
         raise ValueError("snow_column.albedo='snicar' needs the grains of the snow layers in the "
                          "state; build it with init_multilayer_land_state or seed_snow_layers")
     return snow_albedo_by_band(pack, forcing.cos_zenith, jnp.stack([lp.ALB_VIS, lp.ALB_NIR], axis=-1),
-                               config.snow_column)
+                               config.snow_column, layers=layers)
 
 
 def _snowy_ground(snow, snow_age, by_band, lat, config):
@@ -1199,15 +1199,17 @@ def _step_multilayer_land_impl(
     _alpha_applied = None    # set by the two-leaf branch: one albedo, absorbed + exported
     _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
-    _to_snow = None          # snow_ground_heat "own": sunlight the snow takes beyond its share
+    _own_light = None        # snow_ground_heat "own": sunlight of each snow layer and the soil
     if config.snow_ground_heat not in ("shared", "own"):
         raise ValueError(f"Unknown MultiLayerLandConfig.snow_ground_heat "
                          f"{config.snow_ground_heat!r}; expected 'shared' or 'own'.")
     if config.snow_ground_heat == "own" and not (
-            layered and config.albedo_by_band and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            layered and scc.albedo == "snicar" and config.snow_albedo_feedback and config.albedo_by_band
+            and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
             and _sw_scheme == "clm5" and config.surface_scheme.implicit_ground_flux):
-        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered', albedo_by_band and the "
-                         "two-leaf canopy with sw_scheme='clm5' and implicit_ground_flux")
+        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered' with the brightness of "
+                         "snicar, snow_albedo_feedback, albedo_by_band and the two-leaf canopy with "
+                         "sw_scheme='clm5' and implicit_ground_flux")
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
         # advances soil thermal tentatively between passes.  These run before
@@ -1220,7 +1222,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_pack, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, linear=True, to_snow=_to_snow)
+                    config.hydraulics, config.thermal, G, dt_, linear=True, own_light=_own_light)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_pack)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -1320,7 +1322,9 @@ def _step_multilayer_land_impl(
         if (config.snow_albedo_feedback and lat is not None
                 and lp is not None and hasattr(lp, "ALB_VIS")):
             _snow_by_band = _pack_albedo(_state_pack(state) if layered else None, lp, forcing,
-                                         config)
+                                         config, layers=config.snow_ground_heat == "own")
+            if config.snow_ground_heat == "own":
+                _snow_by_band, _snow_takes = _snow_by_band
             _band = _snowy_ground(snow, snow_age, _snow_by_band, lat, config)
             _vis, _nir = (lambda a, ib=ib: _band(a, ib, _diffuse_share(forcing, ib))
                           for ib in (0, 1))
@@ -1361,16 +1365,19 @@ def _step_multilayer_land_impl(
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
             if config.snow_ground_heat == "own":
-                # Sunlight [W/m2 of the cell] the snow takes beyond its area share of the
-                # ground's: f (1 - f) (S_snow - S_soil), S = (1 - own brightness) times the light
-                # that reaches the ground; < 0 for snow brighter than the soil.
-                _to_snow = (1.0 - f_snow) * sum(
-                    jnp.sum(_share * x, axis=1) * (soil - ground) / jnp.maximum(1.0 - ground, 1e-6)
-                    for x, soil, ground in zip(
-                        (_light.par_ground, _light.sw_ground - _light.par_ground),
-                        _soil_bands, _ground_bands))
+                # Sunlight [W/m2 of the cell] beyond the ground's mean: the layers below the
+                # snow's top take what reaches them, the soil that through the snow and that beside
+                # it, each by its own brightness; the top layer the rest (less, snow is bright).
+                _below = 0.0
+                for ib, x in enumerate((_light.par_ground, _light.sw_ground - _light.par_ground)):
+                    _down = jnp.sum(_share * x, axis=1) / jnp.maximum(1.0 - _ground_bands[ib], 1e-6)
+                    _dif = _diffuse_share(forcing, ib)[:, None]
+                    _takes = (1.0 - _dif) * _snow_takes[:, ib, 0, 1:] + _dif * _snow_takes[:, ib, 1, 1:]
+                    _below = _below + _down[:, None] * (f_snow[:, None] * _takes).at[:, -1].add(
+                        (1.0 - f_snow) * (_ground_bands[ib] - _soil_bands[ib]))
                 # none on an ice sheet: one brightness, and its snow takes no heat
-                _to_snow = _on_node(jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow))
+                _below = jnp.where(((lp.ice_sheet > 0.0) | _firn)[:, None], 0.0, _below)
+                _own_light = jnp.concatenate([-jnp.sum(_below, 1, keepdims=True), _below], axis=1)
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         # What a unit of pore humidity adds to the efficiency of the ground's evaporation.
         _per_humidity = (1.0 if config.soil_evap_series_resistance
@@ -2106,7 +2113,7 @@ def _step_multilayer_land_impl(
             skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
-            return_robin_flux=True, pond=_standing, to_snow=_to_snow)
+            return_robin_flux=True, pond=_standing, own_light=_own_light)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2].  The semi-implicit

@@ -735,14 +735,15 @@ def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, du
             config.optics_table))
 
 
-def snow_albedo_by_band(state: SnowColumnState, mu, ground, config: SnowColumnConfig):
+def snow_albedo_by_band(state: SnowColumnState, mu, ground, config: SnowColumnConfig, *, layers=False):
     """Brightness ``(ncol, 2 bands, direct and diffuse light)`` of the snow of a pack over
-    ground of brightness ``ground`` (ncol, 2 bands); ``mu``: cosine of the zenith angle."""
+    ground of brightness ``ground`` (ncol, 2 bands); ``mu``: cosine of the zenith angle.
+    ``layers``: with what each layer absorbs (:func:`snow_optics.snow_layer_albedo`)."""
     mass = state.swe_ice + state.swe_liq
     per_mass = [jnp.where(mass > _EPS, x / jnp.where(mass > _EPS, mass, 1.0), 0.0)
                 for x in (state.soot, state.dust)]
     return snow_layer_albedo(mass, state.radius, mu, ground, soot_species(*per_mass),
-                             config.optics_table)
+                             config.optics_table, layers=layers)
 
 
 def step_snow_column(
