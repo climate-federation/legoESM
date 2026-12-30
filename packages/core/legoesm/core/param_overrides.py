@@ -44,7 +44,9 @@ def is_active(x) -> bool:
     """Is the term with coefficient ``x`` built?  A plain number: ``x > 0``.
 
     A traced (trained) coefficient has no truth value, so its term is always
-    built.  A term linear in the coefficient is then exactly 0 at 0; where the
-    coefficient is divided by, the trainer must keep it above 0.
+    built, also at 0.  Keep a trained coefficient above 0: some terms divide by
+    it, and a switch may also choose the code path of other terms (the ocean's
+    shared core does not take every drag), so a traced 0 need not give the
+    result of a plain 0.
     """
     return isinstance(x, jax.core.Tracer) or bool(x > 0)
