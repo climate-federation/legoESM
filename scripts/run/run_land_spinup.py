@@ -238,7 +238,7 @@ def main(argv=None) -> int:
         # lax.scan (step_multilayer_land output) requires — the restart only
         # round-trips the core fields; the optional structural fields are None.
         _template = init_multilayer_land_state(ncol, config, T_init=288.0)
-        state = merge_land_restart_into_template(loaded, _template)
+        state = merge_land_restart_into_template(loaded, _template, config)
         state, _conv = convert_ic_soil_water(
             state, meta, config.hydraulics, _hyd_stamp, soil_dz,
             land_mask=land_mask,

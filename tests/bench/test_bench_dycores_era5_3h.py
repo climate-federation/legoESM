@@ -120,7 +120,8 @@ def test_every_start_keeps_its_own_air_mass(tmp_path):
     core, n, dt = "spectral_h", 21, 450.0
     grid, sigma = _grid(core, n), bench.levels(jnp.float64)
     model = create_atmosphere_dycore(bench.make_config(core, n, dt, "fp64"), grid, sigma)
-    args = SimpleNamespace(core=core, resolution=n, dt=dt, hours=dt / 3600, precision="fp64")
+    args = SimpleNamespace(core=core, resolution=n, dt=dt, hours=dt / 3600, precision="fp64",
+                           hybrid_implicit=False)
     area = np.asarray(grid.grid_area).reshape(-1)
     for p_s in (1.0e5, 0.98e5):
         out = tmp_path / f"{p_s}.npz"
