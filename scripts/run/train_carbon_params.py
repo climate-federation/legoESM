@@ -1941,16 +1941,21 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         with_biomass=args.with_biomass, with_lai=args.with_lai,
         with_d13c=args.with_d13c)
     if args.with_d13c:
+        # The stomata fields move only C3 places, leakiness only C4 places: a
+        # pathway with no observed place is not trained.
         from legoesm.land.carbon.d13c_observations import c4_archetype_mask
-        seen = (c4_archetype_mask(target_bundle["table"].pft_id)
-                & (np.asarray(target_bundle["cover_weight"]) > 0)
+        c4 = c4_archetype_mask(target_bundle["table"].pft_id)
+        seen = ((np.asarray(target_bundle["cover_weight"]) > 0)
                 & (np.asarray(target_bundle["losses"]["d13c"].mask) > 0))
-        if not seen.any():
-            print("[preflight] no observed C4 archetype: C4 leakiness is not trained",
-                  flush=True)
-            initial_params = _filter_params(
-                initial_params, {c.name for c in initial_params.constraints}
-                - {f"{D13C_SCHEME_KEY}.{f}" for f in D13C_LEAKINESS_FIELDS})
+        for pathway, here, scheme, fields in (
+                ("C3", ~c4, STOMATA_SCHEME_KEY, STOMATA_WUE_FIELDS),
+                ("C4", c4, D13C_SCHEME_KEY, D13C_LEAKINESS_FIELDS)):
+            if not (seen & here).any():
+                print(f"[preflight] no observed {pathway} archetype: {fields} not "
+                      "trained", flush=True)
+                initial_params = _filter_params(
+                    initial_params, {c.name for c in initial_params.constraints}
+                    - {f"{scheme}.{f}" for f in fields})
     params = initial_params
     n_sif = sum(c.name.startswith(SIF_SCHEME_KEY + ".") for c in params.constraints)
     # d13c stream trains TWO schemes: C3 stomata WUE (land.stomata) + C4 leakiness (land.d13c).
