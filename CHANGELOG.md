@@ -97,6 +97,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Sea ice in `run_omip_core2.py`: sea water freezes at the point of its own surface salinity by default
+  (#3483).** The fixed -1.8 C cooled water fresher than about 32.8 PSU below its freezing point. New
+  default `unesco` for `--prognostic-sea-ice` (both time loops) and for `--freeze-floor` / `--ice-thermo`.
+  `--ice-freeze-scheme constant` / `--freeze-scheme constant` give the old value; the job scripts that
+  reproduce or extend an older run name it. Restarts record the scheme and warn when it changes.
+  **Results change.**
+
 - **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
   (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
   Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
