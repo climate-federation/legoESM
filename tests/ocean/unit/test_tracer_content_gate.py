@@ -33,6 +33,8 @@ LATLON = {
     "GM/Redi triads": dict(gm_redi=GMRediConfig(slope_scheme="triads")),
     "GM/Redi nemo_iso_lap": dict(gm_redi=GMRediConfig(slope_scheme="nemo_iso_lap", kappa_GM=0.0)),
 }
+# K_h large enough that the rows at 67.5 degrees mix implicitly
+POLAR = {"polar filter": dict(use_polar_filter=True, K_h=5.0e8, gm_redi=GMRediConfig())}
 MPAS = {
     "advection only": {},
     "K_h": dict(K_h=1.0e5),
@@ -92,7 +94,7 @@ class _Case:
     """One step of ``core`` with the option ``name``, on the same water every time."""
 
     def __init__(self, core, name):
-        model, state, z, area, cfg = core((MPAS if core is _mpas else LATLON)[name])
+        model, state, z, area, cfg = core((MPAS if core is _mpas else {**LATLON, **POLAR})[name])
         rng = np.random.default_rng(0)
         self.wet = wet = np.asarray(state.land_mask.data) > 0.5
         self.H = jnp.asarray(np.where(wet, rng.uniform(300.0, 3000.0, wet.shape), 0.0))
@@ -123,7 +125,7 @@ def _advection_only(core):
 
 
 @pytest.mark.parametrize("core, name", [(c, n) for c in (_latlon, _tripole) for n in LATLON]
-                         + [(_tripole_pivot, "K_h and K_bih")]
+                         + [(_latlon, "polar filter"), (_tripole_pivot, "K_h and K_bih")]
                          + [(_mpas, n) for n in MPAS])
 def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
