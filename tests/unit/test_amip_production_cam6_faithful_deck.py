@@ -26,7 +26,7 @@ _CAM6 = {
     "land_canopy_two_stream_albedo": True, "surface_albedo_by_band": True,
     "land_soil_heat_scheme": "clm5", "land_soil_water_scheme": "clm5",
     "land_plant_water_stress": "hydraulics", "land_snow_scheme": "layered", "land_snow_layers": "clm5",
-    "land_ground_exchange": "clm5",
+    "land_ground_exchange": "clm5", "land_rain_snow_split": "clm5",
     "land_canopy_plant_types": 5, "land_canopy_plant_constants": "clm5",
     "land_canopy_sw_scheme": "clm5", "land_snow_albedo_scheme": "snicar",
     "land_canopy_compact_initial_passes": 5, "land_canopy_compact_batch_size": 1024,

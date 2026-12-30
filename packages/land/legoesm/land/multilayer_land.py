@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import smooth_max_c1
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
@@ -705,6 +705,37 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
         fcansno=fcansno)
 
 
+# --- CLM5's split of rain and snow (CESM 2.1 namelist precip_repartition_*) ---
+_ALL_SNOW_C = 0.0            # the lowest air at which everything falls as snow [degC]
+_ALL_SNOW_ICE_SHEET_C = -2.0
+_RAIN_RAMP_K = 2.0           # warmer than that by this much: everything is rain
+
+
+def resort_precipitation(forcing, config):
+    """``(forcing, heat)`` with rain and snow sorted again by the temperature of the lowest
+    air, as CLM5 does (atm2lndMod.F90 partition_precip): all snow up to 0 degC, all rain from
+    2 degC, linear between (ice sheets, ``thermal.firn_ground``: -2 to 0 degC).
+
+    The sum stays.  ``heat`` [W/m2, positive up] is the heat of fusion of what changed: rain
+    that becomes snow gives it to the air, snow that becomes rain takes it, so that air and
+    land together keep their energy.  KNOWN DIFFERENCE: the corners of the ramp are rounded
+    (``rain_snow_split_width`` w of the ramp: at most w/8 of the precipitation, there)."""
+    if config.rain_snow_split == "air":
+        return forcing, None
+    if config.rain_snow_split != "clm5":
+        raise ValueError(f"Unknown MultiLayerLandConfig.rain_snow_split "
+                         f"{config.rain_snow_split!r}; expected 'air' or 'clm5'.")
+    ice_sheet = config.thermal.firn_ground
+    all_snow = constants.T_freeze + (_ALL_SNOW_C if ice_sheet is None else jnp.where(
+        ice_sheet, _ALL_SNOW_ICE_SHEET_C, _ALL_SNOW_C))
+    width = config.rain_snow_split_width
+    rain = smooth_max_c1(smooth_min_c1(
+        (forcing.T_lowest - all_snow) / _RAIN_RAMP_K, 1.0, width), 0.0, width)
+    snow = forcing.precip_total * (1.0 - rain)
+    heat = constants.L_f * (snow - forcing.precip_snow)      # latent-ok: reference energy definition
+    return forcing._replace(precip_snow=snow), heat
+
+
 def _step_multilayer_land_impl(
     state: MultiLayerLandState,
     forcing: AtmToSurface,
@@ -740,6 +771,7 @@ def _step_multilayer_land_impl(
     the non-CLM-ML schemes and by forward-only runs.
     """
     lp = scale_leaf_traits(land_params, config)
+    forcing, _resorted_heat = resort_precipitation(forcing, config)
     T_soil = state.T_soil        # (ncol, n_layers)
     psi = state.psi_soil         # (ncol, n_layers)
     theta = state.theta_soil     # (ncol, n_layers)
@@ -2643,6 +2675,8 @@ def _step_multilayer_land_impl(
         state, new_state, response, surface_out, forcing, config, ncol,
         carbon_old=carbon_state, carbon_new=carbon_state_new,
         fallback_ok=_fallback_ok, albedo=alpha_start, albedo_bands=bands_start)
+    if _resorted_heat is not None:           # held columns too: they took the sorted snow
+        response = response._replace(shflx=response.shflx + _resorted_heat)
     if _canopy_snow_on:
         # A held column's store and fluxes were reverted: so is its diagnostic.
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(
