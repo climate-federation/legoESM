@@ -63,7 +63,7 @@ def _latlon(option, tripole=None):
     land = state.land_mask.data.at[0].set(0.0).at[5:7, 4].set(0.0)
     state = replace_land_mask(state, land if tripole else land.at[-1].set(0.0))
     cfg = LatLonCGridOceanConfig.from_flat(**{**dict(
-        use_conservation_fixer=False, fix_eta_drift=False, implicit_vertical_mixing=True,
+        use_conservation_fixer=False, fix_eta_drift=False, implicit_vertical_mixing=True, K_v=0.0,
         barotropic_solver="implicit_cn", enable_runtime_checks=False), **option})
     return lambda zc: LatLonCGridOceanModel(grid, zc, cfg), state, z, grid.area, cfg
 
@@ -84,7 +84,7 @@ def _mpas(option):
     mesh, z = create_voronoi_mesh(2), create_ocean_z_star(6, H_max=3000.0)
     state = rest_state_mpas_ocean(mesh, z)
     state = state._replace(land_mask=state.land_mask.replace(data=state.land_mask.data.at[7:9].set(0.0)))
-    cfg = MPASOceanConfig(use_conservation_fixer=False)._replace(**option)
+    cfg = MPASOceanConfig(use_conservation_fixer=False, K_v=0.0)._replace(**option)
     return lambda zc: MPASOceanModel(mesh, zc, cfg), state, z, mesh.areaCell, cfg
 
 
@@ -129,6 +129,9 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
     s0, s1 = case.run()
     assert np.abs(np.asarray(s1.eta.data - s0.eta.data)).max() > 1e-3    # water moves
+    for x in ("T", "S"):             # and carries tracer: no vertical mixing in this file
+        moved = np.abs(np.asarray(getattr(s1, x).data - getattr(s0, x).data))
+        assert moved[case.active].max() > 1e-6
     if name != "advection only":
         assert np.abs(np.asarray(s1.T.data) - _advection_only(core))[case.active].max() > 1e-6
     for a, b in ((1.0, 1.0), (s0.T.data, s1.T.data), (s0.S.data, s1.S.data)):
