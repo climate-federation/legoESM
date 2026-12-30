@@ -1370,7 +1370,8 @@ def _step_multilayer_land_impl(
                     for x, soil, ground in zip(
                         (_light.par_ground, _light.sw_ground - _light.par_ground),
                         _soil_bands, _ground_bands))
-                _to_snow = jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow)     # it has one brightness
+                # none on an ice sheet: one brightness, and its snow takes no heat
+                _to_snow = _on_node(jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow))
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
