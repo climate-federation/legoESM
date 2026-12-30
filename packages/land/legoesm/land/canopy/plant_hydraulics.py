@@ -10,8 +10,8 @@ that goes with that flow over the unstressed one; it multiplies the leaf capacit
 Potentials are heads of water [m], negative when dry, relative to free water at the same place; heights
 and depths enter as gravity.  Flows are kg m-2 s-1 per ground area, positive from soil to leaf.
 
-KNOWN DIFFERENCES from CLM5: a tissue below 0.5 % of its conductance keeps that rest (CLM5 sets it to 0,
-a jump); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
+KNOWN DIFFERENCES from CLM5: the conductance of a tissue follows its curve to the end (CLM5 cuts what is
+below 0.5 % of the largest to 0, a jump); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
 uppermost ``rootless_depth_m`` of the soil gives no water, CLM5's uppermost layer.
 """
 from __future__ import annotations
@@ -76,7 +76,7 @@ LEAF_AREA_PER_CARBON = (0.01, 0.01, 0.01, 0.02018, 0.019, 0.019, 0.0308, 0.0308,
 LOWEST_POTENTIAL_M = -1.0e5      # CLM5 smpmin: traces of water in frozen or bone-dry soil
 _M_TO_MM = 1000.0
 _BIOMASS_PER_CARBON = 2.0        # [g/gC]
-_MIN_ROOT_CARBON = 1.0           # [gC m-2] CLM5's least root mass
+_MIN_ROOT_CARBON = 1.0           # [gC m-3 soil] CLM5's least root density
 _MIN_CONDUCTANCE = 1.0e-16       # [1/s] CLM5's floor of the soil and root conductance
 _MAX_DRYNESS = 6.0               # suction over psi50 beyond which nothing flows (2**-1185)
 _MIN_STEM_AREA = 1.0e-3

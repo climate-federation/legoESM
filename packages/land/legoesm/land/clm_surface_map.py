@@ -227,7 +227,7 @@ _SURFDATA_LEVEL_BOTTOM_M = (0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.82
 _SAPRIC_DEPTH_M = 0.5
 _PEAT_THETA_SAT = (0.93, -0.1, 0.83)          # [m3/m3], at least
 _PEAT_B_CH = (2.7, 9.3, 12.0)                 # [-], at most
-_PEAT_SUCTION_SAT_M = (0.0103, -0.0002, 0.0101)   # [m], at most
+_PEAT_SUCTION_SAT_M = (0.0103, -0.0002, 0.0101)   # [m], at most: CLM5's own min(10.3 - 0.2 z / 0.5, 10.1)
 _PEAT_K_SAT_M_S = (2.8e-4, -2.799e-4)         # [m/s], at least the minerals'
 _PERCOLATION_THRESHOLD, _PERCOLATION_EXPONENT = 0.5, 0.139   # organic share above which its pores connect
 # scalar fallback Ch (PFT mean) for the rare no-grid path where the per-cell map

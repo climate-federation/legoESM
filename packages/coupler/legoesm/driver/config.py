@@ -4063,8 +4063,9 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"Unknown land_plant_water_stress {self.land_plant_water_stress!r}; "
                           "expected 'soil' or 'hydraulics'.")
         if self.land_plant_water_stress == "hydraulics" and not (
-                self.land_canopy_plant_constants == "clm5" and self.land_canopy_plant_types > 1):
-            errors.append("land_plant_water_stress='hydraulics' requires "
+                self.use_multilayer_land and self.land_canopy_plant_constants == "clm5"
+                and self.land_canopy_plant_types > 1):
+            errors.append("land_plant_water_stress='hydraulics' requires use_multilayer_land, "
                           "land_canopy_plant_constants='clm5' and land_canopy_plant_types > 1.")
         if self.land_soil_water_scheme not in ("reference", "clm5"):
             errors.append(f"Unknown land_soil_water_scheme {self.land_soil_water_scheme!r}; "

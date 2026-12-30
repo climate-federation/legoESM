@@ -666,13 +666,16 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     jump, lower, upper = x[:, 1:] - x[:, :-1], ((0, 0), (1, 0)), ((0, 0), (0, 1))
     # Heat capacity before the water came (rhs is C T_soil / dt, without any boundary term).
     had = rhs * dt / T_soil - c_w * gained
-    gave, got = jnp.maximum(draw, 0.0), c_w * jnp.maximum(-draw, 0.0)
-    root = jnp.sum(gave * x, -1, keepdims=True) / jnp.maximum(jnp.sum(gave, -1, keepdims=True), _FLOW_TURN_KG_M2**2)
+    # Roots carry ``got`` to drier layers; the others lend it at their old temperature.
+    gave, got = jnp.maximum(draw, 0.0), jnp.maximum(-draw, 0.0)
+    gave = gave / jnp.maximum(jnp.sum(gave, -1, keepdims=True), _FLOW_TURN_KG_M2**2)
+    lent = gave * jnp.sum(got, -1, keepdims=True)
+    root = jnp.sum(gave * x, -1, keepdims=True)
     moved = thomas_solve(
-        jnp.pad(-fall, lower), had + got + jnp.pad(fall, lower) + jnp.pad(rise, upper),
-        jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower) + got * (root - x))
+        jnp.pad(-fall, lower), had + c_w * (got - lent) + jnp.pad(fall, lower) + jnp.pad(rise, upper),
+        jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower) + c_w * got * (root - x))
     # Leaves the column per K of its layer: roots, base, and less what enters at the top.
-    out = (c_w * draw).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * flow[:, -1])
+    out = (c_w * (draw + got - lent)).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * flow[:, -1])
     fusion = moisture_fusion_heat_source(T_soil, theta_old, theta_new, dz, thermal_config, dt)
     E = lambda th: soil_layer_enthalpy(T_soil, th, dz, hydro_config, thermal_config)  # noqa: E731
     # Sensible heat a layer holds with its new water at its old temperature; the water came
@@ -681,8 +684,8 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     frozen = thomas_solve(
         jnp.pad(-coeff, lower), diag, jnp.pad(-coeff, upper),
         (fusion + (c_w * gained * x - held) / dt).at[:, 0].add(heat_top / dt))
-    return (_hold_delivered_heat(T_soil, T_soil + moved + frozen, theta_new, grid, hydro_config, thermal_config),
-            jnp.sum(got * (root - x - moved) - out * (x + moved), axis=-1))
+    return _hold_delivered_heat(T_soil, T_soil + moved + frozen, theta_new, grid, hydro_config,
+                                thermal_config), -jnp.sum(out * (x + moved), axis=-1)
 
 
 def solve_soil_thermal(

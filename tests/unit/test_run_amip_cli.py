@@ -6410,7 +6410,8 @@ def test_land_plant_water_stress_round_trip_and_refusal():
     assert on.land_plant_water_stress == "hydraulics" and "land_plant_water_stress" not in _errors_of(on)
     assert build("--land-plant-water-stress", "soil").land_plant_water_stress == "soil"
     assert "Unknown land_plant_water_stress" in _errors_of(on._replace(land_plant_water_stress="roots"))
-    for off in (dict(land_canopy_plant_types=1), dict(land_canopy_plant_constants="calibrated")):
+    for off in (dict(land_canopy_plant_types=1), dict(land_canopy_plant_constants="calibrated"),
+                dict(use_multilayer_land=False)):
         assert "land_plant_water_stress='hydraulics' requires" in _errors_of(on._replace(**off))
 
 

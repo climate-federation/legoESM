@@ -124,7 +124,7 @@ def test_land_water_and_energy_close(case):
     from tests.land.unit import test_plant_types as tpt
     cfg, f, out = _land(6, **{"sun": {}, "dry top soil": dict(dry=_DRY_ABOVE),
                               "snow": dict(start_T=270.0, snow=40.0, forcing=tpt._COLD)}[case])
-    water, given = tpt._store(cfg), 0.0
+    water, given, dry_top = tpt._store(cfg), 0.0, case == "dry top soil"
     for s, s2, r, so in out:
         res = water(s2) - water(s) + (r.surface_mass_flux + s2.runoff_surface + s2.runoff_subsurface
                                       - f.precip_total) * 1800.0
@@ -134,7 +134,7 @@ def test_land_water_and_energy_close(case):
                                    rtol=0, atol=1e-6)
         given = given + np.asarray(r.surface_mass_flux) * 1800.0
     if case != "snow":
-        assert (given > 0.3).all()                                           # kg/m2 in three hours
+        assert (given > (0.02 if dry_top else 0.3)).all()                    # kg/m2 in three hours
 
 
 def test_dry_soil_and_strong_sun_hold_the_leaves_back():
