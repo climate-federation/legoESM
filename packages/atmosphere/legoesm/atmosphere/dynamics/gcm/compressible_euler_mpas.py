@@ -119,6 +119,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     compute_exner_perturbation,
     moist_theta_factors,
 )
+from legoesm.core.smooth import rest_exact_abs
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
@@ -432,11 +433,6 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     return vertical_transport_mass_flux(u, 0.5 * (flux[c1] + flux[c2]), mass)
 
 
-def _smooth_abs(u, width):
-    """|u|, or ``hypot(u, width) - width`` (exactly 0 at rest) for ``width > 0``."""
-    return u ** 2 / (jnp.hypot(u, width) + width) if width > 0 else jnp.abs(u)
-
-
 def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, width):
     """Transport of w at the interfaces on continuity's mass fluxes [m/s²].
 
@@ -461,7 +457,7 @@ def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, wi
     m_e = 0.5 * (m_e[:, :-1] + m_e[:, 1:])
     q4, q3 = mpas_edge_reconstruction(w[:, 1:-1], coefs)
     div = divergence_cell_3d(jnp.concatenate(
-        [F * q4 + coef_3rd * m_e * _smooth_abs(F / m_e, width) * q3, F], axis=-1), mesh)
+        [F * q4 + coef_3rd * m_e * rest_exact_abs(F / m_e, width) * q3, F], axis=-1), mesh)
     n = F.shape[-1]
     dw_h = -(div[:, :n] - w[:, 1:-1] * div[:, n:]) / (0.5 * (m[:, :-1] + m[:, 1:]))
 
@@ -786,7 +782,7 @@ def mpas_acoustic_substeps(
         rho_J_edge = J_edge * cell_to_edge_avg_3d(rho_total, mesh)
         mass_flux = rho_J_edge * u_new
         theta_flux = (mass_flux * theta_q4
-                      + rho_J_edge * _smooth_abs(u_new, upwind_width) * theta_q3)
+                      + rho_J_edge * rest_exact_abs(u_new, upwind_width) * theta_q3)
         if euler_config.K_h > 0:                      # down-gradient
             theta_flux = theta_flux - rho_J_edge * euler_config.K_h * grad_theta
         div = divergence_cell_3d(jnp.concatenate(

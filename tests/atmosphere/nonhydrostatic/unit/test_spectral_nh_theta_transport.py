@@ -1,0 +1,145 @@
+"""Spectral NH core: vertical transport of theta in the sound loop (#3459).
+
+The centred two-level difference cannot see a saw-tooth from level to level;
+``theta_vertical_transport="upwind3"`` puts theta on the mass flux that moves
+the density, with MPAS-A's upwind-biased interface values.
+"""
+import argparse
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
+from legoesm.grids.gaussian import sh_synthesis_3d
+from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
+
+NLEV = 16
+UP = nh.SpectralNHConfig(theta_vertical_transport="upwind3")
+CENTRED = nh.SpectralNHConfig()
+
+
+class _Heights:
+    dz = jnp.full(NLEV, 500.0)
+    dz_half = jnp.full(NLEV - 1, 500.0)
+
+
+def _update(config, theta, omega, rho, J, dt=2.0):
+    """One substep as the kernels do it: continuity, then theta."""
+    half = 0.5 * (rho[..., :-1] + rho[..., 1:])
+    flux = jnp.pad(half * omega[..., 1:-1], ((0, 0), (0, 0), (1, 1)))
+    rho_new = rho - dt * (flux[..., :-1] - flux[..., 1:]) / _Heights.dz / J[..., None]
+    theta_new = nh._theta_vertical_update(
+        theta, theta, omega, flux, rho_new, dt, _Heights(), J, config)
+    return theta_new, rho_new
+
+
+def _random_column(seed=0):
+    k = jax.random.split(jax.random.PRNGKey(seed), 4)
+    theta = 300.0 + 20.0 * jax.random.normal(k[0], (3, 4, NLEV))
+    omega = jax.random.normal(k[1], (3, 4, NLEV + 1)).at[..., (0, -1)].set(0.0)
+    rho = 1.0 + 0.1 * jax.random.uniform(k[2], (3, 4, NLEV))
+    J = 0.9 + 0.1 * jax.random.uniform(k[3], (3, 4))
+    return theta, omega, rho, J
+
+
+@pytest.mark.parametrize("config,closes", [(UP, True), (CENTRED, False)])
+def test_mass_weighted_theta_changes_only_through_lid_and_ground(config, closes):
+    theta, omega, rho, J = _random_column()
+    theta_new, rho_new = _update(config, theta, omega, rho, J)
+    budget = ((rho_new * theta_new - rho * theta) * _Heights.dz).sum(-1)
+    moved = np.abs(rho_new * theta_new - rho * theta).max() * 500.0
+    residual = float(np.abs(budget).max() / moved)
+    assert (residual < 1e-12) if closes else (residual > 1e-2), residual
+
+
+@pytest.mark.parametrize("config,damps", [(UP, True), (CENTRED, False)])
+def test_a_saw_tooth_from_level_to_level_is_removed(config, damps):
+    """Uniform density and rising air, theta alternating about a straight
+    profile: what the centred difference leaves untouched."""
+    saw = 5.0 * (-1.0) ** jnp.arange(NLEV)
+    theta = jnp.broadcast_to(400.0 - 4.0 * jnp.arange(NLEV) + saw, (1, 1, NLEV))
+    omega = jnp.full((1, 1, NLEV + 1), 2.0).at[..., (0, -1)].set(0.0)
+    rho, J = jnp.ones((1, 1, NLEV)), jnp.ones((1, 1))
+    t = theta
+    for _ in range(100):
+        t, _ = _update(config, t, omega, rho, J)
+
+    def alternating(x):
+        d2 = x[..., 2:] - 2.0 * x[..., 1:-1] + x[..., :-2]
+        return float(jnp.abs(d2[..., 3:-3]).mean()) / 4.0
+
+    assert (alternating(t) < 0.5 * alternating(theta)) if damps else (
+        alternating(t) > 0.999 * alternating(theta)), alternating(t)
+
+
+def test_straight_profile_is_advected_exactly_and_rest_is_exact():
+    theta = jnp.broadcast_to(400.0 - 4.0 * jnp.arange(NLEV), (1, 1, NLEV)) * 1.0
+    omega = jnp.full((1, 1, NLEV + 1), 2.0).at[..., (0, -1)].set(0.0)
+    rho, J = jnp.ones((1, 1, NLEV)), jnp.ones((1, 1))
+    theta_new, _ = _update(UP, theta, omega, rho, J)
+    # -omega dtheta/dz = -2 m/s * (4 K / 500 m upward)
+    np.testing.assert_allclose((theta_new - theta)[..., 3:-3] / 2.0, -2.0 * 4.0 / 500.0,
+                               rtol=1e-10)
+    rng = _random_column()
+    theta_rest, _ = _update(UP, rng[0], 0.0 * rng[1], rng[2], rng[3])
+    np.testing.assert_array_equal(theta_rest, rng[0])
+
+
+@pytest.mark.parametrize("width", [1.0e-3, 0.0])
+def test_gradient_of_the_upwind_transport(width):
+    theta, omega, rho, J = _random_column(1)
+    config = UP._replace(theta_upwind_width_flux=width)
+
+    def loss(a):
+        return jnp.sum(_update(config, theta, a * omega, rho, J)[0] ** 2) * 1e-3
+
+    g = float(jax.grad(loss)(1.0))
+    fd = float((loss(1.0 + 1e-6) - loss(1.0 - 1e-6)) / 2e-6)
+    assert g != 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-5)
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+def test_the_model_steps_theta_on_both_vertical_paths(semi_implicit):
+    """One step of a disturbed flow: the choice changes theta' on both sound
+    kernels, keeps dry mass, and the step's gradient is finite and not zero."""
+    out = {}
+    for scheme in ("centred", "upwind3"):
+        core = probe.Spectral(argparse.Namespace(
+            size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
+            set=[f"semi_implicit_acoustic={semi_implicit}",
+                 f"theta_vertical_transport={scheme}"]))
+        s = core.state0
+        for _ in range(3):
+            s = core.model.step(s, 5.0)
+        out[scheme] = (core, s)
+    theta = {k: sh_synthesis_3d(c.grid, s.theta_prime_hat.data) for k, (c, s) in out.items()}
+    assert float(jnp.abs(theta["upwind3"] - theta["centred"]).max()) > 1e-8
+    core, s = out["upwind3"]
+    np.testing.assert_allclose(core.model.compute_dry_mass(s),
+                               core.model.compute_dry_mass(core.state0), rtol=1e-12)
+
+    def loss(a):
+        s0 = core.state0._replace(w_hat=core.state0.w_hat.replace(
+            data=a * s.w_hat.data))
+        t = core.model.step(s0, 5.0).theta_prime_hat.data
+        return jnp.sum(jnp.abs(t - core.state0.theta_prime_hat.data) ** 2)
+
+    g = float(jax.grad(loss)(1.0))
+    fd = float((loss(1.0 + 1e-4) - loss(1.0 - 1e-4)) / 2e-4)
+    assert g != 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-4)
+
+
+def test_unknown_transport_is_refused():
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
+    with pytest.raises(ValueError, match="theta_vertical_transport"):
+        nh.SpectralCompressibleEulerModel(
+            core.grid, core.hc, core.tm,
+            core.model.config._replace(theta_vertical_transport="upwind"))
