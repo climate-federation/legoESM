@@ -689,3 +689,10 @@ Codex and GLM on the next step: no training now; one longer training after the r
 AT THE MOVE TO MAIN: name the freezing scheme in the trainer's run_omip arguments (the default matters as soon as ice or a floor is switched on) and compare the resolved settings before and after. PR 3477: code clean with both reviewers by their word, waits for one confirming run.
 
 2026-12-30 22:34 OWNER'S DECISION: YES, hold the next training until the polar filter repair (PR 3477) is on main. Then one longer training on the repaired model (about 56 GPU-hours for 16 epochs or 112 for 32, plus about 7 for scoring), to be asked again with its exact settings before it starts. This yes starts no training and does not choose the number of epochs.
+
+2026-12-30 22:56 BOTH LAT-LON REPAIRS ARE ON MAIN (PR 3470 e6452d5a05, PR 3477 61d0d022dc; ancestry checked). The condition of the owner's hold is met; the training still needs its own yes.
+Read in the merged code, nothing run: the narrow rows take the settings handed to the step, for the explicit and the implicit part; tests cover the values and the gradient. With a trained K_h the largest mixing our setup can give is 3000 + 800 + 800 = 4600 m2/s, below the 28,515 of our last wet row (79.5 deg): only land rows become narrow, our ocean is not touched. None of the refused options is in our setup.
+HEAT OF RAIN AND RIVERS (#3434) DOES NOT REACH US: it concerns the option virtual_salt_flux. The saved run_config.json names that option, but it is only the set-up; the trainer replaces it by real_freshwater without normalisation (printed in the training log).
+WAIT FOR #3482 BEFORE NEW BASELINES: it changes triads with implicit_K33 slightly above partial bottom cells (their word that this is our set-up; not measured).
+SIZE OF THE MOVE: the trainer, its loss and its ERA5 forcing are not on main; the branch has 183 commits since 18 Nov and touches 143 files, many of which main has changed since. Port the needed parts onto a new branch from main, do not merge the old branch.
+COST OF NEW BASELINES: 1.84 GPU-hours per score (32 dates), so start + trained 3.7, one-year run 0.7, checks on top: about 6.
