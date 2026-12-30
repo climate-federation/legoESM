@@ -1519,6 +1519,8 @@ class TestImplicitK33AndKisoSteep:
         h = compute_layer_thickness(eta, H, zc)
         true = 0.5 * (h[..., :-1] + h[..., 1:])
         solve = gm_module.redi_k33_for_solve(operator, true, J, zc, cfg)
+        land = gm_module.redi_k33_for_solve(operator, 0.0 * true, 0.0 * J, zc, cfg)
+        np.testing.assert_array_equal(land, operator)            # no 0/0 without water
         wet = np.asarray(zc.is_active[..., 1:])
         assert np.abs(np.asarray(solve - operator))[wet].max() > 0.1 * float(operator.max())
         np.testing.assert_allclose(np.asarray(solve / true)[wet], np.asarray(

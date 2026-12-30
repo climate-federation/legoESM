@@ -2246,7 +2246,8 @@ def redi_k33_for_solve(K33, dz_half, jacobian, z_coord, cfg: GMRediConfig):
     """
     if cfg.slope_scheme == "nemo_iso_lap":
         return K33
-    return K33 * (dz_half / (z_coord.dz_half_ref * jacobian[..., jnp.newaxis]))
+    ref = z_coord.dz_half_ref * jacobian[..., jnp.newaxis]          # 0 on land
+    return K33 * jnp.where(ref > 0.0, dz_half / jnp.where(ref > 0.0, ref, 1.0), 1.0)
 
 
 def centred_redi_k33(S_x: jnp.ndarray, S_y: jnp.ndarray, kappa_Redi) -> jnp.ndarray:
