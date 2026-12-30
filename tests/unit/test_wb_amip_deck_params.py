@@ -451,11 +451,11 @@ def test_aerosol_climatology_averages_the_years_on_the_noleap_clock(
     assert "aerosol_od" not in plain
 
 
-def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
-    """The droplet-number-from-aerosol switch reaches the BUILT physics (both
-    radiation and microphysics read it), and the deck's aerosol keys are
-    accepted.  Non-vacuity: drop ``nc_from_aerosol`` from the deck's
-    param_fixed and the gate reads False."""
+@pytest.mark.parametrize("switch", [False, True])
+def test_the_cam6_tier3_deck_hands_the_aerosol_ccn_switch_on(monkeypatch, switch):
+    """The deck's droplet-number switch reaches the BUILT rain physics and the
+    BUILT radiation, and the deck's aerosol keys are accepted.  The committed
+    deck says false: what its runs did while the spectral core ignored it."""
     import copy
     import importlib
     from types import SimpleNamespace
@@ -465,6 +465,9 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
         build_mode_components, validate_wb_campaign_yaml)
 
     yml = copy.deepcopy(_tier3())
+    morrison = yml["classical"]["param_fixed"]["atm.micro.MorrisonConfig"]
+    assert morrison["nc_from_aerosol"] is False
+    morrison["nc_from_aerosol"] = switch
     validate_wb_campaign_yaml(yml)
     seen = []
     real = combined.make_physics
@@ -485,5 +488,5 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
                           smoke=False, multi_step_hours=(6,), n_days=1)
     *_, params, mk, _loss, _dt = build_mode_components(cfg, yml)
     mk(params)
-    assert seen and all(seen)
-    assert rad_seen and all(rad_seen)
+    assert seen and set(seen) == {switch}
+    assert rad_seen and set(rad_seen) == {switch}

@@ -97,6 +97,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
+  nothing there: the rain physics ran on `Nc_0`, the radiation on
+  `Nc_default`. Both now read one number from the aerosol, as on the
+  hydrostatic and MPAS lanes; lanes that cannot read it refuse the switch.
+  The classical WeatherBench decks now say `false`, which is what their runs did.
+
 - **The lat-lon ocean keeps heat and salt over topography; results change.** Two
   repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
   form with the layer thickness and the masks of each level, on the lat-lon and

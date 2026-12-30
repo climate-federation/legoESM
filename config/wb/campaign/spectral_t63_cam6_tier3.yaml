@@ -306,7 +306,10 @@ classical:
       # The number of fall sub-steps jumps at whole numbers, as in every WB run so
       # far; the library smooths the jump by default since 2026-12-28.
       sed_cfl_substeps_width: 0.0
-      nc_from_aerosol: true  # AMIP production --aerosol-ccn
+      # Was "true" until 2026-12-30, but the spectral core ignored it: every run
+      # used the trained constants Nc_0 (rain) and Nc_default (radiation).  "true"
+      # now acts, and takes both constants out of the training.
+      nc_from_aerosol: false
       # CAM6 clubb_do_liqsupersat = .false.: no condensation step after the
       # physics, and no ice-curve blend of it. Matches the MPAS production
       # deck (config/amip/amip_production.yaml, both rows false).
