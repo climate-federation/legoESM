@@ -98,9 +98,9 @@ All notable changes to legoESM. Format roughly follows
 ### Fixed
 
 - **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
-  `lax` loop. Written out, XLA merged them into one kernel that took 64 s per
-  call (1152 columns, 20 levels, A100); as a loop it takes 0.7 ms. Values and
-  gradients are unchanged.
+  `lax` loop. Written out, XLA merged them into one kernel that took 125 s per
+  call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
+  0.7 ms. Values are unchanged.
 
 - **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
   (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
