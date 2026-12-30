@@ -50,21 +50,23 @@ def _run(heat, snow, steps=1, weather=_SUNNY):
 def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
     """What the solve gets on bare ground, from the parts themselves: the light of each band, what
     each snow layer and the soil beneath absorb of it (SNICAR's, for the step's beam and diffuse
-    light), the brightness of the soil beside, and the cover.  In every solve; it adds up to zero."""
+    light), the brightness of the soil beside, and the cover.  In every solve; it adds up to zero.
+    And what water on the ground loses to the air by day: less by the light that bare ground takes."""
     seen, own, real = [], {}, {k: getattr(multilayer_land, k) for k in (
         "solve_snow_soil_thermal", "_pack_albedo", "_ground_albedo")}
     monkeypatch.setattr(multilayer_land, "solve_snow_soil_thermal",
-                        lambda *a, **k: seen.append(k["own_light"]) or real["solve_snow_soil_thermal"](*a, **k))
+                        lambda *a, **k: seen.append((k["own_light"], a[10], k)) or real["solve_snow_soil_thermal"](*a, **k))
     monkeypatch.setattr(multilayer_land, "_pack_albedo",
                         lambda *a, **k: own.setdefault("snow", real["_pack_albedo"](*a, layers=True)) if k
                         else real["_pack_albedo"](*a))
     monkeypatch.setattr(multilayer_land, "_ground_albedo",
                         lambda a, band, *k: own.setdefault(band, a) * 0.0 + real["_ground_albedo"](a, band, *k))
-    cfg = _snowy(2)._replace(snow_ground_heat="own")
-    _step(seed_snow_layers(_start(cfg, 271.0, snow=8.0), cfg), _SUNNY, cfg)
+    cfg = _snowy(2)._replace(snow_ground_heat="own", surface_water_scheme="clm5")
+    _step(seed_snow_layers(_start(cfg, 271.0, snow=8.0), cfg), _SUNNY, cfg, _LP()._replace(
+        saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2)))
     f = np.asarray(snow_cover_fraction(jnp.full(3, 8.0), cfg.land_albedo))[:, None]
     bright, takes = map(np.asarray, own["snow"])
-    want = np.zeros((3, takes.shape[-1]))
+    want, bare = np.zeros((3, takes.shape[-1])), 0.0
     for band in (0, 1):                                    # half of the light each, ultraviolet in the first
         dif = np.asarray(multilayer_land._diffuse_share(_SUNNY, band))[:, None]
         mixed = lambda x: (1.0 - dif) * x[:, band, 0] + dif * x[:, band, 1]                    # noqa: E731
@@ -73,8 +75,13 @@ def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
         want = want + light * f * mixed(takes)
         want[:, :1] -= light * f * mean
         want[:, -1:] += light * (1.0 - f) * (1.0 - soil - mean)
+        bare = bare + (light * (1.0 - soil - mean))[:, 0]
     assert len(seen) > 1                                   # the canopy's trials and the step itself
-    for got in seen:
+    _, G, k = seen[-1]
+    np.testing.assert_allclose(k["pond"][3][:2], (k["surface_conductance"] * (constants.T_freeze - k["skin_ref"])
+                                                  - G - bare)[:2], rtol=1e-6)
+    assert (bare[:2] > 10.0).all()
+    for got, _, _ in seen:
         np.testing.assert_allclose(got[:2], want[:2], rtol=1e-6, atol=1e-6)
         np.testing.assert_allclose(jnp.sum(got, 1), 0.0, atol=1e-11)
     under = 0.5 * 500.0 * f[:2, 0] * (takes[:2, 0, 1, -1] + takes[:2, 1, 1, -1])
@@ -93,8 +100,8 @@ def test_patchy_snow_in_the_sun_lasts_longer():
 
 def test_puddles_freeze_by_the_cold_air():
     """Water on ground just above freezing in air at -8 C: with a surface of its own it freezes into
-    the snow (CLM5 ``hs_h2osfc``), else only once the soil is frozen; as much as that surface loses to
-    the air, within a fifth (the soil takes some).  Water and energy close."""
+    the snow (CLM5 ``hs_h2osfc``), else only once the soil is frozen: at least what that surface loses to
+    the air, and up to half as much again into the soil, which cools too.  Water and energy close."""
     lp = _LP()._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2))
     night = _SUNNY._replace(T_lowest=jnp.full(3, 265.0), sw_down=jnp.zeros(3), cos_zenith=jnp.zeros(3),
                             lw_down=jnp.full(3, 220.0), q_lowest=jnp.full(3, 0.0015))
@@ -109,7 +116,7 @@ def test_puddles_freeze_by_the_cold_air():
     wet = covered_fraction(jnp.full(3, 0.01), jnp.full(3, 0.2)) * (1.0 - snow_cover_fraction(jnp.full(3, 4.0), cfg.land_albedo))
     want = np.asarray(wet * loses) * 1800.0 / constants.L_f
     assert (frozen["own"][:2] > 5.0 * np.abs(frozen["shared"][:2])).all(), frozen
-    np.testing.assert_allclose(frozen["own"][:2], want[:2], rtol=0.2)
+    assert ((frozen["own"] > want) & (frozen["own"] < 1.5 * want))[:2].all(), (frozen, want)
 
 
 def test_refused_where_it_would_not_act():

@@ -50,7 +50,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import min_c1, min_rel, positive_part_c1
+from legoesm.core.smooth import min_c1, min_rel, positive_part_c1, smooth_min_c1, smoothstep_cubic
 from legoesm.land.soil_grid import SoilGrid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.thermo import latent_heat_fusion
@@ -873,9 +873,11 @@ def solve_snow_soil_thermal(
     (CLM5 ``tk_h2osfc``); ``to_air`` [W/m^2 of the water, or None] is what the water's own
     surface at ``T_freeze`` loses to the air (CLM5 ``hs_h2osfc``; negative: gains).  The water
     freezes by the sum, never more than there is, and gives its heat of fusion to the top soil
-    layer, which bears the surface flux of the whole bare part.  The answers of the column and
-    of the surface flux to that heat are solved with it.  ``smoothing``: width [K] of its onset
-    and relative band of its limit.
+    layer.  That layer bears the surface flux of the whole bare part, over the water at
+    ``T_freeze`` while the soil is colder (at the sub-step's start), so that what the air takes
+    there and what freezes cancel.  Where snow leaves no room the water has its place from the
+    snow.  The answers of the column and of the surface flux to that heat are solved with it.
+    ``smoothing``: width [K] of its onset and relative band of its limit.
 
     ``own_light`` ``(ncol, ns + 1)`` [W/m^2, cell mean]: pack and bare soil each have their OWN
     surface (CLM5 ``hs_top_snow``, ``hs_soil``).  ``own_light`` is the sunlight each snow layer
@@ -909,6 +911,9 @@ def solve_snow_soil_thermal(
     if pond is not None:
         left, pond_cover, _width, _to_air = pond
         _to_freeze = constants.rho_water * _L_F_FREEZE                 # J/m^3
+    f_air = f_snow                                                     # snow that meets the air
+    if pond is not None and _to_air is not None:
+        f_air = smooth_min_c1(f_snow, 1.0 - pond_cover, _width * pond_cover)
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
             T_g, theta, grid, hydro_config, thermal_config, dt_sub)
@@ -928,9 +933,14 @@ def solve_snow_soil_thermal(
         if skin_ref is None:
             rhs = rhs + G_split * G_surface[:, None]
         elif own_light is not None:    # the bare soil's own surface; the pack's is solved below
-            lam_g = (1.0 - f_snow) * surface_conductance
+            wet = 0.0
+            if pond is not None and _to_air is not None:
+                colder = constants.T_freeze - T_g[:, 0]
+                wet = pond_cover * (smoothstep_cubic(colder / _width) if _width else colder > 0.0)
+            lam_g = (1.0 - f_air - wet) * surface_conductance
+            bare_in = (1.0 - f_air) * G_surface - wet * surface_conductance * (constants.T_freeze - skin_ref)
             diag = diag.at[:, ns].add(lam_g)
-            rhs = rhs.at[:, ns].add((1.0 - f_snow) * G_surface + lam_g * skin_ref)
+            rhs = rhs.at[:, ns].add(bare_in + lam_g * skin_ref)
             G_split = jnp.zeros_like(rhs).at[:, 0].set(1.0)
         if surface_conductance is not None and skin_ref is None:
             lam_s = f_snow * surface_conductance
@@ -947,7 +957,7 @@ def solve_snow_soil_thermal(
             dT_dG = thomas_solve(a, diag, c, G_split)
             # one flux over the blended skin, or the pack's own over its top
             _surface = ((G_surface, surface_conductance, f_snow) if own_light is None else
-                        (f_snow * G_surface, f_snow * surface_conductance, jnp.ones_like(f_snow)))
+                        (f_air * G_surface, f_air * surface_conductance, jnp.ones_like(f_snow)))
 
             def _skin_flux(T):
                 return robin_ground_flux(
@@ -980,7 +990,7 @@ def solve_snow_soil_thermal(
         if skin_ref is not None:
             T_new = T_new + G[:, None] * dT_dG
             if own_light is not None:
-                G = G + (1.0 - f_snow) * G_surface - lam_g * (T_new[:, ns] - skin_ref)
+                G = G + bare_in - lam_g * (T_new[:, ns] - skin_ref)
             robin = robin + (G_surface - G) / n_substeps
         elif surface_conductance is not None:
             robin = robin + (lam_s * (T_new[:, 0] - T_ref)
