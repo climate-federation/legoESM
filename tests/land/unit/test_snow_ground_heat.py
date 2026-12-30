@@ -44,29 +44,38 @@ def _run(heat, snow, steps=1, weather=_SUNNY):
     return s
 
 
-def test_the_snow_takes_the_light_of_its_own_brightness(monkeypatch):
-    """What the solve gets on bare ground, from the parts themselves: the light of each band, the
-    brightness of the snow (SNICAR's, for the step's beam and diffuse light) and of the soil, and
-    the cover: cover (1 - cover) times what a square metre of snow absorbs more than one of soil."""
-    seen, soil, real = [], {}, {k: getattr(multilayer_land, k) for k in (
+def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
+    """What the solve gets on bare ground, from the parts themselves: the light of each band, what
+    each snow layer and the soil beneath absorb of it (SNICAR's, for the step's beam and diffuse
+    light), the brightness of the soil beside, and the cover.  In every solve; it adds up to zero."""
+    seen, own, real = [], {}, {k: getattr(multilayer_land, k) for k in (
         "solve_snow_soil_thermal", "_pack_albedo", "_ground_albedo")}
     monkeypatch.setattr(multilayer_land, "solve_snow_soil_thermal",
-                        lambda *a, **k: seen.append(k["to_snow"]) or real["solve_snow_soil_thermal"](*a, **k))
+                        lambda *a, **k: seen.append(k["own_light"]) or real["solve_snow_soil_thermal"](*a, **k))
     monkeypatch.setattr(multilayer_land, "_pack_albedo",
-                        lambda *a: soil.setdefault("snow", real["_pack_albedo"](*a)))
+                        lambda *a, **k: own.setdefault("snow", real["_pack_albedo"](*a, layers=True)) if k
+                        else real["_pack_albedo"](*a))
     monkeypatch.setattr(multilayer_land, "_ground_albedo",
-                        lambda a, band, *k: soil.setdefault(band, a) * 0.0 + real["_ground_albedo"](a, band, *k))
+                        lambda a, band, *k: own.setdefault(band, a) * 0.0 + real["_ground_albedo"](a, band, *k))
     cfg = _snowy(2)._replace(snow_ground_heat="own")
     _step(seed_snow_layers(_start(cfg, 271.0, snow=8.0), cfg), _SUNNY, cfg)
-    f, want = np.asarray(snow_cover_fraction(jnp.full(3, 8.0), cfg.land_albedo)), 0.0
+    f = np.asarray(snow_cover_fraction(jnp.full(3, 8.0), cfg.land_albedo))[:, None]
+    bright, takes = map(np.asarray, own["snow"])
+    want = np.zeros((3, takes.shape[-1]))
     for band in (0, 1):                                    # half of the light each, ultraviolet in the first
-        dif = multilayer_land._diffuse_share(_SUNNY, band)
-        snow = (1.0 - dif) * soil["snow"][:, band, 0] + dif * soil["snow"][:, band, 1]
-        want = want + f * (1.0 - f) * 0.5 * _SUNNY.sw_down * (soil[band] - snow)
-    assert len(seen) > 1                                               # the canopy's trials and the step itself
-    for to_snow in seen:
-        np.testing.assert_allclose(to_snow[:2], want[:2], rtol=1e-6)
-        assert (to_snow < -10.0).all()                                 # snow is the brighter by far
+        dif = np.asarray(multilayer_land._diffuse_share(_SUNNY, band))[:, None]
+        mixed = lambda x: (1.0 - dif) * x[:, band, 0] + dif * x[:, band, 1]                    # noqa: E731
+        light, soil = 0.5 * np.asarray(_SUNNY.sw_down)[:, None], np.asarray(own[band])[:, None]
+        mean = 1.0 - f * mixed(bright[..., None]) - (1.0 - f) * soil                           # of the ground
+        want = want + light * f * mixed(takes)
+        want[:, :1] -= light * f * mean
+        want[:, -1:] += light * (1.0 - f) * (1.0 - soil - mean)
+    assert len(seen) > 1                                   # the canopy's trials and the step itself
+    for got in seen:
+        np.testing.assert_allclose(got[:2], want[:2], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(jnp.sum(got, 1), 0.0, atol=1e-11)
+    under = 0.5 * 500.0 * f[:2, 0] * (takes[:2, 0, 1, -1] + takes[:2, 1, 1, -1])
+    assert (want[:2, 0] < -10.0).all() and (under > 2.0).all(), (want, under)    # snow is bright; light passes it
 
 
 def test_patchy_snow_in_the_sun_lasts_longer():
@@ -98,7 +107,8 @@ def test_refused_where_it_would_not_act():
     for cfg, why in ((own._replace(snow_ground_heat="both"), "expected 'shared' or 'own'"),
                      (bulk, "snow_ground_heat='own' needs"), (explicit, "snow_ground_heat='own' needs"),
                      (ryu, "snow_ground_heat='own' needs"),
-                     (own._replace(albedo_by_band=False), "snow_ground_heat='own' needs")):
+                     (own._replace(albedo_by_band=False), "snow_ground_heat='own' needs"),
+                     (own._replace(snow_column=own.snow_column._replace(albedo="age")), "snow_ground_heat='own' needs")):
         s = _start(cfg, 271.0, snow=8.0)
         with pytest.raises(ValueError, match=why):
             _step(s if cfg is bulk else seed_snow_layers(s, cfg), _SUNNY, cfg)
