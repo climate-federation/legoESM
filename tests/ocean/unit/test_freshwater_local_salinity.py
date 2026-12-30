@@ -112,7 +112,9 @@ class TestDispatchHardening:
     def test_latlon_rejects_local_plus_normalize(self):
         # local-S breaks the zero-global-salt promise of the normalization
         # (∫S_local·F' dA covariance) — the combination must raise, not
-        # silently drift the salt budget (codex HIGH 2026-07-18).
+        # silently drift the salt budget (codex HIGH 2026-07-18).  Only a fixed
+        # volume has that salt flux.
+        from types import SimpleNamespace
         from legoesm.ocean.state import LatLonCGridOceanConfig
         from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
             LatLonCGridOceanModel,
@@ -120,7 +122,9 @@ class TestDispatchHardening:
         cfg = LatLonCGridOceanConfig(freshwater_salinity="local",
                                      normalize_freshwater=True)
         with pytest.raises(ValueError, match="normalize_freshwater"):
-            LatLonCGridOceanModel._validate_config(cfg)
+            LatLonCGridOceanModel._validate_config(
+                cfg, SimpleNamespace(linear_free_surface=True))
+        LatLonCGridOceanModel._validate_config(cfg)      # moving volume
         # each alone is fine
         LatLonCGridOceanModel._validate_config(
             LatLonCGridOceanConfig(freshwater_salinity="local"))

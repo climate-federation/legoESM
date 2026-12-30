@@ -4885,12 +4885,12 @@ class LatLonCGridOceanModel:
                 f"freshwater_salinity must be one of {_valid_fw_sal}, "
                 f"got {getattr(config, 'freshwater_salinity', 's_ref')!r}",
             )
-        if (config.freshwater_closure != "real_freshwater"
+        if (not _takes_water
                 and getattr(config, "freshwater_salinity", "s_ref") == "local"
                 and bool(getattr(config, "normalize_freshwater", False))):
-            # Under `real_freshwater` no salinity multiplies the freshwater
-            # flux at all (the VSF block is skipped), so this combination is
-            # inert rather than unsound -- do not reject a legitimate config.
+            # On a moving volume no salinity multiplies the freshwater flux
+            # (no virtual flux), so this combination is inert there rather than
+            # unsound -- do not reject a legitimate config.
             # normalize_freshwater promises ZERO global salt tendency, which
             # holds only for a SCALAR S_ref (S_ref*∫F' dA = 0).  With the
             # local-S field the covariance ∫S_local·F' dA is generally
