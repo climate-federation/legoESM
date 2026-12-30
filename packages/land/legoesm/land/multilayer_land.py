@@ -735,7 +735,7 @@ def resort_precipitation(forcing, config):
     rain = smooth_max_c1(smooth_min_c1(
         (forcing.T_lowest - all_snow) / _RAIN_RAMP_K, 1.0, width), 0.0, width)
     snow = forcing.precip_total * (1.0 - rain)
-    heat = constants.L_f * (snow - forcing.precip_snow)      # latent-ok: reference energy definition
+    heat = latent_heat_fusion(constants.T_freeze) * (snow - forcing.precip_snow)
     return forcing._replace(precip_snow=snow), heat
 
 
