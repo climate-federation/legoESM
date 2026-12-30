@@ -81,13 +81,22 @@ def test_a_saw_tooth_from_level_to_level_is_removed(config, damps):
 
 
 def test_straight_profile_is_advected_exactly_and_rest_is_exact():
+    """Over a mountain (J = 0.8), and with theta' returned, not theta."""
     theta = jnp.broadcast_to(400.0 - 4.0 * jnp.arange(NLEV), (1, 1, NLEV)) * 1.0
     omega = jnp.full((1, 1, NLEV + 1), 2.0).at[..., (0, -1)].set(0.0)
-    rho, J = jnp.ones((1, 1, NLEV)), jnp.ones((1, 1))
-    theta_new, _ = _update(UP, theta, omega, rho, J)
-    # -omega dtheta/dz = -2 m/s * (4 K / 500 m upward)
-    np.testing.assert_allclose((theta_new - theta)[..., 3:-3] / 2.0, -2.0 * 4.0 / 500.0,
-                               rtol=1e-10)
+    J = jnp.full((1, 1), 0.8)
+    rho = jnp.ones((1, 1, NLEV))
+    flux = omega * 1.0                                   # rho = 1
+    rho_new = rho - 2.0 * (flux[..., :-1] - flux[..., 1:]) / _Heights.dz / 0.8
+    perturbation = theta - 300.0
+    out = nh._theta_vertical_update(
+        theta, perturbation, omega, flux, rho_new, 2.0, _Heights(), J, UP)
+    change = (out - perturbation) / 2.0                  # K/s
+    # -(omega / J) dtheta/dz*: rising at 2 m/s where theta grows 4 K per 500 m
+    exact = -2.0 / 0.8 * 4.0 / 500.0
+    np.testing.assert_allclose((change * rho_new)[..., 1:-1], exact, rtol=1e-10)
+    # the cells at the lid and the ground have one face: half the gradient
+    np.testing.assert_allclose((change * rho_new)[..., (0, -1)], 0.5 * exact, rtol=1e-10)
     rng = _random_column()
     theta_rest, _ = _update(UP, rng[0], 0.0 * rng[1], rng[2], rng[3])
     np.testing.assert_array_equal(theta_rest, rng[0])
@@ -128,7 +137,7 @@ def test_the_model_steps_theta_on_both_vertical_paths(semi_implicit):
     share = float(jnp.abs(theta["upwind3"] - theta["centred"]).max()
                   / jnp.abs(theta["centred"] - start).max())
     print("difference of the two schemes over the change in three steps:", share)
-    assert share > 1e-3
+    assert 1e-3 < share < 1.0
     core, s = out["upwind3"]
     np.testing.assert_allclose(core.model.compute_dry_mass(s),
                                core.model.compute_dry_mass(core.state0), rtol=1e-12)
