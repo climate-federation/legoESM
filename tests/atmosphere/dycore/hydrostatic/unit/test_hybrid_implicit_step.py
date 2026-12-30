@@ -50,7 +50,7 @@ def test_full_step_closes_budgets_and_preserves_uniform_tracer_and_terrain():
         tracers={bench.TRACER: after_state.tracers[bench.TRACER].replace(
             data=after_state.tracers[bench.TRACER].data*1.01)})
     assert abs(totals(bad)['energy']/before['energy']-1.) > 1.e-4
-    repaired = totals(model._hybrid_project(state, bad))
+    repaired = totals(model._hybrid_project(state, bad, dt=300.))
     for key in before: assert abs(repaired[key]/before[key]-1.) < 2.e-14
 
 
@@ -79,7 +79,7 @@ def test_refuses_unaccounted_energy_and_positive_mass_destruction():
     model.config = model.config._replace(energy_fixer=True)
     lost = state._replace(tracers={bench.TRACER: state.tracers[bench.TRACER].replace(
         data=jnp.zeros_like(state.tracers[bench.TRACER].data))})
-    assert not np.isfinite(model._hybrid_project(state, lost).tracers[bench.TRACER].data).all()
+    assert not np.isfinite(model._hybrid_project(state, lost, dt=300.).tracers[bench.TRACER].data).all()
 
 
 def test_mixed_precision_refusal_and_initial_anchor():
@@ -282,6 +282,8 @@ def test_mountain_torque_budget_and_planted_omissions(monkeypatch):
         lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data+1j*terrain*.001))
     a0, t0 = model._hybrid_aam_torque(state)
     after = model.step_hybrid_implicit(state, 300.)
+    with pytest.raises(TypeError, match='dt'):
+        model._hybrid_project(state, after)
     a1, t1 = model._hybrid_aam_torque(after)
     expected = 300.*(t0+t1)/2.
     assert abs(float(expected/a0))>1.e-8, 'mountain torque must be material'

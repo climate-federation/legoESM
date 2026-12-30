@@ -23,7 +23,11 @@ def precision():
 def test_full_tendency_cancellation_and_schur(resolution):
     grid, coord = create_gaussian_grid(resolution, omega=0.), levels(jnp.float64)
     config = pe.SpectralPEConfig(hyperdiff_coeff=0., p_floor=200.)
-    operator = build_hybrid_gravity_operator(grid, coord, config)
+    small_grid = create_gaussian_grid(1, radius=grid.radius, omega=0.)
+    small_reference = pe.isothermal_rest_state_spectral(small_grid, coord,
+        T_init=config.si_T_ref, p_s_init=coord.p_ref, perturbation_amplitude=0.)
+    operator = build_hybrid_gravity_operator(grid, small_grid, small_reference,
+        lambda s: pe.spectral_pe_tendencies(s, small_grid, coord, config))
     reference = pe.isothermal_rest_state_spectral(grid, coord, perturbation_amplitude=0.)
     rng = np.random.default_rng(20261229)
     def data(shape, amplitude):

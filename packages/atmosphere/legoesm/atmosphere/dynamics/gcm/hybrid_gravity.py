@@ -7,7 +7,7 @@ No sigma-coordinate compatibility view or continuum replacement is used.
 from typing import NamedTuple
 import jax
 import jax.numpy as jnp
-from legoesm.grids.gaussian import create_gaussian_grid
+import numpy as np
 
 
 class HybridGravityOperator(NamedTuple):
@@ -56,22 +56,16 @@ class HybridGravityOperator(NamedTuple):
                               lnps_hat=state.lnps_hat.replace(data=lnps))
 
 
-def build_hybrid_gravity_operator(grid, coord, config):
+def build_hybrid_gravity_operator(grid, reference_grid, reference, tendency_fn):
     """Differentiate the model's full tendency at an isothermal dry rest.
 
     One real (2L+1)-square modal Jacobian at n=1 suffices: the discrete
     pressure-gradient row scales by n(n+1)/a²; continuity and heating are
     local in the horizontal mode. This separation is tested against full
-    RHS JVPs at the target resolution. Reference construction is eager.
+    RHS JVPs at the target resolution. The caller supplies the small-grid
+    resting reference and its physical tendency; this module has no model dependency.
     """
-    import numpy as np
-    from legoesm.atmosphere.dynamics.gcm import spectral_pe as pe
-    reference_grid = create_gaussian_grid(1, radius=grid.radius, omega=0.)
-    reference_config = config._replace(hyperdiff_coeff=0., implicit_hyperdiff=False)
-    reference = pe.isothermal_rest_state_spectral(
-        reference_grid, coord, T_init=config.si_T_ref, p_s_init=coord.p_ref,
-        perturbation_amplitude=0.)
-    levels = coord.n_levels
+    levels = reference.T_hat.data.shape[-1]
     mode = int(np.flatnonzero((np.asarray(reference_grid.ls)==1)
                              & (np.asarray(reference_grid.ms)==0))[0])
     mask = (jnp.arange(reference_grid.n_sh)==mode).astype(reference.T_hat.data.dtype)
@@ -81,8 +75,7 @@ def build_hybrid_gravity_operator(grid, coord, config):
             div_hat=perturbation.div_hat.replace(data=mask[:, None]*value[:levels]),
             T_hat=perturbation.T_hat.replace(data=mask[:, None]*value[levels:2*levels]),
             lnps_hat=perturbation.lnps_hat.replace(data=mask*value[-1]))
-        _, result = jax.jvp(lambda s: pe.spectral_pe_tendencies(
-            s, reference_grid, coord, reference_config), (reference,), (perturbation,))
+        _, result = jax.jvp(tendency_fn, (reference,), (perturbation,))
         return jnp.concatenate((result.div_hat.data[mode].real,
                                 result.T_hat.data[mode].real,
                                 result.lnps_hat.data[mode:mode+1].real))

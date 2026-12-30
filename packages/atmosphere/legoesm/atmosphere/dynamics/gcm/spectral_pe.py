@@ -38,9 +38,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.atmosphere.dynamics.gcm.hybrid_gravity import build_hybrid_gravity_operator
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import moist_density_temperature
 from legoesm.core.conservation import (
     CONDENSATE_TRACERS,
+    aam_column_from_layer_mass,
     apply_physics_water_mass,
     apply_water_positivity,
     conservation_accumulator,
@@ -54,6 +56,7 @@ from legoesm.core.state import HOST_OMEGA_FORCING_KEY, HydrostaticState
 from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 from legoesm.grids.gaussian import (
     GaussianGrid,
+    create_gaussian_grid,
     dealiasing_mask,
     sh_analysis,
     sh_analysis_3d,
@@ -97,9 +100,11 @@ from legoesm.timestepping.integration import (
     refuse_unthreaded_stateful_physics,
 )
 from legoesm.timestepping.semi_implicit import (
+    ROSENBROCK3_GAMMA,
     euler_si_step,
     leapfrog_si_step,
     precompute_si_matrices,
+    rosenbrock3_step,
     ssp_rk3_step_si,
 )
 from legoesm.timestepping.time_filters import robert_asselin_filter
@@ -2506,42 +2511,37 @@ class SpectralPrimitiveEquationModel:
         temporal order on smooth positive prepared states. Initialize eagerly
         at each fixed Python-float dt before using an outer jit/grad wrapper.
         """
-        cfg = self.config
-        if not isinstance(self.sigma_coord, HybridSigmaPressureCoordinate):
-            raise ValueError('step_hybrid_implicit requires hybrid levels')
-        if not (cfg.fix_mass and cfg.anchor_mass_to_initial and cfg.energy_fixer):
-            raise ValueError('step_hybrid_implicit requires mass anchoring and energy_fixer=True')
-        if (cfg.semi_implicit or cfg.implicit_hyperdiff or cfg.spectral_filter_strength > 0
-                or cfg.dealiasing_fraction != 1.):
-            raise ValueError('step_hybrid_implicit supports explicit diffusion and the full spectral band only')
-        water = {'q_v', *CONDENSATE_TRACERS, *cfg.condensate_species}
-        if state.tracers and water.intersection(state.tracers):
-            raise ValueError('step_hybrid_implicit currently supports dry air and passive tracers only')
-        if (any(getattr(state, name).data.dtype != jnp.complex128 for name in (
-                    'vor_hat', 'div_hat', 'T_hat', 'lnps_hat', 'phis_hat'))
-                or any(x.dtype not in (jnp.float64, jnp.complex128) for x in jax.tree.leaves(state))
-                or any((f.data if hasattr(f, 'replace') else f).dtype != jnp.float64
-                       for f in (state.tracers or {}).values())
-                or any(x.dtype != jnp.float64 for x in (
-                    self.grid.Pnm, self.grid.weights, self.sigma_coord.A_half, self.sigma_coord.B_half))):
-            raise ValueError('step_hybrid_implicit requires complex128 spectral fields and float64 tracers/grid (fp64 state)')
-        if (isinstance(state.T_hat.data, jax.core.Tracer)
-                and (not hasattr(self, '_hybrid_gravity_operator')
-                     or getattr(self, '_hybrid_inverse_dt', None) != float(dt)
-                     or ((cfg.sponge_tau > 0. or cfg.sponge_del2_nu_top_m2s > 0.)
-                         and self._sponge_dt != float(dt)/2.))):
+        cfg, coord, grid = self.config, self.sigma_coord, self.grid
+        def require(valid, message):
+            if not valid:
+                raise ValueError('step_hybrid_implicit ' + message)
+        require(isinstance(coord, HybridSigmaPressureCoordinate), 'requires hybrid levels')
+        require(cfg.fix_mass and cfg.anchor_mass_to_initial and cfg.energy_fixer, 'requires mass anchoring and energy_fixer=True')
+        require(not (cfg.semi_implicit or cfg.implicit_hyperdiff or cfg.spectral_filter_strength > 0 or cfg.dealiasing_fraction != 1.),
+                'supports explicit diffusion and the full spectral band only')
+        tracers = state.tracers or {}
+        require(not {'q_v', *CONDENSATE_TRACERS, *cfg.condensate_species}.intersection(tracers),
+                'currently supports dry air and passive tracers only')
+        real = (grid.Pnm, grid.weights, coord.A_half, coord.B_half,
+                *(f.data if hasattr(f, 'replace') else f for f in tracers.values()))
+        require(all(getattr(state, n).data.dtype == jnp.complex128 for n in ('vor_hat', 'div_hat', 'T_hat', 'lnps_hat', 'phis_hat'))
+                and all(x.dtype in (jnp.float64, jnp.complex128) for x in jax.tree.leaves(state))
+                and all(x.dtype == jnp.float64 for x in real), 'requires complex128 spectral fields and float64 tracers/grid (fp64 state)')
+        cold = not hasattr(self, '_hybrid_gravity_operator')
+        refresh = (cold or getattr(self, '_hybrid_inverse_dt', None) != float(dt)
+                   or ((cfg.sponge_tau > 0. or cfg.sponge_del2_nu_top_m2s > 0.) and self._sponge_dt != float(dt)/2.))
+        if isinstance(state.T_hat.data, jax.core.Tracer) and refresh:
             raise ValueError('initialize step_hybrid_implicit eagerly at this dt before jit/grad')
-        # Indexing even a closed-over JAX array inside an outer trace creates
-        # a tracer. Validate the static lid once during eager initialization.
-        if (not hasattr(self, '_hybrid_gravity_operator')
-                and float(self.sigma_coord.B_half[0]) != 0.):
-            raise ValueError('step_hybrid_implicit requires a fixed pressure lid')
+        require(not cold or float(coord.B_half[0]) == 0., 'requires a fixed pressure lid')
         self._maybe_snapshot_target_mass(state)
-        from legoesm.atmosphere.dynamics.gcm.hybrid_gravity import build_hybrid_gravity_operator
-        from legoesm.timestepping.semi_implicit import ROSENBROCK3_GAMMA
         if not hasattr(self, '_hybrid_gravity_operator'):
+            reference_grid = create_gaussian_grid(1, radius=grid.radius, omega=0.)
+            reference = isothermal_rest_state_spectral(reference_grid, coord,
+                T_init=cfg.si_T_ref, p_s_init=coord.p_ref, perturbation_amplitude=0.)
+            tendency = partial(spectral_pe_tendencies, grid=reference_grid, sigma_coord=coord,
+                               config=cfg._replace(hyperdiff_coeff=0., implicit_hyperdiff=False))
             self._hybrid_gravity_operator = build_hybrid_gravity_operator(
-                self.grid, self.sigma_coord, cfg)
+                grid, reference_grid, reference, tendency)
         operator = self._hybrid_gravity_operator
         coefficient = ROSENBROCK3_GAMMA * dt
         # All dt-dependent arrays are passed dynamically to the compiled step.
@@ -2620,7 +2620,6 @@ class SpectralPrimitiveEquationModel:
 
     def _hybrid_aam_torque(self, state):
         """Axial AAM [kg m2/s] and eastward mountain torque [N m]."""
-        from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
         grid, coord = self.grid, self.sigma_coord
         u_cos, _ = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
         u = u_cos / grid.cos_lat[:, None, None]
@@ -2640,7 +2639,6 @@ class SpectralPrimitiveEquationModel:
         unit-rotation winds come from the model's own spectral synthesis.
         Diffusion/sponge are internal stresses; their net AAM loss returns here.
         """
-        from legoesm.diagnostics.angular_momentum import aam_column_from_layer_mass
         grid = self.grid
         a0, t0 = self._hybrid_aam_torque(pre)
         a1, t1 = self._hybrid_aam_torque(post)
@@ -2654,7 +2652,7 @@ class SpectralPrimitiveEquationModel:
         increment = (a0 + dt*(t0+t1)/2. - a1)/response
         return post._replace(vor_hat=post.vor_hat.replace(data=post.vor_hat.data+mode*increment))
 
-    def _hybrid_project(self, pre, post, target_mass=None, dt=0.):
+    def _hybrid_project(self, pre, post, target_mass=None, *, dt):
         """Restore mass, passive mass, torque-aware AAM, then energy."""
         post = post._replace(phis_hat=pre.phis_hat)
         post = self._apply_mass_fixer(post, self.compute_mass(pre) if target_mass is None else target_mass)
@@ -2664,14 +2662,13 @@ class SpectralPrimitiveEquationModel:
 
     @partial(jax.jit, static_argnums=(0,))
     def _hybrid_step_jit(self, state, dt, operator, inverse, sponge, sponge_T, target_mass):
-        from legoesm.timestepping.semi_implicit import rosenbrock3_step, ROSENBROCK3_GAMMA
         def half_sponge(s):
             return s if sponge is None else apply_sponge_filter(s, sponge, sponge_T)
         start = half_sponge(self.prepare_hybrid_tracers(state))
         result = rosenbrock3_step(start, self.hybrid_implicit_tendency, dt, operator.apply,
                                  lambda v: operator.solve(v, ROSENBROCK3_GAMMA*dt, inverse))
         result = self._apply_tracer_positivity(half_sponge(result))
-        return self._hybrid_project(state, result, target_mass, dt)
+        return self._hybrid_project(state, result, target_mass, dt=dt)
 
     def step(
         self,
