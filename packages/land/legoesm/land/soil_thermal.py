@@ -339,6 +339,7 @@ _ENTHALPY_BISECTION_STEPS = 40
 # Newton steps for the heat of water that freezes on the ground under a skin held at freezing:
 # one leaves 1e-5 of it where the snow top reaches the cap, two round-off.  Never config.
 _FREEZE_NEWTON_STEPS = 2
+_NEARLY_GONE, _SMALLEST_WATER_M = 1.0e-3, 1.0e-12     # share of the step's water at which its area closes
 
 
 def _sensible_base_and_split(theta, hydro_config, thermal_config):
@@ -911,9 +912,7 @@ def solve_snow_soil_thermal(
     if pond is not None:
         left, pond_cover, _width, _to_air = pond
         _to_freeze = constants.rho_water * _L_F_FREEZE                 # J/m^3
-    f_air = f_snow                                                     # snow that meets the air
-    if pond is not None and _to_air is not None:
-        f_air = smooth_min_c1(f_snow, 1.0 - pond_cover, _width * pond_cover)
+        _nearly_gone = jnp.maximum(_NEARLY_GONE * left, _SMALLEST_WATER_M)
     for _ in range(n_substeps):
         d_soil, c_soil, r_soil, k_soil = _soil_heat_system(
             T_g, theta, grid, hydro_config, thermal_config, dt_sub)
@@ -927,6 +926,10 @@ def solve_snow_soil_thermal(
         diag = diag.at[:, 1:ns + 1].add(coeff[:, :ns])
         diag = diag.at[:, :ns].add(coeff[:, :ns])
         rhs = jnp.concatenate([C_snow * T_s / dt_sub, r_soil], axis=-1)
+        f_air, under = f_snow, 0.0         # snow and water that meet the air; none once it is frozen
+        if pond is not None and _to_air is not None:
+            under = pond_cover * smoothstep_cubic(left / _nearly_gone)
+            f_air = smooth_min_c1(f_snow, 1.0 - under, _width * under)
         G_split = jnp.zeros_like(rhs).at[:, 0].set(f_snow).at[:, ns].set(1.0 - f_snow)
         if own_light is not None:
             rhs = rhs.at[:, :ns + 1].add(own_light)
@@ -936,7 +939,7 @@ def solve_snow_soil_thermal(
             wet = 0.0
             if pond is not None and _to_air is not None:
                 colder = constants.T_freeze - T_g[:, 0]
-                wet = pond_cover * (smoothstep_cubic(colder / _width) if _width else colder > 0.0)
+                wet = under * (smoothstep_cubic(colder / _width) if _width else colder > 0.0)
             lam_g = (1.0 - f_air - wet) * surface_conductance
             bare_in = (1.0 - f_air) * G_surface - wet * surface_conductance * (constants.T_freeze - skin_ref)
             diag = diag.at[:, ns].add(lam_g)

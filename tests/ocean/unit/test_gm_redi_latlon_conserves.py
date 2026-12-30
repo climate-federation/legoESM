@@ -85,6 +85,21 @@ def test_tendency_conserves_content(scheme, stepped, complement, kappa_gm, kappa
             assert abs(_content_rate(d * active, h, grid, wet)) < 1e-12
 
 
+@pytest.mark.parametrize("positions", ["mode_b", "nemo_native"])
+@pytest.mark.parametrize("stepped", [True, False], ids=["stepped", "flat"])
+def test_nemo_operator_conserves_content(stepped, positions):
+    """traldf_iso over partial bottom cells: its default thickness is the full layer's."""
+    grid, zc, wet, depth, eta, active, tr = _ocean(stepped)
+    u_mask, v_mask = compute_face_masks(wet, grid)
+    cfg = GMRediConfig(kappa_GM=800.0, kappa_Redi=300.0, slope_scheme="nemo_iso_lap", slope_positions=positions)
+    other = compute_layer_thickness(0.7 * eta, depth, zc)
+    for h, kw in ((compute_layer_thickness(eta, depth, zc), {}), (other, {"layer_thickness": other}))[:1 + stepped]:
+        for d in gm_redi_tracer_tendency_latlon(
+                tr["T"], tr["S"], eta, depth, grid, zc, cfg, mask=wet, u_mask=u_mask, v_mask=v_mask, **kw):
+            assert np.isfinite(np.asarray(d)).all()
+            assert abs(_content_rate(d * active, h, grid, wet)) < 1e-12
+
+
 def test_centred_flux_through_a_meridional_wrap():
     """The first and the last v-row are one face: same flux, same thickness."""
     _, zc, _, depth, _, _, tr = _ocean(False)
