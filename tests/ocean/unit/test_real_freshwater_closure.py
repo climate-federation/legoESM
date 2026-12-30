@@ -62,12 +62,15 @@ class TestLatLonDispatch:
             LatLonCGridOceanConfig(freshwater_closure="real_freshwater",
                                    freshwater_salinity="local",
                                    normalize_freshwater=True))
-        # ...while the virtual closure still rejects it.
+        # ...while the virtual closure still rejects it where it has a salt
+        # flux, on a fixed volume.
+        from types import SimpleNamespace
         with pytest.raises(ValueError, match="normalize_freshwater"):
             LatLonCGridOceanModel._validate_config(
                 LatLonCGridOceanConfig(freshwater_closure="virtual_salt_flux",
                                        freshwater_salinity="local",
-                                       normalize_freshwater=True))
+                                       normalize_freshwater=True),
+                SimpleNamespace(linear_free_surface=True))
 
 
 class TestMPASDispatch:
