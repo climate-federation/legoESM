@@ -104,6 +104,13 @@ All notable changes to legoESM. Format roughly follows
   `run_comparison_latlon.py`. `GMRediConfig.implicit_K33` itself stays `False`; MPAS keeps the explicit
   form. `--no-gm-implicit-k33` (coupled: the same) names the explicit form and gives the old results
   bit for bit. **Results change.**
+
+- **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
+  nothing there: the rain physics ran on `Nc_0`, the radiation on
+  `Nc_default`. Both now read one number from the aerosol, as on the
+  hydrostatic and MPAS lanes; lanes that cannot read it refuse the switch.
+  The classical WeatherBench decks now say `false`, which is what their runs did.
+
 - **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
   its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
   explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and

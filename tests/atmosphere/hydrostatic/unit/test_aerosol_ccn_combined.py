@@ -8,7 +8,7 @@ factories shared by the hydrostatic-merged and MPAS dycores — that closes
 the ``--aerosol-ccn`` gap on MPAS.
 
 Contract checked:
-- ``_aerosol_ccn_active`` detects the morrison ``nc_from_aerosol`` switch
+- ``aerosol_ccn_active`` detects the morrison ``nc_from_aerosol`` switch
   (and excludes the prognostic-Nc / non-morrison cases).
 - the microphysics factory advertises ``_wants_forcing`` ONLY when active
   (byte-identical 3-arg path otherwise),
@@ -27,7 +27,7 @@ import jax.numpy as jnp
 from legoesm.atmosphere.physics.combined import (
     PhysicsConfig,
     make_physics,
-    _aerosol_ccn_active,
+    aerosol_ccn_active,
 )
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.microphysics.config import (
@@ -84,17 +84,17 @@ def _aerosol_forcing(grid, sigma, column_aod):
 
 
 # ---------------------------------------------------------------------------
-# _aerosol_ccn_active
+# aerosol_ccn_active
 # ---------------------------------------------------------------------------
 
 def test_active_detection_morrison_on():
     cfg = PhysicsConfig(microphysics=_morrison_aerosol_config())
-    assert _aerosol_ccn_active(cfg) is True
+    assert aerosol_ccn_active(cfg) is True
 
 
 def test_active_detection_default_off():
     cfg = PhysicsConfig(microphysics=MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")))
-    assert _aerosol_ccn_active(cfg) is False
+    assert aerosol_ccn_active(cfg) is False
 
 
 def test_active_detection_predict_nc_excluded():
@@ -102,12 +102,12 @@ def test_active_detection_predict_nc_excluded():
     mc = mc._replace(
         morrison=mc.morrison._replace(nc_from_aerosol=True, predict_Nc=True)
     )
-    assert _aerosol_ccn_active(PhysicsConfig(microphysics=mc)) is False
+    assert aerosol_ccn_active(PhysicsConfig(microphysics=mc)) is False
 
 
 def test_active_detection_non_morrison_off():
     cfg = PhysicsConfig(microphysics=MicrophysicsConfig(scheme="kessler"))
-    assert _aerosol_ccn_active(cfg) is False
+    assert aerosol_ccn_active(cfg) is False
 
 
 # ---------------------------------------------------------------------------
@@ -283,3 +283,154 @@ def test_radiation_flags_aerosol_number_in_cloud(monkeypatch, nc_from_aerosol):
     assert seen["n_cloud_in_cloud"] is nc_from_aerosol
     if nc_from_aerosol:
         assert float(jnp.min(seen["n_cloud"])) > 1.0  # the CCN number, not the dead carry
+
+
+@pytest.mark.parametrize("nc_from_aerosol", [True, False])
+def test_spectral_radiation_reads_the_aerosol_number(monkeypatch, nc_from_aerosol):
+    """The spectral radiation hands the cloud optics the droplet number of the
+    microphysics' own fill.  It used to drop the switch without a word."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.atmosphere.physics.radiation import integration as rad_int
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    seen = {}
+
+    def _spy(**kw):
+        seen.update(kw)
+        raise _BackendReached
+
+    monkeypatch.setattr(rad_int, "_call_radiation_backend", _spy)
+    grid, sigma = create_gaussian_grid(8, dealiasing="quadratic"), create_sigma_coordinate(6)
+    shape = (grid.n_lat, grid.n_lon, 6)
+    state = isothermal_rest_state_spectral(
+        grid, sigma, T_init=280.0, p_s_init=1.0e5,
+        tracers={"q_v": jnp.full(shape, 5e-3), "q_c": jnp.full(shape, 1e-4)})
+    ncol = grid.n_lat * grid.n_lon
+    od = jnp.full((ncol, 6), 0.1 / 6)
+    ccn = jnp.linspace(0.05, 0.3, ncol)
+    fn = rad_int.make_radiation_physics(
+        RadiationConfig(scheme="rrtmgp", rrtmgp=RRTMGPConfig(include_clouds=True),
+                        diurnal_cycle=False),
+        model_type="spectral_pe", nc_from_aerosol=nc_from_aerosol)
+    # jax.checkpoint traces the call, so only shapes and flags are read here.
+    with pytest.raises(_BackendReached):
+        fn(state, grid, sigma, forcing={"aerosol_od": od, "aerosol_ccn_aod": ccn})
+    assert seen["n_cloud_in_cloud"] is nc_from_aerosol
+    assert (seen["n_cloud"] is not None) is nc_from_aerosol
+    if nc_from_aerosol:
+        assert seen["n_cloud"].shape == (ncol, 6)
+        with pytest.raises(ValueError, match="aerosol_od"):
+            fn(state, grid, sigma, forcing=None)
+
+
+@pytest.mark.parametrize("model_type", ["nonhydrostatic", "plane", "mpas_nh"])
+def test_lanes_refuse_an_aerosol_number_they_cannot_read(model_type):
+    from legoesm.atmosphere.physics.radiation.integration import make_radiation_physics
+
+    with pytest.raises(ValueError, match="does not read the aerosol droplet number"):
+        make_radiation_physics(RadiationConfig(scheme="gray"), model_type=model_type,
+                               nc_from_aerosol=True)
+    with pytest.raises(ValueError, match="does not read the aerosol droplet number"):
+        make_microphysics_physics(_morrison_aerosol_config(), model_type, 300.0)
+
+
+def test_microphysics_and_radiation_share_one_droplet_number():
+    from legoesm.atmosphere.physics.microphysics.arg_activation import forced_droplet_number
+
+    od, ccn = jnp.full((5, 6), 0.1 / 6), jnp.linspace(0.05, 0.3, 5)
+    T = jnp.full((5, 6), 280.0)
+    got = forced_droplet_number(None, {"aerosol_od": od, "aerosol_ccn_aod": ccn}, T, 300.0 * T, "x")
+    assert jnp.array_equal(got, specified_nc_field(od, (5, 6), ccn_aod=ccn))
+    assert float(got.max() / got.min()) > 1.5
+
+
+def _spectral_cloud():
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    grid, sigma = create_gaussian_grid(8, dealiasing="quadratic"), create_sigma_coordinate(6)
+    shape = (grid.n_lat, grid.n_lon, 6)
+    tracers = {k: jnp.zeros(shape) for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
+    tracers.update(q_v=jnp.full(shape, 8e-3), q_c=jnp.full(shape, 1e-3), q_r=jnp.full(shape, 1e-4))
+    state = isothermal_rest_state_spectral(grid, sigma, T_init=285.0, p_s_init=1.0e5, tracers=tracers)
+    return state, grid, sigma
+
+
+def test_spectral_microphysics_reads_the_aerosol_number():
+    """More aerosol, slower rain formation; without the aerosol an error.  The
+    spectral microphysics used to run on the constant Nc_0 whatever the deck said."""
+    state, grid, sigma = _spectral_cloud()
+    ncol = grid.n_lat * grid.n_lon
+    fn = make_microphysics_physics(_morrison_aerosol_config(), "spectral_pe", 300.0)
+    assert fn._wants_forcing is True
+
+    def loss_of_cloud(aod):
+        t = fn(state, grid, sigma, forcing={"aerosol_od": jnp.full((ncol, 6), aod / 6)})
+        return float(jnp.mean(getattr(t.tracers["q_c"], "data", t.tracers["q_c"])))
+
+    clean, dirty = loss_of_cloud(0.02), loss_of_cloud(0.5)
+    assert clean < dirty < 0.0
+    with pytest.raises(ValueError, match="aerosol_od"):
+        fn(state, grid, sigma)
+    off = make_microphysics_physics(
+        MicrophysicsConfig(scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000")),
+        "spectral_pe", 300.0)
+    assert not getattr(off, "_wants_forcing", False)
+
+
+def test_combined_spectral_physics_threads_the_aerosol_to_both(monkeypatch):
+    """combined.make_physics("spectral_pe"): the radiation builder gets the switch
+    and the microphysics the forcing."""
+    from legoesm.atmosphere.physics import combined
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+
+    seen, build = {}, combined.make_radiation_physics
+    monkeypatch.setattr(combined, "make_radiation_physics",
+                        lambda *a, **k: seen.update(k) or build(*a, **k))
+    fn = make_physics(
+        PhysicsConfig(radiation=RadiationConfig(scheme="rrtmgp", rrtmgp=RRTMGPConfig(include_clouds=True)),
+                      microphysics=_morrison_aerosol_config()),
+        model_type="spectral_pe", dt=300.0, surface_bulk_coeffs=None)
+    assert seen["nc_from_aerosol"] is True and seen["micro_leaf_config"].nc_from_aerosol
+    assert fn._wants_forcing is True
+
+
+def test_spectral_rollout_hands_the_forcing_to_physics_that_asks_for_it():
+    """Warm-up pass, step and integrator stage of the stateful split rollout."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    from legoesm.training.neural_gcm_spectral import spectral_rollout
+
+    state, grid, sigma = _spectral_cloud()
+    zero = jax.tree.map(jnp.zeros_like, state)
+    calls = []
+
+    def run(wants):
+        calls.clear()
+
+        def physics(s, g, c):
+            raise AssertionError("the stateful entry is used")
+
+        def entry(s, g, c, ps, **kw):
+            calls.append(kw.get("forcing"))
+            return zero, ps
+
+        def rad(s, g, c, *, sim_time_seconds=0.0, forcing=None, phys_state=None):
+            return zero
+        rad._wants_phys_state_ro = True
+        physics.with_phys_state, physics._wants_forcing = entry, wants
+        physics.init_phys_state = lambda ncol, nlev: init_physics_state(ncol, nlev, PhysicsConfig())
+        shape = (grid.n_lat, grid.n_lon)
+        spectral_rollout(
+            state, physics, grid, sigma, SpectralPEConfig(hyperdiff_coeff=1e14), dt=300.0, n_steps=1,
+            rad_physics_fn=rad, rad_update_interval=1,
+            forcing_base={"T_sfc": jnp.full(shape, 285.0), "sic": jnp.zeros(shape),
+                          "day_of_year": 80.0, "seconds_of_day": 0.0, "aerosol_od": jnp.ones((2, 2))})
+        return list(calls)
+
+    got = run(True)
+    assert len(got) >= 3 and all(f is not None and "aerosol_od" in f for f in got)
+    assert all(f is None for f in run(False))
