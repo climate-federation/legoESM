@@ -34,6 +34,8 @@ held_out_from: 2020            # 2020-2023 never enter the fit
 last_year: 2023
 held_out_places: 0.1           # share of every plant type
 seed: 42
+network: 0                     # which first weights; a run takes the mean of several fits, 0 to 4 (--mean-of)
+fold: []                       # [0, 5]: trains without the first of five random parts of the training places and tells its misfit (misfit_of_fold); five such fits show together how many updates are best at places that a fit has not seen
 series: 1                      # all training years in a row
 updates: 1000                  # the misfit still falls by a tenth between 500 and 1000
 learning_rate: 0.01

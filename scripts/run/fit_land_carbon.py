@@ -770,6 +770,18 @@ def training_places(cfg, ex):
     return np.flatnonzero(ex.vegetated & ~held)
 
 
+def places_of_fold(cfg, pft):
+    """(place,) bool: the training places that do not train with ``fold: [k, parts]``, the ``k``-th of equal random parts of every plant type; none for an empty list."""
+    if not cfg['fold']:
+        return np.zeros(len(pft), bool)
+    k, parts = cfg['fold']
+    rng, part = np.random.default_rng(cfg['seed']), np.empty(len(pft), int)
+    for kind in np.unique(pft):
+        here = rng.permutation(np.flatnonzero(pft == kind))
+        part[here] = np.arange(len(here)) % parts
+    return part == k
+
+
 def require_same_plants(fitted, ex):
     """Raises where this processor sees other vegetated places or main plant types than the one that made the ``fitted`` file.
 
@@ -840,6 +852,15 @@ def save_parameters(path, ex, climate, network, reference, leaf_area, update, st
     part.replace(path)
 
 
+def mean_parameters(path, files):
+    """Writes the mean of fits that began with other networks, place by place, for the first pools of their logarithms: what a run takes."""
+    fits, same = [dict(np.load(f)) for f in files], ('place', 'main_type', 'lat', 'lon', 'by_type_place', 'update')
+    if not all(set(fit) == set(fits[0]) and all(np.array_equal(fit[k], fits[0][k]) for k in same) for fit in fits):
+        raise ValueError(f'{[str(f) for f in files]}: a mean needs the same parameters, places, plant types and number of updates')
+    stamp = np.frombuffer(hashlib.sha256(b''.join(fit['identity'].tobytes() for fit in fits)).digest(), np.uint8)
+    np.savez(path, **{k: fits[0][k] if k in same else np.mean([fit[k] for fit in fits], axis=0) for k in fits[0] if k != 'identity'}, identity=stamp)
+
+
 def train(cfg, out, stop_at=np.inf):
     out.mkdir(parents=True, exist_ok=True)
     ex, stamp = STEPS[cfg['steps']](cfg), identity(cfg)
@@ -850,18 +871,21 @@ def train(cfg, out, stop_at=np.inf):
     layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
-    leaf_area = leaf_area_of_types(leaves(observed['LAI'], ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
+    fold = places_of_fold(cfg, ex.pft[places])
+    trains = lambda a: np.where(fold, np.nan, a)
+    leaf_area = leaf_area_of_types(leaves(trains(observed['LAI']), ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
-    weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
+    weight = {name: w * stream_weight(name, trains(observed[name]), ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
     january = [ex.january(y, places) for y in start_years(cfg)]
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     climate = ex.climate()
     known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places], leaf_area)
-    network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
+    trained, their_default = known[~fold], plant_defaults(ex.pft[places[~fold]], leaf_area)
+    network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed'] + cfg['network']))
     # What a network has been trained with, and what its outputs are and are counted from: kept in its file.
-    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int), leaf_area]
+    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places[~fold]), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int), leaf_area]
     if cfg['start_network']:
         network, reference, before = load_checkpoint((reference, reference, seen), Path(cfg['start_network']))
         if not np.allclose(before, seen, rtol=1e-9, atol=0.):
@@ -899,14 +923,18 @@ def train(cfg, out, stop_at=np.inf):
         g, each, shares, ends = jax.tree.map(np.asarray, (g, each, shares, ends))
         bad, total = broken(shares).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
-        steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
+        outside = np.tile(fold, series)                        # their misfit is told, but does not train
+        steep = steepness(g, values, is_first, np.where(bad | outside, np.nan, total))
         bad |= steep > STEEPNESS_CAP * len(ys)                 # a finite slope can explode as well
         left_out = [(years[y], int(places[k % n])) for k in np.flatnonzero(bad) for y in ys[:, k // n]]
-        unsolved = float(shares['unsolved'][:, ~bad].mean()) if not bad.all() else 1.
-        if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
+        well = ~bad & ~outside
+        unsolved = float(shares['unsolved'][:, well].mean()) if well.any() else 1.
+        if bad[~outside].mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
+        misfit_of_fold = {name: float(np.where(bad, np.nan, e)[:, outside].sum()) for name, e in each.items()}      # NaN: a place failed
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
-        p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known, default), default))(network)
+        g, each = jax.tree.map(lambda a: np.where(outside, 0., a), (g, each))
+        p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, trained, their_default), their_default))(network)
         gradient = jax.tree.map(lambda a, b: a + cfg['prior_weight'] * b, chain(g)[0], slope)
         assert_no_inert({**g['parameters'], **({k: v[is_first] for k, v in g['initial'].items()} if is_first.any() else {}),
                          **{jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(gradient)}})
@@ -916,10 +944,10 @@ def train(cfg, out, stop_at=np.inf):
             hand_on(starts, one, end, bad.reshape(series, n))
         by_stream = {name: float(e.sum()) for name, e in each.items()}
         by_year = sum(each.values()).reshape(*ys.shape, n).sum(2) * ys.size
-        line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream,
+        line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream, misfit_of_fold=misfit_of_fold,
                     misfit_by_year={years[y]: float(v) for y, v in zip(ys.ravel(), by_year.ravel(), strict=True)},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
-                    undone=float(shares['undone'].mean()), steepness=float(steep[~bad].max()), left_out=left_out, seconds=time.time() - begin)
+                    undone=float(shares['undone'].mean()), steepness=float(steep[well].max()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
@@ -991,7 +1019,8 @@ def evaluate(cfg, out, stop_at=np.inf):
         print(f"{years[k]}: failed {int((shares['failed'][k] > 0).sum())} places, {time.time() - begin:.0f} s", flush=True)
         slowest = max(slowest, time.time() - begin)
     result, shares = ({k: v.reshape(v.shape[:-1] + (2, n)) for k, v in a.items()} for a in (result, shares))
-    trained, held_year = np.isin(places, training_places(cfg, ex)), np.asarray(years) >= cfg['held_out_from']
+    training = training_places(cfg, ex)
+    trained, held_year = np.isin(places, training[~places_of_fold(cfg, ex.pft[training])]), np.asarray(years) >= cfg['held_out_from']
     scores = {f'{arm}, {place} places, {when} years{"" if name == "LAI" else ", " + name}':
               score(predicted(name, {k: v[t][:, :, i][..., p] for k, v in result.items()}, seen, light[t][..., p]), target, place_weight(name, ex.area[places])[p])
               | exposure({k: v[t][:, i][:, p] for k, v in shares.items()})
@@ -1009,7 +1038,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'leaf_area_runs', 'stomata_run', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'leaf_area_runs', 'stomata_run', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed', 'network', 'fold',
         'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 
@@ -1028,6 +1057,8 @@ def load_fit_config(path):
         raise ValueError('daily steps run through all training years in a row: one series')
     if not cfg['first_year'] < cfg['held_out_from'] <= cfg['last_year']:
         raise ValueError('need first_year < held_out_from <= last_year')
+    if cfg['fold'] and not 0 <= cfg['fold'][0] < cfg['fold'][1]:
+        raise ValueError('fold must be empty or [k, parts] with k from 0 to parts - 1')
     return cfg
 
 
@@ -1037,8 +1068,13 @@ def main(argv=None):
     p.add_argument('--out', type=Path, required=True, help='folder of the fit; an unfinished one is continued')
     p.add_argument('--evaluate', action='store_true', help='score a free run with the fitted parameters')
     p.add_argument('--stop-at', type=float, default=np.inf, help='unix time after which nothing new is started')
+    p.add_argument('--mean-of', type=Path, nargs='+', metavar='FILE', help='only write the mean of these parameters.npz to the folder --out')
     p.add_argument('--prepare', type=int, metavar='YEAR', help='only store the weather of one year for the fit and its score')
     a = p.parse_args(argv)
+    if a.mean_of:
+        a.out.mkdir(parents=True, exist_ok=True)
+        mean_parameters(a.out / 'parameters.npz', a.mean_of)
+        return
     if a.prepare is not None:
         ex = Experiment(load_fit_config(a.config))
         ex.forcing(a.prepare, np.flatnonzero(ex.vegetated))
