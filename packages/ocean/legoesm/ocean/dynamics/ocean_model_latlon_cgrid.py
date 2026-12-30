@@ -12161,7 +12161,11 @@ class LatLonCGridOceanModel:
                 freshwater, _F_fw_rate_now, h_k_new, mask, _cfg_b.rho_0,
                 state_new.T.data,
                 runoff_spread_m=resolve_runoff_spread_arg(_cfg_b),
-                runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness)
+                runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness,
+                # the rk3_ws stages deposit rnf_tsc themselves
+                river_heat=(
+                    _cfg_b.tracer_time_integrator != "rk3_ws"
+                    or getattr(surface_forcing, "runoff_tracer_content", None) is None))
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 _F_fw_rate_now, state_new.S.data, state_new.T.data,
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)

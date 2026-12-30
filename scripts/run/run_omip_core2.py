@@ -8880,7 +8880,8 @@ def main() -> int:
             "nn_sssr=2 form (divided by the LIVE surface salinity), whereas "
             "the default 's_target' is the virtual-salt conversion and would "
             "move water at the wrong rate.")
-    if args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none":
+    if (args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none"
+            and args.grid != "fesom"):      # that core has its own water flux
         raise SystemExit("--sss-restore-channel water_flux needs a freshwater "
                          "closure; 'none' ignores all water.")
     if (args.gm_bolus_advection == "through_fct"

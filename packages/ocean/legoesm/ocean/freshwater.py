@@ -870,7 +870,8 @@ def runoff_entry_profile(fw, h_k, mask, rho_0: float, runoff_spread_m):
 
 def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
                           runoff_spread_m=None,
-                          runoff_t_floor_sharpness=_RUNOFF_T_FLOOR_SHARPNESS):
+                          runoff_t_floor_sharpness=_RUNOFF_T_FLOOR_SHARPNESS,
+                          river_heat: bool = True):
     """Per-level water entry ``(F_entry, entry_heat)`` for
     :func:`real_freshwater_dilution_tendencies` on either core.
 
@@ -883,7 +884,8 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     ``max(SST, 0)`` (NEMO ``rnf_tsc = MAX(sst_m, 0)*rnf*r1_rho0``,
     sbcrnf.F90:148: river water is fresh, so never below 0 degC) as a smooth
     max of width 1/``runoff_t_floor_sharpness`` [K] (``math.inf`` = NEMO's
-    hard MAX); no ice-melt heat-content term exists in our ice coupling
+    hard MAX), or without heat if ``river_heat`` is False, because the step already
+    deposits it (``OceanSurfaceForcing.runoff_tracer_content``); no ice-melt heat-content term exists in our ice coupling
     either -- PLAUSIBLE, review item.
 
     KNOWN DIFFERENCE (RULE 5): NEMO uses the hard ``MAX(sst_m, 0)``; the
@@ -909,7 +911,7 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     # runoff enters at max(SST, 0) over the whole h_rnf (NEMO rnf_tsc =
     # MAX(sst_m, 0)*rnf*r1_rho0, sbcrnf.F90:148)
     T_runoff = smooth_max(T[..., :1], 0.0, runoff_t_floor_sharpness)
-    entry_heat = (R_entry * T_runoff).at[..., 0].add((top_rest - pe) * T[..., 0])
+    entry_heat = (R_entry * T_runoff if river_heat else jnp.zeros_like(R_entry)).at[..., 0].add((top_rest - pe) * T[..., 0])
     return F_entry, entry_heat
 
 
