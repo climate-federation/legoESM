@@ -1,5 +1,39 @@
 # Gap 6: ocean-owned surface liquidus for prognostic OMIP ice
 
+## Since 30 December 2026 (#3483): the salinity's point is the default
+
+`run_omip_core2.py` freezes at `freezing_point(surface salinity, "unesco")` unless told
+otherwise, on the host loop (tripole, lat-lon, MPAS) and on the FESOM loop. One function,
+`legoesm.ocean.eos.ice_freezing_temperature_K`, gives the field for growth, basal
+temperature, ice-ocean heat, melt, lead source, transport and category remapping; the
+ice surrogates (`--freeze-floor`, `--ice-thermo`) use the same curve. Snow and ice still melt
+at 0 C on top. `--ice-freeze-scheme constant` (surrogates: `--freeze-scheme constant`) keeps
+the fixed -1.8 C. Below, "defaults unchanged" describes the state before this change.
+
+Why: water fresher than about 32.8 PSU was cooled below its own freezing point down to
+-1.8 C, and mixing carried it down (44,831 tripole cells after one January day; 233 with the
+new default).
+
+Restart: the archive names the scheme. A resume under another one, or from an archive without
+a name, prints a warning; the configuration check then refuses it as before. An archive from
+before this change is continued with `--ice-freeze-scheme constant` (same digest).
+
+Job scripts in `scripts/cluster/omip_nemo` with prognostic ice. Rule: a script that is one run
+of a finished comparison, or that states it repeats a stored result, names the fixed value;
+every other script takes the default or already names `unesco`.
+
+- `constant` named (108): all others that carry `--prognostic-sea-ice`
+  (`git grep -l -- "--ice-freeze-scheme constant" scripts/cluster`).
+- `unesco` named (7): `orca1_faithful_card`, `_mpas_orca1faithtint_d30`,
+  `_fesom_orca1faithtint_d30` (the production card on three grids; FESOM could not take the
+  option before), `_mpas_gmtreguier_d30`, `_mpas_mixing_harm_d30`, `_nan_bisect`,
+  `_nan_cpu_steps`.
+- default (6), quarter-degree runs still to be made: `_e025_fullcard_smoke_4gpu`,
+  `_e025_fullcard_smoke_4gpu_fp32`, `_e025_fullcard_smoke_8gpu`,
+  `_e025_fullcard_smoke_8gpu_nobbl`, `_e025_nandbg_8gpu`, `_eorca025_equatorial_test`.
+
+## Before that: the option (scope record)
+
 Codex author; Claude and GLM reviewers requested. Uncommitted capability
 addition, not gap closure or a climate result. User explicitly requires all
 defaults/cards unchanged and no commits. No integration or measurement lane

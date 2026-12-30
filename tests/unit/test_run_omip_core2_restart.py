@@ -973,3 +973,26 @@ def test_restart_slot_requirement_comes_from_the_model_predicate():
     assert _restart_reads_rk3_after_ssh(Config())
     Config.zad_qco_evaluation = "generic"
     assert not _restart_reads_rk3_after_ssh(Config())
+
+
+def test_freezing_point_in_the_restart_archive_and_digest():
+    """#3483: save and load both hand the scheme over; the digest separates the schemes, and
+    naming the fixed value gives the digest of an archive written when it was the default."""
+    import ast
+    import inspect
+    from types import SimpleNamespace
+
+    from scripts.run import run_omip_core2
+    tree = ast.parse(inspect.getsource(run_omip_core2.main))
+    for name in ("save_run_restart", "load_run_restart"):
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == name]
+        assert calls and all("freezing_scheme" in [k.arg for k in c.keywords] for c in calls), name
+    loop, = [n for n in ast.walk(tree) if isinstance(n, ast.For) and getattr(n.target, "id", "") == "_k"
+             and "vars" in ast.dump(n.iter)]
+
+    def items(scheme):
+        env = dict(args=SimpleNamespace(ice_freeze_scheme=scheme, dt=1.0), _RESTART_FP_EXCLUDE=(),
+                   _RESTART_FP_PATH_KEYS=(), _fp_items=[])
+        exec(compile(ast.Module([loop], []), "loop", "exec"), env)
+        return env["_fp_items"]
+    assert items("constant") == items(None) != items("unesco")

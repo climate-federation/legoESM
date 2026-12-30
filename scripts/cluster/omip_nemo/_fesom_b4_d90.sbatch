@@ -36,7 +36,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid fesom \
   --nemo-monthly-init $NEMOIN/orca1_inputs/data_repository/initial_conditions/woce_temp_monthly_init_4p2.nc \
     $NEMOIN/orca1_inputs/data_repository/initial_conditions/woce_salt_monthly_init_4p2.nc \
   --dm2dc --sw-rgb-chl \
-  --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --ice-lead-freeze-source nemo_qlead \
   --fesom-vmix legoesm_tke --tke-surface-bc nemo_dirichlet --tke-mxl-choice 3 \
   --tke-prognostic --tke-kappa-convention veros_sqrte \

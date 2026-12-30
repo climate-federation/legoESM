@@ -3553,6 +3553,23 @@ def freezing_point(S, p=0.0, *, scheme="constant"):
     return constants.T_freeze + depression_c
 
 
+def ice_freezing_temperature_K(surface_salinity, scheme):
+    """Freezing point [K] of the surface water, the one field a driver hands to its sea ice
+    (growth, basal temperature, ice-ocean heat, melt, lead source); ``None`` for
+    ``"constant"``, which leaves ``SeaIceConfig``'s fixed value in place.
+
+    ``"nemo_teos10"`` expects absolute salinity: no conversion from practical salinity is
+    made here.  Surface value, no pressure term.
+    """
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
+
+    if scheme == "constant":
+        return None
+    if scheme == "nemo_teos10":
+        return constants.T_freeze + nemo_eos_fzp(surface_salinity)
+    return freezing_point(surface_salinity, scheme=scheme)
+
+
 def nemo_eos_fzp_eos80(S_psu):
     """Surface freezing point [°C] — literal NEMO ``eos_fzp`` EOS-80 branch.
 

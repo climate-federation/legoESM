@@ -54,7 +54,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
-from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
+from legoesm.ocean.eos import (
+    DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES, ice_freezing_temperature_K)
 
 _SEC_PER_DAY = 86400.0
 _SEC_PER_6H = 21600.0
@@ -3071,7 +3072,7 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=None,
-                ocean_freezing_temperature_K=_ice_freezing_temperature_K(
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
                     jnp.asarray(state.S.data)[..., 0], ice_freeze_scheme),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
@@ -4935,8 +4936,6 @@ def _ice_state_spatial_shape(grid, app_grid_type):
 
 def _resolve_ice_freezing(scheme, prognostic_sea_ice):
     """Select the ocean-owned surface liquidus for prognostic ice only."""
-    from legoesm.ocean.eos import DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES
-
     if scheme is not None and scheme not in VALID_FREEZE_SCHEMES | {"nemo_teos10"}:
         raise ValueError(f"Unknown prognostic ice freezing scheme: {scheme!r}")
     if scheme is not None and not prognostic_sea_ice:
@@ -4949,8 +4948,6 @@ def _resolve_ice_freezing(scheme, prognostic_sea_ice):
 def _resolve_freeze_scheme(args):
     """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
     is on, ``"constant"`` where none reads it or the cube cannot thread it."""
-    from legoesm.ocean.eos import DRIVER_FREEZE_SCHEME
-
     if args.freeze_scheme is not None:
         return args.freeze_scheme
     if not (args.freeze_floor or args.ice_thermo):
@@ -4960,24 +4957,6 @@ def _resolve_freeze_scheme(args):
               "(--freeze-scheme is not wired there)", flush=True)
         return "constant"
     return DRIVER_FREEZE_SCHEME
-
-
-def _ice_freezing_temperature_K(surface_salinity, scheme):
-    """Surface boundary [K]; None ("constant") preserves SeaIceConfig's fixed value.
-
-    Reuse ocean EOS functions without introducing an ice -> ocean package
-    dependency. nemo_teos10 expects absolute salinity; no SP/SA conversion is
-    inferred here. This is a surface evaluation, with no pressure correction.
-    """
-    from legoesm import constants
-    from legoesm.ocean.eos import freezing_point
-    from legoesm.core.seawater_freezing import nemo_eos_fzp
-
-    if scheme == "constant":
-        return None
-    if scheme == "nemo_teos10":
-        return constants.T_freeze + nemo_eos_fzp(surface_salinity)
-    return freezing_point(surface_salinity, scheme=scheme)
 
 
 def _resolve_ice_shortwave(scheme, prognostic_sea_ice, *,
@@ -11491,7 +11470,7 @@ def main() -> int:
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=grid,
-                ocean_freezing_temperature_K=_ice_freezing_temperature_K(
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
                     jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
