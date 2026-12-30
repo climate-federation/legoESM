@@ -213,6 +213,24 @@ def test_no_place_keeps_the_fixed_point(monkeypatch, ncat, heat, lead):
 
 
 @pytest.mark.parametrize("ncat", [1, 5])
+@pytest.mark.parametrize("transport", ["none", "advect"])
+def test_the_skin_of_open_water_is_no_input(ncat, transport):
+    """The "ice_skin" lead source takes the open water's heat loss at the skin temperature,
+    a label where there is no ice: whatever it was, the water's own point is used."""
+    st, forcing, cfg, s = _case(ncat, empty=True)
+    cfg = cfg._replace(lead_freeze_source="ice_skin", transport=transport)
+    sst = jnp.asarray(_reference(s, "unesco") - 0.1)
+
+    def run(label):
+        start = st._replace(T_ice=st.T_ice.replace(data=jnp.full_like(st.T_ice.data, label)))
+        return _main_step(start, forcing, sst, s, cfg, "unesco")
+    cold, warm = run(230.0), run(constants.T_freeze)
+    assert np.all(np.asarray(_ice_mass(cold[0], cfg)) > 0)
+    for a, b in zip(jax.tree_util.tree_leaves(cold), jax.tree_util.tree_leaves(warm)):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@pytest.mark.parametrize("ncat", [1, 5])
 def test_river_mouth_salinities_stay_finite_and_smooth(monkeypatch, ncat):
     """Salinity 0 and a small negative overshoot: the lead source follows 0 C, values and
     gradients finite, no jump across 0."""
