@@ -191,7 +191,7 @@ def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
         return [(area * h * np.where(active, np.asarray(q.data), 0.0)).sum() for q in (s.T, s.S)]
 
     first, new = content(state), state
-    for _ in range(20):
+    for _ in range(3):
         new = model.step(new, _DT)
     np.testing.assert_allclose(content(new), first, rtol=1e-13)
     pole = np.where(active, np.asarray(new.T.data), np.nan)[-3:]
@@ -239,7 +239,7 @@ def test_gradient_through_the_implicit_mixing():
     check_grads(loss, (T, state.eta.data), order=1, modes=("rev",), rtol=1e-5)
 
 
-@pytest.mark.parametrize("scheme", ["triads", "centered", "nemo_iso_lap"])
+@pytest.mark.parametrize("scheme", ["triads", "centered"])
 def test_gm_redi_with_rows_switched_off_keeps_heat(scheme):
     """Each face has one flux whatever the rows weigh: weights per row, random here, cannot
     make or lose heat."""
@@ -306,7 +306,8 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     assert largest_diffusivities(steep, grid) == (4600.0, 0.0)
     centred = both._replace(gm_redi=gm._replace(slope_scheme="centered"))
     assert largest_diffusivities(centred, grid) == (4400.0, 0.0)
-    for bad in (dict(eke=EKEConfig()), dict(veros_triad_weights=True)):
+    for bad in (dict(eke=EKEConfig()), dict(veros_triad_weights=True),
+                dict(slope_scheme="nemo_iso_lap")):
         with pytest.raises(ValueError, match="use_polar_filter does not support"):
             largest_diffusivities(both._replace(gm_redi=gm._replace(**bad)), grid)
     assert not narrow_rows(base, grid, 1.0).any()

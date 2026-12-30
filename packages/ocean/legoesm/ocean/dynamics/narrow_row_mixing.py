@@ -60,11 +60,13 @@ def largest_diffusivities(config, grid) -> tuple[float, float]:
     gm = config.gm_redi
     if gm is None:
         return harmonic, biharmonic
-    if gm.eke is not None or gm.veros_triad_weights:
+    if gm.eke is not None or gm.veros_triad_weights or gm.slope_scheme == "nemo_iso_lap":
         raise ValueError(
             "use_polar_filter does not support gm_redi.eke (the eddy energy would still book "
-            "the conversion in the rows without GM) nor gm_redi.veros_triad_weights (its "
-            "weights exceed 1 over uneven layers, so the coefficients do not bound the mixing)")
+            "the conversion in the rows without GM), gm_redi.veros_triad_weights (its weights "
+            "exceed 1 over uneven layers, so the coefficients do not bound the mixing) or "
+            "slope_scheme='nemo_iso_lap' (its explicit and implicit parts average the "
+            "coefficient over rows)")
     skew = [_top(gm, "GMRediConfig", "kappa_GM")]
     redi = [_top(gm, "GMRediConfig", "kappa_Redi")]
     if gm.visbeck.enabled:
