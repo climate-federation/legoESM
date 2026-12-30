@@ -226,7 +226,7 @@ def test_freezing_soil_draws_water_from_below(between):
     @jax.jit
     def step(theta):
         liquid = liquid_water_content(T, theta, thermal)[0]
-        ice = (theta - liquid) * constants.rho_water / constants.rho_ice
+        ice = theta - liquid
         out = solve_richards(psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil, cfg,
                              jnp.zeros(5), jnp.zeros_like(theta), 1800.0, ice_volume=ice,
                              log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
@@ -260,12 +260,10 @@ def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
     out, exact = solve(30, 1e-6), solve(400, 1e-11)
     gained = ((out.theta_new - liquid) * GRID.dz).sum(1) + out.surface_water
     np.testing.assert_allclose(gained, 1800.0 * (5e-8 - out.runoff_subsurface / constants.rho_water), atol=1e-12)
-    assert (~out.converged).mean() < 0.005
+    assert out.converged.all()
     # What counts as settled is the solution, not a state that the limits hold still: the same with
     # 400 iterations to 1e-11, and Darcy's flux written out by hand carries what the layers gained.
-    assert (out.converged & exact.converged).mean() > 0.99
-    settled = out.converged & exact.converged
-    assert jnp.abs(out.theta_new - exact.theta_new)[settled].max() < 2e-6
+    assert exact.converged.all() and jnp.abs(out.theta_new - exact.theta_new).max() < 2e-6
     mean = lambda x: 0.5 * (x[:, :-1] + x[:, 1:])                                    # noqa: E731
     filled = mean(out.theta_new / soil.theta_sat)
     frozen = mean(ice / soil.theta_sat)
@@ -274,8 +272,20 @@ def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
     darcy = K * ((out.psi_new[:, :-1] - out.psi_new[:, 1:]) / GRID.dz_interface + 1.0)
     passed = 5e-8 - (out.surface_water[:, None] + jnp.cumsum((out.theta_new - liquid) * GRID.dz, 1))[:, :-1] / 1800.0
     open_pores = hydraulics_beside_ice(soil, ice, 0.1).theta_sat
-    free = settled & (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
-    assert free.sum() > 200 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-3      # mm in the step
+    free = (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
+    assert free.sum() > 200 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-4      # mm in the step
+
+
+def test_dry_layers_count_as_one_percent_full_before_the_mean():
+    """CLM5 floors the filled share of each LAYER (s2), then averages (s1): 0.5 % and 2 % full give
+    the conductivity of (1 % + 2 %) / 2; the floor on their mean, 1.25 %, would give a fifth of it."""
+    soil = SoilHydraulicsConfig(retention_curve="clapp_hornberger", theta_r=0.0, theta_sat=0.45, psi_sat=-0.1, b_ch=3.0, K_sat=0.1)
+    theta = 0.45 * jnp.full((1, 10), 0.02).at[:, 4].set(0.005)
+    psi = psi_from_theta(theta, soil)
+    out = solve_richards(psi, theta, GRID, soil, RichardsConfig(interface_conductivity="mean_wetness", bottom_bc="zero_flux"),
+                         jnp.zeros(1), jnp.zeros_like(theta), 100.0)
+    down = 0.1 * 0.015 ** 9.0 * ((psi[0, 3] - psi[0, 4]) / GRID.dz_interface[3] + 1.0)
+    np.testing.assert_allclose(jnp.sum((theta - out.theta_new)[0, :4] * GRID.dz[:4]), 100.0 * down, rtol=1e-3)
 
 
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])

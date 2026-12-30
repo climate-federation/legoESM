@@ -51,7 +51,7 @@ def world(T_air, C_fol):
     CLM5's evaporation of the ground and fire, as in the carbon project's set-ups: half trees, half grass, a fifth burns in January."""
     n = len(T_air)
     fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
-    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland', fire=fire), surface_scheme=TwoLeafCanopyConfig(
+    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland', leaf_allocation='by_leaf_area', fire=fire), surface_scheme=TwoLeafCanopyConfig(
         max_iters=50, use_prognostic_lai=True, compact_batch_size=1024, compact_initial_passes=3))
     model = model._replace(stomata=model.stomata._replace(enabled=True), interception=InterceptionConfig(), ground_exchange='clm5')
     start = (T.init_multilayer_land_state(n, model, T_init=290., TgC_init=20.),
@@ -111,7 +111,7 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     assert float(aux[2]['unsolved'].max()) == 0
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
-                               ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
+                               ('initial', 'C_root', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)

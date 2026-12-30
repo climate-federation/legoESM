@@ -71,6 +71,7 @@ physics:
   gs_max: null
   stomata_enabled: true           # inert for the two_leaf canopy; required by carbon_prognostic
   carbon_prognostic: true         # 8 pools evolve (default CarbonConfig parameters)
+  leaf_allocation: by_leaf_area   # the more leaves, the less of the growth goes into them: with a fixed share sparse plants die out
   use_prognostic_lai: true        # leaf area from the leaf carbon, as in the fit and the runs S0-S6
 
 forcing:

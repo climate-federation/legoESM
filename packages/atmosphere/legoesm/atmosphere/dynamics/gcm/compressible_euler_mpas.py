@@ -122,6 +122,11 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
+from legoesm.atmosphere.dynamics.shared.sound_filter import (
+    reference_sound_speed,
+    sound_filter_w,
+    vertical_sound_substep_max,
+)
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
 from legoesm.timestepping.integration import (
@@ -146,18 +151,6 @@ _SPONGE_RATE_DT_MAX_4STAGE = 5.1
 def _sponge_rate_dt_max(outer_integrator: str) -> float:
     four_stage = outer_integrator.lower() in ("ssp_rk34", "ssp34", "rk34")
     return _SPONGE_RATE_DT_MAX_4STAGE if four_stage else _SPONGE_RATE_DT_MAX
-
-
-def _sound_substep_max(sound_damping, height_coord, jacobian) -> float:
-    """Longest stable sound substep [s] of the explicit vertical: the shortest
-    wave in the layer that sound crosses fastest.  Infinite for traced grids."""
-    grid = (height_coord.dz, height_coord.theta_ref, height_coord.exner_ref, jacobian)
-    if any(isinstance(x, jax.core.Tracer) for x in grid):
-        return float("inf")
-    dz, theta, exner, J = (np.asarray(x, dtype=np.float64) for x in grid)
-    crossing = J[:, None] * dz / np.sqrt(
-        constants.c_pd / constants.c_vd * constants.R_d * theta * exner)
-    return float(crossing.min()) * (np.sqrt(1.0 + sound_damping**2) - sound_damping)
 
 
 class MPASCompressibleEulerConfig(NamedTuple):
@@ -696,9 +689,7 @@ def mpas_acoustic_substeps(
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
     sound_damping = euler_config.sound_damping
     if sound_damping > 0:
-        damping_speed = sound_damping * jnp.sqrt(
-            constants.c_pd / constants.c_vd * constants.R_d
-            * theta_0 * height_coord.exner_ref).astype(dtype)
+        damping_speed = (sound_damping * reference_sound_speed(height_coord)).astype(dtype)
         cell_width = jnp.sqrt(mesh.areaCell)[:, None].astype(dtype)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
@@ -833,9 +824,7 @@ def mpas_acoustic_substeps(
             rho_air = (rho_0 + rho_p_new) * loading
             u_new = u_new + dt_s * gradient_edge_3d(
                 p_d * cell_width, mesh) / cell_to_edge_avg_3d(rho_air, mesh)
-            p_dz, m = p_d * dz, rho_air * dz      # interface: half of both layers
-            w_new = w_new.at[:, 1:-1].add(
-                dt_s * (p_dz[:, :-1] - p_dz[:, 1:]) / (0.5 * (m[:, :-1] + m[:, 1:])))
+            w_new = w_new.at[:, 1:-1].add(sound_filter_w(p_d, rho_air, dz, dt_s))
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -964,7 +953,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self._sponge_rate_max = float(jnp.max(sponge_profile(
             z, height_coord.H, self.config.sponge_width,
             self.config.sponge_coeff)))
-        self._sound_substep_max = _sound_substep_max(
+        self._sound_substep_max = vertical_sound_substep_max(
             self.config.sound_damping, self._hc_dyn, terrain_metric.jacobian)
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
