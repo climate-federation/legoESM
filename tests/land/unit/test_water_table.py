@@ -187,15 +187,16 @@ def test_drainage_leaves_hard_frozen_soil_its_last_liquid():
 
 @pytest.mark.parametrize("rain_mm, wet", [(5.0, 1.0), (0.05, 0.0)], ids=["heavy rain", "drizzle on dust"])
 def test_a_step_that_does_not_settle_leaves_rock_alone(rain_mm, wet):
-    """Too few rounds: what the solve lost goes to the soil or the ground, what it created comes from
-    the soil; without the mask rock (here half full) gains or loses.  The water adds up either way."""
+    """Too few rounds: what the solve lost goes to the soil or the ground, what it created or took too
+    much from the ground comes from the soil; without the mask rock (here half full) gains or loses.
+    The water adds up either way."""
     soil, rock, liquid, ice, _ = _case(5, 200)
     assert not rock[:, :5].any()                                          # no column is all rock
     soil = soil._replace(theta_sat=jnp.where(rock, 0.02, soil.theta_sat), b_ch=jnp.where(rock, 1.0, soil.b_ch))
     dry = dry_floor(soil)[1]
     start = jnp.where(rock, 0.01, jnp.clip(wet * (liquid + ice), dry, 0.98 * soil.theta_sat))
     rain, none = jnp.full(200, 1e-3 * rain_mm / DT), jnp.zeros_like(start)
-    change = {}
+    change, unsettled = {}, 0
     for name, mask in (("without", None), ("with", rock)):
         for rounds in (1, 2, 4):
             new = solve_richards(psi_from_theta(start, soil), start, GRID, soil, RichardsConfig(
@@ -203,11 +204,11 @@ def test_a_step_that_does_not_settle_leaves_rock_alone(rain_mm, wet):
                 rain, none, DT, surface_water=jnp.zeros(200), log_impedance=jnp.where(rock, -600.0, 0.0), rock=mask)
             stored = jnp.sum((new.theta_new - start) * GRID.dz, 1) + new.surface_water
             np.testing.assert_allclose(stored, rain * DT + new.water_created + new.refill, rtol=0, atol=1e-13)
-            assert not new.converged.all()
+            unsettled += int((~new.converged).sum())
             gain = jnp.where(rock, new.theta_new - start, 0.0) * GRID.dz
             gain = jnp.abs(gain) if mask is not None else gain if wet else -gain
             change[name] = max(change.get(name, 0.0), float(gain.max()))
-    assert change["with"] < 1e-16 and change["without"] > 1e-12, change
+    assert unsettled > 200 and change["with"] < 1e-16 and change["without"] > 1e-12, (unsettled, change)
 
 
 def test_a_start_file_with_water_in_the_rock_is_refused():

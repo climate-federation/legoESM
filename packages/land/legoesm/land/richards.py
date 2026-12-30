@@ -898,6 +898,8 @@ def solve_richards(
     # floor would be refilled by the next step's psi clamp, i.e. created water.
     theta_floor = theta_from_psi(_psi_dry_floor, hydro_config)
     avail = jnp.maximum((theta_final - theta_floor) * dz[None, :], 0.0)  # (ncol,nlayers) [m]
+    if rock is not None:
+        avail = jnp.where(rock, 0.0, avail)
     avail_total = jnp.sum(avail, axis=1)                             # (ncol,) [m]
     # The derivative of x / 1e-30 with respect to the divisor is NaN in float32,
     # so an empty column divides by the constant instead.  The fraction itself is
