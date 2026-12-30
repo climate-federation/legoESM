@@ -154,6 +154,7 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
     TileResponse when carbon is off)."""
     import yaml
     import xarray as xr
+    from legoesm.land.carbon import CarbonConfig
     from legoesm.land.lmip_config import validate_config
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
@@ -167,8 +168,8 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
         "surfdata": {"path": str(sd)},
         "time": {"dt": 3600.0, "n_steps": 48, "start_doy": 0.0},  # 2 days -> daylight
         "output": {"tapes": [{"name": "step", "freq": "step", "average": "inst",
-                              "vars": ["GPP", "ET", "transp", "canopy_evap", "soil_evap", "Rnet",
-                                       "lhflx", "LAI"]}]},
+                              "vars": ["GPP", "ET", "transp", "canopy_evap", "soil_evap", "Rnet", "lhflx", "LAI",
+                                       "sw_down", "T_soil_top", "sunlit", "respiration_warmth", "respiration_warmth_sunlit"]}]},
     }).raw
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False))
@@ -193,6 +194,13 @@ def test_canopy_run_tapes_gpp_and_et(tmp_path):
     # the components are physically bounded; either can be slightly negative
     # (canopy or soil dew / condensation), so bound the magnitude, not the sign.
     assert np.abs(transp).max() < 50.0 and np.abs(soil_evap).max() < 50.0   # mm/day
+    # what the carbon step breathes at, for the fit in daily steps: the ground's temperature factor, and its part in the light
+    sunlit, warmth = ds["sunlit"].values, ds["respiration_warmth"].values
+    np.testing.assert_array_equal(sunlit, ds["sw_down"].values > 0)
+    assert 0 < sunlit.mean() < 1
+    carbon = CarbonConfig()
+    np.testing.assert_allclose(warmth, np.exp(carbon.Q10_exp * (ds["T_soil_top"].values - carbon.T_ref_ra)), rtol=1e-5)
+    np.testing.assert_array_equal(ds["respiration_warmth_sunlit"].values, sunlit * warmth)
 
 
 def test_build_model_times_synthetic_starts_at_zero():

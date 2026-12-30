@@ -114,6 +114,7 @@ from legoesm.atmosphere.physics._shared import (
     buoyancy_coefficient,
     exner_function,
     half_to_full,
+    ke_dissipation_heating,
     mixing_length,
     virtual_temperature,
 )
@@ -128,7 +129,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 )
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     implicit_vertical_diffusion,
-    implicit_vertical_diffusion_theta,
+    dry_static_energy_diffusion_increment,
 )
 
 from legoesm import constants
@@ -138,7 +139,8 @@ __physics_contract__ = {
     "summary": (
         "CLUBB-lite reduced higher-order turbulence closure: one prognostic "
         "moment wp2 (w'^2) sets a TKE-like mixing scale for down-gradient eddy "
-        "diffusivities Km, Kh that mix u, v, T (in theta-space), q_v implicitly."
+        "diffusivities Km, Kh that mix u, v, T (as dry static energy), q_v implicitly. "
+        "The heat return takes wp2 as a mixing scale, not as an energy store."
     ),
     "inputs": {
         "u": "m/s", "v": "m/s", "T": "K", "q_v": "kg/kg",
@@ -153,12 +155,12 @@ __physics_contract__ = {
     },
     "sign_convention": (
         "Down-gradient eddy diffusion, Km >= 0, Kh = Km/Pr_t >= 0; the "
-        "tendencies relax the mean state toward a well-mixed profile. The "
-        "column budget is OPEN: the surface flux (shflx > 0 upward, lhflx > 0 "
-        "upward/moistening) is injected as the bottom boundary condition and "
-        "the top is zero-flux; z increases upward."
+        "tendencies relax the mean state toward a well-mixed profile. Column "
+        "water and energy change only by the surface flux (shflx > 0 upward, "
+        "lhflx > 0 upward/moistening), the bottom boundary condition; the top "
+        "is zero-flux; z increases upward."
     ),
-    "conserves": ["none"],
+    "conserves": ["moisture", "energy"],   # c_pd T + KE + L_v q against the surface fluxes; wp2 not booked
     "differentiable": True,
     "reference": (
         "Golaz, Larson & Cotton (2002), J. Atmos. Sci. 59, 3540-3551; "
@@ -453,21 +455,26 @@ def clubb_lite_turbulence(
     sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
     # ===== Apply implicit vertical diffusion =====
-    # Heat in θ-space (dry-adiabat neutral); momentum and moisture raw.
+    # Heat as dry static energy (dry-adiabat neutral, makes no energy); momentum and moisture raw.
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, Km_half, rho, dz_layer, dz_half, dt, sflx_v)
-    T_new = implicit_vertical_diffusion_theta(
-        T, Kh_half, rho, dz_layer, dz_half, p_full, dt, sflx_T,
+    dT_mix = dry_static_energy_diffusion_increment(
+        T, Kh_half, rho, dz_layer, dz_half, z_full, dt, sflx_T,
     )
     q_new = implicit_vertical_diffusion(q_v, Kh_half, rho, dz_layer, dz_half, dt, sflx_q)
+
+    du_dt = (u_new - u) / dt
+    dv_dt = (v_new - v) / dt
+    # The kinetic energy the mixing and the surface stress take out returns as heat.
+    dT_dt = dT_mix / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
 
     # ===== PBL height =====
     h_pbl = diagnose_pbl_height(T, q_v, u, v, p_full, z_full)
 
     output = TurbulenceOutput(
-        du_dt=(u_new - u) / dt,
-        dv_dt=(v_new - v) / dt,
-        dT_dt=(T_new - T) / dt,
+        du_dt=du_dt,
+        dv_dt=dv_dt,
+        dT_dt=dT_dt,
         dq_v_dt=(q_new - q_v) / dt,
         Km=Km_full,
         Kh=Kh_full,

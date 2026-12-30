@@ -126,6 +126,9 @@ class SurfaceFluxOutput(NamedTuple):
     # pack, f times the snow surface's own latent flux; ``None`` on its binary snow
     # path) or of ``LE_soil`` (two-leaf canopy told the snow cover of its ground).
     LE_snow: jax.Array | None = None
+    # Vapour of the snow-free ground per unit of its evaporation efficiency [kg m-2 s-1,
+    # >= 0] at the solved temperatures and humidities (two-leaf canopy only).
+    E_bare_slope: jax.Array | None = None
     # SimpleSEB over a layered pack: cell vapour conductance [kg m-2 s-1 per
     # kg/kg] (> 0), so the caller can export the humidity q_air + E / g that
     # implies the REALISED vapour flux E.  ``None`` elsewhere.
