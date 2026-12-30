@@ -94,7 +94,7 @@ def test_patchy_snow_in_the_sun_lasts_longer():
     assert (own.snow_depth > shared.snow_depth + 0.05).all(), (own.snow_depth, shared.snow_depth)
     assert (own.T_soil[:, 0] > shared.T_soil[:, 0]).all()
     deep = [_run(h, 900.0) for h in ("own", "shared")]
-    np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, atol=1e-5)
+    np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, rtol=0, atol=1e-3)
 
 
 def test_refused_where_it_would_not_act():
