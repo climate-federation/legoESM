@@ -678,13 +678,12 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
         redi_divisor_eta=eta)
     reference = seen[0]
     seen.clear()
-    # Faces handed in by the caller switch the pair off: nothing is mixed.
-    faces = (jnp.ones_like(T), jnp.ones_like(T))
+    # Faces handed in by the caller switch the pair off: the divisor stays too.
     gm_redi_tracer_tendency_latlon(
         T, S, eta, H_bathy, grid, z_coord,
-        reference_cfg._replace(slope_positions="nemo_native"),
-        mask=mask, u_mask=u_mask, v_mask=v_mask, redi_face_thickness_override=faces)
-    assert seen[0] == (*faces, None)
+        reference_cfg, mask=mask, u_mask=u_mask, v_mask=v_mask,
+        redi_face_thickness_override=(jnp.ones_like(T), jnp.ones_like(T)))
+    assert seen[0] == (None, None, None)
     seen.clear()
     routed_eta = eta + 0.03125
     gm_redi_tracer_tendency_latlon(
@@ -708,9 +707,9 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
     stored = np.asarray(compute_layer_thickness(eta, H_bathy, z_coord))
     np.testing.assert_allclose(
         np.where(active, reference[2], 0.0), np.where(active, stored, 0.0), rtol=1e-13)
-    np.testing.assert_array_equal(
-        np.asarray(reference[0])[:, 0],
-        np.minimum(*(np.where(active, reference[2], 0.0)[:, i] for i in (0, 1))))
+    wet = np.where(active, reference[2], 0.0)
+    np.testing.assert_array_equal(reference[0][:, :-1], np.minimum(wet[:, :-1], wet[:, 1:]))
+    np.testing.assert_array_equal(reference[1][:-1], np.minimum(wet[:-1], wet[1:]))
     assert live[2] is not None
     np.testing.assert_array_equal(live[2], explicit[2])
     with pytest.raises(ValueError, match="redi_divisor_thickness_evaluation"):

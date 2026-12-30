@@ -424,8 +424,9 @@ class GMRediConfig(NamedTuple):
     redi_flux_face_thickness_evaluation: str = "tpoint_jacobian"
     # T-point thickness used by traldf_iso's final flux-divergence divisor.
     # ``reference_jacobian`` preserves the historical reference/Jacobian
-    # thickness on full layers; with partial bottom cells it is the thickness
-    # the tracer update stores content with (else heat and salt leak). ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
+    # thickness on full layers; with partial bottom cells and the default face
+    # option above it is the thickness the tracer update stores content with
+    # (else heat and salt leak). ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
     # of the horizontal face-thickness choice above. NEMO-identity cards state
     # this field explicitly; the library default preserves pre-round-237 runs.
     redi_divisor_thickness_evaluation: str = "reference_jacobian"
