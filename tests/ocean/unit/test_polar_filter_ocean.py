@@ -283,7 +283,9 @@ def test_the_filter_takes_every_part_of_the_change_of_the_currents():
     """Also friction, which the "advective" scope of AB2 carries apart."""
     model, state, *_ = _stepped(outer_integrator="ab2", ab2_scope="advective", A_h=1.0e4)
     rng = np.random.default_rng(3)
-    state = _with(state, "u", rng.standard_normal(state.u.data.shape))
+    u = rng.standard_normal(state.u.data.shape)
+    u[:, -1] = u[:, 0]                                      # one face, stored twice
+    state = _with(state, "u", u)
     raw = model.tendencies(state, dt=_DT)
     out = model._filter_polar_tendency(raw, state, _DT)
     for name in ("du_dt", "dv_dt", "du_diss", "dv_diss"):
