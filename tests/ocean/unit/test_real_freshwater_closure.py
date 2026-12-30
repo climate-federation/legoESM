@@ -291,6 +291,8 @@ class TestSaltMassConservation:
         g, z, st, _, cfg = self._setup("virtual_salt_flux")
         fixed = z._replace(linear_free_surface=True)
         assert volume_is_fixed(cfg, fixed) and not volume_is_fixed(cfg, z)
+        with pytest.raises(ValueError, match="linear_free_surface"):
+            LatLonCGridOceanModel(g, fixed, cfg._replace(freshwater_closure="real_freshwater"))
         shp = st.eta.data.shape
         o = jnp.zeros(shp)
         s1 = LatLonCGridOceanModel(g, fixed, cfg).step(

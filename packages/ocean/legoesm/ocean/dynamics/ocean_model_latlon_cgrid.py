@@ -4780,6 +4780,11 @@ class LatLonCGridOceanModel:
                     "closure, so P-E+R+ice would be silently ignored. Use a "
                     "free-surface solver, or freshwater_closure="
                     "'virtual_salt_flux'.")
+            if getattr(z_coord, "linear_free_surface", False):
+                raise ValueError(
+                    "freshwater_closure='real_freshwater' is incompatible "
+                    "with a linear_free_surface coordinate: its layers do not "
+                    "take the water. Use freshwater_closure='virtual_salt_flux'.")
             if getattr(config, "prescribed_flow", None) is not None:
                 raise ValueError(
                     "freshwater_closure='real_freshwater' is incompatible "
