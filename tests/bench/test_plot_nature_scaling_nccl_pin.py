@@ -11,7 +11,7 @@ _spec.loader.exec_module(plot)
 
 
 def _row(d: Path, name, comp, grid, ch, ms=5.0, variant="standard", solver=None,
-         precond="gpoly"):
+         precond="gpoly", transport=None):
     rec = {"component": comp, "grid_type": grid, "platform": "gpu", "precision": "float32",
            "subdivision": 9, "nlev": 40, "n_devices": 128, "steady_median_ms": ms,
            "valid": True, "finite_ok": True,
@@ -24,6 +24,8 @@ def _row(d: Path, name, comp, grid, ch, ms=5.0, variant="standard", solver=None,
         x["pcg_variant"] = variant
     if solver is not None:
         x["pcg_solver_path"] = solver
+    if transport is not None:
+        x["halo_transport"] = transport
     (d / f"{name}.jsonl").write_text(json.dumps(rec) + "\n")
 
 
@@ -60,6 +62,15 @@ def test_block_local_poly_ocean_rows_are_refused(tmp_path):
     plot.NLEV = plot._nlev_map(40)
     _row(tmp_path, "gpoly", "mpas_ocean", "mpas", "8", 30.0)
     _row(tmp_path, "poly", "mpas_ocean", "mpas", "8", 20.0, precond="poly")
+    assert [v[0] for v in plot.load([str(tmp_path)]).values()] == [30.0]
+
+
+def test_ragged_exchange_ocean_rows_are_refused(tmp_path):
+    """The curve is the default exchange; rows older than the field used it too."""
+    plot.NLEV = plot._nlev_map(40)
+    _row(tmp_path, "unstamped", "mpas_ocean", "mpas", "8", 31.0)
+    _row(tmp_path, "ppermute", "mpas_ocean", "mpas", "8", 30.0, transport="ppermute")
+    _row(tmp_path, "ragged", "mpas_ocean", "mpas", "8", 20.0, transport="ragged")
     assert [v[0] for v in plot.load([str(tmp_path)]).values()] == [30.0]
 
 
