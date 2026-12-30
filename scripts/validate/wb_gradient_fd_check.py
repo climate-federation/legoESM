@@ -232,7 +232,7 @@ def main(argv=None):
         make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
             samples, grid, sigma, _sdir,
             checkpoint=os.path.abspath(a.checkpoint) if a.checkpoint else None,
-            rank=0, nproc=1))
+            rank=0, nproc=1, change_scale=make_run_seg.change_scale))
     if mesh is not None:
         # Every process builds its own copy; collective forwards need them equal.
         from train_weatherbench_scale import (

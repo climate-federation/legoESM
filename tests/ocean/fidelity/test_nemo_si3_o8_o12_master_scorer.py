@@ -593,13 +593,13 @@ _KNOWN_ARITH_CALLS = frozenset({
 
 _CANONICAL_O8_O12_KERNELS: dict[str, set[str]] = {
     "packages/ice/legoesm/ice/bitz_lipscomb.py": {
-        "_si3_zdf_bl99_step",
+        "_si3_zdf_bl99_step_impl",
         "_piecewise_remap",
         "_dh_step",
         "_si3_column_step_arrays_ablation",
         "_nemo_snow_enthalpy_remap",
         "_dh_step",
-        "_dh_step_fluxes",
+        "_dh_step_fluxes_impl",
         "_si3_zdf_bl99_core",
         "si3_ice_thd_zdf_bl99",
         "_cumulative_remap",

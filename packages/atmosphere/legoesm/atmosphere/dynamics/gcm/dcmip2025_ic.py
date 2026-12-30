@@ -9,7 +9,6 @@ and the cubed-sphere test-case builders under
 Previously these primitives lived only in the test tree and the production
 ``spectral_nh`` initializers imported them via ``from tests...`` — an inverted
 package->tests dependency (audit item 9).  They are pure functions of
-``legoesm.constants`` and a height ``z`` only, so they belong in the package;
 the test modules now re-export from here.
 
 Only ``DCMIP2025_GAP_FLOW_PARAMS`` holds the values of the published DCMIP-2025
@@ -35,6 +34,8 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics._shared import exner_function
+from legoesm.grids.vertical import create_height_coordinate_from_z_half
+from legoesm.thermo import saturation_mixing_ratio
 
 
 # ==============================================================================
@@ -357,8 +358,9 @@ def cyclostrophic_balance_theta_exner(lat, z, theta_eq, exner_eq, u_eq,
     same profiles balance any reduced-radius (small-planet) sphere; what the
     reduction changes is how strong the metric (centrifugal) term u^2 tan/a
     is relative to the rest of the dynamics (X times larger).  ``theta`` is
-    the dycore's (dry) potential temperature, so the state is balanced for
-    the equations the dycore integrates.
+    whatever potential temperature the caller passes: the moist builder passes
+    the density potential temperature of the core, so the state is balanced
+    for the equations the dycore integrates.
 
     ``lat``: (n_lat,) [rad]; ``z``: (nlev,) [m] in any monotone order;
     ``theta_eq``, ``exner_eq``, ``u_eq``: (nlev,).  Returns numpy
@@ -450,29 +452,232 @@ def cyclostrophic_balance_theta_exner(lat, z, theta_eq, exner_eq, u_eq,
     return th_out, ex_out
 
 
-def tc3_balanced_perturbations(lat, height_coord, u_eq):
+def squall_line_qv(z, params):
+    """Vapour mixing ratio ``q_v(z)`` of the squall-line sounding."""
+    T, _, p = squall_line_sounding(z, params)
+    rh = jnp.clip(params["RH_low"] * jnp.exp(-z / params["RH_transition_z"]),
+                  params["RH_high"], params["RH_low"])
+    return rh * saturation_mixing_ratio(T, p)
+
+
+def tc3_balanced_perturbations(lat, height_coord, u_eq, *, params, density):
     """``(theta', rho')`` at latitudes ``lat`` (any 1-D point set: Gaussian
     latitudes, MPAS cell centres, flattened cube cells) for the balanced
     TC3 state with ``u = u_eq(z) cos(lat)`` -- the shared construction all
     TC3 arms discretize on their native grid.
 
-    theta and exner come from :func:`cyclostrophic_balance_theta_exner`
-    with the dycore's reference profiles as the equatorial column, and
-    rho' from the equation of state exner = (R_d rho theta / p0)^(R_d/c_v)
-    as a ratio to the reference (exactly 0 at the equator).  Returns jax
-    arrays of shape ``(len(lat), nlev)``.
+    The balance is the moist one (DCMIP2016 supercell): hydrostatic and
+    cyclostrophic in the density potential temperature the core's pressure
+    gradient and buoyancy use, with the sounding's ``theta`` and ``q_v(z)``
+    as the equatorial column.  ``density`` names the core's prognostic
+    density as in ``moist_theta_factors``: ``"total"`` (``theta_rho = theta
+    (1 + (R_v/R_d - 1) q)``) or ``"dry"`` (``theta_rho = theta (1 +
+    (R_v/R_d) q) / (1 + q)``, and ``rho`` is the dry-air density).
+    :func:`cyclostrophic_balance_theta_exner` solves for ``theta_rho`` and
+    exner; rho' follows from the equation of state.  Perturbations are
+    relative to the dry reference of ``height_coord``.  Returns jax arrays of
+    shape ``(len(lat), nlev)``.
     """
     import numpy as np
 
+    if density not in ("total", "dry"):
+        raise ValueError(f"unknown density {density!r}: 'total' or 'dry'")
+
+    def water_factor(z):
+        q = squall_line_qv(z, params)
+        eps = constants.R_v / constants.R_d
+        if density == "total":
+            return 1.0 + (eps - 1.0) * q
+        return (1.0 + eps * q) / (1.0 + q)
+
+    theta_fn = squall_line_theta_fn(params)
+    moist = create_height_coordinate_from_z_half(
+        height_coord.z_half,
+        theta_ref_fn=lambda z: theta_fn(z) * water_factor(z))
     lat = np.asarray(lat, dtype=np.float64).ravel()
-    th, ex = cyclostrophic_balance_theta_exner(
-        lat, height_coord.z_full, height_coord.theta_ref,
-        height_coord.exner_ref, u_eq)
-    th = jnp.asarray(th)
+    th_rho, ex = cyclostrophic_balance_theta_exner(
+        lat, height_coord.z_full, moist.theta_ref, moist.exner_ref, u_eq)
+    th_rho = jnp.asarray(th_rho)
     ex = jnp.asarray(ex)
-    theta_ref = height_coord.theta_ref[None, :]
-    theta_p = th - theta_ref
-    rho_p = height_coord.rho_ref[None, :] * (
+    factor = water_factor(height_coord.z_full)[None, :]
+    rho = height_coord.rho_ref[None, :] * (
         (ex / height_coord.exner_ref[None, :])
-        ** (constants.c_vd / constants.R_d) * theta_ref / th - 1.0)
-    return theta_p, rho_p
+        ** (constants.c_vd / constants.R_d)
+        * height_coord.theta_ref[None, :] / th_rho)
+    if density == "dry":
+        rho = rho / (1.0 + squall_line_qv(height_coord.z_full, params))[None, :]
+    theta_p = th_rho / factor - height_coord.theta_ref[None, :]
+    return theta_p, rho - height_coord.rho_ref[None, :]
+
+
+def schaer_mountain_profile(
+    lat: jnp.ndarray,
+    lon: jnp.ndarray,
+    radius: float,
+    h0: float = 2000.0,
+    halfwidth: float = 72.0e3,
+    lat0: float = 0.349,  # ~20 deg N
+    lon0: float = 0.0,
+) -> jnp.ndarray:
+    """Compute Schaer-type mountain topography from lat/lon arrays.
+
+    z_s = h0 * exp(-((d/halfwidth)^2))
+
+    where d is the great-circle distance from (lat0, lon0).
+    Grid-agnostic: works with any lat/lon arrays of any shape.
+
+    Parameters
+    ----------
+    lat : jnp.ndarray
+        Latitude in radians, any shape.
+    lon : jnp.ndarray
+        Longitude in radians, same shape as lat.
+    radius : float
+        Sphere radius [m].
+    h0 : float
+        Mountain peak height [m].
+    halfwidth : float
+        Mountain half-width [m] (e-folding distance).
+    lat0 : float
+        Mountain center latitude [rad].
+    lon0 : float
+        Mountain center longitude [rad].
+
+    Returns
+    -------
+    jnp.ndarray
+        Surface elevation z_s, same shape as lat.
+    """
+    dlat = lat - lat0
+    dlon = lon - lon0
+    a = (jnp.sin(dlat / 2) ** 2
+         + jnp.cos(lat) * jnp.cos(lat0) * jnp.sin(dlon / 2) ** 2)
+    angular_dist = 2.0 * jnp.arcsin(jnp.sqrt(jnp.clip(a, 0.0, 1.0)))
+    dist = angular_dist * radius
+    return h0 * jnp.exp(-(dist / halfwidth) ** 2)
+
+
+# Default parameters (same as cubed-sphere TC1)
+TC1_MPAS_PARAMS = {
+    "T_s": 300.0,
+    "lapse_tropo": -5.0e-3,
+    "lapse_strato": 5.0e-3,
+    "z_tropopause": 20000.0,
+    "H": 40000.0,
+    "u0": 20.0,
+    "mountain_lat": 20.0 * math.pi / 180.0,
+    "mountain_lon": 0.0,
+    "mountain_height": 2000.0,
+    "mountain_halfwidth": 72.0e3,
+}
+
+
+def dcmip25_tc1_init_mpas(
+    mesh: "VoronoiMesh",
+    n_levels: int = 88,
+    params: dict | None = None,
+) -> tuple:
+    """Initialize DCMIP-2025 Test Case 1 on MPAS Voronoi mesh.
+
+    Parameters
+    ----------
+    mesh : VoronoiMesh
+        MPAS mesh.
+    n_levels : int
+        Number of vertical levels.
+    params : dict, optional
+        Override default parameters.
+
+    Returns
+    -------
+    state : MPASNonHydrostaticState
+    height_coord : HeightCoordinate
+    terrain_metric : TerrainMetric
+    base_state : BaseState3D
+        Physical-height base state; theta'=rho'=0 is relative to it.
+    """
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+        cross_surface_velocity,
+    )
+    from legoesm.core.field import Field
+    from legoesm.core.state import MPASNonHydrostaticState
+    from legoesm.grids.vertical import (
+        compute_base_state_3d,
+        compute_terrain_metric,
+        create_height_coordinate,
+    )
+
+    p = {**TC1_MPAS_PARAMS, **(params or {})}
+
+    # Reference state
+    theta_fn = piecewise_lapse_theta_ref(
+        T_s=p["T_s"],
+        lapse_tropo=p["lapse_tropo"],
+        lapse_strato=p["lapse_strato"],
+        z_tropopause=p["z_tropopause"],
+    )
+
+    # Vertical coordinate
+    height_coord = create_height_coordinate(n_levels, p["H"], theta_fn)
+
+    # Mountain topography (nCells,)
+    z_s = schaer_mountain_profile(
+        mesh.latCell, mesh.lonCell, mesh.radius,
+        h0=p["mountain_height"],
+        halfwidth=p["mountain_halfwidth"],
+        lat0=p["mountain_lat"],
+        lon0=p["mountain_lon"],
+    )
+
+    # Terrain metric
+    terrain_metric = compute_terrain_metric(z_s, height_coord)
+
+    # Initial conditions
+    nCells = mesh.nCells
+    nEdges = mesh.nEdges
+
+    # Edge-normal velocity: u_n = u0 * cos(lat_edge) * cos(angleEdge)
+    # (zonal wind projected onto edge normals)
+    u0 = p["u0"]
+    u_edge_2d = u0 * jnp.cos(mesh.latEdge) * jnp.cos(mesh.angleEdge)
+    u_data = jnp.broadcast_to(u_edge_2d[:, None], (nEdges, n_levels))
+
+    # Vertical velocity: w = 0 at half-levels
+    w_data = jnp.zeros((nCells, n_levels + 1))
+
+    # Perturbations: zero (atmosphere in balance)
+    theta_prime_data = jnp.zeros((nCells, n_levels))
+    rho_prime_data = jnp.zeros((nCells, n_levels))
+
+    # Surface geopotential
+    phis_data = constants.g * z_s
+
+    # No tracers
+    tracers_data = jnp.zeros((nCells, n_levels, 0))
+
+    state = MPASNonHydrostaticState(
+        u=Field(data=u_data, name="u", dims=("nEdges", "level"), units="m/s"),
+        w=Field(data=w_data, name="w", dims=("nCells", "level_half"), units="m/s"),
+        theta_prime=Field(
+            data=theta_prime_data, name="theta_prime",
+            dims=("nCells", "level"), units="K",
+        ),
+        rho_prime=Field(
+            data=rho_prime_data, name="rho_prime",
+            dims=("nCells", "level"), units="kg/m^3",
+        ),
+        phis=Field(data=phis_data, name="phis", dims=("nCells",), units="m^2/s^2"),
+        tracers=Field(
+            data=tracers_data, name="tracers",
+            dims=("nCells", "level", "tracer"), units="kg/kg",
+        ),
+    )
+
+    base_state = compute_base_state_3d(height_coord, terrain_metric, theta_fn)
+    # Ground w is kinematic, u.grad(z_s) (MPAS-A init, "for including terrain").
+    _, w_sfc, _ = cross_surface_velocity(
+        u_data, state.w.data, base_state.rho, terrain_metric.z_half_3d,
+        height_coord.dz, mesh)
+    state = state._replace(w=state.w.replace(data=state.w.data.at[:, -1].set(w_sfc)))
+
+    return state, height_coord, terrain_metric, base_state

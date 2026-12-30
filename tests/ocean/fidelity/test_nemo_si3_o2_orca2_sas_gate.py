@@ -405,9 +405,9 @@ def test_o2_dom_uniq_t_and_glob_2dsum_ddpdd_zero_ulp() -> None:
     assert np.all(np.asarray(smask0_i[-2:, :]) == 0.0)
     assert np.all(np.asarray(smask0_i[:, :2]) == 0.0)
     assert np.all(np.asarray(smask0_i[:, -2:]) == 0.0)
-    # On ORCA2 (184 x 152), top interior row is index 149 (1-based 150 = jpj - nn_hls);
-    # for ji >= jpi/2 + 1 = 93 (0-based 92..181), T-pivot fold points (except pivot i=91) are duplicated and zeroed.
-    assert np.all(np.asarray(smask0_i[92:182, 149]) == 0.0)
+    # On ORCA2 (184 x 152), top interior row is index 149 (1-based 150 = jpj - nn_hls); the T-pivot is ji = jpi/2 + 1 = 93
+    # (0-based 92) and stays unique; lbc_nfd_generic.h90 copies onto ji = 94..182 (0-based 93..181), which are zeroed.
+    assert np.all(np.asarray(smask0_i[93:182, 149]) == 0.0) and smask0_i[92, 149] == ssmask[92, 149]
 
     # Verify r1_rho0 multiplication vs division by rho0 = 1026.0
     # In NEMO (phycst.F90 / iceistate.F90:411): snwice_mass * r1_rho0 * e1e2t where r1_rho0 = 1.0 / 1026.0.

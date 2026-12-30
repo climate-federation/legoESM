@@ -3,16 +3,18 @@ tapes:
   - name: monthly
     freq: monthly
     average: mean
-    vars: [T_air, precip, sw_down, soil_water, snow_depth, runoff, runoff_surface, ET, transp, canopy_evap, soil_evap,    # weather and water
+    vars: [T_air, precip, sw_down, soil_water, water_storage, snow_depth, runoff, runoff_surface, ET, transp, canopy_evap, soil_evap,    # weather and water
            Rnet, shflx, lhflx, albedo, LAI,
            C_veg, C_lit, C_soil, C_product, C_lab, C_fol, C_root, C_wood, C_som_active, C_som_slow, C_som_passive,
            c_gpp, c_r_auto, c_unmet_npp_deficit, c_r_het, r_het_lit, r_het_som, r_het_cwd, c_fire, f_luc, NBP,
+           wood_harvest, crop_harvest,
            leaf_litter, root_litter, wood_litter, lit_to_som, wood_to_som]
   - name: annual
     freq: annual
     average: mean
     vars: [NBP, c_gpp, c_r_auto, c_unmet_npp_deficit, c_r_het, c_fire, f_luc,      # carbon closure of every year
            C_total, C_veg, C_lit, C_soil, C_product, a_wood, wood_litter, wood_deficit_draw, wood_fire,
+           wood_harvest, wood_not_found, crop_harvest,       # what people take: moves carbon to litter and products
            lit_to_som, som_active_fire, som_active_loss, som_slow_loss, som_passive_loss,
            C_wood, C_som_active, C_som_slow, C_som_passive,
            held_water, held_energy, step_held, step_fallback, reverted, reverted_carbon]

@@ -415,9 +415,9 @@ class TestProductionWiring:
         assert '("insitu", "nemo_bn2")' in src, (
             "the MPAS n2_mode guard no longer admits nemo_bn2; the card sets "
             "it, so MPAS would fail loud and the cross-grid arms could not run")
-        assert "_bn2_ladder_kwargs" in src, (
+        assert "**bn2_ladder_kwargs(" in src, (
             "MPAS stopped threading the depth ladders nemo_bn2 needs")
-        assert "nemo_bn2_live_ladders" in src, (
+        assert "nemo_bn2_live_geometry(" in src, (
             "MPAS reverted to STATIC depth ladders. NEMO evaluates bn2 on "
             "gdept_0*(1+eta/ht_0) under z*, and the C-grid path uses the live "
             "helper -- static ones agree only at eta=0, so the two grids would "
@@ -510,7 +510,7 @@ class TestCrossGridAndEndToEnd:
             k_profiles, mpas_integration)
         for mod in (k_profiles, mpas_integration):
             src = inspect.getsource(mod)
-            assert "nemo_bn2_live_ladders" in src, (
+            assert "nemo_bn2_live_geometry(" in src, (
                 f"{mod.__name__} does not use the shared live-ladder helper")
             assert "nemo_bn2_depth_ladders(" not in src, (
                 f"{mod.__name__} calls the STATIC ladder helper; under z* it "

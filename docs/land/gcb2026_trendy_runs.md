@@ -19,8 +19,26 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
   from the state of the second; its earlier years are the other run's.
 - **Burned area** is an observed input, so it follows the calendar in every run but S0. The fires of a
   run still depend on its own fuel.
-- **Land use** ends in 2024 in the present data (LUH3); 2025 keeps the plant cover of 2024.
-- The land sink of the budget is S3 - S4 + S0.
+- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`). In the
+  present data (LUH3) the cover ends in 2024 and the harvest in 2023; the last year is repeated.
+
+## What the budget asks
+From the Global Carbon Budget 2026 (doi:10.5194/essd-2026-895, supplement S.2.3, S.4.1 and S.4.2):
+
+- land sink = S3 - (S4 - S0) + dL, land-use emissions = S0 - S4 + dL. The bookkeeping models give dL, the
+  effect of the changing environment on land-use emissions: 0.20 +- 0.07 PgC a year in 2016-2025 (main
+  text, section 2.6.1).
+- A model is included if it is in a steady state after the spin-up, if its net land uptake in the 1990s is
+  between -0.3 and 2.3 PgC a year, and if land use is a source of carbon in the 1990s.
+
+Means of the 23 models in PgC a year, with dL (Table 5 of the budget; the land sink of 2016-2025 is also
+lowered by 0.07 for the carbon that rivers carry away). Sums of the published maps differ from them
+(`scripts/plot/plot_gcb2026_reference.py`):
+
+| | 1960s | 1970s | 1980s | 1990s | 2000s | 2010s | 2016-2025 |
+|---|---|---|---|---|---|---|---|
+| land sink | 1.0 | 1.7 | 1.5 | 2.0 | 2.3 | 2.6 | 2.5 +- 0.7 |
+| land-use emissions | 1.5 | 1.3 | 1.2 | 1.3 | 1.3 | 1.2 | 1.0 +- 0.3 |
 
 ## Run
 ```bash
@@ -34,9 +52,24 @@ from the last state in its folder; chain the next job with `--dependency=afterok
 loses the year under way only. Put S1, S5 and S6 in `RUNS` once S2, S3 and S4 have reached 1921; if one
 of those three is run again from an earlier year, so must be the run that branched off it.
 
+### On processors
+```bash
+ROOT=... RUN=S3 YEARS=60 sbatch --nodes=4 scripts/cluster/gcb2026/trendy_run_cores.sbatch
+```
+continues one run on whole nodes. The land step consists of many small operations. A card spends its time
+starting them, so four runs side by side take only 1.4 times as long as one. A processor is fastest with few
+columns, which stay in the cache of their core. So every group of eight cores that share a cache, 16 on a
+Levante node, has a process of its own; it drives their 16 hardware threads as devices, each with its own
+columns and solver loops. Four nodes, with 8 columns a thread, need about 0.1 h a model year.
+
+The first process writes the files. They agree with those of one device to rounding, but for a few columns
+whose solver stops a pass earlier or later at the edge of its tolerance (1 of 20 in the test, by 2e-8 K).
+The first run that needs a year of weather keeps it on the columns of the model in `forcing.cache_dir`
+(1.3 GB); all processes read that file.
+
 ## Checks
 After every job each finished year enters `years.csv` of its run: net uptake, photosynthesis,
-respiration, fire, release from cleared plants (PgC a year) and the carbon stocks (PgC). A run stops when
+respiration, fire, release from cleared and harvested plants, harvest (PgC a year) and the carbon stocks (PgC). A run stops when
 
 - the change of a column's carbon differs from the sum of its fluxes by more than 1e-6 of its
   photosynthesis, or
@@ -60,8 +93,9 @@ The record gives neither a rule for file names nor for the area the values refer
 `<MODEL>_<RUN>_<variable>.nc`, per area of land, with `oceanCoverFrac` for the rest.
 
 Two definitions differ from the list, as the files say: leaf and root litter share one pool, which is all in
-`cLitter` (the list puts root litter into `cSoil`), and the carbon of plants cleared on 1 January, which goes
-to the litter and the products at once, is in no `f...Litter` file. The sum of the pools and `nbp` hold both.
+`cLitter` (the list puts root litter into `cSoil`), and the carbon of cleared and harvested plants, which goes
+to the litter and the products, is in no `f...Litter` file. The sum of the pools and `nbp` hold both. Harvested crops
+are part of `cProduct` and `fLuc`; there is no separate `fHarvest`.
 
 Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
 respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.

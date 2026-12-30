@@ -161,6 +161,10 @@ def test_pe_ics_promoted_to_fp64(M):
     mesh = create_voronoi_mesh(4)
     sigma = M._create_vertical(10, "hybrid")
     raw = lapse_rate_state_topography_init_mpas(mesh, sigma, h_0=2000.0)
+    # The IC is fp64 under x64 now; hand the promotion an fp32 one.
+    raw = jax.tree.map(
+        lambda x: x.astype(jnp.float32)
+        if jnp.issubdtype(x.dtype, jnp.floating) else x, raw)
     assert jnp.dtype(jnp.float32) in {
         x.dtype for x in jax.tree.leaves(raw)}, "fixture no longer fp32"
     up = M._state_run_precision(raw)

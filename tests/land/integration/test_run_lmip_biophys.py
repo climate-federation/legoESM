@@ -75,6 +75,30 @@ def _run_config(mod, cfg_path, out_dir, restart_from=""):
     ])
 
 
+def _run_in_processes(cfg_path, out_dir, processes, devices):
+    """The driver as several processes with several devices each, started as srun starts them.  Returns their logs."""
+    import os
+    import sys
+    from tests.parallel.multihost_harness import run_federated
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_ENABLE_X64="1", XLA_FLAGS=f"--xla_force_host_platform_device_count={devices}",
+               SLURM_STEP_NODELIST="localhost", SLURM_NTASKS=str(processes), SLURM_STEP_NUM_TASKS=str(processes))
+    start = ("import os, runpy, sys; os.environ.update(SLURM_JOB_ID='{0}', SLURM_PROCID='{1}', SLURM_LOCALID='{1}'); "
+             "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    codes, logs = run_federated(lambda rank, port: [
+        sys.executable, "-c", start.format(port, rank), str(_DRIVER), "--config", str(cfg_path), "--output-dir", str(out_dir),
+        "--n-devices", str(devices), "--multicontroller"], processes, env, 900)
+    assert codes == [0] * processes, "\n".join(logs)
+    return logs
+
+
+def test_several_processes_need_a_start_as_a_script(tmp_path):
+    """Called through main(), each process would step the whole globe and write the same files."""
+    cfg = _write_smoke_config(tmp_path, tmp_path / "none.nc")
+    with pytest.raises(SystemExit, match="started by srun"):
+        _load_driver().main(["--config", str(cfg), "--output-dir", str(tmp_path / "out"), "--multicontroller"])
+    assert not (tmp_path / "out").exists()
+
+
 def test_declared_reconstruction_on_static_surfdata_fails_fast(tmp_path):
     """LULCC guard through the driver: declaring a transient reconstruction on a
     single-year surfdata must raise BEFORE the run (silent no-LULCC is forbidden)."""
@@ -827,6 +851,71 @@ def test_cleared_forest_leaves_the_pools_at_new_year_and_the_budget_closes(tmp_p
         run("no_scheme", "land_use_change.scheme=none")
 
 
+def _write_wood_harvest(path, resolution, by_year):
+    """``{year: (fuelwood, timber, regrown)}``, each one number or (lat, lon) [gC a year per m2 of cell], on the grid of the run."""
+    import netCDF4
+    from legoesm.land.forcing.wood_harvest import NAMES
+    mod = _load_driver()
+    lat, lon = (np.rad2deg(np.asarray(a)).reshape(resolution, -1) for a in mod.grid_latlon_rad(mod.make_grid("latlon", resolution)))
+    with netCDF4.Dataset(path, "w") as ds:
+        for dim, values in (("year", np.array(list(by_year))), ("lat", lat[:, 0]), ("lon", lon[0])):
+            ds.createDimension(dim, len(values)); ds.createVariable(dim, values.dtype, (dim,))[:] = values
+        for k, name in enumerate(NAMES):
+            ds.createVariable(name, "f8", ("year", "lat", "lon"))[:] = np.stack([np.broadcast_to(v[k], lat.shape) for v in by_year.values()])
+
+
+def test_harvest_takes_the_wood_of_the_file_and_crops_and_the_budget_closes(tmp_path):
+    """Rainforest and maize, half and half, on 80 % land: 2000 and one day of 2001, whose harvest is another one."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 4))
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["pft_frac"][:, [4, 16]] = 40.0
+        ds["f_land"][:] = 80.0
+        ds["monthly_lai"][:, 16] = 4.0
+    fuel = np.zeros((4, 8)); fuel[:, 1::2] = 80.0                                 # every other column
+    _write_wood_harvest(tmp_path / "wood.nc", 4, {2000: (fuel, 2 * fuel, 0.0), 2001: (0.0, 0.0, 1e7)})
+    names = ["C_total", "C_veg", "C_wood", "C_lit", "C_product", "f_luc", "NBP", "c_gpp", "c_r_auto", "c_unmet_npp_deficit", "c_r_het",
+             "wood_harvest", "wood_not_found", "crop_harvest", "leaf_litter", "root_litter", "wood_deficit_draw"]
+    steps, first, dt = 1464, 1460, 21600.0
+    day = dt / 86400.0
+    def run(name, *extra):
+        assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=[
+            "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true", "physics.carbon_prognostic=true",
+            "grid.resolution=4", "forcing.year_end=2001", f"time.dt={dt}", f"time.n_steps={steps}", "land_use_change.scheme=clearing",
+            f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]", *extra]), tmp_path / name) == 0
+        with xr.open_dataset(tmp_path / name / "lmip_biophys.step.nc") as ds:
+            np.testing.assert_allclose(ds["land_fraction"], 0.8, rtol=1e-6)
+            return {k: ds[k].values.astype(float).reshape(steps, -1) for k in names}, ds.attrs["harvest"], np.load(max((tmp_path / name).glob("restart_*.npz")))
+    file = f"land_use_change.harvest_file={tmp_path / 'wood.nc'}"
+    (t, used, end), (none, unused, _) = run("harvest", file), run("none")
+    assert used == str(tmp_path / "wood.nc") and unused == ""
+    for x in (t, none):
+        np.testing.assert_allclose(np.diff(x["C_total"], axis=0), x["NBP"][1:] * day, atol=1e-6)                 # across New Year too
+        np.testing.assert_allclose(x["c_gpp"] - (x["c_r_auto"] - x["c_unmet_npp_deficit"]) - x["c_r_het"] - x["f_luc"], x["NBP"], atol=1e-6)
+    # Wood: the year's amount per m2 of land with the coarse roots, evenly; then all that stands in a few days of 2001.
+    asked = 1.3 * 3 * fuel.ravel() / 0.8
+    np.testing.assert_allclose(t["wood_harvest"][:first].sum(0) * day, asked, rtol=1e-3)
+    np.testing.assert_allclose(t["wood_harvest"][:first, 1::2].std(0), 0, atol=1e-3 * asked.max() / 365)
+    assert np.all(t["wood_not_found"][first:] > 0) and np.all(t["C_wood"][-1] < 1.0) and np.all(none["C_wood"][-1] > 1000)
+    np.testing.assert_allclose((t["wood_harvest"] + t["wood_not_found"])[first:] * 365, 1.3e7 / 0.8, rtol=1e-6)
+    for x in ("wood_harvest", "wood_not_found", "crop_harvest"):
+        assert np.all(none[x] == 0)
+    # Crops: 45 % of the litter of half the plants, which the litter pool does not get.
+    np.testing.assert_allclose(t["crop_harvest"], 0.45 * 0.5 * (t["leaf_litter"] + t["root_litter"]), rtol=1e-5)
+    assert np.all(t["crop_harvest"][:first].mean(0) > 0.01) and np.all(t["C_lit"][first - 1, ::2] < none["C_lit"][first - 1, ::2])
+    # What people take is no respiration that the wood pays for, and the live carbon is counted without it.
+    np.testing.assert_allclose(t["wood_deficit_draw"][:first, ::2], none["wood_deficit_draw"][:first, ::2], atol=1e-6)
+    np.testing.assert_allclose((none["C_veg"] - t["C_veg"])[0], t["wood_harvest"][0] * day, atol=2e-3)
+    np.testing.assert_allclose(sum(end[f"product_{k}"] for k in ("C_year", "C_decade", "C_century")), t["C_product"][-1], rtol=1e-6)
+    # With the plant cover of 2000 for the whole run, 2001 has the harvest of 2000 as well.
+    held, _, _ = run("held", file, "surfdata.cover_year=2000")
+    np.testing.assert_allclose(held["wood_harvest"][first:], held["wood_harvest"][:4], rtol=1e-3, atol=1e-9)
+    with pytest.raises(ValueError, match="needs scheme: clearing"):
+        run("no_scheme", file, "land_use_change.scheme=none")
+
+
 def test_canopy_compaction_reaches_the_canopy_config(tmp_path):
     """YAML compact_* keys reach the constructed CanopyConfig; absent = (0, 0)."""
     from argparse import Namespace
@@ -1068,33 +1157,52 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own
     year: the same land, bit for bit (leaf area from the carbon pools, growth temperature, small solver batches,
-    forest cleared at New Year, layers of snow)."""
+    forest cleared at New Year, rain on the leaves, one store or five layers of snow, with CLM5's evaporation of the
+    ground in the second case).  In every hour the water gains
+    precipitation - evaporation - runoff, with the stores of the restart file in place of the tape at midnight."""
     import json
-    mod = _load_driver()
+    import xarray as xr
+    mod, ground = _load_driver(), "clm5" if snow == "layered" else "sellers"
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     _write_weather(tmp_path / "weather", (1902, 1903), snowstorm=snow == "layered")
 
-    def run(name, years, start_doy, hours, restart_from=""):
+    def run(name, years, start_doy, hours, restart_from="", *more):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             "physics.compact_batch_size=8", "physics.compact_initial_passes=2", "land_use_change.scheme=clearing",
-            f"physics.snow_scheme={snow}",
+            f"physics.snow_scheme={snow}", "physics.interception=true", f"physics.ground_exchange={ground}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}",
-            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}"])
+            "time.dt=3600.0", f"time.n_steps={hours}", f"time.start_doy={start_doy}", *more])
         _run_config(mod, cfg, folder / "out", restart_from=str(restart_from))
         return max((folder / "out").glob("restart_*.npz"))                      # the last date
 
     whole = np.load(run("whole", (1902, 1903), 364.0, 48))
-    first = run("first", (1902, 1902), 364.0, 24)
-    second = np.load(run("second", (1903, 1903), 0.0, 24, restart_from=first))
+    water = ["precip", "ET", "runoff", "snow_depth", "water_storage"]
+    hourly = f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(water)}]}}]"
+    first = run("first", (1902, 1902), 364.0, 24, "", hourly)
+    second = np.load(run("second", (1903, 1903), 0.0, 24, first, hourly))
     date = lambda z: json.loads(str(z["metadata_json"]))["year"] * 365 + float(z["t_end_s"]) / 86400.0
     assert (date(np.load(first)), date(second), date(whole)) == (1903 * 365, 1903 * 365 + 1, 1903 * 365 + 1)
     fields = [k for k in whole.files if whole[k].dtype.kind == "f" and whole[k].size > 1]
     assert {"T_soil", "theta_soil", "TgC", "canopy_x", "carbon_C_fol", "product_C_decade"} <= set(fields)
     assert ({"snow_ice_layers", "snow_T_layers"} <= set(fields)) == (snow == "layered")
+    night = np.load(first)
+    assert json.loads(str(night["metadata_json"]))["ground_exchange"] == ground
+    assert night["W_canopy"].max() > 0.01                           # the file handed over the rain on the leaves
+    t = {k: [] for k in water}
+    for name in ("first", "second"):
+        with xr.open_dataset(tmp_path / name / "out" / "lmip_biophys.step.nc") as ds:
+            for k in water:
+                t[k].append(ds[k].values.astype(float).reshape(24, -1))
+    t = {k: np.concatenate(v) for k, v in t.items()}
+    t["water_storage"][23] = (((night["theta_soil"] * night["soil_dz"]).sum(1) + night["surface_water"]) * 1000.0
+                              + night["snow_depth"] + night["W_canopy"])
+    gained = (t["precip"] - t["runoff"]) * 3600 - t["ET"] / 24      # mm in every hour; the file has float32
+    np.testing.assert_allclose(np.diff(t["water_storage"], axis=0), gained[1:], atol=3e-4)
+    assert snow == "single" or np.ptp(t["snow_depth"], axis=0).max() > 1.0
     if snow == "layered":                  # the file handed over a pack partly wet, with its own profile
         pack = {k: np.load(first)[f"snow_{k}_layers"] for k in ("ice", "liq", "T", "rho")}
         assert pack["ice"].sum(axis=1).max() > 10.0 and pack["liq"].max() > 0.1
@@ -1108,20 +1216,29 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
 
 def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
-    forest cleared at New Year, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the state
-    the run started from, also when that came from a file."""
+    forest cleared at New Year, harvest, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the
+    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one."""
     import netCDF4
     import xarray as xr
     mod = _load_driver()
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     with netCDF4.Dataset(sd, "a") as ds:
         ds["f_land"][:, :, 4:12] = 0.0
+        for name, dims, unit in (("saturated_area", ("month", "lat", "lon"), "1"), ("topographic_slope", ("lat", "lon"), "degree")):
+            v = ds.createVariable(name, "f8", dims); v.units = unit; v[:] = np.random.default_rng(2).uniform(0.0, 0.5, v.shape)
     _write_weather(tmp_path / "weather", (1902, 1903))
-    _write_burned_area(tmp_path / "ba.nc", 4, {1902: .2, 1903: .4})
+    burned, wood = np.linspace(0.0, 0.5, 12 * 32).reshape(12, 4, 8), np.linspace(0.0, 80.0, 32).reshape(4, 8)
+    _write_burned_area(tmp_path / "ba.nc", 4, {1902: burned, 1903: burned[::-1]})
+    _write_wood_harvest(tmp_path / "wood.nc", 4, {1902: (wood, 2 * wood, 0.0), 1903: (wood[::-1], wood, 0.0)})
     lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
     leaf_mass, place = np.random.default_rng(1).uniform(60.0, 120.0, (32, 17)), np.arange(32)
     np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
-    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "T_soil_top"]
+    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "wood_harvest", "wood_not_found", "T_soil_top"]
+
+    def read(out):
+        with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
+            return tapes, ds["land_fraction"].values.ravel() > 0, max(out.glob("restart_*.npz"))
 
     def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
         folder = tmp_path / name; folder.mkdir()
@@ -1129,14 +1246,13 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
+            f"land_use_change.harvest_file={tmp_path / 'wood.nc'}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
             "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
             f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
         assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
-        with xr.open_dataset(folder / "out" / "lmip_biophys.step.nc") as ds:
-            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
-            return tapes, ds["land_fraction"].values.ravel() > 0, max((folder / "out").glob("restart_*.npz"))
+        return read(folder / "out")
 
     (all_tapes, land, whole), (tapes, _, packed) = run("all", -1.0), run("land", 0.0)
     assert 8 < land.sum() < 28 and tapes["f_luc"][24:, land].min() > 0 and tapes["c_fire"][:, land].max() > 0
@@ -1150,3 +1266,23 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
         np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
         np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
     assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
+
+    # Both started as programs of their own: pytest builds the grid in double precision, the driver by itself in single.
+    kept = lambda: len(list((tmp_path / "cache").glob("columns_190[23]_*.npz")))
+    _run_in_processes(tmp_path / "land" / "config.yaml", tmp_path / "one", 1, 1)
+    assert land.sum() % 6 and kept() == 0
+    logs = _run_in_processes(tmp_path / "land" / "config.yaml", tmp_path / "many", 3, 2)
+    assert "in 3 processes with 2 devices" in logs[0] and "stepping" not in logs[1] + logs[2]
+    assert kept() == 2                                                                  # these read their weather from the kept files
+    (one, _, a), (many, _, b) = read(tmp_path / "one"), read(tmp_path / "many")
+    a, b = np.load(a), np.load(b)
+    assert set(a.files) == set(b.files)
+    # Equal to rounding, but for a column whose solver stops a pass earlier or later at the edge of its tolerance
+    # (measured: one of 20, by 2e-8 K and 1e-8 mm a day).
+    parted = set()
+    for k, x, y in [(k, one[k].T, many[k].T) for k in names] + [(k, a[k], b[k]) for k in a.files if a[k].dtype.kind == "f"]:
+        largest = np.nanmax(np.abs(x))
+        np.testing.assert_allclose(y, x, rtol=0, atol=1e-7 * largest, err_msg=k)
+        if x.shape[:1] == land.shape:
+            parted |= set(np.flatnonzero((np.abs(y - x) > 1e-11 * largest).reshape(land.size, -1).any(axis=1)))
+    assert len(parted) <= 3, parted

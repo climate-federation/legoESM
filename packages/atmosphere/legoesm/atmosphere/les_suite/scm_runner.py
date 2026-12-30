@@ -33,6 +33,7 @@ import jax.numpy as jnp
 from jax import lax
 from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
 from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing
+from legoesm.atmosphere.idealized.rcemip_initial_conditions import RCE_CELL_AREA_M2
 from legoesm.atmosphere.physics import (
     ConvectionConfig,
     GravityWaveDragConfig,
@@ -367,6 +368,10 @@ def build_cbl_scm_from_artifact(
         sigma_top=sigma_top,
         forcing=forcing,
         time_integrator="forward_euler",
+        # The GCM cell this single column stands for (the RCE column's choice);
+        # Sundqvist blends its ice autoconversion coefficient by it.
+        # Moist only: a dry closure may carry its own dx_m, and YSU refuses both.
+        cell_area_m2=RCE_CELL_AREA_M2 if artifact.is_moist else None,
     )
     return scm, grid
 

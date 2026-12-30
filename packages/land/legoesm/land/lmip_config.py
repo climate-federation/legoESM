@@ -52,6 +52,10 @@ An experiment is fully described by a YAML file with this schema::
       land_cover_dataset: clm5 | luh2 | luh3 | hyde | pongratz | kk10  # default clm5
       cover_year: int             # optional: the plant cover of this year for the whole run
 
+    land_use_change:                   # optional
+      scheme: none | clearing | bookkeeping
+      harvest_file: <path or "">       # with clearing: what people take in the year of the plant cover, on the run's grid; "" -> nothing
+
     time:
       dt: float                        # seconds
       n_steps: int
@@ -269,6 +273,19 @@ def validate_config(data: dict) -> LMIPConfig:
             f"physics.snow_scheme={physics['snow_scheme']!r} not in {_SNOW_SCHEMES}")
     if physics["snow_scheme"] == "layered" and physics["land_mode"] != "multilayer":
         raise ValueError("physics.snow_scheme=layered needs land_mode multilayer")
+    # Leaves hold rain, which evaporates from them (CLM5's canopy water); off = all of it falls through.
+    physics.setdefault("interception", False)
+    if not isinstance(physics["interception"], bool):
+        raise ValueError(f"physics.interception must be a bool (got {physics['interception']!r})")
+    if physics["interception"] and (physics["land_mode"], physics["surface_scheme"]) != ("multilayer", "two_leaf_canopy"):
+        raise ValueError("physics.interception needs land_mode multilayer and surface_scheme two_leaf_canopy")
+    # Evaporation of the ground under the canopy: sellers = resistance of Sellers (1992) and litter, clm5 = CLM5's
+    # dry surface layer and its exchange below the canopy (``MultiLayerLandConfig.ground_exchange``).
+    physics.setdefault("ground_exchange", "sellers")
+    if physics["ground_exchange"] not in ("sellers", "clm5"):
+        raise ValueError(f"physics.ground_exchange={physics['ground_exchange']!r} not in ('sellers', 'clm5')")
+    if physics["ground_exchange"] == "clm5" and (physics["land_mode"], physics["surface_scheme"]) != ("multilayer", "two_leaf_canopy"):
+        raise ValueError("physics.ground_exchange=clm5 needs land_mode multilayer and surface_scheme two_leaf_canopy")
     # Retired selector keys fail loudly: silently ignoring them would run an
     # old calibrated config with the uncalibrated defaults.
     for _rk in _RETIRED_SELECTOR_KEYS:
@@ -460,10 +477,9 @@ def validate_config(data: dict) -> LMIPConfig:
     surfdata.setdefault("land_cover_dataset", "clm5")
     validate_land_cover_dataset(surfdata["land_cover_dataset"])
 
-    # E_LUC land-use-change bookkeeping (optional block; scheme fail-fast here,
-    # the numeric knobs are validated by validate_luc_config at run entry).
+    # Land-use change (optional block).
     luc = data.get("land_use_change") or {}
-    from legoesm.land.land_use_change import LUC_SCHEMES, LandUseChangeConfig
+    from legoesm.land.land_use_change import LUC_SCHEMES, LandUseChangeConfig, validate_luc_config
     if luc.get("scheme", "none") not in LUC_SCHEMES:
         raise ValueError(
             f"land_use_change.scheme={luc.get('scheme')!r} not in {LUC_SCHEMES}")
@@ -480,6 +496,7 @@ def validate_config(data: dict) -> LMIPConfig:
         raise ValueError(
             f"land_use_change: unknown key(s) {sorted(_luc_unknown)}; "
             f"valid keys: {sorted(LandUseChangeConfig._fields)}")
+    validate_luc_config(LandUseChangeConfig(**luc))
 
     req("time", ("dt", "n_steps", "start_doy"))
     time = data["time"]

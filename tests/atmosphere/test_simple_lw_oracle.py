@@ -75,7 +75,7 @@ def _args(fx, name, dtype=jnp.float64):
 
 
 def test_fixture_provenance_and_inputs_reproduce():
-    """The committed generator rebuilds the fixture's inputs bit-for-bit."""
+    """The committed generator rebuilds the fixture's inputs to round-off."""
     fx = _fx()
     meta = json.loads(str(fx["meta"]))
     assert meta["oracle"] == "gSAM" and meta["tag"] == "1.8.8"
@@ -88,7 +88,8 @@ def test_fixture_provenance_and_inputs_reproduce():
     assert list(cols) == [str(n) for n in fx["col_names"]]
     for name, c in cols.items():
         for k in gen.COL_FIELDS:
-            np.testing.assert_array_equal(np.asarray(c[k]), fx[f"{name}__{k}"])
+            # rtol: another CPU gives these inputs to 4.1e-12 (near-cancelling sums).
+            np.testing.assert_allclose(np.asarray(c[k]), fx[f"{name}__{k}"], rtol=1e-10)
 
 
 def test_matches_gsam_rad_simple():

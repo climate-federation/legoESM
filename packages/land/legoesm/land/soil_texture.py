@@ -129,7 +129,7 @@ def wilting_field_capacity(vg, *, vg_air_entry_m):
     (wilting, ~-1.5 MPa) and psi=-3.36 m (field capacity, -33 kPa).  Reuses
     ``soil_hydraulics.theta_from_psi`` with per-cell array config fields (no
     re-derived retention curve)."""
-    from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, theta_from_psi
+    from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
     # Per-cell config: the VG retention fields are arrays and broadcast (the other
     # fields keep their scalar defaults; both heads are far below saturation, so
     # the elastic branch is not reached).
@@ -137,6 +137,10 @@ def wilting_field_capacity(vg, *, vg_air_entry_m):
         retention_curve="van_genuchten", vg_air_entry_m=vg_air_entry_m,
         theta_r=vg["theta_r"], theta_sat=vg["theta_sat"],
         alpha_vg=vg["alpha_vg"], n_vg=vg["n_vg"], K_sat=vg["K_sat"])
-    theta_wp = theta_from_psi(jnp.asarray(_PSI_WILTING_M), cfg)
-    theta_fc = theta_from_psi(jnp.asarray(_PSI_FIELD_CAP_M), cfg)
-    return theta_wp, theta_fc
+    return wilting_field_capacity_of(cfg)
+
+
+def wilting_field_capacity_of(hydraulics):
+    """(theta_wp, theta_fc) of a soil hydraulics config at the same two suctions."""
+    from legoesm.land.soil_hydraulics import theta_from_psi
+    return tuple(theta_from_psi(jnp.asarray(psi), hydraulics) for psi in (_PSI_WILTING_M, _PSI_FIELD_CAP_M))

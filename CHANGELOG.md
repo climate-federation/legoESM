@@ -91,6 +91,45 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
+  layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
+  the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now
+  runs without it (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no
+  layer falls that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
+  A pressure of zero or less still stops the run.
+- **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
+  rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
+  and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where
+  the water closes to 2e-11 mm/day. Only the report changes, not the model; `column_water` stays the vapour.
+- **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
+  vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
+  which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own
+  field and is not affected; no committed deck and no training run is stopped (they use sigma levels).
+- **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
+  the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
+  diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
+  correlation with the core's was 0.53 on sigma and 0.26 on hybrid levels. They now get the core's Dp/Dt at
+  the full levels, on the path that Thompson and ICON already had on hybrid levels (#3309). Tiedtke and
+  MYNN-EDMF therefore run on hybrid levels too. **Results change** for these schemes on the lat-lon grid; of
+  the committed decks that is `amip_icon_2mom_lwf`. Training runs that carry cell-centre winds still
+  diagnose it.
+- **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
+  no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
+  resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:
+  first order in the polar row, second order over the sphere. The price: the divergence is the negative
+  adjoint of the centred gradient to second order in the grid spacing only; no budget of the model pairs the
+  two. **Results change** where a scheme diagnoses the resolved vertical wind on a lat-lon grid outside the
+  column lane: Kain-Fritsch and Kuo, and on pure sigma levels WRF Tiedtke, Thompson, the ICON microphysics
+  and MYNN-EDMF. Of the committed decks that is `amip_icon_2mom_lwf`. The large-scale forcing of a single
+  column taken from a lat-lon state (`extract_column_forcing_latlon`) changes too.
+- **Lat-lon grid: the halo across a pole holds the cells half a turn away (#3331).** It was turned by half
+  of the row INCLUDING its wrapped columns and sat 1 to 3 columns off, in serial, MPI and sharded runs.
+  Beside the poles the advection operator of the C-grid atmosphere (temperature, tracers) is 5 to 8 times
+  more accurate; the forces and strain rates of the ice, which had an error of the size of the field at any
+  resolution, now converge; the net divergence over the sphere is zero to round-off. **Results change** for
+  the lat-lon C-grid atmosphere (`amip_production_latlon48` and every other lat-lon deck), for sea ice on
+  `latlon` grids that reach a pole, and for convection schemes that use moisture convergence or resolved
+  omega on lat-lon. The lat-lon ocean does not change.
 - **Lat-lon and MPAS oceans: the default vertical momentum term fits the horizontal ones.**
   `vertical_momentum_scheme="upwind_perturbation"` computed the flux `-d(w u')/dz` next to the
   vector-invariant horizontal terms, whose partner is `-w du/dz`. The difference speeds up every

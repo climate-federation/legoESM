@@ -106,6 +106,7 @@ clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation 
 # latent heat go through the fixer in winter storms.
 clubb_host_thetal_form: cam21
 clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
+clubb_surface_stress: implicit          # CLUBB's own drag on the new wind; the explicit form blew up over British Columbia
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
 clubb_levels: cesm                     # as in CESM's CLUBB: heat flux in stable air, fog water, trace of cloud under a base
@@ -291,6 +292,21 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # KNOWN DIFFERENCES: always five layers (CLM5 1 to 12), and a layer never holds more
 # meltwater than ice.
 land_soil_heat_scheme: clm5
+# Water in the soil as CLM5's: pores, suction and conductivity per layer from minerals and
+# organic matter, water that stays liquid below freezing, frozen soil that conducts with its
+# liquid water, and plants that dry out by suction.  The soil itself is the original's own
+# (CLM_SURFDATA in the launcher); the run needs a soil start file made with it.
+# Before, the thawed top soil stayed too wet and gave off too little vapour in spring: our land
+# alone under the original's weather, evaporation at 60-75 N in April 5.7 W/m2, now 10, original 10.
+# KNOWN DIFFERENCE: water freezes over 0.5 K around 0 C.
+land_soil_water_scheme: clm5
+# Plants close their stomata by the water that roots, stem and leaves can lift (CLM5's plant
+# hydraulics), not by how wet the soil is; use it with the soil above, which alone dries the
+# leaves too much.  Land alone under the original's own weather, columns that are all soil,
+# rms against the original before and after soil and plants, July 1979: evaporation 8.9 and
+# 8.0 W/m2, of the leaves 7.3 and 7.1, of the ground 9.6 and 5.9, sensible heat 8.1 and 7.3;
+# April: evaporation 7.5 and 5.0, leaves 4.1 and 3.8, ground 7.1 and 4.2.
+land_plant_water_stress: hydraulics
 land_snow_scheme: layered
 land_snow_layers: clm5
 # Brightness of the snow as CLM5's (SNICAR), by band, from the size of its grains and the
@@ -314,6 +330,9 @@ land_snow_insulation: false            # the one-layer alternative; refused with
 # 8.8 W/m2, mean latent heat 2.5 and 3.0 W/m2 too low.  Whole model: 4 % more time.
 # KNOWN DIFFERENCE: the original irrigates its crops (up to 30 W/m2 of evaporation over
 # northwest India in May 1979, 1 W/m2 over all land), this land does not.
+# Leaves respire by their nitrogen and the ten-day mean air temperature (the land state carries
+# it; a start file without it starts from the soil 0.3 m deep).  KNOWN DIFFERENCE: CLM5
+# predicts capacity and nitrogen of its leaves, here they are its July means by plant type.
 land_ground_exchange: clm5
 land_canopy_plant_types: 5             # 99 % of the plant area
 land_canopy_plant_constants: clm5
@@ -325,6 +344,16 @@ land_canopy_plant_constants: clm5
 # 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
 # (our leaves' capacity is higher than the original's, which dim leaves had hidden).
 land_canopy_sw_scheme: clm5
+# Leaves: ten iterations of our solver as in production, five over all columns and the rest
+# in batches; those still without a solution then take 40 steps as CLM5's leaf iteration
+# does (its limit) and try again.  Land alone, ten July days under the original's own
+# weather, ten iterations alone | 60 | this: solves without a solution 3.5 | 0.6 | 0.07 %,
+# solves giving off more than 800 W/m2 13906 | 538 | 33 of 2.25 million, sensible heat
+# against the original's over 715 pure land cells rms 13.4 | 13.0 | 13.0 W/m2.
+land_canopy_max_iters: 10
+land_canopy_compact_initial_passes: 5
+land_canopy_compact_batch_size: 1024
+land_canopy_retry_steps: 40
 # Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
 # temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
 # air there got 1.5 W/m2 less latent heat than the original's.

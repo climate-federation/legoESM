@@ -99,13 +99,13 @@ class TestAtmToSurfaceConstruction:
             has_radiation=ones,
             has_precipitation=zeros,
         )
-        assert len(forcing) == 16
+        assert len(forcing) == 17
         # Append-only ABI: all fifteen existing positional slots stay fixed.
         assert forcing._fields == (
             "sw_down", "lw_down", "precip_total", "precip_snow", "T_lowest",
             "q_lowest", "u_lowest", "v_lowest", "p_lowest", "p_surface",
             "rho_lowest", "cos_zenith", "co2_ppmv", "has_radiation",
-            "has_precipitation", "z_lowest")
+            "has_precipitation", "z_lowest", "sw_net")
         assert hasattr(forcing, 'has_precipitation')
         assert hasattr(forcing, 'has_radiation')
 

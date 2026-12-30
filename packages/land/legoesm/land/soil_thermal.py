@@ -76,6 +76,8 @@ __param_spec__ = {
             "sr_clip_min": "numerics: saturation-ratio floor",
             "C_ice_vol": "material: ice volumetric heat capacity (= rho_ice·c_pi)",
             "freeze_curve_width_K": "numerics: freezing-curve smoothing half-width [K]",
+            "supercooled_min_rel_width": "numerics: smoothing width of min(water, supercooled "
+                                         "water), relative (RULE 5; 0 = hard)",
             "organic_frac": "material: organic share of the soil solids (surface data)",
             "kersten_smoothing_width": "numerics: smoothing width of the Kersten "
                                        "number at zero (RULE 5; 0 = hard)",
@@ -193,6 +195,14 @@ class SoilThermalConfig(NamedTuple):
     # (ncol,) True where the ground itself stands for snow and firn
     # (``clm_surface_map.firn_glacier_thermal``): no snow node on top of it.
     firn_ground: jnp.ndarray | None = None
+    # Soil whose retention curve keeps water liquid below freezing, as in CLM5
+    # (SoilTemperatureMod.F90, PhaseChange_beta): at T no more than the water whose
+    # suction lowers the freezing point to T.  Clapp-Hornberger only; None = the residual
+    # share above.  Frozen soil then conducts with its liquid water alone.
+    # KNOWN DIFFERENCE: water freezes over ``freeze_curve_width_K`` around T_freeze (half of
+    # what can freeze at T_freeze itself), CLM5's all below it; -> 0 recovers CLM5.
+    supercooled: SoilHydraulicsConfig | None = None
+    supercooled_min_rel_width: float = 0.1  # [-] 0 = CLM5's hard min
 
 
 def compute_heat_capacity(
@@ -208,6 +218,25 @@ def compute_heat_capacity(
     return ((1.0 - theta_sat) * thermal_config.C_soil
             + theta * thermal_config.C_water_vol
             + (theta_sat - theta) * thermal_config.C_air)
+
+
+# Smallest lowering of the freezing point [K] in the suction of supercooled water: it keeps
+# the suction off zero in warm soil, where the smooth minimum takes all the water anyway.
+_MIN_FREEZING_DEPRESSION_K = 1e-6
+
+
+def _liquid_with_supercooled(T_soil, theta, thermal_config):
+    """:func:`liquid_water_content` with CLM5's supercooled water as what cannot freeze."""
+    h, w = thermal_config.supercooled, thermal_config.freeze_curve_width_K
+    if h.retention_curve != "clapp_hornberger":
+        raise ValueError("SoilThermalConfig.supercooled needs retention_curve='clapp_hornberger', "
+                         f"got {h.retention_curve!r}")
+    below = (constants.T_freeze - T_soil) / w
+    depression = w * jax.nn.softplus(below) + _MIN_FREEZING_DEPRESSION_K
+    suction = _L_F_FREEZE * depression / (constants.g * T_soil)                       # [m]
+    stays = min_rel(theta, h.theta_sat * (suction / -h.psi_sat) ** (-1.0 / h.b_ch),
+                    thermal_config.supercooled_min_rel_width)
+    return theta - (theta - stays) * jax.nn.sigmoid(below)
 
 
 def liquid_water_content(
@@ -232,6 +261,9 @@ def liquid_water_content(
     only sets the temperature width of the zero-curtain plateau), so energy is
     conserved by construction.
 
+    With ``thermal_config.supercooled`` the residual film is CLM5's supercooled water, which
+    shrinks as the soil gets colder; the rest is as above.
+
     Returns ``(theta_liq, dtheta_liq_dT)``, both the shape of ``theta``.
     """
     w = thermal_config.freeze_curve_width_K
@@ -242,6 +274,10 @@ def liquid_water_content(
         raise ValueError(
             f"freeze_curve_width_K must be > 0, got {w!r}."
         )
+    if thermal_config.supercooled is not None:
+        T_soil, theta = jnp.broadcast_arrays(jnp.asarray(T_soil), jnp.asarray(theta))
+        return jax.jvp(lambda T: _liquid_with_supercooled(T, theta, thermal_config),
+                       (T_soil,), (jnp.ones_like(T_soil),))
     # ``theta_liq_residual_frac`` may be traced (tunable, tier 2) so it is not
     # Python-branched here; instead clamp the residual liquid to ``[0, theta]``
     # (traced-safe safety floor: the residual film cannot exceed the total
@@ -314,6 +350,8 @@ def _sensible_base_and_split(theta, hydro_config, thermal_config):
          + theta * thermal_config.C_ice_vol
          + (theta_sat - theta) * thermal_config.C_air)
     dC = thermal_config.C_water_vol - thermal_config.C_ice_vol
+    if thermal_config.supercooled is not None:
+        return A, dC, jnp.zeros_like(theta)          # a lower bound; the film depends on T
     theta_min = jnp.clip(thermal_config.theta_liq_residual_frac * theta, 0.0, theta)
     return A, dC, theta_min
 
@@ -338,12 +376,16 @@ def soil_layer_enthalpy(
 
     the integral of ``C_sensible + rho_w L_f d(theta_liq)/dT`` in T, where
     ``A = (1-theta_sat) C_soil + theta C_ice + (theta_sat-theta) C_air`` and
-    ``dC = C_water - C_ice``.
+    ``dC = C_water - C_ice``.  With supercooled water, which changes far below freezing too,
+    the liquid carries its own heat, ``E/dz = A x + (rho_w L_f + dC x) theta_liq(T)``: water
+    that freezes at T gives ``L_f + dC x / rho_w`` per kg (Kirchhoff; CLM5 L_f alone).
     """
     w = thermal_config.freeze_curve_width_K
     A, dC, theta_min = _sensible_base_and_split(theta, hydro_config, thermal_config)
     theta_liq, _ = liquid_water_content(T_soil, theta, thermal_config)
     x = T_soil - constants.T_freeze
+    if thermal_config.supercooled is not None:
+        return (A * x + (constants.rho_water * _L_F_FREEZE + dC * x) * theta_liq) * dz
     sensible = ((A + dC * theta) * x
                 + dC * (theta - theta_min) * w
                 * (jax.nn.softplus(-x / w) - jnp.log(2.0)))
@@ -416,8 +458,11 @@ def compute_apparent_heat_capacity(
                   + theta_liq * thermal_config.C_water_vol
                   + theta_ice * thermal_config.C_ice_vol
                   + (theta_sat - theta) * thermal_config.C_air)
-    C_latent = constants.rho_water * _L_F_FREEZE * dtheta_liq_dT
-    return C_sensible + C_latent
+    fusion = constants.rho_water * _L_F_FREEZE                                 # [J/m3]
+    if thermal_config.supercooled is not None:                  # as in soil_layer_enthalpy
+        fusion = fusion + (thermal_config.C_water_vol - thermal_config.C_ice_vol) * (
+            T_soil - constants.T_freeze)
+    return C_sensible + fusion * dtheta_liq_dT
 
 
 def compute_thermal_conductivity(
@@ -497,6 +542,11 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     share = jnp.clip(theta / pores, thermal_config.sr_clip_min, 1.0)
     liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
               if thermal_config.enable_freeze_thaw else 1.0)
+    thaw = liquid
+    if thermal_config.enable_freeze_thaw and thermal_config.supercooled is not None:   # its share depends on the water; CLM5's switch
+        water = jnp.maximum(theta, 1e-6)
+        liquid = liquid_water_content(T_soil, water, thermal_config)[0] / water
+        thaw = jax.nn.sigmoid((T_soil - constants.T_freeze) / thermal_config.freeze_curve_width_K)
     rho_b = constants.rho_soil_particle * (1.0 - pores)
     k_dry = ((thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k)
              / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
@@ -507,7 +557,7 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     width = thermal_config.kersten_smoothing_width
     thawed = jnp.log10(share) + 1.0
     thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
-    return k_dry + (k_sat - k_dry) * (liquid * thawed + (1.0 - liquid) * share)
+    return k_dry + (k_sat - k_dry) * (thaw * thawed + (1.0 - thaw) * share)
 
 
 def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
@@ -587,7 +637,9 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     gives the water through each face.  First the water's own heat: a layer mixes what it
     had with what flows in from above and below at the (new) temperature of the layer it
     comes from, so no flow makes a new extreme and moving water inside the column makes no
-    heat; water crosses the column's boundary at the temperature of its layer.
+    heat; water crosses the column's boundary at the temperature of its layer.  Water that
+    roots bring to a drier layer (``draw`` < 0) has the mean temperature of the layers that
+    gave it.
 
     Then the fusion heat of :func:`moisture_fusion_heat_source` and ``heat_top`` [J/m2, into
     the top layer: heat above liquid at ``T_freeze`` alone, the water that freezes here pays
@@ -614,11 +666,17 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     jump, lower, upper = x[:, 1:] - x[:, :-1], ((0, 0), (1, 0)), ((0, 0), (0, 1))
     # Heat capacity before the water came (rhs is C T_soil / dt, without any boundary term).
     had = rhs * dt / T_soil - c_w * gained
+    # Roots carry ``got`` to drier layers; the others lend it at their old temperature.
+    # Both start smoothly at 0; the few 1e-5 kg/m2 this leaves out cross at their layer's temperature.
+    gave, got = (positive_part_c1(d, 1.0 / _FLOW_TURN_KG_M2) for d in (draw, -draw))
+    gave = gave / jnp.maximum(jnp.sum(gave, -1, keepdims=True), _FLOW_TURN_KG_M2**2)
+    lent = gave * jnp.sum(got, -1, keepdims=True)
+    root = jnp.sum(gave * x, -1, keepdims=True)
     moved = thomas_solve(
-        jnp.pad(-fall, lower), had + jnp.pad(fall, lower) + jnp.pad(rise, upper),
-        jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower))
+        jnp.pad(-fall, lower), had + c_w * (got - lent) + jnp.pad(fall, lower) + jnp.pad(rise, upper),
+        jnp.pad(-rise, upper), jnp.pad(rise * jump, upper) - jnp.pad(fall * jump, lower) + c_w * got * (root - x))
     # Leaves the column per K of its layer: roots, base, and less what enters at the top.
-    out = (c_w * draw).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * flow[:, -1])
+    out = (c_w * (draw + got - lent)).at[:, 0].add(-c_w * water_in).at[:, -1].add(c_w * flow[:, -1])
     fusion = moisture_fusion_heat_source(T_soil, theta_old, theta_new, dz, thermal_config, dt)
     E = lambda th: soil_layer_enthalpy(T_soil, th, dz, hydro_config, thermal_config)  # noqa: E731
     # Sensible heat a layer holds with its new water at its old temperature; the water came

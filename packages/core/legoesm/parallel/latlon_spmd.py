@@ -31,6 +31,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 from legoesm.core.environment import latlon_packed_exchange_setting
+from legoesm.grids.halo_latlon import fold_across_pole
 from legoesm.parallel.shard_map_compat import shard_map
 
 # Reference halo depth for the topology chooser's pole-fold cost model: the
@@ -482,35 +483,19 @@ def shard_leaf(arr, sharding, *, multiprocess: bool):
     return jax.make_array_from_callback(arr.shape, sharding, lambda idx: arr[idx])
 
 
-def _pole_fold(rows, negate: bool):
-    """Serial pole fold of ``rows`` (lat-mirror + 180 deg lon roll [+ sign]).
-
-    ``rows`` is ``(halo, n_lon_padded[, nlev])`` already lon-wrapped; matches
-    :func:`legoesm.grids.halo_latlon.fold_pole_rows` (``half = n_lon_pad // 2``,
-    ``roll(rows[::-1], half, axis=lon)``)."""
-    half = rows.shape[1] // 2
-    sign = -1.0 if negate else 1.0
-    return sign * jnp.roll(rows[::-1], half, axis=1)
-
-
-def partner_pole_fold_window(edge, lon_index, mesh, halo: int, negate: bool):
+def partner_pole_fold_window(edge, mesh, halo: int, negate: bool):
     """Tile's padded 180-deg pole-fold window via ONE antipodal ``ppermute``
     (even ``p_lon``) — value-identical to the all_gather construction in
     :func:`make_latlon_2d_pad_body`.
 
-    The serial fold of the full wrap-padded circle (:func:`_pole_fold`:
-    lat-mirror + roll by ``(W+2h)//2``) maps the window of tile ``c``
-    (padded cols ``[c*w, c*w+w+2h)``) onto the ANTIPODE tile
-    ``c' = c + p_lon/2``'s edge rows extended ``2h`` columns E/W:
-
-    ``window[t] = sign * ext_antipode[::-1][:, r(t)]`` with
-    ``r(t) = t + 2h`` where the global padded column ``j = c*w + t`` lies
-    west of the antimeridian seam (``j < W/2 + h`` — there the serial roll
-    reads through the wrap-pad copies) and ``r(t) = t`` east of it.  Both
-    branches are exact mod-``W`` algebra of the serial padded roll
-    (including its piecewise seam), so the result is BIT-equal to the
-    gather path — gated by ``test_2d_pad_body_matches_serial_window`` and
-    the direct twin test.  Per-tile pole traffic drops from the full
+    The serial fold (:func:`legoesm.grids.halo_latlon.fold_across_pole`)
+    maps the window of tile ``c`` (padded cols ``[c*w, c*w+w+2h)``) onto the
+    ANTIPODE tile ``c' = c + p_lon/2``'s edge rows with ``h`` columns more on
+    each side: BIT-equal to the gather path — gated by
+    ``test_2d_pad_body_matches_serial_window`` and the direct twin test.
+    The strips sent are 2h wide where h would do: the cost model of
+    :func:`choose_latlon_2d_topology` and the ``w >= 2h`` guards count on it.
+    Per-tile pole traffic drops from the full
     ``(halo, n_lon)`` circle (all_gather on EVERY tile) to
     ``O(w + 4h)`` point-to-point.
 
@@ -520,8 +505,7 @@ def partner_pole_fold_window(edge, lon_index, mesh, halo: int, negate: bool):
     ``3 <= w < 6`` take the gather fold (``make_latlon_2d_pad_body``) or are
     refused by the packed 2-D body.
 
-    AD-safe: ``ppermute`` is self-transposing; the window ``take`` is a
-    gather with a defined transpose (scatter-add).
+    AD-safe: ``ppermute`` is self-transposing.
     """
     p_lon = int(mesh.shape["lon"])
     if p_lon % 2 != 0:
@@ -534,21 +518,14 @@ def partner_pole_fold_window(edge, lon_index, mesh, halo: int, negate: bool):
             f"partner_pole_fold_window: tile width {w} < 2*halo = {2 * h} "
             f"(the E/W extension strips would exceed the neighbour tile); "
             f"use the all_gather fold for this degenerate tiling")
-    W = w * p_lon
     # 1. E/W-extend the edge rows by 2h (one lon ring ppermute pair).
     ext = lon_ring_ghosts_spmd(edge, mesh, halo=2 * h)  # (halo, w+4h[, lev])
     # 2. ONE antipodal ppermute over the lon ring (shift by p_lon/2 is a
     # bijection, and c' != c for every even p_lon >= 2).
     perm_anti = [(s, (s + p_lon // 2) % p_lon) for s in range(p_lon)]
     recv = _halo_ppermute(ext, "lon", perm_anti)
-    # 3. lat-mirror + sign (the _pole_fold row flip), then the window
-    # column map (derivation above; seam-straddling windows mix branches).
-    sign = -1.0 if negate else 1.0
-    recv = sign * recv[::-1]
-    t = jnp.arange(w + 2 * h)
-    j = lon_index * w + t                       # global padded column
-    r = jnp.where(j < W // 2 + h, t + 2 * h, t)
-    return jnp.take(recv, r, axis=1)
+    # 3. lat-mirror + sign, and the window's columns.
+    return (-1.0 if negate else 1.0) * recv[::-1, h:w + 3 * h]
 
 
 def activate_latlon_spmd_halo(mesh) -> None:
@@ -620,9 +597,9 @@ def make_latlon_band_pad_body(mesh, halo: int = 1, negate: bool = False):
         # 3. pole fold at the end bands (ppermute non-targets receive zeros).
         b = jax.lax.axis_index(axis)
         south_ghost = jnp.where(b == 0,
-                                _pole_fold(data_lon[:halo], negate), south_recv)
+                                fold_across_pole(data_lon[:halo], negate), south_recv)
         north_ghost = jnp.where(b == n_dev - 1,
-                                _pole_fold(data_lon[-halo:], negate), north_recv)
+                                fold_across_pole(data_lon[-halo:], negate), north_recv)
         return jnp.concatenate([south_ghost, data_lon, north_ghost], axis=0)
 
     return body
@@ -655,13 +632,12 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
       replace their beyond-pole ghost rows with the SERIAL 180-deg pole fold.
       Under a lon split the fold's half-circle shift needs remote columns.
       EVEN ``p_lon`` (with ``w >= 2h``): ONE antipodal ``ppermute`` of the
-      2h-E/W-extended pole edge rows + a local window column map —
+      2h-E/W-extended pole edge rows —
       :func:`partner_pole_fold_window`, bit-equal to the gather construction
-      including the serial fold's piecewise ``W//2``-of-the-PADDED-row roll,
       at ``O(w+4h)`` point-to-point traffic per tile.  ODD ``p_lon > 1``
       (and degenerate ``w < 2h``): the tile's pole edge rows are
       ``all_gather``'d over ``"lon"`` into the full ``(halo, n_lon)``
-      circle, wrap-padded, folded with the SAME :func:`_pole_fold` the
+      circle, wrap-padded, folded with the SAME :func:`fold_across_pole` the
       serial/band paths use, and the tile's own padded window
       ``[c*w, c*w+w+2h)`` dynamic-sliced back out — bit-identical to the
       serial fold BY CONSTRUCTION.  Uniform-program cost either way: the
@@ -669,10 +645,9 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
       the lat index).  ``p_lon == 1`` skips all fold collectives statically
       (the fold is local, exactly the band body's).
 
-    ``negate=True`` folds with a sign flip for meridional-vector components.
+    ``negate=True`` folds with a sign flip for vector components.
     AD-safe: ``ppermute`` is self-transposing, ``all_gather`` has a defined
-    transpose (``psum_scatter``), and the partner fold's window ``take`` is
-    a gather (transpose scatter-add).
+    transpose (``psum_scatter``).
     """
     p_lat = int(mesh.shape["lat"])
     p_lon = int(mesh.shape["lon"])
@@ -687,17 +662,16 @@ def make_latlon_2d_pad_body(mesh, halo: int = 1, negate: bool = False):
         if p_lon == 1:
             # Full circle already local: wrap + fold, exactly the band body
             # (wrap(tile)[:halo] == wrap(tile[:halo]) — per-row lon pad).
-            return _pole_fold(jnp.pad(edge, pad_lon, mode="wrap"), negate)
+            return fold_across_pole(jnp.pad(edge, pad_lon, mode="wrap"), negate)
         if p_lon % 2 == 0 and w >= 2 * halo:
             # 180-deg partner-tile ppermute (the documented follow-up,
             # now the even-p_lon default): O(w+4h) point-to-point instead
             # of the full-circle all_gather on EVERY tile.  Bit-equal to
             # the gather construction (see partner_pole_fold_window).
-            return partner_pole_fold_window(edge, lon_index, mesh, halo,
-                                            negate)
+            return partner_pole_fold_window(edge, mesh, halo, negate)
         rows = jax.lax.all_gather(edge, "lon", axis=1, tiled=True)
         rows = jnp.pad(rows, pad_lon, mode="wrap")     # (halo, n_lon+2h[, lev])
-        folded = _pole_fold(rows, negate)
+        folded = fold_across_pole(rows, negate)
         return jax.lax.dynamic_slice_in_dim(
             folded, lon_index * w, w + 2 * halo, axis=1)
 
@@ -922,7 +896,7 @@ def make_latlon_2d_packed_pad_body(mesh, specs):
 
         # 3. Pole fold. The two collectives it needs — the 2h ring extension
         #    and the antipodal exchange — run ONCE on a packed buffer; the
-        #    row mirror, the sign flip and the window column map are local
+        #    row mirror, the sign flip and the cut to the window are local
         #    and stay per field, which is what keeps this bit-identical to
         #    the per-field body.
         b = jax.lax.axis_index("lat")
@@ -931,7 +905,7 @@ def make_latlon_2d_packed_pad_body(mesh, specs):
         if p_lon == 1:
             pad_lon = ((0, 0), (halo, halo))
             def _fold_all(edges):
-                return [_pole_fold(
+                return [fold_across_pole(
                             jnp.pad(e, pad_lon + ((0, 0),) * (e.ndim - 2),
                                     mode="wrap"), sp[2])
                         for e, sp in zip(edges, specs)]
@@ -946,12 +920,8 @@ def make_latlon_2d_packed_pad_body(mesh, specs):
                     f"make_latlon_2d_packed_pad_body: tile lon width "
                     f"{w_tile} is under 2x the halo {halo}, which the "
                     f"antipodal fold cannot serve.")
-            c = jax.lax.axis_index("lon")
-            W = w_tile * p_lon
             perm_anti = [(src, (src + p_lon // 2) % p_lon)
                          for src in range(p_lon)]
-            t = jnp.arange(w_tile + 2 * halo)
-            r = jnp.where(c * w_tile + t < W // 2 + halo, t + 2 * halo, t)
 
             def _fold_all(edges):
                 buf, widths = _chan_pack(edges)
@@ -961,7 +931,7 @@ def make_latlon_2d_packed_pad_body(mesh, specs):
                 out = []
                 for piece, sp in zip(pieces, specs):
                     sign = -1.0 if sp[2] else 1.0
-                    out.append(jnp.take(sign * piece[::-1], r, axis=1))
+                    out.append(sign * piece[::-1, halo:w_tile + 3 * halo])
                 return out
 
             s_fold, n_fold = _fold_all(s_edges), _fold_all(n_edges)
@@ -1300,9 +1270,9 @@ def make_latlon_band_packed_pad_body(mesh, specs):
                 s_recv_lon = jnp.pad(south_recv[i], pad_lon, mode="wrap")
                 n_recv_lon = jnp.pad(north_recv[i], pad_lon, mode="wrap")
                 s_ghost = jnp.where(
-                    b == 0, _pole_fold(data_lon[:h], negate), s_recv_lon)
+                    b == 0, fold_across_pole(data_lon[:h], negate), s_recv_lon)
                 n_ghost = jnp.where(
-                    b == n_dev - 1, _pole_fold(data_lon[-h:], negate),
+                    b == n_dev - 1, fold_across_pole(data_lon[-h:], negate),
                     n_recv_lon)
                 outs.append(
                     jnp.concatenate([s_ghost, data_lon, n_ghost], axis=0))

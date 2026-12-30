@@ -286,6 +286,7 @@ def solve_richards(
     dt: float,
     surface_water: jnp.ndarray | None = None,
     log_impedance: jnp.ndarray | None = None,
+    log_liquid_conduction: jnp.ndarray | None = None,
 ) -> RichardsOutput:
     """Solve the Richards equation for one time step.
 
@@ -317,6 +318,10 @@ def solve_richards(
         mean), the surface infiltration conductance (top layer's factor) and the
         free-drainage bottom flux (bottom layer's factor).  None = no factor, the
         original code path.
+    log_liquid_conduction : jnp.ndarray, optional
+        Same shape: ln(K of the liquid water alone / K of all water) of frozen soil.  Added
+        to ``log_impedance`` between layers and at the bottom, not at the surface: CLM5's
+        infiltration takes the saturated conductivity with the ice impedance alone.
 
     Returns
     -------
@@ -444,13 +449,17 @@ def solve_richards(
     _psi_dry_floor, _theta_floor = dry_floor(hydro_config)
     _h_sat = saturation_head(hydro_config)
 
+    _log_K = log_impedance
+    if log_liquid_conduction is not None:
+        _log_K = log_liquid_conduction + (0.0 if log_impedance is None else log_impedance)
+
     def _bottom_drain_K(K_m):
         """Free-drainage bottom conductivity, CFL-capped: ONE expression shared by
         the rhs debit, the carried runoff diagnostic and its pre-loop seed, so the
         reported drainage is the debited drainage."""
         K_b = K_m[:, -1]
-        if log_impedance is not None:
-            K_b = K_b * jnp.exp(log_impedance[:, -1])
+        if _log_K is not None:
+            K_b = K_b * jnp.exp(_log_K[:, -1])
         return jnp.minimum(K_b, _CFL_SAFETY * dz[-1] / dt)
 
     def picard_body(m, carry):
@@ -461,11 +470,10 @@ def solve_richards(
         C_m = moisture_capacity(psi_m, theta_m, hydro_config)       # (ncol, nlayers)
 
         # Interblock conductivity (geometric mean)
-        if log_impedance is None:
+        if _log_K is None:
             K_half = interblock_K(K_m[:, :-1], K_m[:, 1:])  # (ncol, nlayers-1)
         else:
-            K_half = interblock_K(K_m[:, :-1], K_m[:, 1:],
-                                  log_impedance[:, :-1], log_impedance[:, 1:])
+            K_half = interblock_K(K_m[:, :-1], K_m[:, 1:], _log_K[:, :-1], _log_K[:, 1:])
 
         # CFL flux limiter (stability at high K_sat).  The gravity-drainage flux
         # is applied EXPLICITLY (grav_flux term in the rhs below), so it must not
@@ -744,7 +752,7 @@ def solve_richards(
     # uniform float64 / true float32 run.
     _work_dtype = jnp.result_type(
         psi_m, theta_n, theta_m_init, dz, dz_if, flux_top, _Ksat, h_s0, sink,
-        *(() if log_impedance is None else (log_impedance,)))
+        *(() if _log_K is None else (_log_K,)))
     _psi_c0 = psi_m.astype(_work_dtype)
     _theta_c0 = theta_m_init.astype(_work_dtype)
     # Seed for the K_bot diagnostic carry: the bottom-layer drainage K at the

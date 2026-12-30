@@ -5883,6 +5883,49 @@ def test_cam6_duo_deck_resolves_to_the_mpas_deck_outside_grid_intrinsic_rows():
         assert mpas[k] * mpas["dycore.dt"] == duo[k] * duo["dycore.dt"], k
 
 
+# AMIP decks on the retired closed cube lane, refused there as a whole
+# (docs/architecture/cube_duo_only_retirement.md); shrink-only.
+_CLOSED_LANE_CUBE_DECKS = frozenset({
+    "amip_kain_fritsch_wrf_c12.yaml", "amip_realism_c12.yaml", "amip_sota.yaml"})
+
+
+def test_every_cube_deck_passes_the_cube_lanes_own_refusals():
+    """``validate_strict`` does not know what the duo core cannot honour; its
+    factory refuses that when a run starts.  A deck row that no longer equals
+    the code default it was written for (``mpas_vert_advection_scheme``) must
+    fail here and not in the queue."""
+    from legoesm.driver.component_factory import (
+        _create_fv3_duo_column_model, _refuse_fv3_duo_non_default)
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    column, closed = set(), set()
+    for deck in _amip_config_yamls():
+        parser = build_arg_parser()
+        keys = load_yaml_config(str(deck), parser)
+        if keys.get("discretization") != "fv3_duo":
+            continue
+        parser.set_defaults(**keys, _config_keys=frozenset(keys))
+        cfg = build_config_from_args(_postprocess_args(parser.parse_args(
+            _AMIP_DUMMY_PATHS + ["--clm-surfdata-path", "/dummy/surfdata.nc"]),
+            parser))
+        if not cfg.dycore.column_lane:
+            closed.add(deck.name)
+            with pytest.raises(ValueError, match="fv3_duo"):
+                _refuse_fv3_duo_non_default(cfg)
+            continue
+        column.add(deck.name)
+        # without the driver's grid the factory stops after its refusals: the
+        # missing grid must be the only one
+        with pytest.raises(ValueError, match="cannot honour: ") as ei:
+            _create_fv3_duo_column_model(cfg, cfg.grid, cfg.dycore.model_type)
+        refused = str(ei.value).split("cannot honour: ", 1)[1]
+        assert (refused.startswith("the driver did not build the duo grid")
+                and refused.endswith("on the standard cubed sphere")), (
+            f"{deck.name}: {refused}")
+    assert {"amip_production_fv3duo_c24.yaml",
+            "amip_production_fv3duo_c48.yaml"} <= column
+    assert closed <= _CLOSED_LANE_CUBE_DECKS, closed
+
+
 _DUO_C48_OWN_ROWS = frozenset({
     "grid.resolution", "dycore.dt", "physics_update_steps", "rad_update_steps",
     "land_ic_path", "subgrid_orography_path",
@@ -6353,6 +6396,43 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
 
 
+def test_land_plant_water_stress_round_trip_and_refusal():
+    """The soil's water by default; hydraulics needs CLM5's plants, several per cell."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_plant_water_stress == "soil"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-plant-water-stress", "hydraulics")
+    assert on.land_plant_water_stress == "hydraulics" and "land_plant_water_stress" not in _errors_of(on)
+    assert build("--land-plant-water-stress", "soil").land_plant_water_stress == "soil"
+    assert "Unknown land_plant_water_stress" in _errors_of(on._replace(land_plant_water_stress="roots"))
+    for off in (dict(land_canopy_plant_types=1), dict(land_canopy_plant_constants="calibrated"),
+                dict(use_multilayer_land=False)):
+        assert "land_plant_water_stress='hydraulics' requires" in _errors_of(on._replace(**off))
+
+
+def test_land_soil_water_scheme_round_trip_and_refusal():
+    """The reference soils by default; CLM5's soil water needs soil layers that freeze."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_water_scheme == "reference"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-water-scheme", "clm5")
+    assert on.land_soil_water_scheme == "clm5" and "land_soil_water_scheme" not in _errors_of(on)
+    assert build("--land-soil-water-scheme", "reference").land_soil_water_scheme == "reference"
+    assert "Unknown land_soil_water_scheme" in _errors_of(on._replace(land_soil_water_scheme="clm4"))
+    for off in ("use_multilayer_land", "land_soil_freeze_thaw"):
+        assert "land_soil_water_scheme='clm5' requires" in _errors_of(on._replace(**{off: False}))
+
+
 def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
     """This model's ground exchange, one plant type and its own constants by default, CLM5's
     with five types in the CAM-like deck; refused where nothing reads them."""
@@ -6534,6 +6614,24 @@ def test_land_canopy_solve_group_round_trip_and_validate():
         "--land-surface-scheme", "two_leaf", "--land-canopy-solve-group", "64"]), parser))
     assert cfg.land_canopy_solve_group == 64
     for bad, match in ((cfg._replace(land_canopy_solve_group=-1), "solve_group"),
+                       (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_land_canopy_schedule_round_trip_and_validate():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--use-multilayer-land", "--land-surface-scheme", "two_leaf",
+        "--land-canopy-compact-initial-passes", "5", "--land-canopy-compact-batch-size", "1024",
+        "--land-canopy-retry-steps", "40"]), parser))
+    assert (cfg.land_canopy_compact_initial_passes, cfg.land_canopy_compact_batch_size,
+            cfg.land_canopy_retry_steps) == (5, 1024, 40)
+    for bad, match in ((cfg._replace(land_canopy_compact_initial_passes=-1), "compact_initial_passes"),
+                       (cfg._replace(land_canopy_compact_batch_size=2.5), "compact_batch_size"),
+                       (cfg._replace(land_canopy_compact_batch_size=None), "retry_steps needs"),
+                       (cfg._replace(land_canopy_retry_steps=-1), "retry_steps"),
+                       (cfg._replace(land_canopy_solve_group=64), "solve_group=0"),
                        (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
         with pytest.raises(ValueError, match=match):
             bad.validate_strict()
