@@ -22,7 +22,7 @@ from legoesm.driver.air_sea_consistency import validate_air_sea_consistency
 from legoesm.driver.config import ExperimentConfig
 from legoesm.driver.coupled_config import CoupledConfig
 from legoesm.diagnostics.energy_budget import area_weighted_mean
-from legoesm.driver.model_driver import ModelDriver
+from legoesm.driver.model_driver import ModelDriver, land_sunlight_of_solve
 
 from legoesm import constants
 
@@ -1508,6 +1508,11 @@ class CoupledESMDriver:
                         "(coupled diurnal model)")
 
         self._land_cfg = land_cfg  # store for diagnostics
+        if (cfg.land_mode != "none" and not cfg.atm_owns_surface
+                and not self._land_takes_given_sunlight()):
+            logger.warning(
+                "  Land: the CLM-ML canopy absorbs sunlight with its own albedo, "
+                "not what the atmosphere's radiation delivered; the two differ.")
 
         # PFT parameter provider (if requested and land is active)
         land_param_provider = None
@@ -2236,6 +2241,7 @@ class CoupledESMDriver:
         _phys = self._atm.physics
         if _dyn_sfc:
             albedo_eff = _resp.albedo
+            albedo_land = _resp.albedo_land
             T_sfc = surface_temperature_for_lw_boundary(
                 _radiation, T_rad=getattr(_resp, "T_rad", _resp.T_sfc),
                 lw_up=_resp.lw_up)
@@ -2255,14 +2261,29 @@ class CoupledESMDriver:
             # radiation brightens the land albedo by snow cover, so a deblend
             # that fell back to the bare vegetation albedo would re-open this
             # same gap over every snow-covered column.
+            _snow = snow_for_albedo_deblend(
+                aux.get("snow"), getattr(self._atm, "_ensemble_size", 1))
             albedo_eff = _phys.static_surface_albedo(
                 sic, land_active=_phys.f_land is not None,
-                lat=self._atm._grid_lat,
-                snow=snow_for_albedo_deblend(
-                    aux.get("snow"),
-                    getattr(self._atm, "_ensemble_size", 1)))
+                lat=self._atm._grid_lat, snow=_snow)
+            # an atmosphere without land lit the coupler's land as it lit the sea
+            albedo_land = (albedo_eff if _phys.f_land is None else
+                           _phys._land_albedo_eff(self._atm._grid_lat, _snow))
             T_sfc = blend_surface_temperature(sst, sic, acfg.T_ice)
         sw_down = sw_net_sfc / jnp.maximum(1.0 - albedo_eff, 0.01)
+        # What this segment's radiation let the land absorb, whether or not it was
+        # told of the coupler's albedo.  The coupler's land takes exactly that in
+        # every sub-step, however its snow melts meanwhile (RULE 0: given =
+        # taken).  In a cell shared with sea the land's part is that of the land
+        # albedo the radiation was given; the other tiles still absorb with their
+        # albedo of the moment.
+        sw_net_land = None
+        if self._land_takes_given_sunlight():
+            # by column: the helper reads a second axis as spectral bands
+            sw_net_land = land_sunlight_of_solve(*(
+                jnp.broadcast_to(x, p_s.shape).reshape(-1) for x in (
+                    sw_down, sw_net_sfc, self._tile_config.f_land, albedo_land)
+            )).reshape(p_s.shape)
         # Emissivity matching the emission:
         #   * RRTMGP/RRTMG + dynamic feedback -> the coupler's tile-blended eps_col
         #     (incl. the canopy's LAI-dependent eps_eff);
@@ -2358,7 +2379,16 @@ class CoupledESMDriver:
             co2_ppmv=co2_ppmv,
             has_radiation=jnp.ones_like(p_s),
             has_precipitation=jnp.where(precip_total > 0, 1.0, 0.0),
+            sw_net=sw_net_land,
         )
+
+    def _land_takes_given_sunlight(self) -> bool:
+        """Whether the coupler steps a land that takes ``AtmToSurface.sw_net``:
+        every one but the CLM-ML canopy."""
+        from legoesm.land.canopy.config import CLMMLCanopyConfig
+        cfg = self.coupled_cfg
+        return not (cfg.atm_owns_surface or cfg.land_mode == "none" or isinstance(
+            self._land_cfg.surface_scheme, CLMMLCanopyConfig))
 
     def _step_ocean(self, atm_forcing, dt, q_flux=None):
         """Advance the slab ocean one coupling step.
@@ -2992,7 +3022,7 @@ class CoupledESMDriver:
         #     else the ocean gets freshwater without its energy/salt (a mass↔heat
         #     inconsistency).  These blended channels are already tile-weighted by
         #     ``blend_tiles`` on the ATM grid (ocean_heat_extraction / salt_flux =
-        #     f_water·ice, ocean_stress = f_ice·ice), matching
+        #     f_water·ice, ocean_stress = ice_stress_fraction·ice), matching
         #     ``ocean_forcing.ice_ocean_forcing_from_ice_response``; remap to the
         #     ocean grid and apply with the SAME signs.  prev is None on segment 0
         #     (fall through: no back-reaction yet); a run with no ice tile carries
@@ -3021,8 +3051,8 @@ class CoupledESMDriver:
             q_net = q_net - ohe
             # ocean_stress_* is the force ON the ocean, but the ocean consumer
             # applies external tau as (ocean force = -tau); feed -stress so the NET
-            # applied force equals the on-ocean ice stress (matches the -(f_ice·
-            # stress) sign in ice_ocean_forcing_from_ice_response).
+            # applied force equals the on-ocean ice stress (matches the sign in
+            # ice_ocean_forcing_from_ice_response).
             tau_x = tau_x - ice_tau_x
             tau_y = tau_y - ice_tau_y
             salt_flux = salt                        # real brine salt (+INTO ocean)
@@ -4013,6 +4043,12 @@ class CoupledESMDriver:
             self._sfc_state, _ = _restore_pytree_from_npz(
                 self._sfc_state, data, "sfc_", coupled_path.name)
             self._sfc_state = seed_lower_soil_layer(self._sfc_state, data.files)
+            if (float(self._sfc_state.accumulator.total_dt) > 1.0
+                    and not any(k.endswith("sum_albedo_land") for k in data.files)):
+                raise ValueError(
+                    f"Coupled checkpoint {coupled_path.name}: written before "
+                    "2026-12-29 and inside a coupling window, whose mean land "
+                    "albedo cannot be completed; resume from another day.")
 
         # Coupling-lag surface response (ckpt v3): restore the one-sub-step lag
         # buffer so the first coupled sub-step after --resume delivers the SAME
@@ -4025,9 +4061,10 @@ class CoupledESMDriver:
                       for pp, _ in jax.tree_util.tree_leaves_with_path(_struct)]
             expected = set(_paths)
             saved_resp = {k for k in data.files if k.startswith("sfcresp_")}
-            # Nothing reads evap_frozen (2026-12-28) from the buffer: a file
-            # from before it is complete without.
-            if expected - {"sfcresp_.evap_frozen"} <= saved_resp <= expected:
+            # Files from before 2026-12-29 lack two leaves.  Nothing reads
+            # evap_frozen from the buffer; for albedo_land see below.
+            _later = {"sfcresp_.evap_frozen", "sfcresp_.albedo_land"}
+            if expected - _later <= saved_resp <= expected:
                 # Every SurfaceToAtm leaf lives on the atmosphere grid with
                 # the same 2D shape as p_s (cube (6,n,n) / lat-lon
                 # (nlat,nlon)) — that pins the current-run shape the restore
@@ -4046,6 +4083,15 @@ class CoupledESMDriver:
                 self._last_sfc_response, _ = _restore_pytree_from_npz(
                     template, data, "sfcresp_", coupled_path.name,
                     strict=saved_resp == expected)
+                if "sfcresp_.albedo_land" not in saved_resp:
+                    # The land's part of the cell's albedo is unknown.  Without
+                    # an albedo the first segment runs on the static blend, in
+                    # the radiation and here alike, so its sunlight adds up.
+                    logger.warning(
+                        f"Coupled checkpoint {coupled_path.name} has no land "
+                        "albedo of its own: the first segment uses the static "
+                        "surface albedo and temperature.")
+                    self._last_sfc_response = self._last_sfc_response._replace(albedo=None)
             else:
                 # SurfaceToAtm changed shape (field append/removal) since the
                 # save.  A PARTIAL restore would silently zero some channels;

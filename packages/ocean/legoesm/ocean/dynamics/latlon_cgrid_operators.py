@@ -319,8 +319,8 @@ def min_cell_to_uface(f: jnp.ndarray) -> jnp.ndarray:
     -------
     f_u : (n_lat, n_lon+1, ...) at u-faces.
     """
-    f_u = jnp.minimum(jnp.roll(f, 1, axis=1), f)
-    return jnp.concatenate([f_u, f_u[:, 0:1]], axis=1)
+    f_pad = pad_lon_cgrid(f)  # true neighbour columns under a longitude split
+    return jnp.minimum(f_pad[:, :-1], f_pad[:, 1:])
 
 
 def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
@@ -352,6 +352,32 @@ def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
         north = jnp.minimum(f[-1:], f_partner)
         f_v = apply_north_fold(f_v, north, grid, north_mask=nmask)
     return f_v
+
+
+def implicit_zonal_mixing(q: jnp.ndarray, h: jnp.ndarray, h_u: jnp.ndarray,
+                          r: jnp.ndarray, rows: jnp.ndarray) -> jnp.ndarray:
+    """Backward-Euler zonal diffusion of a tracer along whole latitude rows.
+
+    Solves ``h q' - r d(h_u dq')= h q`` with ``d`` the difference over a cell and
+    ``r = nu dt / dx^2`` per row, one periodic tridiagonal system per row and level.
+    What leaves a cell through a face enters its neighbour, so ``sum(h q)`` of the
+    row stays; ``h_u = 0`` cuts the row into separate stretches; the matrix is an
+    M-matrix with row sum ``h``, so no value outside the range of its stretch
+    appears and a constant stays constant.
+
+    Parameters: ``q``, ``h`` (n_lat, n_lon, nlev), ``h`` = 0 in rock; ``h_u``
+    (n_lat, n_lon+1, nlev) open face thickness, last = first; ``r`` (n_lat,); ``rows``
+    (n_lat,) bool.  Other rows and cells of rock come back bit for bit.
+    """
+    from legoesm.timestepping.tridiagonal import cyclic_thomas_batched
+
+    rh = jnp.moveaxis(r[:, None, None] * h_u, 1, -1)        # (n_lat, nlev, n_lon+1)
+    west, east = rh[..., :-1], rh[..., 1:]
+    hh, qq = jnp.moveaxis(h, 1, -1), jnp.moveaxis(q, 1, -1)
+    wet = hh > 0.0
+    hh = jnp.where(wet, hh, 1.0)
+    out = cyclic_thomas_batched(-west, hh + west + east, -east, hh * qq)
+    return jnp.moveaxis(jnp.where(wet & rows[:, None, None], out, qq), -1, 1)
 
 
 # =============================================================================
@@ -1071,6 +1097,7 @@ def flux_divergence_viscosity_cgrid(
     kdiss_h_cell : (n_lat, n_lon[, nlev]) non-negative KE-dissipation density
         [m²/s³] at cell centres, or ``None`` when ``want_dissipation=False``.
     """
+    refuse_split_latitude("lateral_viscosity_operator='flux_divergence'")   # the end rows below are walls
     if is_tripolar(grid):
         raise ValueError(
             "lateral_viscosity_operator='flux_divergence' is not yet implemented "
@@ -2416,12 +2443,38 @@ def _cos_lat_uv(grid: LatLonGrid) -> tuple[jnp.ndarray, jnp.ndarray]:
     cos_v_canon = vface_zonal_cos_lat(grid)              # (n_lat+1,), poles 0
     # Replace the exact-zero polar walls with the historical non-zero
     # cell-centre cosine so divisor uses stay finite (interior unchanged).
-    cos_v = jnp.concatenate([
+    # Only a PHYSICAL pole is replaced: a band cut keeps the canonical
+    # neighbour-padded interface value, so a split run matches serial.
+    cos_v = _at_physical_poles(cos_v_canon, jnp.concatenate([
         cos_u[:1],
         cos_v_canon[1:-1],
         cos_u[-1:],
-    ])
+    ]))
     return cos_u, cos_v
+
+
+def _at_physical_poles(faces: jnp.ndarray, pole_value: jnp.ndarray) -> jnp.ndarray:
+    """``pole_value`` on the v-face rows that are physical poles, ``faces`` elsewhere.
+
+    Backend-aware like :func:`zero_polar_lat_ends`: serial = both end rows, also
+    on a meridionally periodic domain; a latitude-band split leaves its interior
+    cut rows on ``faces``.
+    """
+    from legoesm.grids.halo_latlon import meridional_periodicity, zero_polar_lat_ends
+    with meridional_periodicity(False):     # else it finds no end row on one device
+        is_pole = zero_polar_lat_ends(jnp.ones_like(faces)) == 0
+    return jnp.where(is_pole, pole_value, faces)
+
+
+def _vface_lat(grid: LatLonGrid) -> jnp.ndarray:
+    """Latitude at the n_lat+1 v-face rows: interface midpoints, band cuts taken
+    from the neighbouring band, physical poles clamped to the end cell centre."""
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    lat = grid.lat
+    lat_pad = pad_with_pole_bc_lat(lat, halo=1, south_value=0.0, north_value=0.0)
+    mid = 0.5 * (lat_pad[:-1] + lat_pad[1:])
+    return _at_physical_poles(
+        mid, jnp.concatenate([lat[:1], mid[1:-1], lat[-1:]]))
 
 
 def laplacian_scaling_factor(
@@ -2536,8 +2589,7 @@ def equatorial_boost_factor(
 
     sigma_rad = jnp.deg2rad(sigma_deg)
     lat_u = grid.lat                                       # (n_lat,)
-    lat_v_interior = 0.5 * (lat_u[:-1] + lat_u[1:])         # (n_lat-1,)
-    lat_v = jnp.concatenate([lat_u[:1], lat_v_interior, lat_u[-1:]])
+    lat_v = _vface_lat(grid)                               # (n_lat+1,)
 
     boost_u = 1.0 + (boost - 1.0) * jnp.exp(-(lat_u / sigma_rad) ** 2)
     boost_v = 1.0 + (boost - 1.0) * jnp.exp(-(lat_v / sigma_rad) ** 2)
@@ -2600,8 +2652,7 @@ def polar_cap_boost_factor(
     width_rad = jnp.deg2rad(jnp.maximum(width_deg, 1e-6))
 
     lat_u = grid.lat
-    lat_v_interior = 0.5 * (lat_u[:-1] + lat_u[1:])
-    lat_v = jnp.concatenate([lat_u[:1], lat_v_interior, lat_u[-1:]])
+    lat_v = _vface_lat(grid)
 
     ramp_u = 0.5 * (1.0 + jnp.tanh((jnp.abs(lat_u) - cap_rad) / width_rad))
     ramp_v = 0.5 * (1.0 + jnp.tanh((jnp.abs(lat_v) - cap_rad) / width_rad))

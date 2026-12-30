@@ -17,6 +17,8 @@ The helpers in this module are deliberately small:
   axis = column index) with the column axis sharded.
 * ``replicate(field, mesh)`` places a scalar-or-config field
   replicated across the mesh.
+* ``on_each_device(fn, mesh, axes, out_axes)`` runs ``fn`` on every device
+  with its own columns and its own loops.
 * ``pad_to_shardable(ncol, n_devices)`` returns ``(padded_ncol,
   pad_amount)`` — JAX sharding requires the axis size to be divisible
   by the device count along that axis, so callers pad the column
@@ -50,6 +52,7 @@ __all__ = (
     "shard_columns_axis",
     "replicate",
     "pad_to_shardable",
+    "on_each_device",
 )
 
 
@@ -167,3 +170,29 @@ def replicate(field: jax.Array, mesh: Mesh) -> jax.Array:
     """Place ``field`` replicated across every device in ``mesh``."""
     from legoesm.parallel.mesh import multiprocess_safe_device_put
     return multiprocess_safe_device_put(field, NamedSharding(mesh, P()))
+
+
+def on_each_device(fn, mesh: Mesh, axes, out_axes):
+    """``fn`` compiled so that every device of ``mesh`` runs it on its own columns.
+
+    ``axes`` is the tuple of ``fn``'s arguments (trees of arrays), or a prefix of
+    that tree, with the axis of the columns in every leaf and -1 for what all
+    devices share; ``out_axes`` is the same for the result, where a shared leaf
+    must come out equal on every device.
+
+    Under a plain ``jit`` with sharded arrays one loop serves all devices, so
+    each pass of a solver waits for the slowest column of all.  Here every
+    device loops for itself, and they meet at the end of ``fn``.
+
+    The arguments are laid out before the call, and their number types fixed:
+    ``jit`` would compile once more when a result comes back as an argument,
+    laid out already and never of a weak type.
+    """
+    from legoesm.parallel.shard_map_compat import shard_map
+    name, = mesh.axis_names
+    specs = lambda tree: jax.tree.map(lambda axis: P(*(None,) * axis, name) if axis >= 0 else P(), tree)  # noqa: E731
+    layout = jax.tree.map(lambda axis: NamedSharding(mesh, specs(axis)), axes)
+    # check_vma off: loops start from shared zeros and end with columns of their own
+    run = jax.jit(shard_map(fn, mesh=mesh, in_specs=specs(axes), out_specs=specs(out_axes), check_vma=False))
+    fixed = lambda a: jax.numpy.asarray(a, a.dtype) if getattr(a, "weak_type", False) else a  # noqa: E731
+    return lambda *args: run(*jax.device_put(jax.tree.map(fixed, args), layout))

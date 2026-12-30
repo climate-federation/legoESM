@@ -47,8 +47,12 @@ class _DriverStub:
     # run() dispatch that cannot tell the sub-lanes apart).  A no-op here: the
     # stub never sets _requires_surface_flux_export, so it returns immediately.
     _reject_coupled_lane = ModelDriver._reject_coupled_lane
+    _with_segment_bulk_surface = ModelDriver._with_segment_bulk_surface
     _reject_unconsumed_flux_override = ModelDriver._reject_unconsumed_flux_override
     get_sfc_flux_override = None
+
+    def _record_resolved_physics(self, **configs):
+        """The run manifest is not under test (test_resolved_physics_record.py)."""
 
     def __init__(self, model, state, cfg):
         self.config = cfg
@@ -78,6 +82,7 @@ def _exp_cfg(n_steps, **over):
         n_devices=N_DEV, days=n_steps * DT / 86400.0,
         radiation="none", convection="none", turbulence="none",
         microphysics="none", gravity_wave_drag="none", cloud_scheme="none",
+        surface_bulk_scheme="none",
         grid=cfg.grid._replace(grid_type="latlon"),
         dycore=cfg.dycore._replace(dt=DT),
         output=cfg.output._replace(diag_days=0, checkpoint_days=0),

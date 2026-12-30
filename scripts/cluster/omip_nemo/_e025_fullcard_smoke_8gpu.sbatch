@@ -72,7 +72,7 @@ srun --mpi=pmix \
     --barotropic-solver implicit_cn \
     --dt 75 --min-levels 2 --nemo-vertical --balanced-init \
     --C-smag-lap 3.0 --smag-cfl-safety 0.125 \
-    --ew-cyclic-overlap --partial-cell --pgf-scheme smc03 \
+    --partial-cell --pgf-scheme smc03 \
     --adaptive-implicit-vertadv --momentum-rk3 --geothermal --runoff \
     --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
     --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \

@@ -65,7 +65,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     CGridLatLonPrimitiveEquationModel,
 )
 
-N_LAT = 16
+N_LAT = 24   # 8 bands need 3 rows each (PPM halo 3)
 N_LON = 16
 NLEV = 4
 
@@ -210,6 +210,9 @@ def _census_and_run(mesh, env_val, monkeypatch, n_steps=2,
         monkeypatch.delenv("LEGOESM_LATLON_PACKED_EXCHANGE", raising=False)
     else:
         monkeypatch.setenv("LEGOESM_LATLON_PACKED_EXCHANGE", env_val)
+    # The census counts the halo exchanges.  On CPU the mass fixer's global sum
+    # is made of permutes too by default (``_spmd_sum``, #1804): off here.
+    monkeypatch.setenv("LEGOESM_SPMD_TREE_PSUM", "0")
     model, state = _model_and_state(vertical)
     step = sas.make_sharded_atm_latlon_step(model, mesh)
     c0 = sas.shard_state_atm_latlon(state, mesh)

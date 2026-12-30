@@ -61,7 +61,8 @@ class EvalConfig(NamedTuple):
 def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
     """sfno_full: hand the builder the run's saved input normalisation
     (``norm_stats.npz`` beside the checkpoint); refused when missing or not
-    the one the weights were trained with, never recomputed.  No-op (False)
+    the one the weights were trained with, or when the weights output another
+    form of the state than the deck says; never recomputed.  No-op (False)
     for modes without normalisation stats."""
     import os
 
@@ -70,7 +71,8 @@ def set_saved_norm_stats(make_run_seg, grid, sigma, checkpoint) -> bool:
     from legoesm.training.scale_build import wb_sfno_full_norm_stats
     make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
         None, grid, sigma, os.path.dirname(os.path.abspath(checkpoint)),
-        checkpoint=os.path.abspath(checkpoint), rank=0, nproc=1))
+        checkpoint=os.path.abspath(checkpoint), rank=0, nproc=1,
+        change_scale=make_run_seg.change_scale))
     return True
 
 

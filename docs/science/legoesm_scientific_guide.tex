@@ -1285,7 +1285,9 @@ while the acoustically active terms are sub-cycled on short forward--backward
 substeps.
 
 \paragraph{Slow modes} (SSP-RK3): advection, Coriolis, horizontal pressure
-gradient force, and diffusion.
+gradient force, and diffusion.  (The MPAS core uses the Wicker--Skamarock RK3
+of MPAS-A by default, adds the slow tendencies in every acoustic substep, and
+treats the horizontal pressure gradient as a fast mode.)
 
 \paragraph{Fast modes} (forward--backward acoustic substeps):
 vertical sound/gravity waves.  Typically $N_s=6$ substeps per RK stage. The
@@ -4121,9 +4123,10 @@ age in proportion to its mass, and the age resets when the pack has melted,
 $\alpha_{\mathrm{snow}}(t)=\alpha_{\min}+(\alpha_{\max}-\alpha_{\min})\,e^{-t/\tau_{\mathrm{age}}}$,
 optionally brightened at low sun following \citet{Dickinson1993}, and the
 land albedo blends the snow-free albedo and $\alpha_{\mathrm{snow}}$ by the
-snow-cover fraction.  Selectable alternatives, all off by default and in the
-production configuration: a layered snowpack solved implicitly with the soil
-column (phase change, percolation, rain on snow); a one-layer snow thermal
+snow-cover fraction.  In place of the single reservoir the production configuration
+has a layered snowpack: five layers as thick as CLM5's, solved implicitly with the soil
+column (phase change, percolation, rain on snow).  Further alternatives, off by default
+and in the production configuration: a one-layer snow thermal
 node that gives the bulk snowpack its own temperature and insulates the soil;
 and, on the two-leaf canopy, CLM5 masking of ground snow by the canopy and a
 CLM5 intercepted canopy-snow store.

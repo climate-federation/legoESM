@@ -19,6 +19,16 @@ The three fixtures were re-baselined on 2026-09-18 after a first-bad
 bisection identified 66ad4bf7f, the intentional correction that centres the
 split-explicit barotropic averaging window on ``t + dt``.  All three locked
 EKE paths advance through that window; their old fixtures were stale.
+
+Re-baselined on 2026-12-29 for three deliberate changes of defaults.  With all
+three set back, the step reproduces the fixtures of 2026-11-25 bit for bit.
+Largest relative change of the EKE (limit 1e-9) from each:
+
+* d89df6243c, ``coriolis_time_scheme="trapezoidal_step"``: 6.3e-6;
+* 15c87dcfe4, vertical momentum advection as ``-w du/dz`` next to the
+  vector-invariant form: 3.9e-10;
+* 002ed4ac61, smooth upwind side of the vertical advection where
+  ``|w| < 5e-9`` m/s: 2e-12, but 8.9e-8 K (5.5e-9) in the temperature.
 """
 
 from __future__ import annotations

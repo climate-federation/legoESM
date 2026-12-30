@@ -152,7 +152,8 @@ def mle_coefficient(
         # tramle.f90:697, verbatim left-to-right denominator association.
         return ce / (_RC_F_LENGTH_SCALE_M * 2.0 * float(omega)
                      * math.sin(_NEMO_RAD * lat))
-    f0 = 2.0 * float(constants.Omega) * math.sin(math.radians(lat))
+    f0 = (2.0 * float(constants.Omega if omega is None else omega)
+          * math.sin(math.radians(lat)))
     # Do NOT cast ``ce``: it is the registered tunable (MLEConfig.ce, tier-2,
     # SPEC_MODULES, transform=sigmoid).  A prior ``float(ce)`` raised
     # ConcretizationTypeError when a traced override was spliced into the config
@@ -246,11 +247,9 @@ def mle_mld_and_buoyancy(
     level at or above ``nla10`` never truncates the mixed layer — matching
     NEMO's ``DO_3DS(..., jpkm1, nlb10, -1)`` window.
 
-    SANCTIONED CONSTANT DEPARTURE: ``grav``/``rho0`` default to legoESM's
-    ``constants.g`` / ``constants.rho_ocean``, not NEMO's slightly different
-    ``grav`` / ``rau0`` (order 5e-5 relative in ``bm``) — the MLE buoyancy
-    stays consistent with every other buoyancy in this model; pass
-    ``grav=constants.g_nemo`` for exact NEMO parity in oracle tests.
+    ``grav``/``rho0`` default to legoESM's ``constants.g`` /
+    ``constants.rho_ocean``; the lat-lon callers pass the constants of the run,
+    so a card with NEMO's constants gets NEMO's ``grav`` / ``rau0``.
 
     AD note: only the RETURNED ``zmld``/``in_ml`` are stop_gradient'd below;
     ``bm`` is computed from the un-stopped mask, so ``grad(bm)`` w.r.t.

@@ -18,7 +18,9 @@ physics:
   compact_batch_size: 1024
   compact_initial_passes: 3
   snow_albedo_feedback: true
-  snow_scheme: single             # bulk SWE budget — the stable production scheme
+  snow_scheme: layered            # five layers of snow, solved together with the soil (CLM5 thicknesses and conductivity)
+  interception: true              # leaves hold rain, which evaporates from them first (CLM5)
+  ground_exchange: clm5           # the ground evaporates through a dry layer on top, less under leaves and stems (CLM5)
   enable_freeze_thaw: true        # REQUIRED globally: without it boreal columns NaN
   soil_ice_impedance_exponent: 6.0  # frozen soil impedes water flow, CLM5 e_ice (user 2026-09-28)
   # The 2026-07 calibrated parameter values (see biophysics/lmip_biophys_2deg
@@ -32,7 +34,6 @@ physics:
     alpha_snow_min: 0.5207
     snow_depth_crit: 15.4229
     tau_snow_decay: 317424.96           # [s] = 3.6739 days
-    soil_dry_albedo_boost: 0.1458
   glacier_albedo_vis: 0.8178            # tuned broadband 0.7178 +/- half the
   glacier_albedo_nir: 0.6178            #   uncalibrated pair's 0.20 contrast
   soil_n_layers: 10                     # AMIP-parity soil grid (10 / 3.0 m);
@@ -66,6 +67,7 @@ physics:
   stomata_enabled: true           # inert for the two_leaf canopy; required by carbon_prognostic
   use_prognostic_lai: true        # LAI = C_fol / LCMA, as in the fit
   carbon_prognostic: true         # 8 pools evolve (default CarbonConfig parameters)
+  leaf_allocation: by_leaf_area   # the more leaves, the less of the growth goes into them: with a fixed share sparse plants die out
 
 forcing:
   source: crujra_v4_trendy
@@ -75,6 +77,7 @@ forcing:
   year_end: 2023
   k_neighbors: 4
   co2_file: /work/bb1596/b381103/diffESM/data/gcb2026/forcing/CO2field/global_co2_ann_1700_2025.txt
+  burned_area_file: /work/bb1596/b381103/diffESM/data/gcb2026/burned_area/burned_area_2deg_1700_2025.nc   # GFED5, as in the budget runs
 surfdata:
   path: data/legoesm_surfdata_c260716.nc
   land_cover_dataset: clm5
@@ -85,14 +88,18 @@ time:
 restart:
   from: /work/bb1596/b381103/diffESM/data/gcb2026/runs/trendy_spinup/cycle5/seg1916/restart_1921_d000h00.npz
   carbon_ic: ""                  # preserve the evolved pools in the seed
-land_frac_min: 0.0
+land_frac_min: 1.0e-12            # rounding leaves 7e-20 of land in an ocean cell on processors and none on graphics cards: the draw of the held-out places must not depend on it
 land_mask_file: ''
 output:
   tapes:
   - name: monthly
     freq: monthly
     average: mean
-    vars: [GPP, NBP, LAI, reverted, reverted_carbon, held_water, held_energy]
+    vars: [GPP, NBP, LAI, T_air, precip, reverted, reverted_carbon, held_water, held_energy]   # T_air and precip tell the fit's network the climate
+  - name: daily                   # drives the fit in daily steps (gcb2026_leaf_area_fit_daily.yaml)
+    freq: daily
+    average: mean
+    vars: [GPP, LAI, sunlit, respiration_warmth, respiration_warmth_sunlit, precip]
   - name: annual
     freq: annual
     average: mean

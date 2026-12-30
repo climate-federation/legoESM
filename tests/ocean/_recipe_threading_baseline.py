@@ -247,6 +247,75 @@ INVARIANT_A_BASELINE: tuple[tuple[str, str, str, str], ...] = (
     ('veros', 'model.physics.convection.enhanced_diffusion.cfl_safety', 'model.physics.lateral_mixing.biharmonic.cfl_safety', 'seeded'),
     ('veros', 'model.physics.lateral_mixing.biharmonic.cfl_safety', 'model.physics.lateral_mixing.harmonic.cfl_safety', 'seeded'),
     ('veros', 'model.constants.c_sw', 'model.physics.surface_forcing.flux_feedback.c_sw', "inert-but-ARMED: physics.surface_forcing.flux_feedback.c_sw=3994.0 differs from constants.c_sw=3991.86795711963 (the card's own c_p pin). VERIFIED inert on this card: surface_forcing.scheme='none', so the flux_feedback surface is never read. BECOMES A LIVE TWO-SURFACE DIVERGENCE as soon as a surface_forcing scheme is selected. FluxFeedbackConfig's docstring calls its separate c_sw deliberate -- treat that as a POINTER, NOT a verified fact: for a NEMO oracle card it is UNVERIFIED against NEMO whether 3994.0 is the right value there."),
+    # --- added 2026-12-29, each pair read ---
+    # "inert copy": physics.lateral_mixing keeps scheme="none" on these cards
+    #   (dino.py), so only model.gm_redi acts.
+    # "separate schemes": two closures with their own field of that name; the
+    #   cards run one of them.
+    # "flux feedback has its own": FluxFeedbackConfig documents its own water
+    #   type (Veros type I), read only when that scheme is on.
+    ('legoesm_default', 'model.gm_redi.kappa_redi_diffusive_velocity', 'model.physics.lateral_mixing.gm_redi.kappa_redi_diffusive_velocity', 'inert copy'),
+    ('legoesm_default', 'model.gm_redi.visbeck.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('legoesm_default', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('legoesm_default', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('legoesm_default', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('legoesm_default', 'model.physics.vertical_mixing.catke.n2_mode', 'model.physics.vertical_mixing.iwm.n2_mode', 'separate schemes'),
+    ('legoesm_default', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('legoesm_default', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('legoesm_default', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('mitgcm', 'model.gm_redi.kappa_redi_diffusive_velocity', 'model.physics.lateral_mixing.gm_redi.kappa_redi_diffusive_velocity', 'inert copy'),
+    ('mitgcm', 'model.gm_redi.visbeck.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('mitgcm', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('mitgcm', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('mitgcm', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('mitgcm', 'model.physics.vertical_mixing.catke.n2_mode', 'model.physics.vertical_mixing.iwm.n2_mode', 'separate schemes'),
+    ('mitgcm', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('mitgcm', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('mitgcm', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.gm_redi.treguier_sqrt_evaluation', 'model.physics.lateral_mixing.gm_redi.treguier_sqrt_evaluation', 'inert copy'),
+    ('nemo_dino_kamm_mlf', 'model.gm_redi.treguier_vertical_reduction_evaluation', 'model.physics.lateral_mixing.gm_redi.treguier_vertical_reduction_evaluation', 'inert copy'),
+    ('nemo_dino_kamm_mlf', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.physics.convection.enhanced_diffusion.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('nemo_dino_kamm_mlf', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('nemo_dino_kamm_mlf', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.gm_redi.treguier_sqrt_evaluation', 'model.physics.lateral_mixing.gm_redi.treguier_sqrt_evaluation', 'inert copy'),
+    ('nemo_dino_kamm', 'model.gm_redi.treguier_vertical_reduction_evaluation', 'model.physics.lateral_mixing.gm_redi.treguier_vertical_reduction_evaluation', 'inert copy'),
+    ('nemo_dino_kamm', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.physics.convection.enhanced_diffusion.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('nemo_dino_kamm', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('nemo_dino_kamm', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('nemo_paper', 'model.gm_redi.kappa_redi_diffusive_velocity', 'model.physics.lateral_mixing.gm_redi.kappa_redi_diffusive_velocity', 'inert copy'),
+    ('nemo_paper', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('nemo_paper', 'model.physics.convection.enhanced_diffusion.n2_mode', 'model.physics.vertical_mixing.iwm.n2_mode', 'separate schemes'),
+    ('nemo_paper', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('nemo_paper', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('nemo_paper', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('nemo_paper', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('nemo_paper', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('oceananigans', 'model.gm_redi.kappa_redi_diffusive_velocity', 'model.physics.lateral_mixing.gm_redi.kappa_redi_diffusive_velocity', 'inert copy'),
+    ('oceananigans', 'model.gm_redi.visbeck.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('oceananigans', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('oceananigans', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('oceananigans', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('oceananigans', 'model.physics.vertical_mixing.catke.n2_mode', 'model.physics.vertical_mixing.iwm.n2_mode', 'separate schemes'),
+    ('oceananigans', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('oceananigans', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('oceananigans', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
+    ('veros', 'model.gm_redi.kappa_redi_diffusive_velocity', 'model.physics.lateral_mixing.gm_redi.kappa_redi_diffusive_velocity', 'inert copy'),
+    ('veros', 'model.gm_redi.visbeck.n2_mode', 'model.physics.vertical_mixing.catke.n2_mode', 'separate schemes'),
+    ('veros', 'model.physics.convection.enhanced_diffusion.n2_eos_form', 'model.physics.vertical_mixing.iwm.n2_eos_form', 'separate schemes'),
+    ('veros', 'model.physics.lateral_mixing.biharmonic.enforce_cfl', 'model.physics.lateral_mixing.harmonic.enforce_cfl', 'separate schemes'),
+    ('veros', 'model.physics.surface_forcing.flux_feedback.shortwave_water_type', 'model.physics.surface_forcing.shortwave_water_type', 'flux feedback has its own'),
+    ('veros', 'model.physics.vertical_mixing.catke.n2_mode', 'model.physics.vertical_mixing.iwm.n2_mode', 'separate schemes'),
+    ('veros', 'model.physics.vertical_mixing.ddm.form', 'model.physics.vertical_mixing.iwm.form', 'separate schemes'),
+    ('veros', 'model.physics.vertical_mixing.ddm.k_max_width', 'model.physics.vertical_mixing.tidal.k_max_width', 'separate schemes'),
+    ('veros', 'model.physics.vertical_mixing.ddm.n2_gate_width', 'model.physics.vertical_mixing.tidal.n2_gate_width', 'separate schemes'),
 )
 
 # ---------------------------------------------------------------------------
@@ -383,7 +452,6 @@ SIBLING_PARITY_BASELINE: tuple[tuple[str, str, str], ...] = (
     # EOS/gravity/bolus-advection plumbing its caller carries.
     ("gm_redi_latlon_cgrid", "_gm_redi_common", "eos"),
     ("gm_redi_latlon_cgrid", "_gm_redi_common", "eos_depth"),
-    ("gm_redi_latlon_cgrid", "_gm_redi_common", "g"),
     ("gm_redi_latlon_cgrid", "_gm_redi_common", "gm_bolus_advection"),
     ("gm_redi_latlon_cgrid", "_gm_redi_common", "gm_bolus_kappa_face_average"),
 )
@@ -417,29 +485,12 @@ CALL_SITE_BASELINE: tuple[tuple[str, str, str, int], ...] = (
     ("packages/ocean/legoesm/ocean/dynamics/ocean_model_mpas.py", "compute_ocean_rho", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_cdgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_mpas.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
-    # These three are NOT resolver false positives: the enclosing helpers have
-    # no `g` / `eos_depth` parameter at all, so the card value is
-    # unforwardable and the callee default is taken unconditionally.
-    #   ordinal 0 of compute_hydrostatic_pressure/g is inside
-    #        `compute_ocean_rho`'s IN-SITU branch (its "geometric" branch
-    #        returns earlier, reading `constants.g` directly).
-    #   compute_ocean_rho/eos_depth (ordinal 0) and ordinal 1 of
-    #        compute_hydrostatic_pressure/g are inside
-    #        `compute_ocean_rho_and_pressure`, which takes
-    #        (state, z_coord, jacobian, eos_fn) only.
-    # SUSPECTED LIVE GAP, deliberately NOT fixed here: the DINO cards
-    # `nemo_dino_kamm`/`nemo_dino_kamm_mlf` pin a non-default gravity value
-    # (differs from constants.g) and eos_depth="geometric" (default  # const-ok: prose, no literal
-    # "insitu"), and reach the convection bridge that calls these two sites
-    # via convection_n2_mode="adiabatic". Whether that bridge is actually
-    # appended for those cards is further gated by `_fallback_owns_evd`
-    # (combined.py:260) which was NOT resolved, so this is PLAUSIBLE, not
-    # confirmed. Same class as the open k_profiles.py
-    # compute_hydrostatic_pressure/g ordinals 2/3 entries (#1603).
-    ("packages/ocean/legoesm/ocean/eos.py", "compute_hydrostatic_pressure", "g", 0),
+    # NOT a resolver false positive: `compute_ocean_rho_and_pressure` takes no
+    # `eos_depth`, so its call of `compute_ocean_rho` always uses "insitu",
+    # while nemo_paper and the two kamm cards select "geometric". It is reached
+    # by the convection bridge with convection_n2_mode="adiabatic"; whether
+    # that bridge is appended for those cards was not resolved (PLAUSIBLE).
     ("packages/ocean/legoesm/ocean/eos.py", "compute_ocean_rho", "eos_depth", 0),
-    ("packages/ocean/legoesm/ocean/eos.py", "compute_hydrostatic_pressure", "g", 1),
-    ("packages/ocean/legoesm/ocean/fidelity/box_heat_budget.py", "gm_redi_tracer_tendency_latlon", "omega", 0),
     ("packages/ocean/legoesm/ocean/fidelity/mitgcm_baroclinic_gyre_recipe.py", "mitgcm_canonical_ocean_config", "barotropic_solver", 0),
     ("packages/ocean/legoesm/ocean/fidelity/mitgcm_baroclinic_gyre_recipe.py", "mitgcm_canonical_ocean_config", "tracer_advection", 0),
     ("packages/ocean/legoesm/ocean/fidelity/mitgcm_reentrant_channel_recipe.py", "mitgcm_canonical_ocean_config", "barotropic_solver", 0),
@@ -450,14 +501,10 @@ CALL_SITE_BASELINE: tuple[tuple[str, str, str, int], ...] = (
     ("packages/ocean/legoesm/ocean/fidelity/nemo_recipe.py", "build_eady_uniform_setup", "tracer_advection", 0),
     ("packages/ocean/legoesm/ocean/init_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/physics/combined.py", "make_eos_fn", "eos", 0),
-    ("packages/ocean/legoesm/ocean/physics/combined.py", "compute_buoyancy_frequency_adiabatic", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "compute_buoyancy_frequency_adiabatic", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "compute_hydrostatic_pressure", "g", 0),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 1),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "compute_isoneutral_K33_latlon", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 2),
-    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "compute_hydrostatic_pressure", "g", 1),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_mpas.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     # MPAS lane: no card that pins `g` (nemo_dino_kamm, nemo_dino_kamm_mlf)
     # selects the MPAS dycore, so no card value is dropped here. Same reason
@@ -466,25 +513,41 @@ CALL_SITE_BASELINE: tuple[tuple[str, str, str, int], ...] = (
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/mle_mpas.py", "compute_buoyancy_frequency_adiabatic", "g", 0),
     ("packages/ocean/legoesm/ocean/physics/mpas_physics.py", "restoring_surface_forcing", "c_p", 0),
     ("packages/ocean/legoesm/ocean/physics/mpas_physics.py", "compute_ocean_rho", "eos_depth", 0),
-    ("packages/ocean/legoesm/ocean/physics/mpas_physics.py", "enhanced_diffusion_convection", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/mpas_physics.py", "enhanced_diffusion_convection", "g", 1),
     ("packages/ocean/legoesm/ocean/physics/surface_forcing/integration.py", "restoring_surface_forcing", "c_p", 0),
     ("packages/ocean/legoesm/ocean/physics/surface_forcing/integration.py", "restoring_surface_forcing", "c_p", 1),
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/integration.py", "kpp_vertical_mixing", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "compute_hydrostatic_pressure", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "compute_hydrostatic_pressure", "g", 1),
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "kpp_vertical_mixing", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "compute_hydrostatic_pressure", "g", 2),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/k_profiles.py", "compute_hydrostatic_pressure", "g", 3),
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/kpp.py", "compute_buoyancy_frequency", "g", 0),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/kpp.py", "compute_buoyancy_frequency", "g", 1),
     # MPAS lane, as above: the cards pinning `eos_depth` (nemo_paper,
     # nemo_dino_kamm, nemo_dino_kamm_mlf) and `g` (the two kamm cards) all run
     # the lat-lon C-grid, never MPAS.
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/mpas_integration.py", "compute_ocean_rho", "eos_depth", 0),
-    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/mpas_integration.py", "kpp_vertical_mixing", "g", 0),
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/richardson.py", "compute_buoyancy_frequency_adiabatic", "g", 0),
     ("packages/ocean/legoesm/ocean/physics/vertical_mixing/richardson.py", "compute_buoyancy_frequency", "g", 0),
+    # --- added 2026-12-29, each call site read ---
+    # The bridge's own defaults are NEMO's (omega = NEMO_CONSTANTS_CONFIG.Omega,
+    # metric_convention "auto", V-face metric "nemo_vpoint"), and this builder
+    # only makes NEMO's mesh.
+    ("packages/ocean/legoesm/ocean/experiments/dino.py", "bridge_nemo_to_legoesm_topo", "metric_convention", 0),
+    ("packages/ocean/legoesm/ocean/experiments/dino.py", "bridge_nemo_to_legoesm_topo", "omega", 0),
+    ("packages/ocean/legoesm/ocean/experiments/dino.py", "bridge_nemo_to_legoesm_topo", "vface_zonal_metric_evaluation", 0),
+    # MPAS lane: MPASOceanConfig has no rotation rate, and the callees build f
+    # and f20 from the same default.
+    ("packages/ocean/legoesm/ocean/dynamics/ocean_model_mpas.py", "gm_redi_tracer_tendency_mpas", "omega", 0),
+    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/mle_mpas.py", "mle_coefficient", "omega", 0),
+    # REAL but without effect today: MPASOceanConfig has a `g`, which this whole
+    # GM lane never reads. Every configuration on MPAS has the default gravity.
+    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_mpas.py", "compute_visbeck_kappa_gm", "g", 0),
+    # Physics-module GM (cubed sphere): its entry gm_redi_lateral_mixing takes no
+    # constants. No configuration with its own gravity runs on that grid, and the
+    # lat-lon cards set physics.lateral_mixing.scheme="none".
+    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi.py", "compute_visbeck_kappa_gm", "g", 0),
+    # REAL but unreached: the Redi part of the Veros energy diagnostic has no
+    # omega to pass on. It enters only with NEMO's Treguier Redi taper, which
+    # no Veros energy card selects.
+    ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "compute_isoneutral_K33_latlon", "omega", 0),
+    # Documented fallback for a caller without an EOS.
+    ("packages/ocean/legoesm/ocean/physics/vertical_mixing/integration.py", "make_eos_fn", "eos", 0),
 )
 
 # ---------------------------------------------------------------------------

@@ -250,6 +250,10 @@ class NeuralGCMSpectralConfig(NamedTuple):
     # Suite key ``sfno_clip_q_width_kg_kg``. Default 1e-7 (user 2026-11-09);
     # runs before that used the hard clip and are not comparable.
     sfno_clip_q_width_kg_kg: float = 1.0e-7
+    # Whether the emulator's post-step filter also smooths ln(p_s)
+    # (SFNOPrimitiveEquationConfig.filter_lnps). Suite key ``sfno_filter_lnps``;
+    # variant sfno_full refuses to run without it while the filter is on.
+    sfno_filter_lnps: bool | None = None
 
 
 # =============================================================================
@@ -1110,6 +1114,24 @@ def positive_tracers(tracers, sigma_coord):
     return out
 
 
+def sink_within_water(phys, state, sigma_coord, dt):
+    """``phys`` with tracer tendencies that leave no cell negative after ``dt``.
+
+    SPEEDY's positive transport needs a source that takes no more than a cell
+    holds; its model driver refuses the step otherwise.  What a network asks of
+    a cell beyond that comes from the rest of the column, as
+    :func:`positive_tracers` does after every step of the spectral PE: the
+    column's source stays what the network asked for, up to all its water.
+    """
+    if not phys.tracers:
+        return phys
+    held = {k: state.tracers[k] for k in phys.tracers}
+    left = positive_tracers(jax.tree.map(
+        lambda q, s: q + dt * s, held, dict(phys.tracers)), sigma_coord)
+    return phys._replace(tracers=jax.tree.map(
+        lambda new, q: (new - q) / dt, left, held))
+
+
 def _scan_adjoint_window(step_fn, carry0, xs, length, adjoint_steps):
     """``lax.scan`` whose gradient flows through only the last ``adjoint_steps``.
 
@@ -1266,11 +1288,15 @@ def spectral_rollout(
         from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
         if speedy_context is None:
             raise ValueError("SPEEDY needs precomputed (operators, config)")
-        if (rad_physics_fn is None or not hasattr(physics_fn, "with_phys_state")
-                or not hasattr(physics_fn, "init_phys_state")):
-            raise ValueError("WB SPEEDY requires classical stateful split radiation")
+        _stateful = (hasattr(physics_fn, "with_phys_state")
+                     and hasattr(physics_fn, "init_phys_state"))
+        if _stateful != (rad_physics_fn is not None):
+            raise ValueError("WB SPEEDY takes the classical physics with split "
+                             "radiation, or a stateless column network without")
         _speedy_ops, _speedy_cfg = speedy_context
-        if isinstance(initial_state, sp.SpeedyCarry):
+        # A handed-on carry goes on with the leapfrog; a plain state starts it.
+        _speedy_started = isinstance(initial_state, sp.SpeedyCarry)
+        if _speedy_started:
             _speedy_initial = initial_state
             initial_state = initial_state.curr
         else:
@@ -1603,6 +1629,34 @@ def spectral_rollout(
             if _target_mass is not None:
                 new_state = anchor_lnps_to_mass(grid, new_state, _target_mass)
             return new_state
+
+        if _speedy:
+            # The network once per step, at level n, as the classical physics.
+            def speedy_step_fn(history, step_idx):
+                phys = (physics_fn(history.curr, grid, sigma_coord)
+                        if forcing_base is None else
+                        physics_fn(history.curr, grid, sigma_coord,
+                                   forcing=_forcing_at(step_idx)))
+                phys = sink_within_water(phys, history.curr, sigma_coord, dt)
+
+                def go_on(_):
+                    return sp.speedy_leapfrog_step(
+                        history, grid, sigma_coord, _speedy_ops, _speedy_cfg, dt,
+                        physics_tend=phys)
+                if _speedy_started:
+                    return go_on(None), None
+                return jax.lax.cond(
+                    step_idx == 0,
+                    lambda _: sp.speedy_startup(
+                        history.curr, grid, sigma_coord, _speedy_ops, _speedy_cfg,
+                        dt, physics_tend=phys),
+                    go_on, operand=None), None
+
+            final_state, _ = _scan_adjoint_window(
+                jax.checkpoint(speedy_step_fn, prevent_cse=True,
+                               policy=jax.checkpoint_policies.nothing_saveable),
+                _speedy_initial, jnp.arange(n_steps), None, adjoint_steps)
+            return final_state
 
         def step_fn(state, step_idx):
             if forcing_base is not None:
@@ -4783,6 +4837,7 @@ def train_sfno_full_spectral(
         # per-step trace.
         spectral_filter_strength=config.pe_config.spectral_filter_strength,
         spectral_filter_order=config.pe_config.spectral_filter_order,
+        filter_lnps=config.sfno_filter_lnps,
         # Per-channel Z-score normalization ON: the raw PE channel tensor spans
         # ~8 orders of magnitude (p_s ~1e5 Pa vs q ~1e-3), which drove the
         # epoch-0 NaN.  norm_stats are computed from the training ICs below and

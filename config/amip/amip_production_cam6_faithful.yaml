@@ -106,9 +106,10 @@ clubb_rcm_supersat: cam21              # CESM 2.1: vapour left above saturation 
 # latent heat go through the fixer in winter storms.
 clubb_host_thetal_form: cam21
 clubb_friction_heating: column         # evenly over the mixed column, not into the layer that lost the wind energy
+clubb_surface_stress: implicit          # CLUBB's own drag on the new wind; the explicit form blew up over British Columbia
 clubb_host_omega: true                 # host vertical velocity handed to CLUBB
 clubb_hydrometeor_mixing: cam6         # turbulence also mixes cloud ice, rain, snow and their numbers
-clubb_levels: cesm                     # levels near the ground read as in CESM's CLUBB: heat flux in stable air, fog water
+clubb_levels: cesm                     # as in CESM's CLUBB: heat flux in stable air, fog water, trace of cloud under a base
 
 # ---- deep convection --------------------------------------------------------
 positivity_after_zm: true              # conservative positivity where CAM runs qneg3
@@ -147,6 +148,9 @@ rad_held_heating_mass_rescale: true    # radiation.F90 conserve_energy: Q*dp hel
 # ---- end RADIATION rows ------------------------------------------------------
 
 # ---- gases and small parameters (gas files: see LAUNCHER above) -------------
+rrtmgp_gas_tables: rrtmg_sw            # sunlight as in CAM's RRTMG_SW: gases, scaling of haze and cloud; longwave: full RRTMGP tables
+cam6_ozone_above_top: true             # ozone above the model top falls to 0 at 0.5 hPa (rrtmg_state.F90:216-233)
+orbit_year: 1979                       # the run's year; the present-day orbit is off by up to 0.18 W/m2 a day, 2014's by 0.28
 rrtmgp_ghg_profile: cam_trcmix         # ghg_data.F90 trcmix: CH4, N2O, CFC-11, CFC-12 decay above the tropopause
 rrtmgp_ghg_trcmix_width: 0.01          # NAMED, equals the code default (RULE 5 width; 0 = CAM hard min)
 # MG2's sedimentation loop is uncapped (micro_mg2_0.F90 nstep); 1024 is our
@@ -194,7 +198,7 @@ cam6_ridge_prndl: 0.5           # gw_prndl with use_gw_rdg_beta
 # climatology of 2000 + its stratospheric record (until 2026-12-27), which gave
 # 2 to 6 times CAM6's optical depth over polar seas.
 cam6_radiation_aerosol_optics_file: /work/bb1596/b381103/diffESM/amip_main_2026-12/inputs/cam6ref1979_optics_bounded_mpas6.npz
-cam6_radiation_aerosol_delta_scale: true         # closest to CAM's solver (measured)
+cam6_radiation_aerosol_delta_scale: false        # unscaled: RRTMG_SW scales air and haze together (rrtmgp_gas_tables)
 
 # ---- droplet number: CAM6 prognostic number, MODAL activation (ndrop) --------
 # as CAM6 runs with modal aerosol.  User decision 2026-12-15 (arm dcntmod); was
@@ -288,6 +292,23 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # KNOWN DIFFERENCES: always five layers (CLM5 1 to 12), and a layer never holds more
 # meltwater than ice.
 land_soil_heat_scheme: clm5
+# Water in the soil as CLM5's: pores, suction and conductivity per layer from minerals and
+# organic matter, water that stays liquid below freezing, frozen soil that conducts with its
+# liquid water, and plants that dry out by suction.  The soil itself is the original's own
+# (CLM_SURFDATA in the launcher); the run needs a soil start file made with it.
+# Before, the thawed top soil stayed too wet and gave off too little vapour in spring: our land
+# alone under the original's weather, evaporation at 60-75 N in April 5.7 W/m2, now 10, original 10.
+# KNOWN DIFFERENCE: water freezes over 0.5 K around 0 C.
+land_soil_water_scheme: clm5
+# Plants close their stomata by the water that roots, stem and leaves can lift (CLM5's plant
+# hydraulics), not by how wet the soil is; use it with the soil above, which alone dries the
+# leaves too much.  Land alone under the original's own weather, columns that are all soil,
+# rms against the original before and after soil and plants, July 1979: evaporation 8.9 and
+# 8.0 W/m2, of the leaves 7.3 and 7.1, of the ground 9.6 and 5.9, sensible heat 8.1 and 7.3;
+# April: evaporation 7.5 and 5.0, leaves 4.1 and 3.8, ground 7.1 and 4.2.
+land_plant_water_stress: hydraulics
+land_snow_ground_heat: own             # snow and the bare soil beside it take their own sunlight and heat
+land_rain_snow_split: clm5             # by the air temperature: snow at 0 degC, rain at 2 degC
 land_snow_scheme: layered
 land_snow_layers: clm5
 # Brightness of the snow as CLM5's (SNICAR), by band, from the size of its grains and the
@@ -297,6 +318,11 @@ land_snow_layers: clm5
 # sensible heat 10.1 -> 9.1, evaporation 9.4 -> 9.5 W/m2, 2 m temperature 0.28 -> 0.20 K
 # (with the original's own brightness: 9.5, 7.6, 9.0, 9.5, 0.21).
 land_snow_albedo_scheme: snicar
+# Water on the ground as CLM5's: a saturated part of the ground sheds rain and meltwater,
+# ice in the top 12 cm holds back what may enter the soil, the rest stands on a part of the
+# cell, runs off from a depth set by the slope (up to 75 mm) and freezes into the snow.
+# The surface file of the launcher brings the original's saturated area by month and its slope.
+land_surface_water_scheme: clm5
 land_snow_insulation: false            # the one-layer alternative; refused with layers
 # Plants and ground evaporation as CLM5's; use the three together, with the original's
 # plants (AMIP_SURFDATA in the launcher) and a start file whose soil water was spun up
@@ -306,6 +332,9 @@ land_snow_insulation: false            # the one-layer alternative; refused with
 # 8.8 W/m2, mean latent heat 2.5 and 3.0 W/m2 too low.  Whole model: 4 % more time.
 # KNOWN DIFFERENCE: the original irrigates its crops (up to 30 W/m2 of evaporation over
 # northwest India in May 1979, 1 W/m2 over all land), this land does not.
+# Leaves respire by their nitrogen and the ten-day mean air temperature (the land state carries
+# it; a start file without it starts from the soil 0.3 m deep).  KNOWN DIFFERENCE: CLM5
+# predicts capacity and nitrogen of its leaves, here they are its July means by plant type.
 land_ground_exchange: clm5
 land_canopy_plant_types: 5             # 99 % of the plant area
 land_canopy_plant_constants: clm5
@@ -317,6 +346,16 @@ land_canopy_plant_constants: clm5
 # 0.27 K; worse: evaporation 1.8 and 2.0 W/m2, photosynthesis 0.27 and 0.42 gC/m2/day
 # (our leaves' capacity is higher than the original's, which dim leaves had hidden).
 land_canopy_sw_scheme: clm5
+# Leaves: ten iterations of our solver as in production, five over all columns and the rest
+# in batches; those still without a solution then take 40 steps as CLM5's leaf iteration
+# does (its limit) and try again.  Land alone, ten July days under the original's own
+# weather, ten iterations alone | 60 | this: solves without a solution 3.5 | 0.6 | 0.07 %,
+# solves giving off more than 800 W/m2 13906 | 538 | 33 of 2.25 million, sensible heat
+# against the original's over 715 pure land cells rms 13.4 | 13.0 | 13.0 W/m2.
+land_canopy_max_iters: 10
+land_canopy_compact_initial_passes: 5
+land_canopy_compact_batch_size: 1024
+land_canopy_retry_steps: 40
 # Latent heats as CLM5's constants (their values at freezing).  Taken at the surface's
 # temperature they are 2.4 % lower over tropical land in July 1979: from the same water the
 # air there got 1.5 W/m2 less latent heat than the original's.

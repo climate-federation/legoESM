@@ -921,9 +921,6 @@ def build_scale_config_from_args(argv=None) -> ScaleConfig:
         raise SystemExit(f"--probe-scenes must be >= 1, got {a.probe_scenes}")
     if a.column_devices < 0:
         raise SystemExit(f"--column-devices must be >= 0, got {a.column_devices}")
-    if a.init_from and a.mode == "sfno_full":
-        raise SystemExit("--init-from is not supported for --mode sfno_full: its "
-                         "normalisation statistics are not in the checkpoint")
     if a.first_sample < 0:
         raise SystemExit(f"--first-sample must be >= 0, got {a.first_sample}")
     # --mode is already restricted by argparse ``choices=VALID_MODES`` (exits 2
@@ -1111,6 +1108,46 @@ class _Chained:
     def __iter__(self):
         yield from self._a
         yield from self._b
+
+
+def _windows_per_update(yml, column_devices):
+    """The deck's ``batch_windows`` (default 1)."""
+    k = _yml_int(yml, "batch_windows", 1)
+    if k < 1 or (k > 1 and column_devices):
+        raise SystemExit(f"batch_windows={k} must be >= 1, and 1 with "
+                         "--column-devices (one window over several GPUs)")
+    return k
+
+
+class _Batches:
+    """``samples`` in batches of ``k`` windows, stacked when read.  Batch ``i`` of
+    ``n`` holds the windows ``i, i + n, i + 2n, ...``, far apart in time; the last
+    ``len(samples) % k`` windows are left out."""
+
+    def __init__(self, samples, k):
+        self._samples, self._k, self._n = samples, k, len(samples) // k
+        if not self._n:
+            raise SystemExit(f"batch_windows={k} exceeds the {len(samples)} "
+                             "windows of this process")
+
+    def __len__(self):
+        return self._n
+
+    def __getitem__(self, i):
+        import jax
+        import numpy as np
+        if not 0 <= i < self._n:
+            raise IndexError(i)
+        return jax.tree.map(lambda *x: np.stack(x), *(
+            self._samples[i + m * self._n] for m in range(self._k)))
+
+
+def _mean_over_windows(loss_fn, k):
+    """``loss_fn(params, window)`` -> its mean over a batch of ``k`` windows."""
+    if k == 1:
+        return loss_fn
+    import jax
+    return lambda params, batch: jax.vmap(lambda s: loss_fn(params, s))(batch).mean()
 
 
 def _sample_fingerprint(samples):
@@ -1441,6 +1478,10 @@ def _main(argv=None):
             cfg.init_from, _dyo, lambda: load_checkpoint_or_fail(
                 cfg.init_from, params, what="--init-from"), what="--init-from")
         log.info("parameters start from %s, with a new optimizer", cfg.init_from)
+    from legoesm.training.column_units import column_units, natural_units, to_model
+    _units = column_units(yml, params) if cfg.mode == "neural_gcm" else None
+    if _units is not None and not cfg.init_from:
+        params = to_model(params, _units)     # a new network is random in them
     place_sample, place_rep, _in_trace_rep = True, None, None
     if column_mesh is not None:
         _n_lat, _n_lon = int(grid.n_lat), int(grid.n_lon)
@@ -1490,6 +1531,12 @@ def _main(argv=None):
             "reduce ranks or add training data")
     log.info("ERA5 samples: %d local/rank (host-resident, sharded-at-build)",
              len(local))
+    # Several windows per process and update, computed side by side.
+    _k_win, _windows = _windows_per_update(yml, cfg.column_devices), local
+    if _k_win > 1:
+        local = _Batches(local, _k_win)
+        log.info("%d windows per process and update: %d updates per epoch",
+                 _k_win, len(local))
     _epoch_order = _epoch_order_from(yml.get("shuffle_seed"), len(local),
                                      cfg.first_sample)
 
@@ -1614,7 +1661,7 @@ def _main(argv=None):
     warmup = _resolve_warmup(
         cfg.warmup_steps if cfg.warmup_steps is not None
         else yml.get("warmup_steps", TrainingConfig().warmup_steps),
-        total_steps, nproc)
+        total_steps, nproc * _k_win)
 
     # --- resume from the last completed epoch --------------------------------
     # Restored BEFORE the freeze, and the frozen set is restored WITH the
@@ -1629,7 +1676,7 @@ def _main(argv=None):
     # Probe results are measurements on these exact samples and initial
     # parameters; saved ones are honoured only if these still match.
     # A sized, lazy view: list(local) would load every streamed sample at once.
-    _probe_content = _sample_fingerprint(_Chained(local, [jax.device_get(
+    _probe_content = _sample_fingerprint(_Chained(_windows, [jax.device_get(
         jax.tree.leaves(eqx.filter(params, eqx.is_inexact_array)))]))
     start_epoch, resumed_frozen = 0, None
     if cfg.resume:
@@ -1797,15 +1844,17 @@ def _main(argv=None):
         from legoesm.training.scale_build import (
             norm_stats_crc32, wb_sfno_full_norm_stats)
         make_run_seg.set_norm_stats(wb_sfno_full_norm_stats(
-            local, grid, sigma, cfg.out_dir,
+            _windows, grid, sigma, cfg.out_dir,
             checkpoint=(_ppath if start_step > 0 else
                         _checkpoint_paths(cfg.out_dir, start_epoch - 1)[0]
                         if start_epoch > 0 else None),
-            rank=rank, nproc=nproc))
+            rank=rank, nproc=nproc, init_from=cfg.init_from,
+            change_scale=make_run_seg.change_scale))
         if rank == 0:
             _norm_record["norm_stats_crc32"] = norm_stats_crc32(cfg.out_dir)
         log.info("sfno_full: norm stats %s (%s)",
-                 "reused" if (start_epoch > 0 or start_step > 0) else "computed",
+                 "reused" if (start_epoch > 0 or start_step > 0) else
+                 f"of {cfg.init_from}" if cfg.init_from else "computed",
                  _os.path.join(cfg.out_dir, "norm_stats.npz"))
 
     # --- NO INERT PARAMETERS: freeze what this configuration cannot reach ---
@@ -1845,9 +1894,9 @@ def _main(argv=None):
         # (near_surface_head.probe_view): at the zero init every other head
         # leaf has an exactly-zero gradient that the first update removes.
         from legoesm.training.near_surface_head import probe_view
-        _probe_vg = eqx.filter_jit(jax.value_and_grad(
+        _probe_vg = eqx.filter_jit(jax.value_and_grad(_mean_over_windows(
             lambda a, s: _loss(probe_view(eqx.combine(a, _probe_static)), s,
-                               n_segs=_curriculum[-1])))
+                               n_segs=_curriculum[-1]), _k_win)))
         # --probe-scenes N probes N evenly spread scenes instead, which brings
         # the sampling risk below back in exchange for time (owner, 2026-10-12).
         # n_probe=None (--probe-scenes unset) => every sample in the shard.  That costs one extra
@@ -1970,7 +2019,8 @@ def _main(argv=None):
         def loss_terms_fn(arr_leaves, sample):
             return _loss(eqx.combine(arr_leaves, static), sample, terms=True,
                          n_segs=n_segs)
-        return loss_fn, loss_terms_fn
+        # The validation windows are scored one by one.
+        return _mean_over_windows(loss_fn, _k_win), loss_terms_fn
 
     _stage_fns = [_stage_loss_fns(n) for n in _curriculum]
 
@@ -1985,7 +2035,7 @@ def _main(argv=None):
         weight_decay=weight_decay, grad_clip_norm=grad_clip_norm,
         grad_clip_per_part=_per_part,
     )
-    optimizer = create_optimizer(_train_cfg)
+    optimizer = natural_units(create_optimizer(_train_cfg), _units)
     _fingerprint = _run_fingerprint(cfg, yml, warmup, roll_steps,
                                     len(local) * nproc, nproc)
     # The convection scheme that RAN, as resolved (a deck that names none

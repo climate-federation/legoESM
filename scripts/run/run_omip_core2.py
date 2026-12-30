@@ -401,7 +401,7 @@ def _ew_overlap_fill(a: np.ndarray) -> np.ndarray:
 
     ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]`` along axis 1 (longitude).
     For ``(n_lat, n_lon)`` masks/bathy and ``(n_lat, n_lon, nlev)`` IC fields.
-    NumPy counterpart of the model's per-step ``_apply_ew_cyclic_overlap`` so
+    NumPy counterpart of ``cyclic_overlap.fill_copies``, so
     the static geometry/IC start consistent with the reconnected seam.
     """
     a = np.array(a, copy=True)
@@ -5339,7 +5339,7 @@ def _ice_apply_ew_overlap(ice_pytree):
     (same physical columns).
 
     The ocean model re-imposes this on ITS prognostic state at the end of
-    every step (``_apply_ew_cyclic_overlap``), but the ice state + response
+    every step (``cyclic_overlap.fill_copies``), but the ice state + response
     live in the HOST loop and were never projected (codex): the C-grid ice
     transport assumes regular period-``nx`` longitude wrap, off by one on an
     ORCA overlap grid, so the duplicated seam columns would drift apart step
@@ -7399,10 +7399,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(lon ~72.5E on eORCA1). The eORCA1 mesh marks the 2 cyclic "
                         "halo columns LAND, and the C-grid roll is period-nx (off by "
                         "one for an ORCA period-(nx-2) grid) -> a spurious wall + a "
-                        "drifting ~1 C SST/SSS seam stripe. Slaves the halo columns to "
-                        "their overlap partners each step (col0<-col[nx-2], "
-                        "col[nx-1]<-col1) + overlap-fills the mask/bathy/IC. "
-                        "ORCA-overlap-specific; do NOT use on a regular lat-lon grid. "
+                        "drifting ~1 C SST/SSS seam stripe. Steps the nx-2 real columns "
+                        "with their own period and fills the two copies afterwards "
+                        "(col0<-col[nx-2], col[nx-1]<-col1) + overlap-fills the "
+                        "mask/bathy/IC. Refused on a mesh without such copies "
+                        "(regular lat-lon, eORCA025 with the copies stripped). "
                         "Off = bit-exact legacy.")
     p.add_argument("--polar-filter", action=argparse.BooleanOptionalAction,
                    default=None,
@@ -7412,9 +7413,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "OFF (for the #939 A/B or an emergency disable). "
                         "truncate the zonal modes exceeding the per-latitude CFL near the "
                         "converging-meridian poles, where a global lat-lon ocean otherwise "
-                        "blows up ~day 0.25. Mask-aware (land filled with ocean zonal mean "
-                        "before the FFT, restored after) so continents are not smeared into "
-                        "ocean; tracer-conservative (k=0 mode kept). NOTE: lat-lon stays "
+                        "blows up ~day 0.25. Filters the currents only, land filled with the "
+                        "zonal mean of the row; sea level is left alone; temperature and "
+                        "salinity mix implicitly along rows too narrow for the explicit "
+                        "lateral mixing. NOTE: lat-lon stays "
                         "imperfect in the land-locked Arctic -- ORCA tripole is the faithful "
                         "path; this is for lat-lon stability + a tropics/mid-lat/SH compare.")
     p.add_argument("--polar-filter-cutoff-lat", type=float, default=None,
@@ -10905,15 +10907,15 @@ def main() -> int:
         # (a pure momentum/heat tripole perf run, issue #354).
         if (args.emp_freshwater or args.runoff or args.sss_restore
                 or args.ice_albedo or args.ice_thermo or args.geothermal
-                or args.dm2dc or args.isf):
+                or args.dm2dc or args.isf or args.bbl_adv):
             raise SystemExit(
                 "[scan] --scan-block applies no surface salinity/albedo/ice forcing "
                 "or geothermal BC or diurnal SW (P - E / runoff / SSS restoring / "
-                "ice-albedo / ice-thermo / geothermal / dm2dc are host-loop only), "
+                "ice-albedo / ice-thermo / geothermal / dm2dc / bbl-adv are host-loop only), "
                 "so it cannot run a faithful integration.  Use the host Python "
                 "loop (omit --scan-block), or drop "
                 "--runoff/--sss-restore/--ice-albedo/--ice-thermo/--geothermal/"
-                "--dm2dc and pass --no-emp for the momentum/heat-only scan path.")
+                "--dm2dc/--bbl-adv and pass --no-emp for the momentum/heat-only scan path.")
         if args.restart_save or args.restart_from:
             # UNCONDITIONAL refusal (codex r2 HIGH).  The scan body calls
             # model._step_impl DIRECTLY and never calls seed_scan_carry, so it
@@ -11451,6 +11453,7 @@ def main() -> int:
             # the OPEN-water non-solar flux the coupler will hand the ocean
             # over leads (sf is the unmasked raw_core2 bulk: q_net =
             # q_non_sw + sw_down) and the top-cell thickness for zqfr.
+            _ice_before = ice_state
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=grid,
@@ -11463,7 +11466,7 @@ def main() -> int:
                 # (codex: the C-grid ice advection wraps with period nx, off
                 # by one on the 2-point-overlap grid — without this the
                 # duplicated seam columns drift apart; the ocean does the same
-                # on its own state in _apply_ew_cyclic_overlap).  The RESPONSE
+                # on its own state at the end of its step).  The RESPONSE
                 # is slaved too (codex r2 #4): its halo-column stresses/fluxes
                 # feed the blended forcing at the physical seam next to the
                 # halo, so unslaved duplicates would diverge there as well.
@@ -11535,6 +11538,9 @@ def main() -> int:
                     sf, fw, ice_resp, ice_state, _ice_conc_pre,
                     state.land_mask.data, ice_config,
                     _ice_const.alpha_ocean_broadband, atm_ice)
+                from legoesm.coupler.ocean_forcing import ice_mass_rate
+                fw = fw._replace(ice_mass_rate=ice_mass_rate(
+                    _ice_before, ice_state, ice_config, state.land_mask.data, dt))
             elif fw is not None:
                 # KPP freshwater-buoyancy contract (codex): sf.freshwater is
                 # consumed ONLY by the vertical-mixing surface-buoyancy
@@ -11946,12 +11952,16 @@ def main() -> int:
             # descends the slope. Host post-step exchange, exactly tracer-
             # conserving; transports recomputed from current bottom T/S.
             from legoesm.ocean.physics.bbl_adv_mpas import BBLGeometryMPAS
+            from legoesm.ocean.vertical import compute_layer_thickness
+            _h_bbl = compute_layer_thickness(
+                state.eta.data, jnp.asarray(H_bathy), z_coord,
+                min_water_column_m=model.config.min_water_column_m)
             if isinstance(bbl_geom, BBLGeometryMPAS):
                 from legoesm.ocean.physics.bbl_adv_mpas import (
                     apply_bbl_adv_step_mpas,
                 )
                 state = apply_bbl_adv_step_mpas(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area=jnp.asarray(grid.areaCell),
@@ -11960,13 +11970,20 @@ def main() -> int:
             else:
                 from legoesm.ocean.physics.bbl_adv import apply_bbl_adv_step
                 state = apply_bbl_adv_step(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area_2d=jnp.asarray(grid.area),
                     dy_u_faces=bbl_face_widths[0],
                     dx_v_faces=bbl_face_widths[1],
                     nlev=int(args.nlev))
+                if args.ew_cyclic_overlap:
+                    # an outer copy has a neighbour on one side only
+                    from legoesm.ocean.dynamics.cyclic_overlap import (
+                        refresh_copies)
+                    _T, _S = refresh_copies(
+                        (state.T, state.S), *state.T.data.shape[:2])
+                    state = state._replace(T=_T, S=_S)
         if nudge_tau_s > 0 and (nudge_release_s <= 0 or step * dt < nudge_release_s):
             a = dt / nudge_tau_s
             if _host_resident_spmd:

@@ -62,7 +62,12 @@ VARIANT_DEFAULTS: dict[str, dict[str, Any]] = {
     # 2026-11-06).  column_nn ``kept_outputs``: the output groups to create
     # (``losses.column_outputs_the_loss_reads`` of the run's loss config);
     # None = all.
+    # ``flow_inputs`` (vorticity, divergence, gradients) and ``n_blocks``
+    # (residual blocks instead of ``n_layers``), ``top_layers_without_output``,
+    # ``input_range``: neural_physics.NeuralPhysics.
     "column_nn": {"nn_hidden_dim": 256, "n_layers": 4, "residual_scale": None,
+                  "flow_inputs": False, "n_blocks": 0,
+                  "top_layers_without_output": 0, "input_range": None,
                   "spatial_embedding": False, "era5_surface_fluxes": False,
                   "learned_position_embedding": True,
                   "kept_outputs": None},
@@ -135,9 +140,8 @@ def sfno_arch_config(variant: str, *, nlev: int,
         embed_dim=int(kw["sfno_embed_dim"]),
         n_blocks=int(kw["sfno_n_blocks"]),
         mlp_expansion=int(kw["sfno_mlp_expansion"]),
-        # A full next state, NOT a residual on top of the input:
-        # SFNOConfig defaults this True, which would add the input state to
-        # the output and destroy the rollout in one step.
+        # The network does not add its input to its output; the emulator does,
+        # in physical units, when its ``change_scale`` is set.
         residual_prediction=False,
         dropout=float(kw["sfno_dropout"]),
         learned_position_embedding=bool(kw["learned_position_embedding"]),
@@ -217,6 +221,10 @@ def build_variant(variant: str, *, nlev: int, grid=None, seed: int = 0,
             era5_surface_fluxes=bool(kw["era5_surface_fluxes"]),
             learned_embedding=bool(kw["learned_position_embedding"]),
             kept_outputs=kw["kept_outputs"],
+            flow_inputs=bool(kw["flow_inputs"]),
+            n_blocks=int(kw["n_blocks"]),
+            top_layers_without_output=int(kw["top_layers_without_output"]),
+            input_range=kw["input_range"],
             **extra_cn,
         )
 

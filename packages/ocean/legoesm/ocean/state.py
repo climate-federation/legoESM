@@ -1061,9 +1061,10 @@ class MomentumTendencyDiagnostics(NamedTuple):
 
     Exception — ``adaptive_implicit_vertadv=True``: vertical advection is
     applied as a separate operator-split stage at the step level (NEMO
-    ``ln_zad_Aimp``), so ``vertadv_{u,v}`` is then a DIAGNOSTIC-ONLY
-    start-of-step estimate that is NOT in ``du_dt``; the closure becomes
-    ``Σ (components except vertadv) == du_dt``.
+    ``ln_zad_Aimp``), so ``vertadv_{u,v}`` is then a start-of-step estimate
+    of which ``du_dt`` holds only the depth mean, for the barotropic solver
+    (zero for a flux form); the closure becomes
+    ``Σ components == du_dt + (vertadv - its depth mean)``.
 
     All fields share the same shape as ``du_dt`` / ``dv_dt`` (3D on the
     C-grid u-/v-faces).  Terms not active in a given config (e.g.,
@@ -1091,11 +1092,11 @@ class MomentumTendencyDiagnostics(NamedTuple):
         * otherwise: RELATIVE vorticity only (ζ × v_at_u / −ζ × u_at_v), with
           the planetary Coriolis f×u applied in the step function instead.
     vertadv_u, vertadv_v : Field
-        Flux-form 1st-order upwind ∂(w·u)/∂z, ∂(w·v)/∂z.  With
+        Vertical advection in the form ``vertical_momentum_scheme`` selects.  With
         ``adaptive_implicit_vertadv=True`` this holds the start-of-step
         explicit estimate only (the actual term is applied implicitly at
-        the step level and is excluded from ``du_dt``); see the class
-        docstring closure note.
+        the step level, except its depth mean); see the class docstring
+        closure note.
     Ah_lap_u, Ah_lap_v : Field
         A_h · ∇²u_prime, A_h · ∇²v_prime  (lateral Laplacian viscosity
         on the *baroclinic perturbation*; depth integral is identically 0)
@@ -1966,16 +1967,15 @@ class PolarFilterConfig(NamedTuple):
     # A global lat-lon ocean has converging meridians: dx = R*dlon*cos(lat) -> 0
     # at the poles, so explicit advection/metric terms violate CFL near the pole
     # and the cold-start blows up (~day 0.25) regardless of integrator.  When
-    # enabled, ``LatLonCGridOceanModel`` truncates the zonal Fourier modes that
-    # exceed the per-latitude CFL limit poleward of the cutoff (the existing
-    # ``grids.polar_filter``, already used by the atmosphere C-grid).  The filter
-    # is MASK-AWARE: land cells are filled with the per-latitude ocean zonal mean
-    # before the FFT and restored afterward, so continental zeros are not smeared
-    # into adjacent ocean (a naive zonal FFT would couple basins across land).
-    # The per-latitude WET-CELL zonal mean is restored after filtering: conserves
-    # the per-row ocean volume (eta) / zonal-mean flow (u) exactly, and tracer
-    # content exactly only where layer thickness is zonally uniform (approximately
-    # under partial cells / z*; a stability filter, not a flux operator).
+    # enabled, ``LatLonCGridOceanModel`` truncates the zonal Fourier modes of the
+    # CURRENTS that exceed the per-latitude CFL limit poleward of the cutoff (the
+    # existing ``grids.polar_filter``, already used by the atmosphere C-grid).
+    # Temperature, salinity and sea level are not filtered: a Fourier filter mixes
+    # them through land and sills and does not keep heat, salt or water.
+    # Rows too narrow for the explicit lateral tracer mixing get an implicit zonal
+    # one instead, in flux form (``_mix_tracers_in_narrow_rows``).
+    # Land faces are filled with the zonal mean of the row's wet faces before the
+    # FFT and restored afterward, and that mean is kept.
     # Off by default (bit-exact for tripole/regression configs).  NOTE: even
     # mask-aware, a lat-lon grid cannot be fully faithful in the land-locked
     # Arctic (basins still couple weakly across the pole) — that is why the
@@ -2771,7 +2771,7 @@ class LatLonCGridOceanConfig(NamedTuple):
     # stable, monotone, and conservative.  The split uses the
     # barotropic-consistent ``w`` at the step level, so when enabled the
     # vertical momentum advection is applied AFTER the barotropic solve
-    # (and the in-tendency explicit ``vertadv`` term is skipped).
+    # (the tendency keeps only its depth mean, zero for a flux form).
     # Disabled by default (False) to preserve bit-exact regression on
     # legacy lat-lon configs; real eORCA/OMIP production runs enable it.
     adaptive_implicit_vertadv: bool = False
@@ -2950,18 +2950,17 @@ class LatLonCGridOceanConfig(NamedTuple):
     # without AB2; rejected otherwise at config validation).  Default "total"
     # ⇒ BIT-IDENTICAL for every existing config.
     ab2_scope: str = "total"
-    # --- East-west cyclic-overlap projection (ORCA tripole seam) -----------
-    # When True, the two longitude HALO columns are slaved to their ORCA
-    # 2-point cyclic-overlap partners at the END of each step (cell-centred
-    # fields: ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]``), reconnecting
-    # the east-west seam that the regular-grid roll-periodicity (period-nx)
-    # leaves severed on an ORCA grid (physically period nx-2, with 2 overlap
-    # halos).  The eORCA1 mesh marks the halo columns LAND, so the seam
-    # (lon ~72.5E) carries a spurious wall; this + the matching mask/bathy/IC
-    # overlap-fill at construction reconnects it.  ORCA-OVERLAP-SPECIFIC: only
-    # valid on a grid whose first/last columns DUPLICATE columns nx-2 / 1 (the
-    # tripole) -- WRONG on a genuinely period-nx regular lat-lon grid.  Default
-    # False -> bit-exact for every existing grid/config; set only for tripole.
+    # --- East-west cyclic overlap (ORCA tripole seam) ----------------------
+    # An ORCA mesh stores two columns twice: column 0 is a copy of column nx-2
+    # and column nx-1 a copy of column 1, so the true east-west period is nx-2.
+    # When True, every step runs on the nx-2 real columns with that period (as
+    # NEMO, whose neighbours are right in every operator) and the two copies are
+    # filled again afterwards: state, forcing, output and restart files keep nx
+    # columns (``dynamics/cyclic_overlap.py``).  The eORCA1 mesh marks the
+    # copies LAND, so mask, bathymetry and initial state are filled at
+    # construction as well.  A grid without such copies (regular lat-lon, a mesh
+    # with the copies stripped) is refused: the option would drop real ocean.
+    # Default False -> the grid is stepped as stored.
     ew_cyclic_overlap: bool = False
     # --- Meridional (j) periodicity (NEMO ln_Jperio) ------------------------
     # Every public model entry point traces inside
@@ -3105,8 +3104,8 @@ class LatLonCGridOceanConfig(NamedTuple):
     # mass-flux block: GM/Redi — model-level ``gm_redi`` (incl. the
     # prognostic-EKE closure riding on it) or the physics pipeline's
     # ``lateral_mixing.scheme="gm_redi"`` — and Fox-Kemper MLE
-    # (``physics.mle``).  ``ew_cyclic_overlap`` slaves TRACERS only under
-    # the lever (it runs after the final re-pin).  T/S column budgets are
+    # (``physics.mle``).  Under "frozen" the flow of the copies
+    # of ``ew_cyclic_overlap`` is held as given, too.  T/S column budgets are
     # unchanged except through the (zeroed/held) advection.
     prescribed_flow: str | None = None
     # Salinity the virtual-salt closure multiplies the freshwater flux by:

@@ -257,6 +257,12 @@ sfno_full:
   # Width [kg/kg] of the smooth C1 humidity clip after every 6 h step
   # (user 2026-11-09; 0.0 = the hard max(q, 0)).
   clip_q_width_kg_kg: 1.0e-7
+  # true: the campaign's networks were trained with ln(p_s) filtered. A new
+  # training should use false (SFNOPrimitiveEquationConfig.filter_lnps).
+  filter_lnps: true
+  # state: the campaign's networks output the whole next state. A new training
+  # should use change (SFNOPrimitiveEquationConfig.change_scale).
+  predicts: state
 shuffle_seed: 0
 state_cache_dir: .cache/wb_campaign_states
 validation:

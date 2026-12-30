@@ -35,13 +35,14 @@ solver via an outer Picard iteration.
 
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
-from legoesm.core.smooth import max_rel, min_rel
+from legoesm.core.smooth import max_c1, max_rel, min_rel
 from legoesm.land.canopy.config import (
     LEAF_SURFACE_STOMATA, RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
 from legoesm.land.canopy.energy_balance import (
@@ -70,6 +71,7 @@ from legoesm.thermo import saturation_vapor_pressure_aerk
 # fSun = 0.08 with transition half-width 0.03 (differentiable replacement for
 # the old hard ``where(fSun < 0.05, ...)`` kink).
 _VPD_FLOOR_PA = 50.0         # [Pa] smallest vapour deficit of CLM5's Medlyn stomata
+_EVAP_RAMP_PER_WM2 = 0.1     # [m2 W-1] 1 / width of the C1 ramp from dew (0) to evaporation
 _ANCHOR_FSUN_CENTER = 0.08   # [-] tanh centre in sunlit fraction
 _ANCHOR_FSUN_WIDTH  = 0.03   # [-] tanh transition half-width
 
@@ -134,6 +136,14 @@ _ROOT_T_MIN_K = 150.0      # [K] below any terrestrial leaf / canopy air
 _ROOT_T_MAX_K = 360.0      # [K] above any terrestrial leaf / canopy air
 _ROOT_QC_MIN = -1.0e-10    # [kg/kg] q_c >= 0 up to round-off at the dry boundary
 _ROOT_NSQ_MAX = 1.0e-2     # [-] absolute ceiling on the scaled squared residual
+
+
+# --- The CLM5-like steps before a second attempt (numerics, _clm5_steps) ---
+# Largest move per step of the two leaves, the canopy air [K] and its humidity
+# [kg/kg]: CLM5's delmax of 1 K, and about what saturation changes over 1-2 K.
+_WALK_LIMIT = (1.0, 1.0, 1.0, 2.0e-3)
+# Points of the two nested searches for the leaf CO2: brackets of 0.4 ppm in 400.
+_WALK_CO2_POINTS = 33
 
 
 def canopy_state_admissible(x: jax.Array) -> jax.Array:
@@ -235,11 +245,25 @@ class CanopyForcingBundle(NamedTuple):
     # Weight [-] of the bare-ground transfer coefficient under the canopy; None = the
     # clumping formula of ``compute_below_canopy_resistance``.
     ground_bare_weight: jax.Array | None = None
+    # Snow-covered share [-] of the ground and the latent heat [J kg-1] of its vapour:
+    # ``r_soil_surface`` and ``fStress_soil`` belong to the soil and hold back the rest
+    # alone (``_ground_vapour_path``).  None = they hold for the whole ground.
+    ground_snow: jax.Array | None = None
+    lam_snow: jax.Array | None = None
     # Extinction of longwave per unit of plant area [-]; None = the default of
     # canopy_longwave_rt.
     kd_lw: jax.Array | None = None
     # Roughness length of the ground [m]; None = bare soil's.
     z0mg: jax.Array | None = None
+    # Water stress of the sunlit and shaded leaves [0-1] from the plant's hydraulics, on
+    # carboxylation and respiration alone (``canopy.plant_hydraulics``); None = none, the
+    # capacities above then hold the stress of the soil.
+    stress_Sun: jax.Array | None = None
+    stress_Sh: jax.Array | None = None
+    # Dark respiration of the sunlit and shaded leaves at 25 degC [umol m-2 s-1]; None = a
+    # share of their Vcmax25.
+    Rd25_Sun: jax.Array | None = None
+    Rd25_Sh: jax.Array | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +275,24 @@ def condensate_latent_heat(b: CanopyForcingBundle) -> jax.Array:
     charge, because the land step stores the snow-covered share of the dew on
     the pack as ice (L_s) and the rest as liquid leaf water (L_v)."""
     return b.lam if b.lam_soil is None else b.lam_soil
+
+
+def _ground_vapour_path(raw_below, b):
+    """Path of the vapour from the ground to the canopy air: resistance [s/m], efficiency
+    [-], latent heat [J/kg], and the part [-] of the latent flux that is the snow's.
+
+    The soil holds its vapour back twice, by a resistance in series with the air's and by
+    the humidity of its pores.  Snow does neither: ``f / raw`` beside
+    ``(1 - f) h / (raw + r_soil)``, each with its own latent heat.
+    """
+    raw_soil = raw_below + b.r_soil_surface
+    if b.ground_snow is None:
+        return raw_soil, b.fStress_soil, condensate_latent_heat(b), None
+    # The small number leaves a path, and with it the shares, where the soil is quite dry.
+    soil = (1.0 - b.ground_snow) * b.fStress_soil * raw_below / raw_soil + 1e-12
+    whole = b.ground_snow + soil
+    lam = (b.ground_snow * b.lam_snow + soil * b.lam) / whole
+    return raw_below, whole, lam, b.ground_snow * b.lam_snow / (whole * lam)
 
 
 def _stomatal_humidity(stomatal_model, e_c, RH_c, Tf, rh_cap_width):
@@ -328,6 +370,7 @@ def _canopy_residual(
     zeta_cap_width: float,
     most_n_iters: int,
     wet_supply_width: float | None = None,
+    hold_stomata: bool = False,
 ) -> jax.Array:
     """Compute the residual vector F(x) for the FULLY_COUPLED canopy closure.
 
@@ -338,7 +381,9 @@ def _canopy_residual(
     is read from ``bundle.Ts_bc`` (prescribed; updated by the outer Picard
     loop between passes).
 
-    Returns F such that F(x*) = 0 at the solution.
+    Returns F such that F(x*) = 0 at the solution.  ``hold_stomata`` changes no
+    value: it only leaves the answer of photosynthesis and stomata to leaf and air
+    out of the slope (:func:`_clm5_steps`).
     """
     Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c = (
         x[0], x[1], x[2], x[3], x[4], x[5])
@@ -361,11 +406,11 @@ def _canopy_residual(
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
     # resistance.  r_soil_surface = 0 recovers the pure-aerodynamic (legacy) form.
-    raw_soil_evap = raw_below + b.r_soil_surface
-
     # Soil evaporation uses the beta efficiency b.fStress_soil (= soil pore RH
     # h_r from the prognostic top-layer matric potential) as a conductance
-    # multiplier — see soil_energy_balance_bt / canopy_air_update.
+    # multiplier — see soil_energy_balance_bt / canopy_air_update.  Snow on the
+    # ground meets neither.
+    raw_ground, ground_efficiency, lam_ground, _ = _ground_vapour_path(raw_below, b)
 
     # ---- Longwave radiation ----
     lw_out  = canopy_longwave_rt(
@@ -376,15 +421,17 @@ def _canopy_residual(
     # ---- Photosynthesis ----
     T_phot_sun = b.Ta if use_ta_for_photosynthesis else Tf_Sun
     T_phot_sh  = b.Ta if use_ta_for_photosynthesis else Tf_Sh
+    if hold_stomata:
+        T_phot_sun, T_phot_sh = jax.lax.stop_gradient((T_phot_sun, T_phot_sh))
     # Only NET An enters the residual (stomatal conductance + leaf CO2/energy
     # flux); the GROSS assimilation (carbon-model GPP) is consumed downstream
     # in ``canopy_forward``, so discard it here.
     An_Sun, _ = photosynthesis(
         T_phot_sun, Ci_Sun, b.APAR_Sun,
-        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC)
+        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.Rd25_Sun, b.stress_Sun)
     An_Sh, _ = photosynthesis(
         T_phot_sh,  Ci_Sh,  b.APAR_Sh,
-        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC)
+        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.Rd25_Sh, b.stress_Sh)
 
     # ---- Leaf microclimate (FULLY_COUPLED: leaves use canopy air space) ----
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
@@ -392,6 +439,8 @@ def _canopy_residual(
 
     RH_Sun, RH_Sh = (_stomatal_humidity(stomatal_model, e_c, RH_c, T, rh_cap_width)
                      for T in (Tf_Sun, Tf_Sh))
+    if hold_stomata:
+        RH_Sun, RH_Sh = jax.lax.stop_gradient((RH_Sun, RH_Sh))
 
     # ---- Leaf energy balance ----
     q_f_Sun = saturation_specific_humidity(Tf_Sun, b.Ps)
@@ -430,8 +479,8 @@ def _canopy_residual(
     # PM and BT coincide at the soil level (Ts prescribed), so one helper serves both.
     _, LE_Soil, H_Soil, _G = soil_energy_balance_bt(
         Ts, Tc, q_s, q_c,
-        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
-        rah_below, raw_soil_evap, b.fStress_soil,
+        lam_ground, b.rhoa, b.Cp,
+        rah_below, raw_ground, ground_efficiency,
         b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
 
     # ---- Canopy air update (FULLY_COUPLED: soil included) ----
@@ -448,8 +497,8 @@ def _canopy_residual(
         gs_Sun, gs_Sh,
         Rb_Sun, Rb_Sh,
         rah_above, raw_above,
-        rah_below, raw_soil_evap,
-        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        rah_below, raw_ground,
+        ground_efficiency, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=fwet)
 
     # ---- Sunlit-leaf anchor when fSun is too small for two-leaf split ----
@@ -560,7 +609,7 @@ def canopy_forward(
     # (Sellers 1992 r_ss + Sakaguchi-Zeng 2009 litter); the sensible-heat path
     # (rah_below) is a direct skin-to-canopy-air conduction and takes NO soil-side
     # resistance.  r_soil_surface = 0 recovers the pure-aerodynamic (legacy) form.
-    raw_soil_evap = raw_below + b.r_soil_surface
+    raw_ground, ground_efficiency, lam_ground, snow_part = _ground_vapour_path(raw_below, b)
 
     lw_out  = canopy_longwave_rt(
         b.LAI, b.CI, b.SZA, Ts, Tf_Sun, Tf_Sh, b.La, b.epsf, b.epss,
@@ -582,10 +631,10 @@ def canopy_forward(
     # respiration against the carbon model's r_maint_fol*C_fol).
     An_Sun, Agross_Sun = photosynthesis(
         T_phot_sun, Ci_Sun, b.APAR_Sun,
-        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC)
+        b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.fC4, b.Ps, b.alf, b.TgC, b.Rd25_Sun, b.stress_Sun)
     An_Sh, Agross_Sh = photosynthesis(
         T_phot_sh,  Ci_Sh,  b.APAR_Sh,
-        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC)
+        b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.fC4, b.Ps, b.alf, b.TgC, b.Rd25_Sh, b.stress_Sh)
 
     # FULLY_COUPLED: leaves and soil share the canopy air space (Tc, q_c).
     e_c, es_c, VPD_c, RH_c, desTc, ddesTc, gamma_c = canopy_met_variables(
@@ -645,9 +694,23 @@ def canopy_forward(
     q_s = saturation_specific_humidity(Ts, b.Ps)
     Rn_Soil, LE_Soil, H_Soil, G = soil_energy_balance_bt(
         Ts, Tc, q_s, q_c,
-        b.lam if b.lam_soil is None else b.lam_soil, b.rhoa, b.Cp,
-        rah_below, raw_soil_evap, b.fStress_soil,
+        lam_ground, b.rhoa, b.Cp,
+        rah_below, raw_ground, ground_efficiency,
         b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
+
+    # Vapour [kg m-2 s-1] the snow-free ground gains per unit of its evaporation efficiency,
+    # all else fixed: the land step takes the pore humidity at the end of its step
+    # (richards.py).  A tangent: where the energy cap on LE binds it is nearly 0 and the
+    # flux stays that of the start.  Dew (a negative slope) stays as solved: taken at the
+    # end it would feed itself; the transition is a C1 ramp.
+    def _le_bare(efficiency):
+        raw, eff, lam_g, snow = _ground_vapour_path(raw_below, b._replace(fStress_soil=efficiency))
+        le = soil_energy_balance_bt(Ts, Tc, q_s, q_c, lam_g, b.rhoa, b.Cp, rah_below, raw,
+                                    eff, b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)[1]
+        return le if snow is None else (1.0 - snow) * le
+    _, slope = jax.jvp(_le_bare, (b.fStress_soil,), (jnp.ones_like(b.fStress_soil),))
+    E_bare_slope = (max_c1(slope, 0.0, _EVAP_RAMP_PER_WM2)
+                    / (lam_ground if snow_part is None else b.lam))
 
     # Canopy-air condensation (the dew limit; see canopy_air_update), with the
     # residual's exact inputs so it is the condensation the closure balanced.
@@ -658,8 +721,8 @@ def canopy_forward(
         b.Ta, b.q_atm,
         jnp.where(bare, Tf_Sun, Tf_Sun_new), jnp.where(bare, Tf_Sh, Tf_Sh_new), Ts,
         gs_Sun, gs_Sh, Rb_Sun, Rb_Sh,
-        rah_above, raw_above, rah_below, raw_soil_evap,
-        b.fStress_soil, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
+        rah_above, raw_above, rah_below, raw_ground,
+        ground_efficiency, b.Ps, Tc, condensate_latent_heat(b), b.Cp, rh_cap_width,
         fwet=fwet)
     condensation = b.rhoa * cond_mix
 
@@ -676,7 +739,8 @@ def canopy_forward(
         condensation=condensation, raw_above=raw_above,
         An_Sun=An_Sun, An_Sh=An_Sh,
         Agross_Sun=Agross_Sun, Agross_Sh=Agross_Sh,
-        LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil,
+        LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil, E_bare_slope=E_bare_slope,
+        **({} if snow_part is None else {"LE_snow": snow_part * LE_Soil}),
         LE_wet_Sun=LE_wet_Sun, LE_wet_Sh=LE_wet_Sh,
         H_Sun=H_Sun,   H_Sh=H_Sh,   H_Soil=H_Soil,
         Rn_Sun=Rn_Sun, Rn_Sh=Rn_Sh, Rn_Soil=Rn_Soil,
@@ -864,8 +928,87 @@ def solve_canopy_closure_diag(
     if batched:
         return solver.batched(
             initial_state, bundle, batch_size=config.compact_batch_size,
-            initial_passes=config.compact_initial_passes)
+            initial_passes=config.compact_initial_passes,
+            restart=functools.partial(_clm5_steps, config=config)
+            if config.retry_steps else None)
     return solver(initial_state, bundle)
+
+
+def _clm5_steps(x0: jax.Array, bundle: CanopyForcingBundle, config: CanopyConfig) -> jax.Array:
+    """Walk ``config.retry_steps`` steps as CLM5's leaf iteration does and return the
+    visited state with the smallest residual: the start of a second attempt.
+
+    The root solver takes a step only if the residual falls.  Where net uptake ends
+    and the stomata close as the leaf warms, it stalls: on the straight way from there
+    to the root the residual rises first (99 % of 4784 unsolved solves, land alone,
+    July 1979).  CLM5 (CanopyFluxesMod.F90, itmax 40) solves the leaf CO2 inside, holds
+    the stomata while the temperatures move, moves by at most 1 K and takes the step
+    whatever the residual does.  So does this, on this model's equations: the CO2 of each
+    leaf at the sign change of (assumed less what the uptake there leaves), which rises
+    with the CO2 assumed (no sign change = that end of the range), then one Newton step
+    for the two leaves and the canopy air together, kept inside the physical box.
+    """
+    rows = functools.partial(
+        _canopy_residual, bundle=bundle, LE_module=config.LE_module,
+        stomatal_model=config.stomatal_model, le_cap_mode=config.le_cap_mode,
+        use_ta_for_photosynthesis=config.use_ta_for_photosynthesis,
+        rh_cap_width=config.rh_cap_smoothing_width,
+        zeta_cap_width=config.zeta_cap_smoothing_width,
+        most_n_iters=config.most_n_iters,
+        wet_supply_width=config.wet_supply_smoothing_width)
+    warm = jnp.array([0, 1, 4, 5])
+    limit = jnp.asarray(_WALK_LIMIT, x0.dtype)
+    scale = jnp.asarray(_LM_FSCALE, x0.dtype)
+    share = jnp.linspace(0.0, 1.0, _WALK_CO2_POINTS, dtype=x0.dtype)
+
+    def with_leaf_co2(x):
+        b = bundle
+        uav = monin_obukhov_stability(
+            b.ur, b.Ta, b.Tv_atm, x[4], b.q_atm, x[5], b.z0 - b.displa, b.z0m,
+            n_iters=config.most_n_iters, zeta_cap_width=config.zeta_cap_smoothing_width)[3]
+        Rb_Sun, Rb_Sh = compute_boundary_layer_resistance(uav, b.LAI, b.fSun, b.cv, b.d_leaf)
+        e_c, _, VPD_c, RH_c, *_ = canopy_met_variables(
+            b.Ps, x[4], x[5], config.rh_cap_smoothing_width, b.lam_air)
+        per_leaf = 1.0 if b.leaf_share is None else 1.0 / b.leaf_share
+        for k, T, Rb, apar, v_c3, v_c4, rd25, stress in (
+                (2, x[0], Rb_Sun, b.APAR_Sun, b.Vcmax25_Sun, b.Vcmax25_C4Sun, b.Rd25_Sun, b.stress_Sun),
+                (3, x[1], Rb_Sh, b.APAR_Sh, b.Vcmax25_Sh, b.Vcmax25_C4Sh, b.Rd25_Sh, b.stress_Sh)):
+            T_phot = b.Ta if config.use_ta_for_photosynthesis else T
+            RH = _stomatal_humidity(
+                config.stomatal_model, e_c, RH_c, T, config.rh_cap_smoothing_width)
+            low, high = jnp.zeros_like(x[k]), jnp.asarray(b.Ca, x.dtype)
+            for _ in range(2):
+                ci = low + (high - low) * share
+                An, _ = photosynthesis(
+                    T_phot, ci, apar, v_c3, v_c4, b.fC4, b.Ps, b.alf, b.TgC, rd25, stress)
+                row = ci - compute_gs_and_ci(An, RH, VPD_c, b.Ca, T, b.Ps, b.m, b.b0,
+                                             config.stomatal_model, Rb * per_leaf)[2]
+                i = jnp.clip(jnp.sum(row < 0.0) - 1, 0, share.size - 2)
+                low, high = ci[i], ci[i + 1]
+            part = -row[i] / jnp.maximum(row[i + 1] - row[i], jnp.finfo(x.dtype).tiny)
+            x = x.at[k].set(low + (high - low) * jnp.clip(part, 0.0, 1.0))
+        return x
+
+    def step(carry, _):
+        x, best, best_sq = carry
+        x = with_leaf_co2(x)
+
+        def scaled(y):
+            f = (rows(x.at[warm].set(y), hold_stomata=True) / scale)[warm]
+            return f, f
+
+        slope, f = jax.jacfwd(scaled, has_aux=True)(x[warm])
+        sq = jnp.sum(f * f)
+        better = sq < best_sq
+        move = jnp.clip(jnp.linalg.solve(slope * limit, -f), -1.0, 1.0) * limit
+        y = x[warm] + jnp.where(jnp.all(jnp.isfinite(move)), move, 0.0)
+        y = jnp.append(jnp.clip(y[:3], _ROOT_T_MIN_K, _ROOT_T_MAX_K), jnp.maximum(y[3], 0.0))
+        return (x.at[warm].set(y), jnp.where(better, x, best),
+                jnp.where(better, sq, best_sq)), None
+
+    start = (x0, x0, jnp.asarray(jnp.inf, x0.dtype))
+    # One pass more than steps: a pass judges the state it finds, then moves on.
+    return jax.lax.scan(step, start, None, length=config.retry_steps + 1)[0][1]
 
 
 # ---------------------------------------------------------------------------

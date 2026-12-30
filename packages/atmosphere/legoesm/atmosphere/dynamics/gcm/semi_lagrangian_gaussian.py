@@ -29,6 +29,7 @@ import numpy as np
 from legoesm.grids.gaussian import (
     GaussianGrid,
     sh_analysis_3d,
+    sh_synthesis_3d,
     spectral_gradient_3d,
     uv_from_vordiv_3d,
     vordiv_from_uv_3d,
@@ -36,6 +37,8 @@ from legoesm.grids.gaussian import (
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     compute_geopotential_hybrid,
+    compute_mass_flux_from_cumsum,
+    dp_from_hybrid,
     pressure_from_hybrid,
     sb81_full_level_ln_p,
 )
@@ -60,21 +63,37 @@ def _with_rows_beyond(circle):
     return jnp.concatenate([circle[-_BEYOND:], circle[:n + _BEYOND]], axis=0)
 
 
+def _spline_gain(n):
+    return 3.0 / (2.0 + np.cos(2.0 * np.pi * np.arange(n // 2 + 1) / n))
+
+
 def _spline(f):
     """Coefficients of the cubic B-spline through ``f``, solved on closed circles in
     column and row number.  Rows are evenly spaced but for the gap across a pole,
     1.5 times wider, which costs accuracy in the rows next to it."""
-    c = _circle(f)
-    for axis in (0, 1):
-        n = c.shape[axis]
-        gain = 3.0 / (2.0 + np.cos(2.0 * np.pi * np.arange(n // 2 + 1) / n))
-        gain = jnp.asarray(gain, f.dtype).reshape((-1,) + (1,) * (c.ndim - 1 - axis))
-        c = jnp.fft.irfft(jnp.fft.rfft(c, axis=axis) * gain, n=n, axis=axis)
-    return _with_rows_beyond(c)
+    n_lat, n_lon = f.shape[:2]
+    gain = jnp.asarray(_spline_gain(n_lon), f.dtype).reshape((-1,) + (1,) * (f.ndim - 2))
+    f = jnp.fft.irfft(jnp.fft.rfft(f, axis=1) * gain, n=n_lon, axis=1)
+    # along the meridians as one matrix: on a GPU faster than transforms across the arrays
+    one = jnp.asarray(np.fft.irfft(_spline_gain(2 * n_lat), n=2 * n_lat), f.dtype)
+    row = jnp.arange(-_BEYOND, n_lat + _BEYOND)[:, None] - jnp.arange(2 * n_lat)
+    solve = one[row % (2 * n_lat)]
+    with jax.default_matmul_precision("highest"):
+        return jnp.tensordot(solve, _circle(f), axes=1)
 
 
 def _rows_lat(lat):
     return jnp.concatenate([-jnp.pi - lat[:_BEYOND][::-1], lat, jnp.pi - lat[-_BEYOND:][::-1]])
+
+
+def _row(angle, lat):
+    """``(row, part of the way to the next)`` of latitudes ``angle`` in :func:`_rows_lat`.
+    Gaussian latitudes are so evenly spaced that the first estimate is at most one row off."""
+    rows, n = _rows_lat(lat), lat.size
+    row = (_BEYOND + (angle - lat[0]) * ((n - 1) / (lat[-1] - lat[0]))).astype(jnp.int32)
+    row = jnp.clip(row, 1, n + 2 * _BEYOND - 3)
+    row = row + (angle >= rows[row + 1]).astype(jnp.int32) - (angle < rows[row]).astype(jnp.int32)
+    return row, (angle - rows[row]) / (rows[row + 1] - rows[row])
 
 
 def _weights(x, cubic):
@@ -93,12 +112,10 @@ def _sample(rows, lat, points, cubic):
     across = jnp.sqrt(jnp.where(near, _POLE**2, x * x + y * y))
     lon = jnp.arctan2(jnp.where(near, 0.0, y), jnp.where(near, 1.0, x))
     n_lon, level = rows.shape[1], jnp.arange(rows.shape[2])
-    row = jnp.interp(jnp.arctan2(z, across), _rows_lat(lat),
-                     jnp.arange(rows.shape[0], dtype=lat.dtype))
+    i, a = _row(jnp.arctan2(z, across), lat)
     col = lon * (n_lon / (2.0 * np.pi))
-    i, j = jnp.floor(row), jnp.floor(col)
-    a, b = row - i, col - j
-    i, j = i.astype(jnp.int32), j.astype(jnp.int32)
+    j = jnp.floor(col)
+    j, b = j.astype(jnp.int32), col - j
 
     @jax.checkpoint                         # reverse mode reads again instead of keeping 16 copies
     def part(rows, weight, i, j):
@@ -211,6 +228,40 @@ def carried(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: di
     _, east, north = _basis(grid, u.dtype)
     return {"u": jnp.sum(new[..., :3] * east, axis=-1), "v": jnp.sum(new[..., :3] * north, axis=-1),
             "t": new[..., 3] * exner, "q": new[..., 4]}
+
+
+def vertical_motion(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict,
+                    dt: float) -> dict:
+    """The changes of ``state`` (``ps``, ``t``, ``q``, ``u``, ``v``) over ``dt`` seconds by the
+    vertical motion that the wind's divergence demands, held at its present rate: potential
+    temperature, humidity and wind from the level where the air came from, at most
+    ``_LARGEST_SHIFT`` away (a tendency times a long ``dt`` would grow without bound), and
+    the air gathered in the column."""
+    ps, dtype = state["ps"], state["t"].dtype
+    with jax.default_matmul_precision("highest"):
+        divergence = sh_synthesis_3d(grid, vordiv_from_uv_3d(grid, state["u"], state["v"])[1])
+        east, north = spectral_gradient_3d(grid, sh_analysis_3d(grid, ps[..., None]))
+    # div(v dp) = dp div(v) + v . grad(dp), summed from the top; the flux is positive downward
+    dp = dp_from_hybrid(levels, ps)
+    outflow = jnp.cumsum(divergence * dp + levels.dB * (
+        state["u"] * east + state["v"] * north), axis=-1)
+    flux = compute_mass_flux_from_cumsum(outflow, outflow[..., -1:], levels)
+    exner = _exner(levels, ps, dtype)
+    shift = jnp.clip(-dt * (flux[..., :-1] + flux[..., 1:]) / (2.0 * dp),
+                     -_LARGEST_SHIFT, _LARGEST_SHIFT).astype(dtype)
+    f = jnp.stack([state["t"] / exner, state["q"], state["u"], state["v"]], axis=-1)
+    t, q, u, v = jnp.moveaxis(_at_level(f, shift) - f, -1, 0)
+    return {"t": t * exner, "q": q, "u": u, "v": v, "ps": (-dt * outflow[..., -1]).astype(dtype)}
+
+
+def forces(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate, state: dict, dt: float,
+           surface_geopotential):
+    """The change of ``u`` and ``v`` over ``dt`` seconds by the present pressure force and
+    Coriolis term."""
+    u, v = state["u"], state["v"]
+    f = 2.0 * grid.omega * jnp.sin(jnp.asarray(grid.lat, u.dtype))[:, None, None]
+    fx, fy = _pressure_force(grid, levels, state["ps"], state["t"], surface_geopotential)
+    return dt * (fx + f * v), dt * (fy - f * u)
 
 
 def semi_lagrangian_step(grid: GaussianGrid, levels: HybridSigmaPressureCoordinate,

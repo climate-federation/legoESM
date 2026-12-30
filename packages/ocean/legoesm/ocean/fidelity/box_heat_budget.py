@@ -168,6 +168,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.ocean.dynamics.narrow_row_mixing import refuse_polar_filter
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     compute_face_masks_3d,
     divergence_cgrid,
@@ -286,6 +287,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
     dict with keys "adv_h", "adv_v", "iso_redi", "forcing", "k33" ->
     (n_lat, n_lon, nlev)
     """
+    refuse_polar_filter(config, "compute_box_heat_dT_terms")
     mask = state.land_mask.data
     h_k = compute_layer_thickness(
         state.eta.data, state.H_bathy.data, z_coord,
@@ -326,6 +328,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             eos=config.eos, eos_linear=config.eos_linear,
             mask=mask, u_mask=state.u_mask.data, v_mask=state.v_mask.data,
             rho_0=config.constants.rho_0, g=config.constants.g,
+            omega=config.constants.Omega,
             kappa_redi_override=kappa_redi_ov,
             kappa_redi_v_override=kappa_redi_v_ov,
             return_bolus_transport=through_fct,
@@ -360,6 +363,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
                 grid, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, rho_0=config.constants.rho_0, g=config.constants.g,
+                omega=config.constants.Omega,
                 kappa_redi_override=kappa_redi_ov,
                 kappa_redi_v_override=kappa_redi_v_ov,
                 u_mask=state.u_mask.data, v_mask=state.v_mask.data,

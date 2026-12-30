@@ -1364,8 +1364,12 @@ def test_flux_cap_guard_is_non_vacuous(jctx, jstate, jcsw, monkeypatch):
 def test_barrier_nq_mismatch_is_named(jctx, jstate, jcsw, monkeypatch):
     """The join this module owns: ``d_sw1``'s slot count and the halo
     table's ``4+nq`` must agree, and the message must name both."""
+    # d_sw1 builds its stack at the table's nq, so hand the kernel another one.
+    real = jdsw.d_sw1_duo
+    monkeypatch.setattr(jdsw, "d_sw1_duo",
+                        lambda *a, **k: real(*a, **{**k, "nq": 1}))
     monkeypatch.setattr(jctx.tab, "nq", 2)
-    with pytest.raises(ValueError, match="4\\+nq"):
+    with pytest.raises(ValueError, match="d_sw1 produced a 5-slot"):
         jdsw.dsw_transport_phase_3d(jctx, jstate, jcsw, DT, KM)
 
 

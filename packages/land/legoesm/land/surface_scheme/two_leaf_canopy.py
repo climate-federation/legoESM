@@ -36,7 +36,8 @@ from legoesm.land.canopy.config import (
     VCMAX25_C3_DEFAULT,
     VCMAX25_C4_DEFAULT,
 )
-from legoesm.land.canopy.photosynthesis import co2_compensation_point
+from legoesm.land.canopy.photosynthesis import (
+    clm5_leaf_respiration_25, co2_compensation_point)
 from legoesm.land.canopy.radiative_transfer import (
     APAR_CONVERSION, CanopyLight, CanopySWOutput, TwoStreamLeafOptics,
     canopy_shortwave_rt, canopy_shortwave_two_stream, split_sw_components,
@@ -73,14 +74,19 @@ TwoLeafCanopyConfig = CanopyConfig
 _DEFAULT_N_PICARD = 6
 _DEFAULT_PICARD_OMEGA = 0.15
 
-# Retry seed for a column with no converged solution: the cold start with leaf
-# and canopy-air temperatures this much below the air.  On humid, light-wind
-# nights the cold start sits on the unstable side of the neutral-to-stable
-# switch, where the residual has a local minimum that is not a root; the root
-# is 1.5-2.2 K colder, past the ridge.  Measured on 266 such recorded columns:
-# cold start converged 34, 1/2/3 K colder 259/260/260; daytime unchanged.
-_RETRY_COOLING_K = 1.0
-# The retry seed's canopy-air humidity is also capped at this fraction of
+# Retry seeds for a column with no converged solution: the cold start with leaf and
+# canopy-air temperatures this much below the air, a near and a far one.  On
+# humid, light-wind nights the cold start sits on the unstable side of the
+# neutral-to-stable switch, where the residual has a local minimum that is not a
+# root; the root is 1.5-2.2 K colder, past the ridge.  Measured on 266 such
+# recorded columns: cold start converged 34, 1/2/3 K colder 259/260/260; daytime
+# unchanged.  At dusk over a dense canopy wet from rain that is not enough, although
+# the root is no colder: of 312 recorded columns that the last pass with these two
+# seeds left unsolved (rainforest, January and July 2008), 1/3/5/8/12/15 K colder solve
+# 6/181/259/306/300/226, from 5 K on in 3-4 iterations (median).  Where starts led to
+# different roots, sensible heat differed by 0.3 W/m2 (median; 0.9 at the 95 % quantile).
+_RETRY_COOLING_K = (1.0, 8.0)
+# The retry seeds' canopy-air humidity is also capped at this fraction of
 # saturation at its temperature.  The cold-start humidity (qsat(T_soil) + q_atm)/2
 # at Tc = Ta is supersaturated whenever the soil is warmer than the air (measured
 # 117-140% on sunny recorded columns); the dew limit then holds the first
@@ -96,6 +102,7 @@ _RETRY_RH_CAP = 0.95
 # the state-carried ``TgC`` field; this module exposes the constant so
 # callers can stay consistent.
 TGC_EMA_TAU_S: float = 30.0 * 86400.0
+CLM5_TGC_EMA_TAU_S: float = 10.0 * 86400.0    # CLM5 T10: also a mean of this form (accumulMod)
 
 # Virtual-temperature coefficient (1−ε)/ε ≈ 0.608, derived from the repo epsilon
 # (never hardcoded per CLAUDE.md constants hygiene).
@@ -175,8 +182,9 @@ def advance_TgC_ema(
     TgC_old: jnp.ndarray,
     T_air_K: jnp.ndarray,
     dt: float,
+    tau_s: float = TGC_EMA_TAU_S,
 ) -> jnp.ndarray:
-    """One step of the 30-day exponential moving average on T_air [°C].
+    """One step of the exponential moving average on T_air [°C], 30 days by default.
 
     ``TgC_new = TgC_old + (dt / tau) * (T_air_C - TgC_old)``
 
@@ -187,7 +195,7 @@ def advance_TgC_ema(
     dt      : time step [s]
     """
     T_air_C = T_air_K - constants.T_freeze
-    alpha = dt / TGC_EMA_TAU_S
+    alpha = dt / tau_s
     return TgC_old + alpha * (T_air_C - TgC_old)
 
 
@@ -200,6 +208,13 @@ def static_canopy_roughness(lp, ncol):
         _get(lp, "hc", jnp.full(ncol, _DEFAULT_HC)), LAI,
         _get(lp, "rz0m", jnp.full(ncol, _DEFAULT_RZ0M)),
         _get(lp, "rd", jnp.full(ncol, _DEFAULT_RD)))
+
+
+def canopy_band_albedo(lp, ncol):
+    """``(visible, near-infrared)`` albedo of the columns, with exactly the
+    defaults of the canopy solve below where ``lp`` names none."""
+    return (_get(lp, "ALB_VIS", jnp.full(ncol, _DEFAULT_ALB_VIS)),
+            _get(lp, "ALB_NIR", jnp.full(ncol, _DEFAULT_ALB_NIR)))
 
 
 _TWO_STREAM_OPTICS_FIELDS = ("rho_vis", "tau_vis", "rho_nir", "tau_nir",
@@ -264,6 +279,25 @@ def photoperiod_factor(lat, doy):
     return jnp.clip((half_day(solar_declination(doy + 1.0)) / longest) ** 2, 0.01, 1.0)   # coeff-ok: eq. 8.24's floor
 
 
+def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, leaf_stress_fn):
+    """Water stress of sunlit and shaded leaves that goes with the demand of a solved canopy.
+
+    ``leaf over boundary``: conductances in series; a stress ``s`` on the stomata leaves the
+    demand ``E (r + 1) / (r + s)`` for a transpiration ``E`` with ``r = gs Rb`` stressed.  Leaves
+    that CLM5's cut-offs closed (stress 0, never by default) stay closed for the step."""
+    share = 1.0 if leaf_share is None else leaf_share
+    ratio, demand = [], []
+    for part, s in zip(("Sun", "Sh"), stress):
+        # Rb is that of leaves and stems; the leaves alone have Rb / share, as in the solver.
+        r = fluxes["gs_" + part] * fluxes["Rb_" + part] / share
+        E = (fluxes["LE_" + part] - fluxes["LE_wet_" + part]) / lam
+        s = jnp.where(s > 0.0, s, 1.0)
+        ratio.append(r / s)
+        demand.append(E * (r + 1.0) / (r + s))
+    new = leaf_stress_fn(*demand, *ratio, sunlit * LAI, (1.0 - sunlit) * LAI)
+    return tuple(jnp.where(s > 0.0, n, 0.0) for s, n in zip(stress, new))
+
+
 def compute_two_leaf_canopy_fluxes(
     *,
     T_soil_top: jnp.ndarray,          # (ncol,) soil skin T start-of-step [K]
@@ -289,8 +323,12 @@ def compute_two_leaf_canopy_fluxes(
     ground_latent_heat: jnp.ndarray | None = None,  # (ncol,) [J/kg] soil LE charge
     soil_surface_resistance: jnp.ndarray | None = None,  # (ncol,) [s/m]
     ground_bare_weight: jnp.ndarray | None = None,       # (ncol,) [-]
+    ground_snow: jnp.ndarray | None = None,              # (ncol,) [-] snow-covered share
     canopy_light: CanopyLight | None = None,             # (ncol,) each
     ground_roughness: jnp.ndarray | None = None,         # (ncol,) [m]
+    thin_ground: bool = False,        # its skin may be a thin layer of snow: see the Picard loop
+    leaf_stress_fn: Callable | None = None,  # CanopyConfig.plant_water_stress = "hydraulics"
+    band_albedo: tuple[jnp.ndarray, jnp.ndarray] | None = None,  # (ncol,) each
 ) -> SurfaceFluxOutput:
     """Compute surface fluxes via the two-leaf canopy Newton + Picard closure.
 
@@ -343,6 +381,8 @@ def compute_two_leaf_canopy_fluxes(
                     ``canopy_config.sw_scheme = "clm5"`` and read only then; the leaf and
                     stem areas of ``canopy_params`` are then those above the snow.
     ground_roughness : optional roughness length of the ground, in place of bare soil's.
+    band_albedo : optional visible and near-infrared albedo of the columns, in place
+                    of :func:`canopy_band_albedo` of ``canopy_params``.
 
     Returns
     -------
@@ -425,8 +465,8 @@ def compute_two_leaf_canopy_fluxes(
     alf        = _get(lp, "alf",      jnp.full(ncol, _DEFAULT_ALF))
     # TgC is handled below — the priority order (state EMA > lp > forcing)
     # is set after all the other per-column params are resolved.
-    ALB_VIS    = _get(lp, "ALB_VIS",  jnp.full(ncol, _DEFAULT_ALB_VIS))
-    ALB_NIR    = _get(lp, "ALB_NIR",  jnp.full(ncol, _DEFAULT_ALB_NIR))
+    ALB_VIS, ALB_NIR = (canopy_band_albedo(lp, ncol) if band_albedo is None
+                        else band_albedo)
     rz0m       = _get(lp, "rz0m",     jnp.full(ncol, _DEFAULT_RZ0M))
     rd         = _get(lp, "rd",       jnp.full(ncol, _DEFAULT_RD))
     # Characteristic leaf width [m]: a width given per column (tower sites bring theirs)
@@ -466,7 +506,8 @@ def compute_two_leaf_canopy_fluxes(
     # root-zone beta (legacy behaviour).  Using the root-zone beta for soil evap
     # over-estimated forest-floor evaporation (it stays wet while the surface
     # dries), inflating LE and starving H.
-    fStress_vcmax = w_frac_rz         # Vcmax / transpiration down-regulation
+    # Vcmax / transpiration down-regulation; with hydraulics the plant's own, in the loop below
+    fStress_vcmax = w_frac_rz if leaf_stress_fn is None else jnp.ones_like(w_frac_rz)
     fStress_soil  = (w_frac_rz if w_frac_soil_evap is None
                      else w_frac_soil_evap)   # soil evaporation stress
 
@@ -520,10 +561,15 @@ def compute_two_leaf_canopy_fluxes(
     # (SurfaceAlbedoMod vcmaxcintsun): there the stems shade the leaves but not the
     # capacity of the leaves, so sunlit leaves get more than the capacity at the
     # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
-    canopy_area, leaf_share = LAI, None
+    canopy_area, leaf_share, rd25 = LAI, None, (None, None)
     if _clm5_light:       # the capacity of leaves alone, sunlit and shaded
         _capacity = [v * a for v in (Vc3_leaf_stressed, Vc4_leaf_stressed)
                      for a in (canopy_light.leaf_sun, canopy_light.leaf_sha)]
+        if cc.plant_constants == "clm5":   # leaf nitrogen lies in the light as the capacity does
+            _both = canopy_light.leaf_sun + canopy_light.leaf_sha
+            _lit = canopy_light.leaf_sun / jnp.where(_both > 0.0, _both, 1.0)
+            _respired = fStress_vcmax * clm5_leaf_respiration_25(lp.pft_dom, TgC, LAI)
+            rd25 = (_respired * _lit, _respired * (1.0 - _lit))
     if cc.stems_in_canopy or _clm5_light:
         stems = _get(lp, "SAI_dom", None)
         if stems is None:
@@ -567,10 +613,10 @@ def compute_two_leaf_canopy_fluxes(
     q_atm = forcing.q_lowest
     rhoa  = forcing.rho_lowest
     Tv_atm = Ta * (1.0 + _VIRT_T_COEF * q_atm)
-    from legoesm.thermo import latent_heat_vaporization
-    # the L the multilayer inverts (same T)
-    lam   = latent_heat_vaporization(
-        jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top)
+    from legoesm.thermo import latent_heat_sublimation, latent_heat_vaporization
+    # the L of water and ice the multilayer inverts (same T)
+    T_latent = jnp.full_like(T_soil_top, constants.T_freeze) if cc.constant_latent_heat else T_soil_top
+    lam   = latent_heat_vaporization(T_latent)
     Cp    = constants.c_pd
     Ca    = forcing.co2_ppmv
 
@@ -583,10 +629,11 @@ def compute_two_leaf_canopy_fluxes(
 
     cold_state = jnp.stack(
         [Ta, Ta, Ci_init, Ci_init, Ta, q_c_init], axis=-1)  # (ncol, 6)
-    _Ta_retry = Ta - _RETRY_COOLING_K
-    q_c_retry = jnp.minimum(q_c_init, _RETRY_RH_CAP * sat_specific_humidity(_Ta_retry, Ps))
-    retry_state = jnp.stack(
-        [_Ta_retry, _Ta_retry, Ci_init, Ci_init, _Ta_retry, q_c_retry], axis=-1)
+
+    def _retry_state(cooling):
+        T = Ta - cooling
+        q_c = jnp.minimum(q_c_init, _RETRY_RH_CAP * sat_specific_humidity(T, Ps))
+        return jnp.stack([T, T, Ci_init, Ci_init, T, q_c], axis=-1)
 
     # ---- Warm start (numerical cache) ----
     # ``canopy_seed`` is the previous timestep's LAST CONVERGED solution, carried
@@ -613,8 +660,9 @@ def compute_two_leaf_canopy_fluxes(
             return v
         return jnp.broadcast_to(jnp.asarray(v), (ncol,))
 
-    def _build_bundle(Ts_bc):
+    def _build_bundle(Ts_bc, stress=(None, None)):
         return CanopyForcingBundle(
+            stress_Sun=stress[0], stress_Sh=stress[1],
             LAI=canopy_area, SZA=SZA, La=forcing.lw_down,
             epsf=_bcast(cc.epsf if _epsf_col is None else _epsf_col),
             epss=_bcast(cc.epss if ground_emissivity is None else ground_emissivity),
@@ -626,7 +674,7 @@ def compute_two_leaf_canopy_fluxes(
             Ts_bc=Ts_bc,
             Ca=_bcast(Ca), Ps=Ps, Ta=Ta,
             lam=_bcast(lam), Cp=_bcast(Cp), rhoa=rhoa, Tv_atm=Tv_atm, q_atm=q_atm,
-            m=m_mix, b0=b0_mix, alf=alf, TgC=TgC,
+            m=m_mix, b0=b0_mix, alf=alf, TgC=TgC, Rd25_Sun=rd25[0], Rd25_Sh=rd25[1],
             fC4=fC4, fStress_soil=fStress_soil,
             ur=wind_speed, CI=CI, z0m=z0m, displa=displa, z0=z_ref,
             cv=_bcast(cc.cv), d_leaf=d_leaf,
@@ -637,6 +685,8 @@ def compute_two_leaf_canopy_fluxes(
                              else jnp.broadcast_to(fwet_per_supply, w_frac_rz.shape)),
             lam_air=_bcast(lam) if cc.constant_latent_heat else None,
             lam_soil=None if ground_latent_heat is None else _bcast(ground_latent_heat),
+            ground_snow=None if ground_snow is None else _bcast(ground_snow),
+            lam_snow=None if ground_snow is None else latent_heat_sublimation(T_latent),
             leaf_share=leaf_share,
             ground_bare_weight=(None if ground_bare_weight is None
                                 else _bcast(ground_bare_weight)),
@@ -678,15 +728,18 @@ def compute_two_leaf_canopy_fluxes(
     # ``x_conv`` holds the last CONVERGED solution per column, NaN until one
     # exists; it is both the next pass's seed and (after the loop) the cache
     # handed back to the caller.
-    # A column with no converged solution yet alternates its seed across passes
-    # between the caller's seed and the (slightly cooled) retry state, so a seed
-    # that led the solve astray gets a different retry inside the same call.  The
-    # passes run over every column anyway (one batch), so this costs nothing.  A
+    # A column with no converged solution yet changes its seed from pass to pass
+    # (``seeds``), so a seed that led the solve astray gets a different retry inside
+    # the same call.  The passes run over every column anyway (one batch), so this
+    # costs nothing.  The last pass starts near: a column that stays unsolved takes
+    # its last iterate's fluxes, and one from the far start can be out of bounds.  A
     # failed pass still relaxes the soil boundary with its cold-state fallback
     # flux (the one the land step accepts if the column ends unsolved); freezing
     # it held desert columns at their start-of-step soil.  Acceptance stays tied
     # to the LAST pass.
     x_conv = jnp.full_like(initial_state, jnp.nan)
+    near, far = map(_retry_state, _RETRY_COOLING_K)
+    seeds = (initial_state, near, far, initial_state, far, near)
     # Columns per batch (0 = all of them in one vmap): a batch iterates until
     # its slowest column stops; see CanopyConfig.solve_group.
     def _solve_all(args):
@@ -696,9 +749,14 @@ def compute_two_leaf_canopy_fluxes(
             return jax.vmap(_solve_one_col)(*args)
         return jax.lax.map(lambda a: _solve_one_col(*a), args,
                            batch_size=cc.solve_group)
+    Ts_last = answer_last = None
+    # CLM5 (hybrid_PHS) iterates the stress with the leaf, from none: the stomata without
+    # stress are those of the last pass over its stress, and what they would lose is the
+    # demand on roots and stem.  Here one such step per pass over the ground temperature.
+    stress = (None, None) if leaf_stress_fn is None else (jnp.ones(ncol, Ta.dtype),) * 2
     for _picard_iter in range(n_picard):
-        bundles_k = _build_bundle(Ts_bc_k)
-        _fallback = initial_state if _picard_iter % 2 == 0 else retry_state
+        bundles_k = _build_bundle(Ts_bc_k, stress)
+        _fallback = seeds[_picard_iter % len(seeds)]
         _seed_k = jnp.where(jnp.all(jnp.isfinite(x_conv), axis=-1, keepdims=True),
                             jnp.nan_to_num(x_conv), _fallback)
         # One batch over every column by default (solve_group 0; user choice
@@ -728,10 +786,32 @@ def compute_two_leaf_canopy_fluxes(
         x_final = jnp.where(converged[:, None], x_final, _fb_state)
         fluxes_per_col = jax.vmap(_fwd_one_col)(x_final, bundles_k)
 
+        if leaf_stress_fn is not None and _picard_iter < n_picard - 1:
+            stress = _next_stress(fluxes_per_col, stress, sw_rt.fSun, LAI, leaf_share, lam,
+                                  leaf_stress_fn)
+
         # Bound the tentative Picard iterate, not the exported energy budget.
         G_k = jnp.clip(fluxes_per_col["G"], -500.0, 700.0)  # coeff-ok: Picard iteration bound [W m-2]
         Ts_thermal = soil_thermal_fn(G_k, dt)
-        Ts_bc_k = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
+        Ts_next = (1.0 - omega) * Ts_bc_k + omega * Ts_thermal
+        if thin_ground:
+            # A few centimetres of fresh snow warm by 0.3-0.5 K per W/m2 in an hour (soil: below
+            # 0.1) and the flux falls by up to 100 W/m2 per kelvin.  Where the product passes
+            # 2 / omega - 1 = 12.3 the fixed step overshoots by more than the error it corrects and
+            # the guesses run apart.  From the second guess on the secant step, wherever it is
+            # the shorter one, on the ground's answer to the flux as it is (a bounded one hides
+            # the slope).  The derivative of the step's length is left out: it is multiplied by
+            # the gap, which goes to 0 as the guesses settle.
+            answer = soil_thermal_fn(fluxes_per_col["G"], dt)
+            if _picard_iter > 0:
+                moved = Ts_bc_k - Ts_last
+                slope = (answer - answer_last) / jnp.where(moved == 0.0, 1.0, moved)
+                secant = Ts_bc_k + (answer - Ts_bc_k) * jax.lax.stop_gradient(
+                    1.0 / (1.0 - jnp.minimum(slope, 0.0)))
+                Ts_next = jnp.where(
+                    jnp.abs(secant - Ts_bc_k) < jnp.abs(Ts_next - Ts_bc_k), secant, Ts_next)
+            Ts_last, answer_last = Ts_bc_k, answer
+        Ts_bc_k = Ts_next
 
     # ---- Converged state ----
     # State vector order: [Tf_Sun, Tf_Sh, Ci_Sun, Ci_Sh, Tc, q_c].
@@ -926,6 +1006,8 @@ def compute_two_leaf_canopy_fluxes(
         LE_wet_canopy=LE_wet_canopy_d,
         sw_ground=sw_rt.ASW_Soil,
         LE_soil=LE_Soil,
+        LE_snow=fluxes_per_col.get("LE_snow"),
+        E_bare_slope=fluxes_per_col["E_bare_slope"],
         H_canopy=H_canopy_d,
         H_soil=H_Soil,
         Rn_canopy=Rn_canopy_d,

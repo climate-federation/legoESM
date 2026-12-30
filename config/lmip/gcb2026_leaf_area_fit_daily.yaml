@@ -1,0 +1,47 @@
+# First stage of the fit of the land model to satellite and flux-tower observations (scripts/run/fit_land_carbon.py):
+# the carbon pools in daily steps with the photosynthesis, the water and the warmth of the ground of hourly runs, seconds per
+# update.  Everything that both stages have must be the same in gcb2026_leaf_area_fit.yaml.  Order of work: this fit, an
+# hourly run with its parameters (gcb2026_lai_restart_library.yaml), this fit again with that run as restart_dir, until
+# both agree.  The first hourly run should have about the leaf area of the satellite: photosynthesis under far more or
+# far fewer leaves misleads the fit.
+# If every core has its own places, a processor node with 128 cores needs 2.0 s per update (a graphics card 1.3 s, one core alone 56 s); 114 is a divisor of 4,218:
+# XLA_FLAGS="--xla_force_host_platform_device_count=114 --xla_cpu_multi_thread_eigen=false --xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=1000000000000000000"
+steps: daily
+start_network: ''
+network_width: 128
+lmip_config: config/lmip/gcb2026_lai_restart_library.yaml    # same physics as the forward runs
+restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5/run  # hourly run 2001-2019: January-1 states, monthly and daily files
+# Two hourly runs of the training years that differ only in the leaf area they are given: the satellite's and twice as much.
+# From them daily steps know what leaves take from each other besides light, and what they do to evaporation and water storage.
+leaf_area_runs: [/work/bb1596/b381103/diffESM/data/gcb2026/runs/held5/run, /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5x2/run]
+stomata_run: /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5slope/run  # as the first of them, but the stomatal slope 1.5 times as large.  The hourly fit reads none of the three.
+driver_file: /work/bb1596/b309178/diffESM/data/differland_zenodo/v6/differland_global_driver_v6.nc  # all observations, read only
+# Irrigated land (LUH3, years 850 to 2024), where the satellites' water storage is not used.
+land_use_states: /pool/data/INPUT4MIP/data/input4MIPs/CMIP7/CMIP/UofMD/UofMD-landState-3-1-1/land/yr/multiple-states/gn/v20250325/multiple-states_input4MIPs_landState_CMIP_UofMD-landState-3-1-1_gn_0850-2024.nc
+land_use_management: /pool/data/INPUT4MIP/data/input4MIPs/CMIP7/CMIP/UofMD/UofMD-landState-3-1-1/land/yr/multiple-management/gn/v20250325/multiple-management_input4MIPs_landState_CMIP_UofMD-landState-3-1-1_gn_0850-2024.nc
+harvest_file: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/wood_harvest_luh3_2deg_1700_2025.nc  # wood that people take, scripts/data/build_land_use_harvest.py
+fluorescence_file: /work/bb1596/b381103/diffESM/data/gcb2026/obs/tropomi/tropomi_v1.nc  # measured since May 2018, scripts/data/build_tropomi_fluorescence.py
+fluorescence_network: /work/bb1596/b381103/diffESM/data/gcb2026/obs/fit/fluorescence_network_v1.npz  # between photosynthesis and fluorescence, scripts/run/fit_fluorescence_network.py
+streams:                       # what the fit uses, each as a share of its variance times this weight; other streams are only scored
+  LAI: 1.0                     # leaf area, MODIS
+  biomass: 1.0                 # live biomass of trees and shrubs, Xu et al. 2021
+  TROPOMI: 1.0                 # fluorescence, Guanter et al. 2021
+  gpp_fluxnet: 1.0             # photosynthesis and
+  et_fluxnet: 1.0              # evaporation of the cells with flux towers
+  GRACE: 1.0                   # changes of water storage within a year
+first_year: 2001
+held_out_from: 2020            # 2020-2023 never enter the fit
+last_year: 2023
+held_out_places: 0.1           # share of every plant type
+seed: 42
+network: 0                     # which first weights; a run takes the mean of several fits, 0 to 4 (--mean-of)
+fold: []                       # [0, 5]: trains without the first of five random parts of the training places and tells its misfit (misfit_of_fold); five such fits show together how many updates are best at places that a fit has not seen
+series: 1                      # all training years in a row
+updates: 1000                  # the misfit still falls by a tenth between 500 and 1000
+learning_rate: 0.01
+adam_b1: 0.5                   # as in the hourly fit
+clip_norm: 1.0
+prior_weight: 0.01
+remat_chunk_steps: 24
+kept_blocks: 0                 # days whose canopy solutions stay on the card, 0.16 GB each; 240 of them ran out of its 86 GB beside this many places
+forcing_cache: /scratch/b/b381103/gcb2026_fit_forcing    # hourly weather at every vegetated place, about 5 GB a year; rebuilt when missing

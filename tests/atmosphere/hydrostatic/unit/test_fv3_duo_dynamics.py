@@ -1473,7 +1473,25 @@ def test_wall_default_surface_is_frozen():
 # digest before (3e1ed790...).
 # And 1 ADDED, morrison_mg2_cam_inputs (False, as before).  Without it the surface gives the
 # digest before (ae7e66cc...).
-_WALL_SURFACE_SHA256 = "0e73ee064c6a7d10c8341ae22abb57a5905817bbdc8d7ecd1e6cc74422853e55"
+# And 1 ADDED, cam6_ozone_above_top (False, as before).  Without it the surface gives the
+# digest before (0e73ee06...).
+# And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
+# Without it the surface gives the digest before (47cdad3f...).
+# And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
+# scheme default as before), refused on this lane when set.  Without them the surface gives the
+# digest before (df9eaaa1...).
+# And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (f50444b3...).
+# And 1 ADDED, clubb_surface_stress (None, the scheme default as before), refused on this lane
+# when set.  Without it the surface gives the digest before (b8c72b09...).
+# And 1 ADDED, land_soil_water_scheme ("reference", as before), refused on this lane when set.
+# Without it the surface gives the digest before (3a118455...).
+# 2026-12-30: + land_plant_water_stress (land switch, default "soil" = as before).
+# 2026-12-30: + land_rain_snow_split (land switch, default "air" = as before); without it the
+# digest before (a9488055...).
+# 2026-12-30: + land_snow_ground_heat (land switch, default "shared" = as before); without it
+# the digest before (c60546d4...).
+_WALL_SURFACE_SHA256 = "2357d4789790336713e574290c01c3eb78656811ebaaa70c1ac7307719b8f654"
 
 
 def test_wall_leaf_types_are_scalar():

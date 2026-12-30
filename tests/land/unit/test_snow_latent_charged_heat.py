@@ -25,7 +25,8 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
-from legoesm.land.snow_column import SnowColumnState, column_enthalpy, total_water
+from legoesm.land.snow_column import (
+    SnowColumnState, column_enthalpy, snow_remap_compact, total_water)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.surface_albedo import snow_cover_fraction
 from legoesm.land.soil_thermal import compute_heat_capacity
@@ -145,7 +146,9 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     latent demand minus the latent heat reported, and pack enthalpy + soil
     energy change by exactly that (in - out - dStorage = 0).  The snow-covered
     fraction f of the ground is charged L_s inside the solve, so with no canopy
-    dew the excess is ~0 (#1864 booked (L_v - L_s) * E here: < -1 W/m2).  The
+    dew the ground pays no excess (#1864 booked (L_v - L_s) * E here: < -1 W/m2).
+    What the bare ground evaporates less as its pores dry within the step (#3349)
+    goes to the air as sensible heat.  The
     thin pack exercises 0 < f < 1, where the ground charge lies strictly between
     L_v and L_s and only f of the ground vapour leaves the pack."""
     cfg, out = _two_leaf_step("layered", n_steps=6, swe=swe)
@@ -155,7 +158,12 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     for s, s_new, resp, sfc in out:
         assert int(sfc.n_held) == 0
         excess = sfc.lhflx - resp.lhflx
-        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess,
+        # ... and the cold of the sublimated ice, at the top layer's temperature after the
+        # step's remap (wind 5 m/s), which the air pays
+        T_top = snow_remap_compact(_pack(s), dt, jnp.full(1, 5.0), cfg.snow_column.top_layer_max_m).T[:, 0]
+        cold = -resp.frozen_mass_flux * constants.c_pi * (T_top - constants.T_freeze)
+        to_air = resp.shflx - sfc.shflx + cold
+        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess - to_air + cold,
                                    rtol=0, atol=1e-6)
         Cg = compute_heat_capacity(s.theta_soil, hc, tc) * grid.dz
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
@@ -163,7 +171,8 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
         src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat
         np.testing.assert_allclose(dE, src, rtol=1e-9, atol=1e-3)
         assert float(sfc.lhflx[0] - sfc.LE_soil[0]) >= 0.0   # no canopy dew here
-        np.testing.assert_allclose(float(excess[0]), 0.0, atol=1e-9)
+        np.testing.assert_allclose(float(excess[0]), float(to_air[0]), atol=1e-9)
+        assert 0.0 <= float(to_air[0]) < 1e-5                # moist soil: hardly any
     # The solve's ground charge is the cover-weighted blend at the skin (260 K on
     # the seeded first step, pack and soil both at 260 K).
     s0 = out[0][0]
@@ -323,10 +332,9 @@ def test_snow_step_gradient_is_finite():
 
 
 def test_layered_soil_share_routes_at_its_liquid_charge(monkeypatch):
-    """Partial cover: the snow-FREE (1 - f) share of the ground vapour leaves the
-    soil, so the bare-soil vs root-zone split weighs its energy at L_v -- LE_soil
-    less the snow share charged L_s -- not (1 - f) LE_soil, which carries the
-    blended charge (#1875)."""
+    """Partial cover: what the pack does not sublimate leaves the soil, so the bare-soil vs
+    root-zone split weighs its energy at L_v -- LE_soil less the pack's loss at L_s -- not
+    (1 - f) LE_soil, which carries the blended charge (#1875)."""
     import legoesm.land.multilayer_land as ml
     seen = {}
     real = ml._partition_latent_root_top
@@ -340,12 +348,11 @@ def test_layered_soil_share_routes_at_its_liquid_charge(monkeypatch):
     st = seed_snow_layers(init_multilayer_land_state(1, cfg, T_init=_T)._replace(
         snow_depth=jnp.full(1, 3.0)), cfg)
     lp = bare_canopy_params(1)._replace(LAI=jnp.asarray([0.3]))
-    _, _, _, sfc = step_multilayer_land_with_diagnostics(
+    after, _, _, sfc = step_multilayer_land_with_diagnostics(
         st, _forcing(1), cfg, 1.0, 1800.0, lat=jnp.full(1, 0.9), land_params=lp)
     f = float(snow_cover_fraction(total_water(_pack(st)), cfg.land_albedo)[0])
     assert 0.01 < f < 0.99, f
-    L_v = float(latent_heat_vaporization(st.T_soil[0, 0]))
-    le_soil = float(sfc.LE_soil[0])
-    assert abs(le_soil) > 1.0
-    np.testing.assert_allclose(float(seen["le_soil"][0]),
-                               (1.0 - f) * le_soil / float(sfc.L_soil[0]) * L_v, rtol=1e-12)
+    lost = float((total_water(_pack(st)) - total_water(_pack(after)))[0]) / 1800.0      # no melt at 260 K
+    le_soil, le_snow = float(sfc.LE_soil[0]), lost * float(latent_heat_sublimation(st.T_soil[0, 0]))
+    assert abs(le_soil) > 1.0 and min(abs(le_snow), abs(le_soil - le_snow)) > 0.1
+    np.testing.assert_allclose(float(seen["le_soil"][0]), le_soil - le_snow, rtol=1e-9)

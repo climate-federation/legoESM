@@ -239,6 +239,7 @@ _STRING_ALTS = {
     "clubb_hydrometeor_mixing": "cam6",
     "clubb_levels": "cesm",
     "clubb_friction_heating": "column",
+    "clubb_surface_stress": "implicit",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)

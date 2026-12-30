@@ -6,7 +6,7 @@ reference-state subtraction.
 
 Equations (moist, MPAS; dry: q = 0, θ_m = θ_eff = θ):
     du/dt   = F_pv - grad(KE) - c_p θ_eff grad(π') + s g θ_b/θ₀ + visc + vert_adv + sponge
-    dw/dt   = -c_p θ_eff (1/J) ∂π'/∂z* + g θ_b/θ₀ + sponge,  θ_b = θ' + θ_eff - θ
+    dw/dt   = -v·∇w - Ω ∂w/∂z - c_p θ_eff (1/J) ∂π'/∂z* + g θ_b/θ₀ + sponge,  θ_b = θ' + θ_eff - θ
     π       = (R_d ρ_d θ_m / p_0)^(R_d/c_v),  θ_m = θ (1 + (R_v/R_d) q_v),
     θ_eff   = θ_m / (1 + q_t)   (q_t = vapour + condensate tracer slots)
     d(J ρ θ)/dt = -div_h(J ρ v_h θ) - ∂(ρ Ω θ)/∂z* + diffusion + sponge
@@ -27,22 +27,31 @@ residual force; the projection weights the edge flux with mean(rho), where
 MPAS-A uses mean(J rho) and the receiving column's 1/J (an O(dJ) change in
 Omega, no effect on mass closure).
 
-Known gaps (separate work): w has no vertical advection; the sponge uses the 1-D z* profile.  Physics
+Known gap (separate work): the sponge uses the 1-D z* profile.  Physics
 callbacks receive the physical-height base state (``height_coord`` with
 3-D ``rho_ref``/``theta_ref``/``exner_ref``) so ``ref + prime`` is the
 physical state.
 
-Time integration: split-explicit (SSP-RK3 outer + forward-backward
-acoustic substeps for fast sound/gravity waves).  The horizontal pressure
+Time integration: split-explicit (Wicker-Skamarock RK3 as in MPAS-A, with the
+slow forces in every one of the forward-backward acoustic substeps for fast
+sound/gravity waves; ``outer_integrator`` selects an SSP scheme instead).  The horizontal pressure
 force (with its slope term) and the horizontal mass divergence are stepped
 inside the acoustic loop with the vertical terms, as in MPAS-A.  Held fixed
 over an RK stage instead, they amplify noise in a resting atmosphere: at
 11 km and dt = 6 s, 1 mm/s grew at 1.1e-2 1/s and our mountain gap case blew up
 after 1080 s.  The substep must resolve horizontal sound waves too:
-``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes.
+``c_s dt_s K < 2`` with ``K`` about ``2.6/dx`` on these meshes (< 1.76 with
+the sound filter below at its default).
 
-Known differences to MPAS-A in the acoustic loop: no divergence damping and
-no off-centering.
+Each acoustic substep ends with a filter of sound waves (``sound_damping``),
+the 3-D divergence damping of Klemp, Skamarock & Ha (2018): the change of
+``rho theta`` over the substep acts like a pressure on w and on u (along the
+levels, without a slope term, as there).  It vanishes in steady flow and leaves
+mass and rho theta untouched.  Known difference to MPAS-A: this one explicit
+filter covers both directions, where MPAS-A damps along the levels
+(``config_smdiv``) and off-centres its implicit vertical solve
+(``config_epssm``).  The vertical is explicit, so ``c_s dt_s / (J dz)`` must stay
+below 0.90 (1 without the filter); ``step`` refuses more.
 
 Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
 time truncation remove returns as a uniform heating (``energy_fixer``), the
@@ -61,6 +70,9 @@ References
 ----------
 - Skamarock & Klemp (2008): A Time-Split Nonhydrostatic Atmospheric Model.
 - Skamarock et al. (2012): MPAS-Atmosphere. Mon. Wea. Rev., 140, 3090-3105.
+- Klemp, Skamarock & Ha (2018): Damping acoustic modes in compressible
+  horizontally explicit vertically implicit (HEVI) and split-explicit time
+  integration schemes. Mon. Wea. Rev., 146, 1911-1923.
 - Ringler et al. (2010). J. Comput. Phys., 229(9), 3065-3090.
 """
 
@@ -110,6 +122,11 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
+from legoesm.atmosphere.dynamics.shared.sound_filter import (
+    reference_sound_speed,
+    sound_filter_w,
+    vertical_sound_substep_max,
+)
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
 from legoesm.timestepping.integration import (
@@ -145,9 +162,20 @@ class MPASCompressibleEulerConfig(NamedTuple):
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
     sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
-    n_acoustic_substeps: int = 6
+    n_acoustic_substeps: int = 6   # per step; ws_rk3 needs a multiple of 6
+    # Sound-wave filter, dimensionless: a viscosity of sound_damping * c_s * dx
+    # along the levels and * J dz across them on the fast 3-D divergence, dx =
+    # sqrt(cell area).  0.1 is MPAS-A's config_smdiv and config_epssm.  The
+    # vertical substep limit falls from c_s dt_s / (J dz) = 1 to
+    # sqrt(1 + a^2) - a with a = sound_damping (0.90 at 0.1); 0 = no filter.
+    sound_damping: float = 0.1
     use_coriolis: bool = True
-    outer_integrator: str = "ssp_rk3"
+    # "ws_rk3" is MPAS-A's split: every substep carries the slow forces.  The
+    # SSP schemes add them once before the substeps, so where a slow force
+    # balances the fast pressure force (geostrophic wind) the wind speeds up at
+    # first order in dt: on an Earth that rotates 20 times faster by 1.1 % in the
+    # first hour at dt = 6 s and 0.6 % at 3 s, against 0.1 % with ws_rk3 (#3119).
+    outer_integrator: str = "ws_rk3"
     fix_mass: bool = False                 # iter-8: opt-in anchored dry-mass fixer
     anchor_mass_to_initial: bool = False   # iter-8: snapshot target on first step
     # Water slots of the tracer array (moisture in the EOS / PGF / buoyancy,
@@ -155,8 +183,8 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Horizontal theta edge value (MPAS ``config_coef_3rd_order``): 0 = 4th-order
-    # centred, 1 = 3rd-order upwind.
+    # Horizontal edge value of theta and w (MPAS ``config_coef_3rd_order``):
+    # 0 = 4th-order centred, 1 = 3rd-order upwind.
     theta_coef_3rd_order: float = 0.25
     # Width [m/s] of the smooth |u| = hypot(u, width) - width of the upwind
     # part, exactly 0 at rest (theta on sloping levels varies at rest); 0 = |u|.
@@ -239,6 +267,8 @@ def mpas_compressible_euler_slow_tendencies(
     physics_tendency: MPASNonHydrostaticTendencies | None = None,
     conservative_tracers: bool = False,
     terrain: bool | None = None,
+    *,
+    theta_coefs: MPASAdvectionCoefs,
 ) -> MPASNonHydrostaticTendencies:
     """Compute slow (advective) tendencies for the MPAS compressible Euler equations.
 
@@ -250,6 +280,8 @@ def mpas_compressible_euler_slow_tendencies(
     applies them, so ``drho_prime_dt`` holds physics only.  ``terrain=False``
     (static) skips the terrain metric terms, which are identically zero on
     flat terrain; ``None`` derives it from the (concrete) surface height.
+    ``theta_coefs`` is ``mpas_advection_coefficients(mesh)``, for the edge
+    values of w as in :func:`mpas_acoustic_substeps` for theta.
     """
     if terrain is None:
         terrain = has_terrain(terrain_metric)
@@ -267,7 +299,6 @@ def mpas_compressible_euler_slow_tendencies(
 
     c1 = mesh.cellsOnEdge[0]  # (nEdges,)
     c2 = mesh.cellsOnEdge[1]
-    nlev = theta_p.shape[-1]
 
     _, rho_total = sanitize_theta_rho(theta_0 + theta_p, rho_0 + rho_p)
 
@@ -279,29 +310,11 @@ def mpas_compressible_euler_slow_tendencies(
     ke_3d = kinetic_energy_cell_3d(u_3d, mesh)             # (nCells, nlev)
     grad_ke_3d = gradient_edge_3d(ke_3d, mesh)
 
-    # Cell-to-edge averaging for rho and w_full — both are
-    # (nCells, nlev) inputs and ``cell_to_edge_avg_3d`` is a pure
-    # ``cellsOnEdge`` gather + average (passive on the trailing axis).
-    # Stack and fold so a single gather computes both edge
-    # averages.  ``w_full`` is the half-to-full level
-    # average of ``w``; computing it here lets us share its
-    # cell-to-edge gather with rho.  ``rho_e_3d`` and ``w_e_3d``
-    # are consumed in the divergence batching below.
-    n_cells_e = rho_total.shape[0]
-    w_full = 0.5 * (w[:, :-1] + w[:, 1:])              # (nCells, nlev)
-    _te_stack = jnp.stack(
-        [rho_total, w_full], axis=-1,
-    )  # (nCells, nlev, 2)
-    _te_edge = cell_to_edge_avg_3d(
-        _te_stack.reshape(n_cells_e, nlev * 2), mesh,
-    ).reshape(-1, nlev, 2)
-    rho_e_3d = _te_edge[..., 0]
-    w_e_3d = _te_edge[..., 1]
+    rho_e_3d = cell_to_edge_avg_3d(rho_total, mesh)        # (nEdges, nlev)
 
     # PV flux (Coriolis + vorticity).  Use rho*dz as thickness proxy
-    # for mass-weighted PV.  ``rho_e_3d`` is already produced by the
-    # batched cell-to-edge gather above, so the matching edge-thickness
-    # proxy is just ``rho_e_3d * dz`` — pass it via ``h_edge_3d=`` to
+    # for mass-weighted PV.  ``rho_e_3d`` exists already, so the matching
+    # edge-thickness proxy is just ``rho_e_3d * dz`` — pass it via ``h_edge_3d=`` to
     # skip the internal ``edge_thickness_3d`` (one redundant
     # ``cellsOnEdge`` gather).
     h_proxy_3d = rho_total * dz[None, :]                   # (nCells, nlev)
@@ -335,18 +348,6 @@ def mpas_compressible_euler_slow_tendencies(
     du_dt_3d = mpas_momentum_dissipation(
         du_dt_3d, u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
 
-    # Horizontal divergences batched.  ``divergence_cell_3d`` does a
-    # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
-    # leading axis only — the trailing nlev axis is purely passive.
-    # Stack the (nEdges, nlev) flux inputs along a new trailing axis, call
-    # ``divergence_cell_3d`` once on the thicker tensor, then unfold.
-    n_edges_d, nlev_d = u_3d.shape
-    J_edge = 0.5 * (J[c1] + J[c2])  # (nEdges,)
-    _div_outputs = divergence_cell_3d(
-        jnp.stack([u_3d, u_3d * w_e_3d], axis=-1).reshape(n_edges_d, -1), mesh,
-    ).reshape(-1, nlev_d, 2)
-    div_u_3d = _div_outputs[..., 0]
-    div_uw_3d = _div_outputs[..., 1]
     # Theta advection and diffusion are in the acoustic loop, on its mass flux.
     dtheta_p_dt = jnp.zeros_like(theta_p)
 
@@ -373,21 +374,11 @@ def mpas_compressible_euler_slow_tendencies(
         config.sponge_width, config.sponge_coeff,
     )
 
-    # --- 4. w tendency (slow part: horizontal advection + sponge) ---
-    # ``div_uw_3d`` was already computed via the batched divergence
-    # block above.  Use it together with ``div_u_3d`` to assemble the
-    # horizontal w-advection in advective form: -v·∇w ≈ -(div(u*w) -
-    # w·div(u)).
-    w_adv_full = -(div_uw_3d - w_full * div_u_3d)         # (nCells, nlev)
-
-    # Map back to half levels by averaging.  ``dw_dt`` zero at top/bottom
-    # interfaces (rigid BC); single Pad HLO op replaces alloc-zeros +
-    # scatter.
-    dw_dt = jnp.pad(
-        0.5 * (w_adv_full[:, :-1] + w_adv_full[:, 1:]),
-        ((0, 0), (1, 1)),
-    )
-    dw_dt = dw_dt - sponge_half * w
+    # --- 4. w tendency (slow part: transport + sponge) ---
+    dw_dt = _w_transport(
+        w, u_3d, omega, rho_total, rho_e_3d, dz, J, mesh, theta_coefs,
+        config.theta_coef_3rd_order, config.theta_upwind_width_ms,
+    ) - sponge_half * w
 
     # --- 5. Tracer advection ---
     n_tracers = tracers.shape[-1] if tracers.ndim > 1 else 0
@@ -439,6 +430,47 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     J_rho = J[:, None] * rho_total
     mass = 0.5 * (J_rho[c1] + J_rho[c2]) * dz
     return vertical_transport_mass_flux(u, 0.5 * (flux[c1] + flux[c2]), mass)
+
+
+def _smooth_abs(u, width):
+    """|u|, or ``hypot(u, width) - width`` (exactly 0 at rest) for ``width > 0``."""
+    return u ** 2 / (jnp.hypot(u, width) + width) if width > 0 else jnp.abs(u)
+
+
+def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, width):
+    """Transport of w at the interfaces on continuity's mass fluxes [m/s²].
+
+    ``m dw/dt = -div_h(F w) + w div_h F - d(G w)/dz* + w dG/dz*``.  An interface
+    carries half the dry mass ``J rho dz`` of the layer above and below it, in dry
+    air the weight of ``w²/2`` in the energy; ``F`` is the mean of the two layers'
+    horizontal flux and ``G`` (upward, at the layer centres) of the flux through
+    a layer's two faces, so ``dm/dt = -div_h F - dG``.  A uniform w stays
+    uniform, and mass-weighted w is only exchanged.  Horizontal edge values as
+    for theta (MPAS-A, 3rd order with ``coef_3rd``), vertical ones 2-point, as
+    for u.  Zero at the lid and at the ground, where w is prescribed.
+
+    KNOWN DIFFERENCE to an exact energy budget, as for u: the upwind part and the
+    4th-order edge values change ``m w²/2``, and in moist air the energy also
+    weights ``w²/2`` with the water (``1 + q_t``), which this flux does not
+    carry.  The step's energy fixer returns both.
+    """
+    c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
+    m = J[:, None] * rho_total * dz
+    m_e = 0.5 * (J[c1] + J[c2])[:, None] * rho_e * dz
+    F = 0.5 * (m_e[:, :-1] * u[:, :-1] + m_e[:, 1:] * u[:, 1:])
+    m_e = 0.5 * (m_e[:, :-1] + m_e[:, 1:])
+    q4, q3 = mpas_edge_reconstruction(w[:, 1:-1], coefs)
+    div = divergence_cell_3d(jnp.concatenate(
+        [F * q4 + coef_3rd * m_e * _smooth_abs(F / m_e, width) * q3, F], axis=-1), mesh)
+    n = F.shape[-1]
+    dw_h = -(div[:, :n] - w[:, 1:-1] * div[:, n:]) / (0.5 * (m[:, :-1] + m[:, 1:]))
+
+    flux = jnp.pad(0.5 * (rho_total[:, :-1] + rho_total[:, 1:]) * omega[:, 1:-1],
+                   ((0, 0), (1, 1)))
+    m_pad = jnp.pad(m, ((0, 0), (1, 1)))
+    dw_v = vertical_transport_mass_flux(
+        w, 0.5 * (flux[:, :-1] + flux[:, 1:]), 0.5 * (m_pad[:, :-1] + m_pad[:, 1:]))
+    return jnp.pad(dw_h + dw_v[:, 1:-1], ((0, 0), (1, 1)))
 
 
 def _vertical_advection_height_1d(field_3d, w, dz, dz_half, J):
@@ -655,6 +687,10 @@ def mpas_acoustic_substeps(
     upwind_width = euler_config.theta_upwind_width_ms
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
+    sound_damping = euler_config.sound_damping
+    if sound_damping > 0:
+        damping_speed = (sound_damping * reference_sound_speed(height_coord)).astype(dtype)
+        cell_width = jnp.sqrt(mesh.areaCell)[:, None].astype(dtype)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
     # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
@@ -690,11 +726,13 @@ def mpas_acoustic_substeps(
             pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
             theta_pgf = theta_total
             theta_b = theta_p_c
+            loading = 1.0
         else:
             pi_p = compute_exner_perturbation(
                 rho_p_c, theta_p_c + _moist[0], height_coord)
             theta_pgf = _moist[1]
             theta_b = theta_p_c + (_moist[1] - theta_total)
+            loading = (theta_total + _moist[0]) / _moist[1]       # 1 + q_t
 
         # --- Forward: update u ---
         # du/dt = -c_p theta_eff grad_z pi'.  On sloping levels grad_z pi' =
@@ -747,9 +785,8 @@ def mpas_acoustic_substeps(
         vert_div = (rho_w[:, :-1] - rho_w[:, 1:]) / dz
         rho_J_edge = J_edge * cell_to_edge_avg_3d(rho_total, mesh)
         mass_flux = rho_J_edge * u_new
-        abs_u = (u_new ** 2 / (jnp.hypot(u_new, upwind_width) + upwind_width)
-                 if upwind_width > 0 else jnp.abs(u_new))
-        theta_flux = mass_flux * theta_q4 + rho_J_edge * abs_u * theta_q3
+        theta_flux = (mass_flux * theta_q4
+                      + rho_J_edge * _smooth_abs(u_new, upwind_width) * theta_q3)
         if euler_config.K_h > 0:                      # down-gradient
             theta_flux = theta_flux - rho_J_edge * euler_config.K_h * grad_theta
         div = divergence_cell_3d(jnp.concatenate(
@@ -774,6 +811,20 @@ def mpas_acoustic_substeps(
             # in rho_new
             theta_p_new = theta_p_new + dt_s * (
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
+
+        if sound_damping > 0:
+            # The substep's change of rho theta as a pressure p_d * dx (* dz)
+            # [Pa] on the substep's new air with its water: momentum is only
+            # exchanged.  Heating counts, as in MPAS-A: air that expands at
+            # constant pressure is not sound.
+            d_rt = -(div_h_theta + vert_theta) / J[:, None]
+            if slow_in_loop:
+                d_rt = d_rt + s_rt
+            p_d = -damping_speed * d_rt / theta_raw
+            rho_air = (rho_0 + rho_p_new) * loading
+            u_new = u_new + dt_s * gradient_edge_3d(
+                p_d * cell_width, mesh) / cell_to_edge_avg_3d(rho_air, mesh)
+            w_new = w_new.at[:, 1:-1].add(sound_filter_w(p_d, rho_air, dz, dt_s))
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -874,6 +925,10 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or MPASCompressibleEulerConfig()
+        if not self.config.sound_damping >= 0.0:
+            raise ValueError(
+                "MPASCompressibleEulerModel: sound_damping must be >= 0, got "
+                f"{self.config.sound_damping}; a negative one feeds sound waves.")
         self._terrain = has_terrain(terrain_metric)
         if self._terrain and height_coord.n_levels < 3:
             raise ValueError(
@@ -898,6 +953,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         self._sponge_rate_max = float(jnp.max(sponge_profile(
             z, height_coord.H, self.config.sponge_width,
             self.config.sponge_coeff)))
+        self._sound_substep_max = vertical_sound_substep_max(
+            self.config.sound_damping, self._hc_dyn, terrain_metric.jacobian)
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -918,6 +975,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         return mpas_compressible_euler_slow_tendencies(
             state, self.mesh, self._hc_dyn, self.terrain_metric,
             self.config, physics_tendency, terrain=self._terrain,
+            theta_coefs=self._theta_coefs,
         )
 
     def step(
@@ -928,8 +986,9 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
         ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
-        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
-        a traced ``dt`` cannot be checked."""
+        sponge rate * dt or a sound substep above the integrator's limit when
+        ``dt`` is concrete; a traced ``dt`` (or, for sound, a traced grid)
+        cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
@@ -944,6 +1003,17 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 f"exceeds {limit}, where an explicit "
                 f"{self.config.outer_integrator} step starts to amplify the "
                 "wind. Lower sponge_coeff or dt.")
+        n = self.config.n_acoustic_substeps         # the split refuses n <= 0
+        if n > 0 and not isinstance(dt, jax.core.Tracer):
+            # the longest stage is dt / 2 with four stages, else dt
+            stage = 0.5 if limit == _SPONGE_RATE_DT_MAX_4STAGE else 1.0
+            dt_s = stage * float(dt) / n
+            if dt_s > self._sound_substep_max:
+                raise ValueError(
+                    f"NH MPAS sound substep: {dt_s:.4g} s is longer than "
+                    f"{self._sound_substep_max:.4g} s, where the explicit vertical "
+                    "starts to amplify sound waves in the thinnest layer. Raise "
+                    "n_acoustic_substeps or lower dt.")
         target_mass = self._target_mass
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
@@ -1034,7 +1104,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
                 config, phys, conservative_tracers=conservative,
-                terrain=self._terrain,
+                terrain=self._terrain, theta_coefs=self._theta_coefs,
             )
             return MPASNonHydrostaticState(
                 u=s.u.replace(data=tend.du_dt.data),

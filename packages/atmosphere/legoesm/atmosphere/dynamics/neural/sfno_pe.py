@@ -22,6 +22,7 @@ References
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple, Callable
 
 import jax
@@ -130,6 +131,25 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     spectral_filter_order : int
         Order of that exponential filter (higher = sharper cutoff, less
         damping of resolved scales).
+    filter_lnps : bool or None
+        Whether that filter also smooths ln(p_s). Must be stated when the
+        filter is on. The terrain is not smoothed, so smoothing ln(p_s)
+        breaks its balance with the terrain; use ``False`` for new weights.
+        Measured at T63 (strength 0.01, order 8) with a network fitted to
+        6 h changes, 8 start dates of 2020: z500 error after one step 28.8 m
+        with ``True`` (27.4 m of it one pattern common to all dates, ringing
+        over mountains), 10.5 m with ``False``; T850, u850, q700 change by
+        less than 1 %. ``True`` is for weights trained with it.
+    change_scale : tuple of float or None
+        ``None``: the network's output is the whole next state (de-normalised
+        with ``norm_stats``). A tuple, one size per output channel in the
+        units of the packed state: the output is the CHANGE over one step in
+        these units, ``next = state + change_scale * output``, so a network
+        that outputs zero leaves the state as it is. ``mode="state_update"``
+        and ``sfno_config.residual_prediction=False`` only.
+        Measured at T63, both forms fitted to the same 6 h pairs with 4,600
+        updates (one run each), z500 error on 8 start dates of 2020, state |
+        change: 25.2 | 18.3 m after a day, 114 | 76.7 m after five days.
     use_normalization : bool
         Whether to apply Z-score normalization.
 
@@ -173,6 +193,8 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     n_forcing_channels: int = 0
     clip_q_width_kg_kg: float = 1.0e-7
     conserve_water_clip: bool = True
+    filter_lnps: bool | None = None
+    change_scale: tuple | None = None
 
 
 def check_state_update_dt(dt: float, dt_sfno: float) -> None:
@@ -286,6 +308,19 @@ class SFNOPrimitiveEquationModel:
             raise ValueError("an output without the phis channel is only "
                              "supported in mode='state_update'.")
 
+        _change = self.config.change_scale
+        if _change is not None:
+            if (self.config.mode != "state_update"
+                    or self.config.sfno_config.residual_prediction):
+                raise ValueError(
+                    "change_scale adds the state to the output itself: it needs "
+                    "mode='state_update' and residual_prediction=False.")
+            if len(_change) != _n_out or not all(
+                    math.isfinite(c) and c > 0.0 for c in _change):
+                raise ValueError(
+                    f"change_scale must hold {_n_out} positive finite sizes, one "
+                    f"per output channel; got {_change!r}.")
+
         if not 0.0 <= self.config.spectral_filter_strength < 1.0:
             raise ValueError(
                 "spectral_filter_strength is the filter VALUE at n_max and "
@@ -296,6 +331,16 @@ class SFNOPrimitiveEquationModel:
             raise ValueError(
                 "spectral_filter_order is the exponent in exp(-a (n/n_max)^p) "
                 f"and must be >= 1; got {self.config.spectral_filter_order!r}."
+            )
+        if (self.config.spectral_filter_strength > 0.0
+                and not isinstance(self.config.filter_lnps, bool)):
+            raise ValueError(
+                "the post-step spectral filter is on, so filter_lnps must be "
+                "stated: False (the terrain is not filtered either) or True "
+                "(only for weights trained with ln(p_s) filtered, as all were "
+                "before this field). Got "
+                f"{self.config.filter_lnps!r}. Deck keys: "
+                "sfno_full.filter_lnps (WeatherBench), sfno_filter_lnps (AIMIP)."
             )
         self._spectral_filter = (
             compute_spectral_filter(
@@ -595,14 +640,9 @@ class SFNOPrimitiveEquationModel:
           with both, and is placed last so nothing can reintroduce a negative.
         """
         if self._spectral_filter is not None:
-            # Legacy lnps filtering, kept for BOTH modes routed through this
-            # postprocess (state_update and hybrid_tendencies): shipped
-            # sfno_full checkpoints were trained and scored with lnps
-            # filtered, and the filter -> correct_mass ordering contract
-            # above depends on it. The spectral dycore arms use the new
-            # default (lnps unfiltered — see apply_spectral_filter_to_state).
             new_state = apply_spectral_filter_to_state(
-                new_state, self._spectral_filter, filter_lnps=True)
+                new_state, self._spectral_filter,
+                filter_lnps=self.config.filter_lnps)
 
         if self.config.correct_mass:
             new_state = self._apply_conservation(new_state, old_state)
@@ -715,7 +755,7 @@ class SFNOPrimitiveEquationModel:
                 f"history_steps={self.config.history_steps} requires that many "
                 f"prev_states (oldest first), got {len(prev_states)}."
             )
-        x = pack_pe_state(state, self.grid, self.sigma_coord)
+        x = now = pack_pe_state(state, self.grid, self.sigma_coord)
         if prev_states:
             # CURRENT STATE FIRST, history after — the order is load-bearing,
             # not cosmetic. SFNO's ACE-style residual skip adds
@@ -764,7 +804,10 @@ class SFNOPrimitiveEquationModel:
 
         y = self.sfno(x, self.grid, key=key)
 
-        if self.config.use_normalization:
+        if self.config.change_scale is not None:
+            y = now[..., :y.shape[-1]] + y * jnp.asarray(
+                self.config.change_scale, now.dtype)
+        elif self.config.use_normalization:
             # The output may omit the last (phis) channel: its stats are the
             # first out_channels of the packed-state stats.
             n_out = y.shape[-1]

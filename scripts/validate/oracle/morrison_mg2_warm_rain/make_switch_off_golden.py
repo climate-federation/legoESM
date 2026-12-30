@@ -1,4 +1,4 @@
-"""Golden Morrison outputs for the prognostic_droplet_number switch-OFF bit-identity test.
+"""Golden Morrison outputs for the prognostic_droplet_number switch-OFF test.
 
 Runs ``morrison_microphysics`` at the CURRENT commit on the MG2 oracle columns
 (``tests/atmosphere/microphysics/oracle_fixtures/mg2_warm_rain.npz``) and on a cold
@@ -6,8 +6,9 @@ copy of them (T - 25 K, cloud ice and snow where there is cloud water) and a fro
 copy (T - 60 K, below the -40 C homogeneous-freezing threshold, same ice/snow) for four
 switch-off configurations, and stores every output leaf.  The test
 ``tests/atmosphere/microphysics/unit/test_morrison_switch_off_golden.py`` compares
-them bitwise.  Regenerating this file is itself a reviewed change: run it at the
-commit recorded in the fixture meta and report the diff of the arrays.
+them bit for bit on the CPU and jaxlib recorded in the meta, to 1e-10 of each array's maximum
+elsewhere.  Regenerating this file is itself a reviewed change: report the diff of the arrays and
+name its cause in the test.
 
 Usage::
 

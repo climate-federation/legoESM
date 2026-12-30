@@ -29,6 +29,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -51,6 +52,12 @@ def deck_digest(yml: dict) -> str:
         # iteration order, which moves with PYTHONHASHSEED, so the same config
         # would hash differently between two jobs.
         return sorted(map(str, o)) if isinstance(o, (set, frozenset)) else str(o)
+    blk = yml.get("sfno_full")
+    if isinstance(blk, dict):
+        # What every deck written before these keys did: such runs still resume.
+        yml = {**yml, "sfno_full": {
+            k: v for k, v in blk.items()
+            if (k, v) not in (("filter_lnps", True), ("predicts", "state"))}}
     return hashlib.sha256(json.dumps(
         yml, sort_keys=True, default=canon).encode()).hexdigest()[:32]
 
@@ -703,7 +710,7 @@ def resolve_training_ice_skin(config):
 # whole campaign (v2 trained at 3e-4 while its deck said 1.5e-3), and a typo
 # like ``learning_rate`` would silently reintroduce exactly that.
 _WB_CONSUMED_TOP_KEYS = frozenset({
-    "classical", "convection", "n_val_windows", "dt",
+    "batch_windows", "classical", "convection", "n_val_windows", "dt",
     "mpas_level", "ema_decay", "era5_cadence_hours",
     "cache_dir", "era5_cloud_condensate", "era5_cloud_zarr", "era5_flux_zarr",
     "era5_flux_climatology", "era5_soil_moisture", "era5_surface_fluxes",
@@ -739,7 +746,7 @@ _WB_SPECTRAL_KEYS = frozenset({
     "sponge_tau", "spectral_filter_order", "spectral_filter_strength",
     "fix_mass", "anchor_mass_to_initial", "vertical_advection_scheme",
     "frictional_heating", "segment_remat", "dycore", "speedy_match_smoothing_step_s",
-    "speedy_time_filter",
+    "speedy_time_filter", "speedy_tracer_cell_width", "speedy_tracer_substeps",
 })
 # Exactly the keys the classical / neural_gcm builders read from their
 # nested blocks (#1663 review: these were unvalidated, so a nested typo like
@@ -758,9 +765,11 @@ _WB_CLASSICAL_KEYS = frozenset({
     "spatial_seed", "spatial_surface", "surface_bulk", "trainable_schemes",
     "turbulence",
 })
-# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width
-# and the emulator's one step [h].
-_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours"})
+# The ``sfno_full`` block (mode sfno_full): the smooth humidity clip's width,
+# the emulator's one step [h], whether its filter also smooths ln(p_s), and
+# whether the network predicts the next state or the change.
+_WB_SFNO_FULL_KEYS = frozenset({"clip_q_width_kg_kg", "step_hours", "filter_lnps",
+                                "predicts"})
 # The only ``spectral`` keys mode sfno_full reads (no dycore runs).
 _WB_SFNO_FULL_SPECTRAL_KEYS = frozenset({
     "n_max", "spectral_filter_strength", "spectral_filter_order"})
@@ -770,6 +779,8 @@ _WB_NEURAL_KEYS = frozenset({
     "surface_drag", "surface_drag_scheme", "surface_drag_confounded",
     "nn_hidden", "nn_layers", "spatial_embedding", "land_inputs",
     "prune_unused_weights",
+    "scales",                # read by the trainer (training/column_units.py)
+    "flow_inputs", "nn_blocks", "top_layers_without_output", "input_limit",
 })
 
 
@@ -782,6 +793,40 @@ def wb_prune_unused_weights(ov: dict) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"prune_unused_weights must be true or false, got {v!r}")
     return v
+
+
+def wb_neural_network_options(ov: dict, core: str) -> dict:
+    """The learned-arm block's ``flow_inputs`` (vorticity, divergence and
+    horizontal gradients as inputs; absent = False), ``nn_blocks`` (residual
+    blocks in place of ``nn_layers``; absent = 0), ``top_layers_without_output``
+    (absent = 0) and ``input_limit`` (no input farther than this many standard
+    deviations of ``scales.inputs`` from its mean; absent = no limit), as options
+    of the network.  Spectral core only."""
+    flow, blocks = ov.get("flow_inputs", False), ov.get("nn_blocks", 0)
+    top, limit = ov.get("top_layers_without_output", 0), ov.get("input_limit")
+    if not isinstance(flow, bool):
+        raise ValueError(f"flow_inputs must be true or false, got {flow!r}")
+    for name, n in (("nn_blocks", blocks), ("top_layers_without_output", top)):
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError(f"{name} must be an integer >= 0, got {n!r}")
+    if blocks and "nn_layers" in ov:
+        raise ValueError("nn_blocks replaces nn_layers: state only one of them")
+    if core != "spectral" and (flow or blocks or top or limit is not None):
+        raise ValueError("flow_inputs, nn_blocks, top_layers_without_output and "
+                         f"input_limit run on the spectral core only, not on {core!r}")
+    held = None
+    if limit is not None:
+        from legoesm.atmosphere.physics.neural_physics import input_scales
+        if (isinstance(limit, bool) or not isinstance(limit, (int, float))
+                or not 1.0 <= limit < float("inf")):
+            raise ValueError(f"input_limit must be a number >= 1, got {limit!r}")
+        if "scales" not in ov:
+            raise ValueError("input_limit needs neural_gcm.scales (mean and "
+                             "standard deviation of every input)")
+        given = ov["scales"]["inputs"]
+        held = (*input_scales(given, len(given["T"]["mean"]), flow), limit)
+    return dict(flow_inputs=flow, n_blocks=blocks, top_layers_without_output=top,
+                input_range=held)
 
 
 def wb_ema_decay(yml: dict) -> float:
@@ -1058,8 +1103,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     dycore = spec.get("dycore", "spectral_pe")
     if dycore not in ("spectral_pe", "speedy"):
         raise ValueError(f"unknown WB spectral dycore {dycore!r}")
-    if dycore == "speedy" and cfg.mode != "physics":
-        raise ValueError("WB SPEEDY is implemented for classical physics mode only")
+    if dycore == "speedy" and cfg.mode not in ("physics", "neural_gcm"):
+        raise ValueError("WB SPEEDY is implemented for the classical physics and "
+                         "the column network (neural_gcm) only")
     # Step [s] of the spectral PE run whose smoothing (this deck's filter and
     # hyperdiffusion) SPEEDY applies as a rate; absent = SPEEDY's own.
     match_step = spec.get("speedy_match_smoothing_step_s")
@@ -1073,6 +1119,12 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     if (time_filter is not None) != (dycore == "speedy"):
         raise ValueError("spectral.speedy_time_filter is required with dycore: "
                          "speedy and has no meaning without it")
+    # Tracer transport of the SPEEDY arm: narrowest cell near the poles in
+    # meridional spacings (absent = no merging) and sub-steps per time step.
+    tracers = {k: spec[f"speedy_{k}"] for k in ("tracer_cell_width", "tracer_substeps")
+               if f"speedy_{k}" in spec}
+    if tracers and dycore != "speedy":
+        raise ValueError(f"spectral.speedy_{next(iter(tracers))} needs dycore: speedy")
     n_max = int(spec.get("n_max", max(21, int(yml["n_lat"]) // 3)))
     nlev = int(yml["nlev"])
     grid = create_gaussian_grid(n_max)
@@ -1094,7 +1146,8 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             rob=float(time_filter), wil=1.0,
             pe_smoothing=None if match_step is None else (
                 float(match_step), pe_config.hyperdiff_coeff, pe_config.hyperdiff_order,
-                pe_config.spectral_filter_strength, pe_config.spectral_filter_order))
+                pe_config.spectral_filter_strength, pe_config.spectral_filter_order),
+            **tracers)
         speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state
@@ -1102,6 +1155,9 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
     _seg_remat = spec.get("segment_remat", False)
     if not isinstance(_seg_remat, bool):
         raise ValueError(f"spectral.segment_remat must be true or false, got {_seg_remat!r}")
+    if _seg_remat and dycore == "speedy" and cfg.mode == "neural_gcm":
+        raise ValueError("spectral.segment_remat scans the segments from a plain "
+                         "state; SPEEDY's column network hands on two time levels.")
     # No pole-cell clamp on the Gaussian grid.  The SI step is NOT stable at
     # arbitrary dt: only the linear gravity-wave subsystem is implicit, and
     # the explicit RK3 advection has a spectral CFL bound
@@ -1382,6 +1438,7 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
             _cn["nn_hidden_dim"] = int(ov["nn_hidden"])
         if "nn_layers" in ov:
             _cn["n_layers"] = int(ov["nn_layers"])
+        _cn.update(wb_neural_network_options(ov, "spectral"))
         # NeuralGCM-style spatial embedding (mode block) + the six ERA5
         # surface-flux input planes (top-level campaign flag).
         _cn["spatial_embedding"] = bool(ov.get("spatial_embedding", False))
@@ -1721,18 +1778,37 @@ def _check_norm_stats(checkpoint) -> None:
 
 
 def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
-                            rank, nproc):
+                            rank, nproc, init_from=None, change_scale=None):
     """Per-channel z-score stats of the sfno_full state channels, from the
     training initial states of ALL ranks (``compute_sfno_full_norm_stats``
     with an MPI allgather of each rank's count / mean / M2), saved as
     ``<out_dir>/norm_stats.npz`` by rank 0.  With restored weights
     (``checkpoint``, a file in ``out_dir``; None = a fresh run) the saved file
     is reused, and refused when missing or not the one of these weights: the
-    stats are part of the trained model's input mapping."""
+    stats are part of the trained model's input mapping.  A fresh run from
+    another run's weights (``init_from``) copies the file beside those.
+
+    ``change_scale`` (``make_run_seg.change_scale``): what one unit of the
+    network's output means, saved in the same file; weights of the other form
+    or of other sizes are refused."""
     from legoesm.core.normalization import (
-        load_normalization_stats, save_normalization_stats)
+        load_normalization_stats, save_normalization_stats, saved_change_scale)
     from legoesm.training.neural_gcm_spectral import (
         carry_to_spectral_state, compute_sfno_full_norm_stats)
+
+    def load(file, weights):
+        _check_norm_stats(weights)
+        saved = saved_change_scale(file)
+        if saved != change_scale:
+            def form(c):
+                return ("the whole next state (predicts: state)" if c is None
+                        else "the change (predicts: change)")
+            raise RuntimeError(
+                f"{weights}: these weights output {form(saved)}, this deck reads "
+                f"{form(change_scale)}" + (
+                    "" if None in (saved, change_scale) else
+                    " in other units (the loss's *_resid_scale differ)"))
+        return load_normalization_stats(file)
 
     path = Path(out_dir) / "norm_stats.npz"
     if checkpoint is not None:
@@ -1740,8 +1816,18 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
             raise RuntimeError(
                 f"resume: {path} is missing; the restored sfno_full weights "
                 "were trained on its normalisation. Start a fresh run.")
-        _check_norm_stats(checkpoint)
-        return load_normalization_stats(path)
+        return load(path, checkpoint)
+    if init_from is not None:
+        source = Path(init_from).with_name("norm_stats.npz")
+        if not source.exists():
+            raise RuntimeError(f"--init-from: {source} is missing; those "
+                               "sfno_full weights were trained on its "
+                               "normalisation.")
+        stats = load(source, init_from)
+        if rank == 0:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, path)
+        return stats
 
     class _ICs:      # re-iterable: the stats take two passes, one IC resident
         def __iter__(self):
@@ -1753,8 +1839,29 @@ def wb_sfno_full_norm_stats(samples, grid, sigma, out_dir, *, checkpoint,
     stats = compute_sfno_full_norm_stats(_ICs(), grid, sigma, allgather=gather)
     if rank == 0:
         path.parent.mkdir(parents=True, exist_ok=True)
-        save_normalization_stats(stats, path)
+        save_normalization_stats(stats, path, change_scale)
     return stats
+
+
+def _sfno_full_change_scale(yml, nlev) -> tuple:
+    """Size of the change per output channel (u, v, T, q_v by layer, ln p_s):
+    the 6 h changes by which the deck's loss divides its errors."""
+    from legoesm import constants
+
+    loss = yml.get("loss") or {}
+    keys = [f"{v}_resid_scale_lev" for v in ("u", "v", "T", "q")]
+    missing = [k for k in (*keys, "q_resid_scale_lev_floor", "ps_resid_scale")
+               if loss.get(k) is None]
+    if missing or not loss.get("residual_normalize"):
+        raise ValueError(f"sfno_full.predicts: change takes the size of the "
+                         f"change from the loss block (residual_normalize: true); "
+                         f"missing {missing}")
+    if any(len(loss[k]) != nlev for k in keys):
+        raise ValueError(f"loss {keys} need {nlev} values each")
+    floor = float(loss["q_resid_scale_lev_floor"])
+    out = [float(x) for k in keys[:3] for x in loss[k]]
+    out += [max(float(x), floor) for x in loss[keys[3]]]
+    return (*out, float(loss["ps_resid_scale"]) / constants.p_ref)
 
 
 def _build_mode_components_sfno_full(cfg, yml):
@@ -1808,6 +1915,12 @@ def _build_mode_components_sfno_full(cfg, yml):
     grid = create_gaussian_grid(n_max)
     sigma = create_sigma_coordinate(nlev)
     pe_config = _spectral_pe_config(yml)       # its filter fields only
+    if (pe_config.spectral_filter_strength > 0.0
+            and not isinstance(blk.get("filter_lnps"), bool)):
+        raise ValueError(
+            "mode sfno_full needs sfno_full.filter_lnps in the deck: false, or "
+            "true for weights trained with ln(p_s) filtered (every deck written "
+            f"before this key); got {blk.get('filter_lnps')!r}")
     if pe_config.T_damping_pressure_surfaces:
         raise ValueError(
             "spectral_t_damping_pressure_surfaces is set but mode sfno_full "
@@ -1815,6 +1928,12 @@ def _build_mode_components_sfno_full(cfg, yml):
             "correct); it would be silently inert. Remove the key for sfno_full.")
     hours_per_step = wb_sfno_full_step_hours(yml)
     dt = float(hours_per_step * 3600)
+    if blk.get("predicts") not in ("state", "change"):
+        raise ValueError(
+            "mode sfno_full needs sfno_full.predicts in the deck: change (the "
+            "network's output is the change over one step), or state (the whole "
+            "next state) for weights trained that way (every deck written "
+            f"before this key); got {blk.get('predicts')!r}")
     flux_on = wb_sfno_full_flux_inputs(yml)
     # With prescribed fluxes the emulator also sees the TOA incoming SW
     # (user 2026-12-04): seven flux channels + one sunlight channel.
@@ -1824,6 +1943,8 @@ def _build_mode_components_sfno_full(cfg, yml):
     over = {"learned_position_embedding": wb_learned_position_embedding(yml),
             "sfno_forcing_channels": n_force, "sfno_predict_phis": False}
     params = build_variant("sfno_full", nlev=nlev, grid=grid, overrides=over)
+    change_scale = (_sfno_full_change_scale(yml, nlev)
+                    if blk["predicts"] == "change" else None)
     emu_cfg = SFNOPrimitiveEquationConfig(
         sfno_config=sfno_arch_config("sfno_full", nlev=nlev, overrides=over),
         mode="state_update", dt_sfno=dt, history_steps=0,
@@ -1833,6 +1954,8 @@ def _build_mode_components_sfno_full(cfg, yml):
         conserve_water_clip=True,
         spectral_filter_strength=pe_config.spectral_filter_strength,
         spectral_filter_order=pe_config.spectral_filter_order,
+        filter_lnps=blk.get("filter_lnps"),
+        change_scale=change_scale,
         use_normalization=True)
     loss_config = make_loss_config(cfg, yml)
     norm = {"stats": None}
@@ -1952,6 +2075,7 @@ def _build_mode_components_sfno_full(cfg, yml):
                                         for w in imag(mask)])
 
     make_run_seg.set_norm_stats = set_norm_stats
+    make_run_seg.change_scale = change_scale
     make_run_seg.gate_excluded = gate_excluded
     return None, grid, sigma, params, make_run_seg, loss_config, dt
 
@@ -2116,6 +2240,7 @@ def build_mode_components(cfg, yml, column_mesh=None):
         # key, era5_surface_fluxes is deck-global (the same key the loader
         # reads); the pos-embed table needs the column count.
         spatial_embedding = bool(ov.get("spatial_embedding", False))
+        wb_neural_network_options(ov, cfg.training_core)
         kept = None
         if wb_prune_unused_weights(ov):
             from legoesm.atmosphere.physics.neural_physics import (
@@ -2195,6 +2320,7 @@ def _build_mode_components_mpas(cfg, yml):
     loss_config = make_loss_config(cfg, yml)
     ov = yml.get("neural_gcm", {})
     spatial_embedding = bool(ov.get("spatial_embedding", False))
+    wb_neural_network_options(ov, cfg.training_core)
     kept = None
     if wb_prune_unused_weights(ov):
         # Derived from the exported MPAS state: its edge-normal u carries both

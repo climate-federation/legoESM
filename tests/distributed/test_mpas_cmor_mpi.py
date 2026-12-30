@@ -266,6 +266,12 @@ def test_moisture_budget_gets_the_gathered_global_fields_on_rank0_only(
     dc = _collector()
     dc.set_cmip_grid_info(grid_type="mpas", grid=mesh, start_year=1979)
     fake = _fake_driver(dc, layout, _local_with_poisoned_halo(gf, layout.partition))
+    # the run's cloud water travels with them (it is storage), halo poisoned
+    cloud = np.arange(mesh.nCells * NLEV, dtype=np.float64).reshape(-1, NLEV) + 1.0
+    local = cloud[np.asarray(layout.partition.local_cells)].copy()
+    local[int(layout.partition.n_owned_cells):] = np.nan
+    fake.state.tracers = {"q_c": types.SimpleNamespace(data=jnp.asarray(local))}
+    gf = {**gf, "condensate": cloud}
     ModelDriver._feed_mpas_cmip_accumulators(fake, day=DAY)
 
     # Judged collectively: a one-rank assertion would strand the others.
@@ -275,7 +281,7 @@ def test_moisture_budget_gets_the_gathered_global_fields_on_rank0_only(
     elif len(calls) != 1 or calls[0][2] is not True:
         err = f"rank 0 calls: {[(r, g) for r, _, g in calls]}"
     else:
-        bad = [k for k in ("q_v", "p_s", "precip")
+        bad = [k for k in ("q_v", "p_s", "precip", "condensate")
                if not np.array_equal(np.asarray(calls[0][1][k]), gf[k])]
         err = f"gathered fields differ from global: {bad}" if bad else None
     errors = [e for e in MPI.COMM_WORLD.allgather(err) if e is not None]

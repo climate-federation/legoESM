@@ -78,6 +78,40 @@ class LUH2Config(NamedTuple):
     year_base: int = 850
 
 
+def calendar_years(ds, config: LUH2Config = LUH2Config()) -> np.ndarray:
+    """Calendar year of every time of an open LUH2 or LUH3 file."""
+    time = np.asarray(ds[config.time_var].values)
+    units = str(ds[config.time_var].attrs.get("units", ""))
+    if units.startswith("days"):                     # LUH3 (CMIP7) counts days, LUH2 years
+        import cftime
+        calendar = ds[config.time_var].attrs.get("calendar", "standard")
+        return np.array([t.year for t in cftime.num2date(time, units, calendar)])
+    return np.rint(time + config.year_base).astype(int)
+
+
+def cleared_where_as_much_regrows(transitions: dict, young, old):
+    """Carbon of the forest that is cleared while as much land of the same cell goes back to forest.
+
+    The yearly plant cover shows only the net change of a cell's forest; this is the rest of what is
+    cleared, mostly shifting cultivation.  Secondary forest goes first, as in LUH2, then old growth.
+
+    transitions : ``{"primf_to_c3ann": area, ...}`` of one year, shares of the cell; others than those from
+        or to forest do not count.
+    young, old : carbon of secondary land and of old growth, any unit per area; the result has that unit per area of the cell.
+    """
+    forest = ("primf", "secdf")
+    cleared, regrown = dict.fromkeys(forest, 0.0), 0.0
+    for name, area in transitions.items():
+        before, after = name.split("_to_")
+        if before in forest and after not in forest:
+            cleared[before] = cleared[before] + area
+        elif after in forest and before not in forest:
+            regrown = regrown + area
+    both = np.minimum(cleared["primf"] + cleared["secdf"], regrown)
+    secondary = np.minimum(both, cleared["secdf"])
+    return secondary * young + (both - secondary) * old
+
+
 def read_luh2_states(
     path: str | None = None,
     config: LUH2Config = LUH2Config(),
@@ -107,14 +141,7 @@ def read_luh2_states(
     try:
         lat = np.asarray(ds[config.lat_var].values, dtype=np.float64)
         lon = np.asarray(ds[config.lon_var].values, dtype=np.float64)
-        time = np.asarray(ds[config.time_var].values)
-        units = str(ds[config.time_var].attrs.get("units", ""))
-        if units.startswith("days"):                 # LUH3 (CMIP7) counts days, LUH2 years
-            import cftime
-            calendar = ds[config.time_var].attrs.get("calendar", "standard")
-            yr = np.array([t.year for t in cftime.num2date(time, units, calendar)])
-        else:
-            yr = np.rint(time + config.year_base).astype(int)
+        yr = calendar_years(ds, config)
 
         sel = np.arange(yr.size)
         if years is not None:

@@ -462,6 +462,21 @@ def snow_add_mass(state: SnowColumnState, snowfall, T_snow, rho_fresh=None,
         _coarsened(top, top_w, refrozen) + share * (fresh_snow_radius(T_snow) - top)))
 
 
+def snow_add_base_ice(state: SnowColumnState, ice):
+    """``ice`` [kg/m^2] at ``T_freeze`` joins the LOWEST layer: water that froze on the ground
+    (CLM5 ``qflx_h2osfc_to_ice``).  It adds its own thickness and takes the layer's grains."""
+    warmth = state.swe_ice[..., -1] * _C_ICE + state.swe_liq[..., -1] * _C_LIQ
+    mass = state.swe_ice[..., -1] + state.swe_liq[..., -1]
+    both = warmth + ice * _C_ICE
+    some = mass + ice > _EPS
+    T = _TF + jnp.where(some, warmth / jnp.where(some, both, 1.0), 1.0) * (state.T[..., -1] - _TF)
+    thick = mass / jnp.maximum(state.density[..., -1], _EPS) + ice / constants.rho_ice
+    rho = jnp.where(some, (mass + ice) / jnp.where(some, thick, 1.0), state.density[..., -1])
+    return state._replace(swe_ice=state.swe_ice.at[..., -1].add(ice),
+                          T=state.T.at[..., -1].set(T),
+                          density=state.density.at[..., -1].set(rho))
+
+
 def _coarsened(radius, water, refrozen):
     """Radius [um] of a layer's grains when ``refrozen`` of its ``water`` [kg/m^2] has just
     frozen, into large grains (CLM5); nothing for a layer that melts."""
@@ -720,14 +735,15 @@ def snow_grains(state: SnowColumnState, f_snow, T_ground, dz_ground, soot_in, du
             config.optics_table))
 
 
-def snow_albedo_by_band(state: SnowColumnState, mu, ground, config: SnowColumnConfig):
+def snow_albedo_by_band(state: SnowColumnState, mu, ground, config: SnowColumnConfig, *, layers=False):
     """Brightness ``(ncol, 2 bands, direct and diffuse light)`` of the snow of a pack over
-    ground of brightness ``ground`` (ncol, 2 bands); ``mu``: cosine of the zenith angle."""
+    ground of brightness ``ground`` (ncol, 2 bands); ``mu``: cosine of the zenith angle.
+    ``layers``: with what each layer absorbs (:func:`snow_optics.snow_layer_albedo`)."""
     mass = state.swe_ice + state.swe_liq
     per_mass = [jnp.where(mass > _EPS, x / jnp.where(mass > _EPS, mass, 1.0), 0.0)
                 for x in (state.soot, state.dust)]
     return snow_layer_albedo(mass, state.radius, mu, ground, soot_species(*per_mass),
-                             config.optics_table)
+                             config.optics_table, layers=layers)
 
 
 def step_snow_column(

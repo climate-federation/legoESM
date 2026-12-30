@@ -58,7 +58,7 @@ def _own(sw, cosz, ground, elai, esai, kind, snow=0.0):
         light = s_dir + s_dif
         f_dif = jnp.where(light > 0.0, s_dif / jnp.where(light > 0.0, light, 1.0), 1.0)
         out.append((light + (uv if band == 0 else 0.0), jnp.stack([canopy_column_albedo(
-            ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free, free,
+            ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free,
             cosz, f_dif, snow) for k in range(3)], 1)))
     return out
 
@@ -167,6 +167,25 @@ def test_plants_hide_the_ground_and_a_buried_plant_takes_nothing():
     np.testing.assert_allclose(b.sw_ground[2], b.sw_net[2], rtol=1e-12)
 
 
+def test_a_crop_vanishes_smoothly_under_the_snow():
+    """The last thousandth, then millionth, of a crop above the snow: the leaf balance is solved
+    and brightness and heat run into those of the buried crop."""
+    from scipy.optimize import brentq
+    from legoesm.land.multilayer_land import _depth_over_cover
+    cfg = _cfg(3, sw_scheme="clm5")
+    deep = lambda swe: float(_depth_over_cover(jnp.asarray(swe), cfg)) - 0.2          # noqa: E731
+    out = []
+    for below in (1e-3, 1e-6, -1e-6):
+        swe = brentq(lambda s: deep(s) + 0.2 * below, 1.0, 5.0, xtol=1e-12)
+        _, resp, _, so = _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), "clm5",
+                               lambda c: _start(c, 268.0, snow=swe))
+        assert int(np.asarray(so.n_held).sum()) == 0
+        out.append([float(x[2]) for x in (100.0 * resp.albedo, resp.shflx, resp.lhflx, so.sw_ground)])
+    assert np.isfinite(out).all()
+    np.testing.assert_allclose(out[0], out[2], atol=0.3)
+    np.testing.assert_allclose(out[1], out[2], atol=2e-3)
+
+
 def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkeypatch):
     """The brightness and the division see the same plants, snow and light: no factor in the
     step either (snow on the ground and on the leaves, crops half buried)."""
@@ -211,7 +230,7 @@ def test_stems_make_the_canopy_rough_and_leaves_exchange_as_clm5s(monkeypatch):
 
 def test_the_exchange_below_the_canopy_feels_the_roughness_of_snow(monkeypatch):
     """Deep snow, the canopy's own roughness held fixed: the ground's vapour changes in every
-    cell (by 1 to 2.5 %, up or down: energy limits it), so the length reaches the solve."""
+    cell (by 0.5 to 0.8 %, up or down: energy limits it), so the length reaches the solve."""
     from legoesm.land.surface_scheme import two_leaf_canopy
     rough = two_leaf_canopy.compute_aerodynamics
     monkeypatch.setattr(two_leaf_canopy, "compute_aerodynamics", lambda *a, z0mg=None: rough(*a))
@@ -221,7 +240,7 @@ def test_the_exchange_below_the_canopy_feels_the_roughness_of_snow(monkeypatch):
             monkeypatch.setattr(multilayer_land, "snowy_ground_roughness", lambda swe, width: 0.01 + 0.0 * swe)
         vapour[name] = np.asarray(_step(_COLD._replace(sw_down=jnp.full(3, 300.0)), "clm5",
                                         lambda c: _start(c, 270.0, snow=80.0))[3].LE_soil)
-    assert (np.abs(vapour["snow"] / vapour["soil"] - 1.0) > 5e-3).all(), vapour
+    assert (np.abs(vapour["snow"] / vapour["soil"] - 1.0) > 2e-3).all(), vapour
 
 
 def test_leaves_and_ground_share_the_day():

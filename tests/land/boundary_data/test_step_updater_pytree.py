@@ -18,6 +18,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.land.boundary_data.builders import build_canopy_params, glacier_mask
+from legoesm.land.boundary_data.ec_site import _persistent_litter_lai
+from legoesm.land.boundary_data.gap_fill import fill_land_param_gaps
 from legoesm.land.boundary_data.step_updater import (
     CanopyUpdaterInputs,
     apply_canopy_updater,
@@ -26,9 +29,10 @@ from legoesm.land.boundary_data.step_updater import (
     slice_canopy_updater,
 )
 from legoesm.land.canopy import CanopyConfig
+from legoesm.land.canopy.config import LITTER_PERSISTENCE_DAYS
 
 from legoesm.land.global_surface_data import (
-    GlobalSurfaceData, GlobalSurfaceDataConfig)
+    GlobalSurfaceData, GlobalSurfaceDataConfig, decaying_maximum_monthly, interp_monthly)
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
 
 
@@ -337,6 +341,28 @@ def test_stationary_fp32_near_tie_matches_legacy_canopy_parameters():
             np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
 
 
+def test_litter_outlives_the_leaves():
+    """The litter on the ground follows the running maximum of the leaf area with which its resistance was calibrated at
+    the flux towers; bare ground, ice and gaps have none.  The set-up's parameters agree."""
+    gsd, theta, year = _stationary_edge_columns(), jnp.full(6, 0.2), jnp.asarray(2015.0)
+    leaves = lambda months: np.asarray(jax.vmap(lambda d: interp_monthly(months, d))(jnp.arange(3 * 365.0)))
+    towers = lambda months: _persistent_litter_lai(leaves(months), 86400.0)[2 * 365:]
+    forest = jnp.asarray([0.2, 0.2, 0.4, 1.0, 3.2, 5.0, 5.0, 4.8, 3.6, 1.6, 0.4, 0.2])
+    for months in (forest, 6.0 * (jnp.arange(12) == 1), jnp.full(12, 5.0)):         # deciduous, one month only, evergreen
+        got = jax.vmap(lambda d: decaying_maximum_monthly(months, d, LITTER_PERSISTENCE_DAYS))(jnp.arange(365.0))
+        np.testing.assert_allclose(np.asarray(got), towers(months), rtol=0.02)
+    tower = towers(gsd.lai_monthly[:, 0, _BE])
+    two_years = gsd._replace(years=jnp.asarray([2000.0, 2030.0]), **{
+        k: jnp.concatenate([getattr(gsd, k)] * 2) for k in ("pft_frac", "f_land", "f_lake", "f_glacier")})
+    for pre in (precompute_canopy_updater(gsd), precompute_canopy_updater(two_years)):
+        lp = jax.vmap(lambda d: apply_canopy_updater(pre, theta, d, year)[0])(jnp.arange(365.0))
+        np.testing.assert_allclose(np.asarray(lp.litter_LAI[:, 0]), tower, rtol=0.02)
+        np.testing.assert_array_equal(np.asarray(lp.litter_LAI[:, 2:]), 0.0)
+        assert float(lp.litter_LAI[15, 0]) > 1.3 * float(lp.LAI[15, 0])
+    setup = fill_land_param_gaps(build_canopy_params(gsd, 288.0, theta), gsd)
+    np.testing.assert_allclose(np.asarray(setup.litter_LAI[:3]), np.asarray(lp.litter_LAI[288, :3]), rtol=1e-12)
+
+
 def test_soot_and_dust_of_the_day_reach_every_column():
     """What falls on the snow (kg/m2/s) at mid-month is the month's, in the uncovered columns
     too.  A file without it hands on None."""
@@ -350,6 +376,26 @@ def test_soot_and_dust_of_the_day_reach_every_column():
     np.testing.assert_allclose(got, np.asarray(falls[6]), rtol=0.02)
     one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
     np.testing.assert_array_equal(one.soot_dust_deposition, got[[2, 1]])
+
+
+def test_saturated_area_of_the_day_and_slope_reach_every_column():
+    """Both come from the surface file (None without them); an ice sheet has no soil to
+    saturate and is so steep that its meltwater leaves within hours."""
+    gsd = _stationary_edge_columns()
+    n = int(gsd.soil_color.shape[0])
+    at = (jnp.full(n, 0.2), jnp.asarray(196.0), jnp.asarray(2000.0))          # 15 July
+    none = apply_canopy_updater(precompute_canopy_updater(gsd), *at)[0]
+    assert none.saturated_area is None and none.topographic_slope_deg is None
+    ice = glacier_mask(gsd)
+    assert ice.any() and not ice.all()
+    area = 0.02 * jnp.arange(12.0)[:, None] * jnp.ones(n) + 0.01 * jnp.arange(n)
+    pre = precompute_canopy_updater(gsd._replace(saturated_area_monthly=area, slope_deg=jnp.arange(1.0, n + 1)))
+    lp = apply_canopy_updater(pre, *at)[0]
+    np.testing.assert_allclose(lp.saturated_area, np.where(ice, 0.0, area[6]), rtol=0.02)
+    np.testing.assert_array_equal(lp.topographic_slope_deg, np.where(ice, 90.0, np.arange(1.0, n + 1)))
+    one = apply_canopy_updater(slice_canopy_updater(pre, jnp.asarray([2, 1])), at[0][:2], *at[1:])[0]
+    np.testing.assert_array_equal(one.saturated_area, lp.saturated_area[jnp.asarray([2, 1])])
+    np.testing.assert_array_equal(one.topographic_slope_deg, lp.topographic_slope_deg[jnp.asarray([2, 1])])
 
 
 def test_transient_precompute_preserves_3d_tables():

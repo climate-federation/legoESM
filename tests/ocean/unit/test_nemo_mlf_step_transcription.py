@@ -239,6 +239,8 @@ def test_prd_before_source_tracks_integrator_time_levels(monkeypatch):
             K_h=0.0, A_h=0.0, outer_integrator=integrator,
             momentum_time_integrator=("rk3" if integrator == "forward_euler"
                                       else "euler"),
+            # an RK3 configuration has to name this; it is the euler default
+            barotropic_slow_forcing_depth_evaluation="min_rule_live",
             gm_redi=gm_cfg)
         before_T = state.T.replace(data=state.T.data + 7.0)
         before_S = state.S.replace(data=state.S.data - 0.4)

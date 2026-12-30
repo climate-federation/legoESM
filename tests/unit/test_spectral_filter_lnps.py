@@ -7,11 +7,10 @@ filter turned a 213 Pa fixed p_s offset into 1108 Pa (land-concentrated,
 physics-independent) — the dominant term of the AIMIP dycore arms' WB2 mass
 error. Standard spectral NWP applies horizontal diffusion to vor/div/T only.
 
-The SFNO state-update path opts back in with ``filter_lnps=True`` because its
-shipped checkpoints were trained and scored under the legacy behaviour.
+The SFNO emulator must be told which form it uses
+(``SFNOPrimitiveEquationConfig.filter_lnps``): the decks of the networks
+trained under the legacy behaviour keep it.
 """
-import inspect
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -78,23 +77,64 @@ def test_optin_filters_lnps(state, spectral_filter):
                               np.asarray(state.lnps_hat.data))
 
 
-def test_sfno_step_pins_filter_lnps_true():
-    """The SFNO state-update path must keep the legacy behaviour its
-    checkpoints were trained under. Tripwire on the SOURCE OF THE METHOD
-    THAT RUNS (``_apply_postprocess``, the one caller inside the SFNO step
-    chain) — not the whole module, so a stray comment elsewhere cannot
-    satisfy it. The executed filter-vs-mass ordering test lives in
-    test_sfno_pe_rollout_stability."""
-    import re
-
+def _emulator(grid, **cfg):
     from legoesm.atmosphere.dynamics.neural.sfno_pe import (
-        SFNOPrimitiveEquationModel,
-    )
+        SFNOPrimitiveEquationConfig, SFNOPrimitiveEquationModel)
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.ml.sfno import SFNOConfig
 
-    src = inspect.getsource(SFNOPrimitiveEquationModel._apply_postprocess)
-    # Match the CALL, not a comment mentioning the flag (codex: the
-    # explanatory comment next to the call contains the same literal, so a
-    # bare substring check would pass with the argument deleted).
-    assert re.search(
-        r"apply_spectral_filter_to_state\((?:[^)]|\n)*filter_lnps=True",
-        src), "SFNO _apply_postprocess no longer pins filter_lnps=True"
+    return SFNOPrimitiveEquationModel(
+        grid=grid, sigma_coord=create_sigma_coordinate(4),
+        config=SFNOPrimitiveEquationConfig(
+            sfno_config=SFNOConfig(in_channels=18, out_channels=18,
+                                   embed_dim=8, n_blocks=1),
+            correct_mass=False, spectral_filter_strength=0.01, **cfg),
+        key=jax.random.PRNGKey(0))
+
+
+@pytest.mark.parametrize("filter_lnps", [False, True])
+def test_emulator_step_filters_lnps_only_when_told(grid, state, filter_lnps):
+    """What the step does after the network, with the filter on."""
+    m = _emulator(grid, filter_lnps=filter_lnps)
+    out = m._apply_postprocess(state, state)
+    assert not np.array_equal(np.asarray(out.T_hat.data),
+                              np.asarray(state.T_hat.data))
+    same = np.array_equal(np.asarray(out.lnps_hat.data),
+                          np.asarray(state.lnps_hat.data))
+    assert same is not filter_lnps
+
+
+@pytest.mark.parametrize("bad", [{}, {"filter_lnps": None}, {"filter_lnps": "no"}])
+def test_emulator_refuses_an_unstated_choice(grid, bad):
+    with pytest.raises(ValueError, match="filter_lnps must be"):
+        _emulator(grid, **bad)
+
+
+def test_decks_of_trained_emulators_keep_the_form_they_were_trained_with():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).parents[2] / "config"
+    aimip = sorted((root / "aimip").rglob("variant_sfno_full.yaml"))
+    assert len(aimip) == 4
+    for p in aimip:
+        assert yaml.safe_load(p.read_text())["sfno_filter_lnps"] is True, p
+    wb = root / "wb" / "campaign"
+    for name in ("spectral_t63_sfno_full", "spectral_t63_sfno_full_flux"):
+        blk = yaml.safe_load((wb / f"{name}.yaml").read_text())["sfno_full"]
+        assert (blk["filter_lnps"], blk["predicts"]) == (True, "state"), name
+
+
+def test_change_deck_differs_from_the_campaign_deck_in_the_stated_rows():
+    from pathlib import Path
+
+    import yaml
+
+    wb = Path(__file__).parents[2] / "config" / "wb" / "campaign"
+    old, new = (yaml.safe_load((wb / f"{n}.yaml").read_text()) for n in (
+        "spectral_t63_sfno_full", "spectral_t63_sfno_full_change"))
+    assert new.pop("sfno_full") == {**old.pop("sfno_full"),
+                                    "filter_lnps": False, "predicts": "change"}
+    assert {k for k in old if new.get(k) != old[k]} == {"lr"}
+    assert new["lr"] == 3.0e-4 and set(new) == set(old)

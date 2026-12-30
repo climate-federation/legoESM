@@ -142,7 +142,7 @@ def _step_body(model, state, dt, *, grid, vertex_mask,
     directly inside an outer JIT context" guidance.
 
     Mirrors ``_step_jitted``'s dispatch verbatim (outer_integrator branch +
-    polar-filter / freeze-floor / ew-cyclic static gates) so a config that
+    polar-filter / freeze-floor static gates) so a config that
     enables any post-step op runs it identically under SPMD.  ``_step_jitted``
     stays the production single-device shim; this is its body without the wrapper.
     """
@@ -167,12 +167,10 @@ def _step_body(model, state, dt, *, grid, vertex_mask,
             surface_forcing=surface_forcing, sponge=sponge,
             grid=grid, vertex_mask=vertex_mask, t_seconds=t_seconds,
             z_coord=z_coord, iwm_fields=iwm_fields, config=config)
-    if model.config.polar_filter.use_polar_filter:
-        new_state = model._apply_polar_filter(new_state, dt, grid=grid)
+    if (config or model.config).polar_filter.use_polar_filter:
+        new_state = model._apply_polar_filter(new_state, dt, grid=grid, config=config)
     if model.config.freeze_floor:
         new_state = model._apply_freeze_floor(new_state)
-    if getattr(model.config, "ew_cyclic_overlap", False):
-        new_state = model._apply_ew_cyclic_overlap(new_state)
     return new_state
 
 

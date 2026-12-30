@@ -2,6 +2,7 @@
 
 Arms: tripole=trp_visc180, MPAS=mpas_fullharm_180d, FESOM=fesom_b5_d90 (config caveat: FESOM carries iwm; others predate isf/iwm/bbl).
 
+**Known defect in the tripole column (30 December 2026):** the arm predates the change of 11 September, so it most likely ran with centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). The effect on this table is not measured.
 
 ## SST — global rmse / bias vs NEMO, and grid-vs-grid rmse
 | day | tripole | MPAS | FESOM | trp-MPAS | trp-FESOM | MPAS-FESOM |

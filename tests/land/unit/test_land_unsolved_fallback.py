@@ -293,7 +293,7 @@ def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
     holds column 1.  It exports the albedo of step 1 again, which the radiation of
     step 2 used: not one with the snow it returned, nor the canopy's constant night
     value.  Its sensible heat is the radiation it got with that albedo, less the heat
-    that melts its snowfall, cold content included where the snow scheme counts it."""
+    that melts its snowfall, cold content included for the one-node pack."""
     n, canopy, rate = 2, scheme.startswith("canopy"), 1e-3       # snowfall [kg/m2/s]
     cfg = MultiLayerLandConfig(
         soil_grid=SoilGridConfig(n_layers=4, total_depth=2.0), snow_albedo_feedback=True,
@@ -322,8 +322,7 @@ def test_a_held_column_exports_the_albedo_of_the_state_it_keeps(scheme):
     assert not bool(so1.held.any()) and np.asarray(so2.held).tolist() == [False, True]
     assert float(r2.albedo[0] - r1.albedo[0]) > 1e-2         # snowfall does brighten
     np.testing.assert_allclose(r2.albedo[1], r1.albedo[1], rtol=0, atol=1e-15)
-    T_fall = {"layered": 263.0, "node": st1.T_snow[1] if scheme == "node" else None}.get(
-        scheme, constants.T_freeze)
+    T_fall = st1.T_snow[1] if scheme == "node" else constants.T_freeze
     assert scheme != "node" or float(T_fall) < constants.T_freeze - 5.0
     melt = constants.L_f + constants.c_pi * (constants.T_freeze - T_fall)
     left = ((1.0 - r1.albedo[1]) * f.sw_down[1] + f.lw_down[1] - r2.lw_up[1]

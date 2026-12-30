@@ -58,6 +58,8 @@ __param_spec__ = {
             "beta_min": "numerics: soil-water stress floor",
             "dry_layer_smoothing": "numerics: factor on the RULE 5 smoothing widths of CLM5's dry surface layer (0 = CLM5's hard min / max)",
             "snow_roughness_width": "numerics: RULE 5 smoothing width of CLM5's switch from the roughness of soil to that of snow [kg/m2] (0 = CLM5's hard switch)",
+            "surface_water_smoothing": "numerics: RULE 5 relative band of the minima of CLM5's surface water and width [K] of the onset of its freezing (0 = hard)",
+            "rain_snow_split_width": "numerics: RULE 5 rounding of the corners of CLM5's rain and snow ramp [share of the ramp] (0 = CLM5's straight ramp)",
             "snow_melt_rate": "unreachable: degree-day melt coefficient read ONLY in the Q_net-is-None fallback of update_snow (snow_budget.py). The two callers that thread THIS config field (slab_land, multilayer_land) both pass an energy-limited Q_net, so jax.grad w.r.t. the config field is identically zero. (The coupler snow-albedo-feedback diagnostic in physics_pipeline.py does call update_snow with Q_net=None, but with the FUNCTION DEFAULT snow_melt_rate, not this config field, so it does not make the field trainable.)",
             "z_ref": "convention: reference height [m]",
         },
@@ -311,6 +313,32 @@ class MultiLayerLandConfig(NamedTuple):
     ground_exchange: str = "sellers"
     dry_layer_smoothing: float = 1.0
     snow_roughness_width: float = 1.0
+    # Water on the ground.  "pond" = part of the Richards solve, over the whole column, up to
+    # ``richards.pond_max``.  "clm5" = CLM5's (``surface_water.py``): runoff from a saturated
+    # area, infiltration held back by ice in the top 12 cm, a store that covers a part of the
+    # cell, runs off from a threshold and freezes into the snow; reads
+    # ``land_params.saturated_area`` and ``topographic_slope_deg``.
+    # ``surface_water_smoothing``: relative band of its switches (0 = CLM5's hard ones).
+    surface_water_scheme: str = "pond"
+    surface_water_smoothing: float = 0.1
+    # Soil water between which the plants go from no water to enough of it.  "volumetric" =
+    # ``theta_wp`` / ``theta_fc`` of the land parameters, fitted per plant type in one
+    # reference soil.  "suction" = the water each soil layer holds at -150 m and at -3.36 m
+    # (``soil_texture.wilting_field_capacity_of``), for soils that differ by layer.
+    plant_water_limits: str = "volumetric"
+    # Rain or snow.  "air" = as the atmosphere delivers it.  "clm5" = CLM5 sorts the sum
+    # again by the temperature of the lowest air (``resort_precipitation``).
+    # ``rain_snow_split_width``: rounding of the corners of its ramp, as a share of the
+    # ramp (0 = CLM5's straight one).
+    rain_snow_split: str = "air"
+    rain_snow_split_width: float = 0.1
+    # Heat of ground that snow covers in part (layered snowpack).  "shared" = snow and bare
+    # soil get the ground's mean flux per area.  "own" = each absorbs the sunlight of its own
+    # brightness and exchanges heat at its own temperature, as CLM5 (hs_top_snow, hs_soil).
+    # Each snow layer and the soil below take the light that reaches them (``sabg_lyr``).
+    # Known differences to CLM5: vapour leaves both parts at the ground's mean rate, snow
+    # under 1 cm keeps layers of its own.
+    snow_ground_heat: str = "shared"
 
 
 def resolve_land_config(land_mode: str, land_config=None):

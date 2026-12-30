@@ -94,11 +94,6 @@ _DEBT: dict[str, str] = {
         "takes no constants configuration; its caller in the k-profile module "
         "holds one, so clearing this means adding gravity and reference "
         "density to this signature and passing them there",
-    "legoesm/ocean/physics/combined.py::_make_mle":
-        "the mixed-layer-eddy factory builds its pressure from the library "
-        "constant and receives no configuration",
-    "legoesm/ocean/physics/combined.py::physics_fn":
-        "the closure inside that factory, same reason",
     "legoesm/ocean/physics/lateral_mixing/gm_redi.py::gm_redi_lateral_mixing":
         "the cubed-sphere GM/Redi entry point receives no constants "
         "configuration, so it reaches the shared eddy closure on library "

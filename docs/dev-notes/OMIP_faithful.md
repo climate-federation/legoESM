@@ -1,6 +1,8 @@
 # OMIP-Faithful: legoESM ocean vs NEMO ORCA1
 
 ## ★ STANDARD CONFIGURATION (declared 2026-08-25)
+**Known defect in these numbers (30 December 2026):** this card ran with centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). If the loss stays as large, 180 days make about 0.05 K and 0.007 g/kg in the mean of an ocean 3700 m deep; the effect on the scores is not measured. Other tripole results in this file from before 11 September 2026 have the same defect unless they name another scheme.
+
 The standard NEMO-faithful 1-degree tripole card is
 `scripts/cluster/omip_nemo/run_standard_faithful_1deg.sbatch` — the
 byte-identical card of the validated 180-day run
@@ -659,6 +661,7 @@ dai_trenberth.py` exists) onto the forcing → ungate the freshwater metrics.
   mpas7 kppdeep r2 (ico7), DINO pub campaign r2 (latlon 365d wright+seos + MPAS 90d + figures),
   DINO L2 recipe intercomparison r2. Score day-90 vs NEMO month-3 as before.
 
+- **Known defects in ll2 and ll3 (30 December 2026):** both arms ran with a polar filter and a horizontal tracer diffusion that did not keep heat and salt over topography (#3469). The difference between the arms is one-variable; the absolute scores carry the defects.
 - **2026-07-14 (post-fix A/B RESULT — ll3 vs ll2, clean one-variable):** ll3_ri015 (8974876) and
   ll2_ri015 (8920073) ran the BYTE-IDENTICAL command (latlon_bathy 180×360, --kpp-ri-crit 0.15,
   full P45, --prognostic-sea-ice, dt150, 0.25yr), day-90 vs NEMO month-3 — the ONLY difference is

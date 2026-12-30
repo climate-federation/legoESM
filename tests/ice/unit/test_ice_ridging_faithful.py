@@ -408,10 +408,6 @@ def test_ridging_grad_finite_x64_and_float32():
         assert g.dtype == want_dtype
 
     _check(lambda x: x.astype(jnp.float64), _f(0.5e-6), jnp.float64)
-    # Drop x64 AND clear the lru_cached category bounds so the float32 pass does
-    # not inherit float64 bounds that would promote the computation.
     jax.config.update("jax_enable_x64", False)
-    category_bounds.cache_clear()   # upper_bounds delegates to it, no own cache
     _check(lambda x: x.astype(jnp.float32), jnp.array(0.5e-6, dtype=jnp.float32), jnp.float32)
-    category_bounds.cache_clear()                             # restore clean cache state
     # autouse fixture restores the entry x64 state afterwards

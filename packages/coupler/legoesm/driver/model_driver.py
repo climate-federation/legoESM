@@ -58,8 +58,8 @@ from legoesm.driver.physics_pipeline import (
     validate_microphysics_tracer_slots,
 )
 from legoesm.driver.diagnostics import (
-    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
-    convective_step_weights,
+    ConvectiveDiagnosticWindow, DiagnosticCollector, all_condensate,
+    convective_accumulator_path, convective_step_weights,
 )
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
@@ -1949,7 +1949,7 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
 _SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "TgC", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -2516,8 +2516,26 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(thermal=clm5_soil_thermal_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_node))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    if config.land_soil_water_scheme == "clm5":
+        from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
+        from legoesm.land.soil_grid import make_soil_grid
+        _soil = clm5_soil_hydraulics_config(
+            surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+        # an ice sheet holds no supercooled water
+        _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
+        cfg = cfg._replace(
+            hydraulics=_soil, plant_water_limits="suction",
+            richards=cfg.richards._replace(interface_conductivity="mean_wetness"), thermal=cfg.thermal._replace(
+                supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
+    logger.info("  land soil water retention and conductivity: %s", config.land_soil_water_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
+    cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
+    logger.info("  land water on the ground: %s", config.land_surface_water_scheme)
+    cfg = cfg._replace(rain_snow_split=config.land_rain_snow_split,
+                       snow_ground_heat=config.land_snow_ground_heat)
+    logger.info("  land rain and snow: %s; heat of snow and bare soil: %s",
+                config.land_rain_snow_split, config.land_snow_ground_heat)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")
@@ -2597,7 +2615,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _sg = getattr(config, "land_canopy_solve_group", None)
     if _sg is not None:
         _w_over["solve_group"] = int(_sg)
-    for _k in ("implicit_ground_flux", "fallback_from_last_iterate"):
+    for _k in ("implicit_ground_flux", "fallback_from_last_iterate",
+               "compact_initial_passes", "compact_batch_size", "retry_steps"):
         _v = getattr(config, f"land_canopy_{_k}", None)
         if _v is not None:
             _w_over[_k] = _v
@@ -2611,12 +2630,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             surface_scheme=cfg.surface_scheme._replace(**_w_over).validate())
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         logger.info("  land canopy smoothing widths: RH cap %.3g, zeta cap %.3g; "
-                    "MOST iterations %d; solve group %d (0 = one batch); "
+                    "MOST iterations %d; solve group %d (0 = one batch); at most %d "
+                    "iterations, %d over all, then batches of %d (0 = all to the end), "
+                    "second attempt after %d CLM5-like steps (0 = none); "
                     "implicit ground flux %s; unconverged fallback %s",
                     cfg.surface_scheme.rh_cap_smoothing_width,
                     cfg.surface_scheme.zeta_cap_smoothing_width,
                     cfg.surface_scheme.most_n_iters,
-                    cfg.surface_scheme.solve_group,
+                    cfg.surface_scheme.solve_group, cfg.surface_scheme.max_iters,
+                    cfg.surface_scheme.compact_initial_passes, cfg.surface_scheme.compact_batch_size,
+                    cfg.surface_scheme.retry_steps,
                     "ON" if cfg.surface_scheme.implicit_ground_flux else "off",
                     "last iterate" if cfg.surface_scheme.fallback_from_last_iterate
                     else "cold state")
@@ -2638,6 +2661,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(surface_scheme=cfg.surface_scheme._replace(
             stress_b0=_sb0, n_plant_types=config.land_canopy_plant_types,
             plant_constants=_plants, sw_scheme=config.land_canopy_sw_scheme,
+            plant_water_stress=config.land_plant_water_stress,
             stomatal_model=("medlyn_clm" if _plants == "clm5"
                             else cfg.surface_scheme.stomatal_model),
             cv=CLM5_LEAF_CV if _plants == "clm5" else cfg.surface_scheme.cv,
@@ -2646,9 +2670,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     if cfg.surface_scheme.constant_latent_heat else "at the surface temperature")
         logger.info("  land canopy b0 soil-moisture stress: %s",
                     "ON" if _sb0 else "off")
-        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s",
-                    config.land_canopy_plant_types, _plants, cfg.surface_scheme.stomatal_model,
-                    cfg.surface_scheme.sw_scheme)
+        logger.info("  land canopies per cell: %d; plant constants %s, stomata %s, light %s, "
+                    "water stress from %s", config.land_canopy_plant_types, _plants,
+                    cfg.surface_scheme.stomatal_model, cfg.surface_scheme.sw_scheme,
+                    config.land_plant_water_stress)
     if config.land_canopy_interception:
         from legoesm.land.canopy.interception import InterceptionConfig
         cfg = cfg._replace(interception=InterceptionConfig())
@@ -2728,6 +2753,14 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             if not np.isfinite(np.asarray(_gsd.soot_dust_monthly)).all():
                 raise ValueError(f"land_snow_albedo_scheme='snicar': {_sd_path} has missing values "
                                  "in soot_deposition or dust_deposition; the snow there would stay clean")
+        if cfg.surface_water_scheme == "clm5":
+            _wet = ((_gsd.saturated_area_monthly, 1.0), (_gsd.slope_deg, 90.0))
+            if any(x is None or not ((np.asarray(x) >= 0.0) & (np.asarray(x) <= most)).all()
+                   for x, most in _wet):                       # NaN fails both
+                raise ValueError(
+                    f"land_surface_water_scheme='clm5': {_sd_path} has no saturated_area (0 to 1) "
+                    "and topographic_slope (0 to 90 degrees), or gaps in them. Add them with "
+                    "scripts/data/build_cam6_plants_surfdata.py --slope.")
         # Per-step rebuild of the same parameters (seasonal LAI / canopy
         # height, wet-soil albedo), built from the SAME gsd, root tables and
         # glacier pair as ``params`` -- the offline calibration's updater
@@ -3672,11 +3705,11 @@ class ModelDriver:
         # the restored snow water, as a land IC without layers does (user
         # 2026-10-06), once the rest of the state is restored (below).
         _land_cfg = getattr(getattr(self, "physics", None), "land_ml_cfg", None)
-        _seed_pack = (got != expected and (expected - got) == _snow_layer_fields
-                      and _land_cfg is not None)
+        _no_layers = bool(_snow_layer_fields) and (expected - got) == _snow_layer_fields
+        _seed_pack = _no_layers and _land_cfg is not None
         if _seed_pack:
             expected = expected - _snow_layer_fields
-        if got != expected and (expected - got) == _snow_layer_fields:
+        elif _no_layers:
             raise ValueError(
                 "This checkpoint was written with the BULK snowpack but the run "
                 "selects land_snow_scheme='layered'; it carries no snow-layer "
@@ -3685,6 +3718,9 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        from legoesm.land.multilayer_land import growth_temperature_of_soil, has_clm5_plants
+        if _land_cfg is None or not has_clm5_plants(_land_cfg):
+            _init_missing.discard("TgC")
         if not _SNOW_GRAIN_FIELDS <= _init_missing:
             _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
@@ -3741,6 +3777,11 @@ class ModelDriver:
         if "snow_radius_layers" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
                         "starting with clean snow of the smallest grains")
+        if "TgC" in _init_missing:
+            self._land_ml_state = self._land_ml_state._replace(TgC=growth_temperature_of_soil(
+                self._land_ml_state.T_soil, _land_cfg).astype(template.TgC.dtype))
+            logger.info("  land_ml restore: checkpoint has no growth temperature of the "
+                        "plants; it starts at that of the restored soil 0.3 m deep")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)
@@ -6138,8 +6179,12 @@ class ModelDriver:
 
             theta_wp = _or_cfg("theta_wp", cfg.theta_wp)
             theta_fc = _or_cfg("theta_fc", cfg.theta_fc)
+            if cfg.plant_water_limits == "suction":          # limits per soil layer
+                from legoesm.land.soil_texture import wilting_field_capacity_of
+                theta_wp, theta_fc = wilting_field_capacity_of(cfg.hydraulics)
+                rh_low = rh_low[:, None]
             theta_init = aridity_theta_init(
-                rh_low, theta_wp, theta_fc).reshape(-1, 1).astype(storage_dtype)
+                rh_low, theta_wp, theta_fc).reshape(rh_low.shape[0], -1).astype(storage_dtype)
         else:
             theta_init = (self.config.land_soil_moisture_init_frac
                           * cfg.hydraulics.theta_sat)
@@ -6216,14 +6261,9 @@ class ModelDriver:
             # Graft the restart's prognostic columns onto the canonical template
             # (fixes the pytree structure), then cast the array leaves to the
             # run's storage precision (the restart deserialises float64).
-            _merged = merge_land_restart_into_template(_ic_state, _template)
-            # A land IC without snow layers (bulk spin-up) seeds the layered pack
-            # from its SWE — the template's layers were built from the
-            # cold-start SWE and would not match the grafted snow_depth.
-            if (cfg.snow_scheme == "layered"
-                    and getattr(_ic_state, "snow_T_layers", None) is None):
-                from legoesm.land.multilayer_land import seed_snow_layers
-                _merged = seed_snow_layers(_merged, cfg)
+            # What the file lacks (snow layers, growth temperature) starts from its own
+            # snow and soil, not from the template's cold start.
+            _merged = merge_land_restart_into_template(_ic_state, _template, cfg)
             # The spin-up's matric potential belongs to ITS hydraulics.  Water
             # content is the conserved quantity: keep it (moved into the band
             # the Richards step can hold, column water conserved) and re-derive
@@ -6995,6 +7035,9 @@ class ModelDriver:
                 _o3_inline = standard_o3_profile(_p_o3)
             o3_vmr = jnp.asarray(_o3_inline).astype(p_s.dtype)
         self._o3_top_vmr = jnp.mean(o3_vmr[:, nlev:], axis=1)
+        if self.config.cam6_ozone_above_top:
+            from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import cam6_ozone_above_top
+            self._o3_top_vmr = cam6_ozone_above_top(o3_vmr[:, 0], p_half_col[:, 0], p_full_col[:, 0])
         o3_vmr = o3_vmr[:, :nlev]
 
         # Radiation and the droplet proxy read the aerosol at each column's
@@ -7131,6 +7174,9 @@ class ModelDriver:
                     self.config, "cloud_cam6_conv_water_frac_limit", None),
                 cam6_rad_gate_log_width=getattr(
                     self.config, "cloud_cam6_rad_gate_log_width", None),
+                # The ice cover the MPAS feed hands over is read, not recomputed
+                cam6_carried_cover=getattr(
+                    self.config, "cloud_cam6_carried_cover", None),
                 # CLUBB-MF's plume cloud, as radiation combines it with ZM's
                 # (cam6_clubb only; other schemes have no deep cloud to join).
                 clubb_mf_cloud=(_cloud_scheme == "cam6_clubb" and bool(
@@ -7441,7 +7487,7 @@ class ModelDriver:
                     ps_g = _g(state.p_s.data)
                     phis_g = _g(state.phis.data)
                     for _tname in (
-                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g',
+                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h',
                         'sst', 'sic', 'precip_total',
                         'sw_up_toa', 'lw_up_toa', 'sw_net_sfc', 'lw_net_sfc',
                         'sw_down_toa', 'shflx', 'lhflx', 'evspsbl', 'lat_deg_grid',
@@ -7469,7 +7515,7 @@ class ModelDriver:
                     # Only rank 0 needs the full state for diagnostics,
                     # so use root_only=True to save 50% MPI bandwidth
                     # (MPI.Gather instead of MPI.Allgather).
-                    _ofi = list(self._owned_face_ids)
+                    _ofi = jnp.asarray(self._owned_face_ids)
                     fields_local = {
                         'u': state.u.data[_ofi], 'v': state.v.data[_ofi],
                         'T': state.T.data[_ofi], 'p_s': state.p_s.data[_ofi],
@@ -7481,7 +7527,7 @@ class ModelDriver:
                         fields_global[name] = gather(arr, self._layout, root_only=True)
 
                     # Gather tracers (all ranks participate)
-                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g'):
+                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h'):
                         arr = kwargs.get(tname)
                         if arr is not None:
                             kwargs[tname] = gather(arr[_ofi], self._layout, root_only=True)
@@ -12492,7 +12538,8 @@ class ModelDriver:
         mean would be rank-local and count halo cells twice, so it is fed ONLY
         on rank 0 from the owned-cell gather of the CMOR feed
         (``global_fields=True``: ``kw`` then holds GLOBAL ``q_v`` / ``p_s`` /
-        ``precip`` / ``evspsbl`` and the weights are the global ``areaCell``).
+        ``precip`` / ``evspsbl`` / ``condensate`` and the weights are the global
+        ``areaCell``).
         A rank-local call under the partition still returns without recording.
         """
         if _is_mpas_cell_partitioned(self) and not global_fields:
@@ -12507,13 +12554,14 @@ class ModelDriver:
         precip = kw.get("precip")
         evspsbl = kw.get("evspsbl")
         if global_fields:
-            q_v, _p_s = kw.get("q_v"), kw.get("p_s")
+            q_v, _p_s, condensate = kw.get("q_v"), kw.get("p_s"), kw.get("condensate")
             area = getattr(self._grid_global, "areaCell", None)
         else:
             tracers = self.state.tracers
             q_v = (tracers["q_v"].data
                    if tracers is not None and "q_v" in tracers else None)
             _p_s = self.state.p_s.data
+            condensate = all_condensate(self.state, diag.condensate_mass)
             area = getattr(self.grid, "areaCell", None)
         if precip is None or q_v is None or _p_s is None:
             return          # dry run, or a window whose fluxes were withheld
@@ -12539,6 +12587,7 @@ class ModelDriver:
             # tracer over terrain; the half-level difference is right for either
             # coordinate.
             dp=_p_half[..., 1:] - _p_half[..., :-1],
+            condensate=None if condensate is None else jnp.asarray(condensate),
         )
 
     def _mpas_surface_temperatures(self, day, diag, u_east, v_north):
@@ -13091,6 +13140,7 @@ class ModelDriver:
                     day, diag, u_override=u_ex, state_only=True)
             else:
                 kw = self._mpas_cmip_native_kwargs(day, diag, u_override=u_ex)
+                kw["condensate"] = all_condensate(self.state, diag.condensate_mass)
             flux_days = kw.pop("flux_interval_days", None)
             for name, val in kw.items():
                 if val is None:
@@ -13173,12 +13223,13 @@ class ModelDriver:
                 diag.feed_cmip_accumulators_native(sample_bin, **gathered)
                 diag.feed_daily_extremes_native(sample_bin, tas=gathered["tas"])
             else:
+                condensate = gathered.pop("condensate", None)      # the budget's, not an output field
                 diag.feed_cmip_accumulators_native(
                     day, flux_interval_days=flux_days,
                     include_state=not flux_only, **gathered)
                 # Root-only, strictly after the last collective.
                 self._feed_mpas_moisture_budget(
-                    day, diag, gathered, global_fields=True)
+                    day, diag, {**gathered, "condensate": condensate}, global_fields=True)
 
     def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed
@@ -21515,7 +21566,17 @@ class ModelDriver:
         ``couple_surface_fluxes``) on a run loop that never reads it: the
         atmosphere would keep its own bulk fluxes while the run claims the
         shared-flux coupling (F38, vote 2026-10-10).  Only ``_run_compiled``
-        and the operator-split lanes it dispatches pack the override."""
+        and the operator-split lanes it dispatches pack the override.  The same
+        for the coupler's albedo and skin temperature (``get_sfc_override``, set
+        by ``couple_surface_radiation``), with which the coupled driver also
+        turns the net radiation back into the downward one."""
+        if getattr(self, "get_sfc_override", None) is not None:
+            raise NotImplementedError(
+                f"couple_surface_radiation is set but {lane} never reads the "
+                "coupler's surface albedo and skin temperature, so the coupler "
+                "would invert the net sunlight with an albedo the radiation never "
+                "had. Run the coupled case on the compiled lat-lon lane, or turn "
+                "couple_surface_radiation off.")
         if self.get_sfc_flux_override is None:
             return
         raise NotImplementedError(
@@ -23915,6 +23976,7 @@ class ModelDriver:
                     t_low_mean=seg_t_low_mean,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 _seg_max_cfl = self._diagnostic_max_cfl(DT)
@@ -24189,12 +24251,10 @@ class ModelDriver:
         FIX_DRY_MASS = cfg.dycore.fix_mass
         _dyn_model = (dycore_without_inner_mass_fixer(self.model)
                       if FIX_DRY_MASS else self.model)
-        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
-                and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
+        if self.physics.needs_host_omega and self._persistent_cgrid_active():
             @jax.jit
             def _host_omega(state):
                 return _dyn_model.host_pressure_velocity(facewind_to_cgrid(state), DT)
@@ -24636,6 +24696,7 @@ class ModelDriver:
                     lat_deg_grid=lat_deg_grid,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 logger.info(f"  Day {elapsed_day:6.0f}: T={diag_info['mean_T']:.1f}K, "

@@ -1127,8 +1127,8 @@ ARTIFICIAL_BRANCH_BASELINE: dict[str, BaselineEntry] = {
             "into the stage-3 tracer RHS (NEMO's own site, stprk3_stg.F90:468,498,588); the "
             'OMIP driver calls apply_bbl_adv_step, which since 2026-09-02 adds no arithmetic '
             'of its own beyond one forward-Euler update -- it calls the same two operators. '
-            'It does feed them the REFERENCE ladder (geom.h_ref/dep_bot) where the in-model '
-            'site feeds live stage thickness and live bottom depth '
+            'It feeds them the live thickness, but the bottom depth at rest (geom.dep_bot) '
+            'where the in-model site feeds the live one '
             '(ocean_model_latlon_cgrid.py:1290-1298), an O(eta/H) ~ 3e-4 operand difference. '
             'The 0.25*V/dt transport cap NEMO has none of is DELETED on Rule 9 alone (NOT on '
             'a recipe argument -- recipes.py has zero BBL mentions, and ~30 committed OMIP '

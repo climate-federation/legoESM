@@ -34,6 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.grids.latlon import LatLonGrid
+from legoesm.ocean.dynamics.narrow_row_mixing import refuse_polar_filter
 from legoesm.ocean.dynamics.latlon_cgrid_operators import coriolis_cgrid
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
     static_kappa_redi_override,
@@ -191,6 +192,7 @@ def probe_latlon_cgrid(
         u_mask=state.u_mask.data, v_mask=state.v_mask.data,
     )
 
+    refuse_polar_filter(config, "probe_latlon_cgrid")
     J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord)
     # Honor the recipe's EOS choice — ``compute_ocean_rho`` defaults to
     # Wright 1997 if no ``eos_fn`` is supplied; that's the wrong answer
@@ -284,6 +286,7 @@ def probe_latlon_cgrid(
                 eos_linear=getattr(config, "eos_linear", None),
                 mask=state.land_mask.data,
                 rho_0=config.constants.rho_0, g=config.constants.g,
+                omega=config.constants.Omega,
                 kappa_redi_override=kappa_redi_override,
                 kappa_redi_v_override=kappa_redi_v_override,
                 # #1226: same wall masks as the tendency call above.

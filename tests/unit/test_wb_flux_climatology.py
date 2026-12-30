@@ -236,14 +236,19 @@ def test_committed_cam6_decks_state_their_surface_stress(deck, follows):
     sb.validate_wb_campaign_yaml(y)
     assert y["era5_drag_map"] is follows
     if follows:     # against v9: the drag map, from v12 on no exponential filter,
-        # from v13 on sea fluxes that follow the air, in v14 a cut per part
+        # from v13 on sea fluxes that follow the air, from v14 on a cut
+        # per part, in v15 two droplet settings held
         want = {**read("v9" + deck[3:]), "era5_drag_map": True}
-        if deck.startswith(("v12", "v13", "v14")):
+        if deck.startswith(("v12", "v13", "v14", "v15")):
             want["spectral"]["spectral_filter_strength"] = 0.0
-        if deck.startswith(("v13", "v14")):
+        if deck.startswith(("v13", "v14", "v15")):
             want["interactive_sea_fluxes"] = True
-        if deck.startswith("v14"):
+        if deck.startswith(("v14", "v15")):
             want |= {"grad_clip_per_part": True, "grad_clip_norm": 0.7}
+        if deck.startswith("v15"):
+            want["classical"]["param_fixed"]["atm.clouds.CloudConfig"] |= {
+                "martin_pgam_slope": 0.00046448587,
+                "martin_pgam_intercept": 0.23583681}
         assert want == y
 
 

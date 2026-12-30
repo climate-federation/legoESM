@@ -525,7 +525,8 @@ def spectral_horizontal_quadrature_probe(grid, hc, metric, state, label, dataset
         uv_from_vordiv_3d, vordiv_from_uv_3d,
     )
 
-    cfg = sn.SpectralNHConfig()
+    # horizontal continuity is in the slow tendency only in the stage-held split
+    cfg = sn.SpectralNHConfig(substep_horizontal_acoustic=False)
     tendency = sn.spectral_nh_slow_tendencies(
         state, grid, hc, metric, cfg, physics_tendency=None)
     theta_p = sh_synthesis_3d(grid, state.theta_prime_hat.data)
@@ -744,7 +745,8 @@ def height_vertical_paths(out, rows, provenance, record):
                    (jnp.array(0.0),), (jnp.array(1.0),))[1]
     dm_nh = drho * hc.dz * metric.jacobian[..., None]
     with observe(nh, "_vertical_advection_height_1d", "MPAS NH/height", "height", rho, dm_nh, True):
-        nh.mpas_compressible_euler_slow_tendencies(ns, mesh, hc, metric, nh.MPASCompressibleEulerConfig())
+        nh.mpas_compressible_euler_slow_tendencies(ns, mesh, hc, metric, nh.MPASCompressibleEulerConfig(),
+                                                   theta_coefs=theta_coefs)
     acoustic = native_acoustic_mp(jnp.array(1.0))
     assert np.array_equal(acoustic.tracers.data, ns.tracers.data)
     record("MPAS NH/height", "acoustic-only step; tracers unchanged", 1.0, ns.tracers.data[..., 0],

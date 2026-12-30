@@ -44,6 +44,9 @@ __param_spec__ = {
             "f_fol": {"units": "1", "bounds": (0.0495, 0.45), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "f_lab": {"units": "1", "bounds": (0.033, 0.3), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "f_root": {"units": "1", "bounds": (0.0825, 0.75), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
+            # The next two act with leaf_allocation="by_leaf_area" only: a tier never selects them.
+            "half_share_lai": {"units": "1", "bounds": (0.01, 10.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "shares that follow the state of the plant do better at free-air CO2 experiments than fixed ones (De Kauwe et al. 2014, New Phytol. 203, 883); default: as much as f_fol and f_lab give at a leaf area of 2", "shape": None, "explicit_only": True},
+            "reserve_share": {"units": "1", "bounds": (0.05, 0.9), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "what f_lab takes of f_fol and f_lab together at their defaults, 0.085 of 0.235", "shape": None, "explicit_only": True},
             "k_ext": {"units": "1", "bounds": (0.165, 1.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990", "shape": None},
             "lab_lifespan": {"units": "1", "bounds": (1.05, 4.5), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "DifferLand/DALEC990; lo>1 required (log(L-1) phenology undefined at L<=1)", "shape": None},
             "leaf_capacity_scale": {"units": "1", "bounds": (0.3, 3.0), "tunable_tier": 2, "transform": "sigmoid", "category": "closure", "reference": "range around the table value; spread within plant types: Kattge et al. 2009 (Glob. Change Biol. 15, 976)", "shape": None},
@@ -103,7 +106,7 @@ PER_COLUMN_FIELDS = (
     "tor_litter", "decomp_rate", "tor_som_active", "tor_som_slow",
     "tor_som_passive", "Q10_het_exp", "moisture_factor", "LCMA", "Bday",
     "Fday", "clab_release_period", "leaf_fall_period",
-    "leaf_capacity_scale", "stomatal_slope_scale",
+    "leaf_capacity_scale", "stomatal_slope_scale", "half_share_lai", "reserve_share",
 )
 
 
@@ -203,8 +206,15 @@ class CarbonConfig(NamedTuple):
     stomatal_slope_scale: float = 1.0    # Factor on the stomatal slope of C3 and C4 leaves [-]
 
     # --- NPP allocation (sequential partition) ---
+    # "fixed": leaves and labile reserve always get f_fol and f_lab.  "by_leaf_area": together they get all of
+    # it without leaves, half at the leaf area half_share_lai and less the more leaves there are; reserve_share
+    # of that is the reserve's (``carbon_cycle.allocation_by_leaf_area``).  With a fixed share a sparse plant dies
+    # out or grows on until its leaves shade each other, because its photosynthesis is proportional to them.
+    leaf_allocation: str = "fixed"
     f_fol: float = 0.15           # Fraction NPP -> foliage
     f_lab: float = 0.10           # Fraction (NPP-fol) -> labile
+    half_share_lai: float = 0.6   # Leaf area at which half of the NPP goes to foliage and labile [m2/m2]
+    reserve_share: float = 0.36   # Share of that which goes to labile
     f_root: float = 0.25          # Fraction (NPP-fol-lab) -> roots
     # remainder -> wood (woody PFTs) or roots (herbaceous PFTs)
     woody: bool | jax.Array = True   # False for herbaceous PFTs (grass/crop):

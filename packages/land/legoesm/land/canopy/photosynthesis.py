@@ -71,6 +71,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.smooth import decay_mean
 from legoesm.land.leaf_biophysics import (
     GAMMA_STAR25_UMOL_MOL,
     HA_GAMMA,
@@ -133,6 +134,19 @@ _RD0_VCMAX_FRAC_C3 = 0.015   # Rd0 / Vcmax25 (basal rate at 25 degC)
 _Q10_INTERCEPT = 3.22
 _Q10_SLOPE = 0.046
 _ATKIN_SLOPE = 0.00794
+
+# --- CLM5 leaf respiration (Atkin et al. 2015; PhotosynthesisMod.F90 leafresp_mtd_atkin2015), by plant
+# type in the order of ``CLM5_PFT_NAMES`` ---
+_RD_INTERCEPT = (0.0,) + (1.4995,) * 3 + (1.756,) * 5 + (2.0749,) * 3 + (2.1956,) * 5   # [umol m-2 s-1]
+_RD_PER_NITROGEN = 0.2061      # [umol s-1 gN-1]
+_RD_PER_GROWTH_K = 0.0402      # [umol m-2 s-1 K-1]
+# Nitrogen of the leaves at the canopy top [gN m-2 leaf]: CLM5 predicts it; leaf-area-weighted means of a
+# CESM 2.1 run for July 1979 (crops: all C3, all C4).
+_LEAF_NITROGEN = (0.0, 1.43, 1.48, 1.85, 1.62, 1.46, 1.17, 1.24, 1.32, 1.43, 1.36, 1.45, 0.90, 0.86, 0.67,
+                  1.06, 0.66)
+_HA_RD, _HD_RD, _DS_RD = 46390.0, 150650.0, 490.0       # [J mol-1], [J mol-1], [J K-1 mol-1]
+_RD_LEAF_DECAY = 0.30          # extkn: nitrogen per unit of leaf area above
+_RD_SPARSE, _RD_SPARSE_RATE = 0.2, 3.218                # less below a leaf area of 0.5
 
 # --- C4 kinetics (Bonan eq. 11.72-11.74; CLM5 §2.9.5) ---
 _Q10_C4 = 2.0
@@ -230,6 +244,17 @@ def _rd_atkin(Tf: jax.Array, TgC_a: jax.Array, Vcmax25: jax.Array) -> jax.Array:
     return growth_adjust * Rd0 * instantaneous
 
 
+def clm5_leaf_respiration_25(kind, growth_T_C, leaf_area):
+    """Dark respiration at 25 degC of all leaves of a canopy [umol m-2 ground s-1] (CLM5, Atkin et al. 2015).
+
+    ``kind``: plant type ``(n,)``; ``growth_T_C``: ten-day mean air temperature [degC].  Not
+    below 0, which CLM5 does not guard; these leaves would get there at a mean of 45 degC."""
+    of = lambda table: jnp.asarray(table, leaf_area.dtype)[jnp.asarray(kind).astype(jnp.int32)]  # noqa: E731
+    top = of(_RD_INTERCEPT) + _RD_PER_NITROGEN * of(_LEAF_NITROGEN) - _RD_PER_GROWTH_K * growth_T_C
+    return (jnp.maximum(top, 0.0) * leaf_area * decay_mean(_RD_LEAF_DECAY * leaf_area)
+            * jnp.minimum(_RD_SPARSE * jnp.exp(_RD_SPARSE_RATE * leaf_area), 1.0))
+
+
 def co2_compensation_point(Tf: jax.Array) -> jax.Array:
     """CO2 compensation point in the absence of dark respiration, Gamma* [umol/mol].
 
@@ -279,6 +304,8 @@ def c3_assimilation(
     APAR: jax.Array,
     Vcmax25: jax.Array,
     TgC: jax.Array,
+    rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical FvCB C3 gross assimilation + dark respiration (Bonan ch. 11).
 
@@ -287,6 +314,8 @@ def c3_assimilation(
     rate ``A`` and dark respiration ``Rd`` separately (see :class:`LeafAssimilation`).
 
     Parameters as :func:`c3_photosynthesis` minus the parity-only ``Ps``/``alf``.
+    ``stress``: CLM5's plant water stress [0-1]; it holds back the carboxylation and the
+    dark respiration, not the electron transport nor the export of sugars.
     """
     # Acclimation only valid for TgC in [11, 35] degC; clip to the boundary
     # acclimation state outside (avoid unphysical Kattge & Knorr extrapolation).
@@ -304,8 +333,9 @@ def c3_assimilation(
     Vcmax = Vcmax25 * _arrhenius_peaked(Tf, _HA_VCMAX, _HD_VCMAX, dS_v)
     Jmax = Jmax25 * _arrhenius_peaked(Tf, _HA_JMAX, _HD_JMAX, dS_j)
 
-    # Dark respiration (Tjoelker + Atkin), basal at 0.015 * Vcmax25
-    Rd = _rd_atkin(Tf, TgC_a, Vcmax25)
+    # Dark respiration (Tjoelker + Atkin), basal at 0.015 * Vcmax25, or CLM5's
+    Rd = (_rd_atkin(Tf, TgC_a, Vcmax25) if rd25 is None
+          else rd25 * _arrhenius_peaked(Tf, _HA_RD, _HD_RD, _DS_RD))
 
     # Electron transport: smaller root of theta_j J^2 - (I + Jmax) J + I Jmax = 0
     I_PSII = 0.5 * _PHI_PSII * APAR
@@ -314,6 +344,8 @@ def c3_assimilation(
     # Limited rates (Bonan eq. 11.28, 11.29, 11.32)
     Ci_safe = jnp.maximum(Ci, 1e-3)  # coeff-ok: div-by-zero guard on intercellular CO2 (mole fraction)
     Ac = Vcmax * (Ci_safe - GammaStar) / (Ci_safe + Kc * (1.0 + _OI / Ko))
+    if stress is not None:
+        Ac, Rd = stress * Ac, stress * Rd
     Aj = (J / 4.0) * (Ci_safe - GammaStar) / (Ci_safe + 2.0 * GammaStar)
     Ap = 0.5 * Vcmax
 
@@ -370,11 +402,14 @@ def c4_assimilation(
     Ci: jax.Array,
     APAR: jax.Array,
     Vcmax25: jax.Array,
+    rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> LeafAssimilation:
     """Canonical Collatz (1992)/SiB2 C4 gross assimilation + dark respiration.
 
     Shared kernel behind :func:`c4_photosynthesis` (net, floored) and the
     big-leaf C3/C4-blended solver.  Returns GROSS ``A`` and ``Rd`` separately.
+    ``stress``: as in :func:`c3_assimilation`.
     """
     item = (Tf - _T_REF) / 10.0
     q10_pow = jnp.power(_Q10_C4, item)
@@ -384,7 +419,7 @@ def c4_assimilation(
     fL = 1.0 + jnp.exp(_S3_C4 * (_S4_C4 - Tf))
     Vcmax = Vcmax_o / (fH * fL)
 
-    Rd25 = _RD25_FRAC_C4 * Vcmax25
+    Rd25 = _RD25_FRAC_C4 * Vcmax25 if rd25 is None else rd25
     Rd = Rd25 * q10_pow / (1.0 + jnp.exp(_S5_C4 * (Tf - _S6_C4)))
 
     kp25 = _KP25_FRAC * Vcmax25
@@ -394,6 +429,8 @@ def c4_assimilation(
     # * 1e-6 [mol/umol] -> mol m-2 s-1, then * 1e6 to umol m-2 s-1: the two
     # unit factors cancel, so Ap = kp * Ci directly.
     Ac = Vcmax
+    if stress is not None:
+        Ac, Rd = stress * Ac, stress * Rd
     Aj = _ALPHA_C4 * APAR
     Ap = kp * Ci
 
@@ -442,6 +479,8 @@ def photosynthesis(
     Ps: jax.Array,
     alf: jax.Array,
     TgC: jax.Array,
+    rd25: jax.Array | None = None,
+    stress: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Net AND gross assimilation for a mixed C3/C4 canopy.
 
@@ -457,6 +496,8 @@ def photosynthesis(
     Ps      : surface pressure [Pa] — parity only (unused by FvCB C3)
     alf     : legacy quantum yield — parity only (unused by FvCB C3)
     TgC     : growth temperature [degC] for acclimation
+    stress  : plant water stress [0-1] (see :func:`c3_assimilation`); None = none
+    rd25    : canopy-integrated dark respiration at 25 degC [umol m-2 s-1]; None = a share of Vcmax25
 
     Returns
     -------
@@ -477,8 +518,8 @@ def photosynthesis(
     # Use the inner FvCB assimilation (which exposes a_gross + rd) so GROSS GPP
     # can be returned alongside NET An — without changing the single-value
     # c3/c4_photosynthesis wrappers relied on elsewhere.
-    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC)
-    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4)
+    r_c3 = c3_assimilation(Tf, Ci, APAR, Vcmax25_C3, TgC, rd25, stress)
+    r_c4 = c4_assimilation(Tf, Ci, APAR, Vcmax25_C4, rd25, stress)
     An_C3 = jnp.where(r_c3.a_gross - r_c3.rd < 0.0, 0.0, r_c3.a_gross - r_c3.rd)
     An_C4 = jnp.where(r_c4.a_gross - r_c4.rd < 0.0, 0.0, r_c4.a_gross - r_c4.rd)
     # Continuous weighted averages — fully differentiable wrt fC4

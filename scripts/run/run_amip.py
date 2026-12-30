@@ -969,11 +969,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "resolutions (C24/C48 L20) compile instead of stalling. "
                              "Numerically exact (columns are independent); must "
                              "divide the column count.")
-    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full"),
+    parser.add_argument("--rrtmgp-gas-tables", choices=("reduced", "full", "rrtmg_sw"),
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_gas_tables,
                         help="RRTMGP gas-optics tables: 'reduced' (LW g128 / SW "
-                             "g112) or 'full' (LW g256 / SW g224, the reference "
-                             "tables; about twice the radiation cost).")
+                             "g112), 'full' (LW g256 / SW g224, the reference "
+                             "tables; about twice the radiation cost) or 'rrtmg_sw' "
+                             "(the longwave of 'full', the shortwave of CAM6's "
+                             "RRTMG_SW: gas absorption, scaling of haze and cloud).")
     parser.add_argument("--rrtmgp-aerosol-delta-scaling", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.rrtmgp_aerosol_delta_scaling,
                         help="Delta-scale the shortwave aerosol optics (grey "
@@ -1601,6 +1603,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(default), or by band from the size of its grains, "
                              "soot and dust as in CLM5 (SNICAR). snicar requires "
                              "--land-snow-scheme layered.")
+    parser.add_argument("--land-surface-water-scheme", dest="land_surface_water_scheme",
+                        choices=("pond", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_surface_water_scheme,
+                        help="Water that stands on the land: up to 50 mm over the "
+                             "whole column (default), or as in CLM5: a saturated "
+                             "part of the ground sheds it, ice in the top soil holds "
+                             "it back, the rest covers a part of the cell and "
+                             "freezes into the snow. clm5 requires "
+                             "--land-snow-scheme layered.")
     parser.add_argument("--land-snow-emissivity", dest="land_snow_emissivity",
                         type=float,
                         default=_EXPERIMENT_DEFAULTS.land_snow_emissivity,
@@ -1667,6 +1678,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-snow-ground-heat", dest="land_snow_ground_heat",
+                        choices=("shared", "own"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_ground_heat,
+                        help="Heat of ground that snow covers in part: the ground's mean per "
+                             "area for snow and bare soil (default), or each its own sunlight "
+                             "and surface flux, as CLM5.")
+    parser.add_argument("--land-rain-snow-split", dest="land_rain_snow_split",
+                        choices=("air", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_rain_snow_split,
+                        help="Rain or snow on the land: as the atmosphere delivers it "
+                             "(default), or sorted again by the air temperature as CLM5 "
+                             "does (snow at 0 degC, rain at 2 degC).")
+    parser.add_argument("--land-plant-water-stress", dest="land_plant_water_stress",
+                        choices=["soil", "hydraulics"],
+                        default=_EXPERIMENT_DEFAULTS.land_plant_water_stress,
+                        help="What holds leaves back in dry soil: 'soil' = the root zone's water "
+                        "between two limits; 'hydraulics' = CLM5's flow of water through roots, "
+                        "stem and leaves.")
+    parser.add_argument("--land-soil-water-scheme", dest="land_soil_water_scheme",
+                        choices=("reference", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_water_scheme,
+                        help="Retention and conductivity of soil water: the reference "
+                             "soil of each texture class (default), or CLM5's per "
+                             "layer with organic matter and supercooled water; the "
+                             "latter needs a soil start file made with it.")
     parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
                         choices=("sellers", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
@@ -1756,6 +1792,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Two-leaf canopy: columns per batch of the Newton "
                              "solve, 0 = one batch per GPU. Default: the land "
                              "CanopyConfig value.")
+    parser.add_argument("--land-canopy-compact-initial-passes",
+                        dest="land_canopy_compact_initial_passes", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_compact_initial_passes,
+                        help="Two-leaf canopy: Newton iterations over all columns "
+                             "before --land-canopy-compact-batch-size takes over. "
+                             "Default: the land CanopyConfig value.")
+    parser.add_argument("--land-canopy-compact-batch-size",
+                        dest="land_canopy_compact_batch_size", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_compact_batch_size,
+                        help="Two-leaf canopy: the columns still unsolved go on in "
+                             "batches of this size, up to --land-canopy-max-iters; "
+                             "0 = all iterate to the slowest. Same answers. "
+                             "Default: the land CanopyConfig value.")
+    parser.add_argument("--land-canopy-retry-steps",
+                        dest="land_canopy_retry_steps", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_retry_steps,
+                        help="Two-leaf canopy: a column left without a solution tries "
+                             "again from the best of this many CLM5-like steps (CLM5's "
+                             "limit is 40; 0 = off; needs "
+                             "--land-canopy-compact-batch-size). "
+                             "Default: the land CanopyConfig value.")
     parser.add_argument("--land-canopy-implicit-ground-flux",
                         dest="land_canopy_implicit_ground_flux",
                         action=argparse.BooleanOptionalAction,
@@ -2149,15 +2206,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "lost it (local) or evenly per mass over the column "
                              "CLUBB mixes, as in CAM (column). Default: the "
                              "scheme's own (local).")
+    parser.add_argument("--clubb-surface-stress", type=str, default=None,
+                        choices=("vector", "implicit"),
+                        dest="clubb_surface_stress",
+                        help="CLUBBConfig.surface_stress: the coupled surface "
+                             "stress acts as an explicit source over the whole "
+                             "step (vector) or as a drag on the new wind, as in "
+                             "CAM (implicit). Default: the scheme's own (vector).")
     parser.add_argument("--clubb-levels", type=str, default=None,
                         choices=("release", "cesm"),
                         dest="clubb_levels",
-                        help="CLUBBConfig.levels: how CLUBB reads the levels near "
-                             "the ground; cesm = as the release inside CESM 2.1 and "
-                             "2.2 (no damping of the heat and water flux above the "
-                             "lowest layer in stable air; cloud at the ground closed "
-                             "with the lowest layer's pressure), release = "
-                             "clubb_release. Default: the scheme's own (release).")
+                        help="CLUBBConfig.levels: which release of CLUBB is "
+                             "followed; cesm = the one inside CESM 2.1 and 2.2 (no "
+                             "damping of the heat and water flux above the lowest "
+                             "layer in stable air; cloud at the ground closed with "
+                             "the lowest layer's pressure; a trace of cloud water "
+                             "kept under a cloud base), release = clubb_release. "
+                             "Default: the scheme's own (release).")
     parser.add_argument("--clubb-rcm-supersat", type=str, default=None,
                         choices=("off", "cam21"),
                         dest="clubb_rcm_supersat",
@@ -3301,6 +3366,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="CAM6 MG2 accrete_rain_snow: snow collects rain "
                              "below freezing (pracs/npracs). Read only in the CAM6 "
                              "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--cam6-ozone-above-top",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults["cam6_ozone_above_top"],
+                        dest="cam6_ozone_above_top",
+                        help="Ozone above the model top by CAM6's rule: linearly in ln p to 0 "
+                             "at 0.5 hPa. Needs --rrtmgp-overhead-layer.")
     parser.add_argument("--morrison-mg2-cam-inputs",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -4351,6 +4422,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_snow_scheme=args.land_snow_scheme,
         land_snow_layers=args.land_snow_layers,
         land_snow_albedo_scheme=args.land_snow_albedo_scheme,
+        land_surface_water_scheme=args.land_surface_water_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
         land_soil_ice_impedance_exponent=args.land_soil_ice_impedance_exponent,
         land_soil_vg_air_entry_m=args.land_soil_vg_air_entry_m,
@@ -4361,6 +4433,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_soil_water_scheme=args.land_soil_water_scheme,
+        land_plant_water_stress=args.land_plant_water_stress,
+        land_rain_snow_split=args.land_rain_snow_split,
+        land_snow_ground_heat=args.land_snow_ground_heat,
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
@@ -4407,6 +4483,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         clubb_levels=args.clubb_levels,
         clubb_friction_heating=args.clubb_friction_heating,
+        clubb_surface_stress=args.clubb_surface_stress,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
@@ -4496,6 +4573,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
         morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
         morrison_mg2_cam_inputs=args.morrison_mg2_cam_inputs,
+        cam6_ozone_above_top=args.cam6_ozone_above_top,
         morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
         hetfrz_aerosol_file=args.hetfrz_aerosol_file,
         morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,
@@ -4517,6 +4595,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,
         land_canopy_solve_group=args.land_canopy_solve_group,
+        land_canopy_compact_initial_passes=args.land_canopy_compact_initial_passes,
+        land_canopy_compact_batch_size=args.land_canopy_compact_batch_size,
+        land_canopy_retry_steps=args.land_canopy_retry_steps,
         land_canopy_implicit_ground_flux=args.land_canopy_implicit_ground_flux,
         land_canopy_fallback_from_last_iterate=args.land_canopy_fallback_from_last_iterate,
         hines_total_rms_wind=(

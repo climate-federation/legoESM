@@ -51,6 +51,7 @@ from legoesm.atmosphere.physics.turbulence import louis as L
 from jax.test_util import check_grads
 
 from legoesm.atmosphere.physics.turbulence.config import LouisConfig
+from legoesm.atmosphere.physics.turbulence.surface_layer import latent_enthalpy_correction
 
 jax.config.update("jax_enable_x64", True)
 
@@ -244,9 +245,8 @@ def test_icon_unstable_sqrt_grad_at_neutral(dtype):
 
 def test_column_water_budget_closes(fx):
     """Column water (the solver's own layer mass rho*dz) changes by exactly the
-    surface moisture flux (interior flux-form diffusion, zero-flux top); the
-    column c_p*T + KE residual (theta-space heat diffusion with a surface-Exner
-    heat flux, a documented solver departure) is printed."""
+    surface moisture flux (interior flux-form diffusion, zero-flux top), and
+    column c_p*T + KE by exactly the surface heat flux."""
     out = _run(fx, {})
     T, q, p = fx["in_T"], fx["in_q"], fx["in_p_full"]
     rho = np.asarray(compute_rho(jnp.asarray(T), jnp.asarray(p), q_v=jnp.asarray(q)))
@@ -254,14 +254,17 @@ def test_column_water_budget_closes(fx):
     evap = np.asarray(out.evap_sfc)
     res_q = (np.sum(np.asarray(out.dq_v_dt) * dm, axis=1) - evap) / np.max(np.abs(evap))
     dt = float(fx["dt"])
+    heat_in = fx["in_shflx"] + np.asarray(latent_enthalpy_correction(
+        out.lhflx, out.evap_sfc, LouisConfig().surface))
     u, v = fx["in_u"], fx["in_v"]
     un, vn = u + dt * np.asarray(out.du_dt), v + dt * np.asarray(out.dv_dt)
     dke = 0.5 * (un ** 2 + vn ** 2 - u ** 2 - v ** 2) / dt
     res_e = (np.sum((constants.c_pd * np.asarray(out.dT_dt) + dke) * dm, axis=1)
-             - fx["in_shflx"]) / np.max(np.abs(fx["in_shflx"]))
+             - heat_in) / np.max(np.abs(fx["in_shflx"]))
     print("budget residual / max sfc flux: water %.2e, c_p T + KE %.2e"
           % (np.abs(res_q).max(), np.abs(res_e).max()))
     assert np.abs(res_q).max() <= TOL
+    assert np.abs(res_e).max() <= TOL
 
 
 def _tendency_grads(fx, dtype, cfg_kw):

@@ -548,7 +548,8 @@ def merge_land_restart_into_template(loaded, template, config=None):
     no mass is invented and pytree structure is preserved.
 
     With the run's ``config`` a restart without snow layers starts a layered pack from
-    its snow water; the template's layers belong to the template's snow.
+    its snow water, and one without the growth temperature of CLM5's plants takes that of
+    its soil; what the template holds belongs to the template's snow and soil.
 
     Mirrors the land-ml CHECKPOINT restore in ``model_driver`` (``template.
     _replace(**fields)``), with a shape check per field so a resolution /
@@ -581,12 +582,13 @@ def merge_land_restart_into_template(loaded, template, config=None):
             raise ValueError(
                 "land restart carries the snow-node temperature 'T_snow' but "
                 "this run has no snow thermal node; refusing to discard it.")
-        if (name == "W_canopy_snow" and arr is not None and ref is None
+        if (name in ("W_canopy", "W_canopy_snow") and arr is not None and ref is None
                 and np.any(np.asarray(arr) != 0.0)):
-            # Real snow mass with nowhere to go in a run without canopy snow.
+            # Real mass with nowhere to go in a run whose leaves do not hold it.
+            what = "rain" if name == "W_canopy" else "snow"
             raise ValueError(
-                "land restart carries intercepted canopy snow 'W_canopy_snow' but "
-                "this run has canopy snow off; refusing to discard that water.")
+                f"land restart carries {what} held on leaves ('{name}') but this run's "
+                f"leaves hold no {what}; refusing to discard that water.")
         if name == "canopy_x" and arr is None and ref is not None:
             # Old restart (vote 2026-12-12, codex/GLM/author A/A/A): load with the
             # template's all-NaN cache, i.e. today's cold start, and say so.
@@ -606,6 +608,12 @@ def merge_land_restart_into_template(loaded, template, config=None):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and template.TgC is not None
+            and getattr(loaded, "TgC", None) is None):
+        from legoesm.land.multilayer_land import growth_temperature_of_soil, has_clm5_plants
+        if has_clm5_plants(config):
+            merged = merged._replace(TgC=jnp.asarray(
+                growth_temperature_of_soil(merged.T_soil, config), template.TgC.dtype))
     if (config is not None and config.snow_scheme == "layered"
             and getattr(loaded, "snow_T_layers", None) is None):
         from legoesm.land.multilayer_land import seed_snow_layers
