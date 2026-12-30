@@ -225,3 +225,19 @@ def test_unknown_transport_is_refused():
         nh.SpectralCompressibleEulerModel(
             core.grid, core.hc, core.tm,
             core.model.config._replace(theta_vertical_transport="upwind"))
+
+
+def test_levels_that_cannot_be_checked_are_refused():
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
+    config = core.model.config._replace(theta_vertical_transport="upwind3",
+                                        dealiasing_fraction=0.0)
+
+    @jax.jit
+    def build(dz):
+        nh.SpectralCompressibleEulerModel(
+            core.grid, core.hc._replace(dz=dz), core.tm, config)
+        return dz
+
+    with pytest.raises(ValueError, match="uniform"):     # raised before the warning
+        build(core.hc.dz)

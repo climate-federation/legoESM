@@ -1489,13 +1489,14 @@ class SpectralCompressibleEulerModel:
             raise ValueError("spectral NH: theta_upwind_width_flux must be >= 0.")
         dz = height_coord.dz
         # numpy, not jnp: captured concrete levels stay concrete under an outer
-        # jit; levels passed in as traced arguments cannot be checked
+        # jit; levels passed in as traced arguments cannot be checked: refused
         if (self.config.theta_vertical_transport == "upwind3"
-                and not isinstance(dz, jax.core.Tracer)
-                and np.ptp(np.asarray(dz)) > 1e-5 * np.max(np.asarray(dz))):
+                and (isinstance(dz, jax.core.Tracer)
+                     or np.ptp(np.asarray(dz)) > 1e-5 * np.max(np.asarray(dz)))):
             raise ValueError(
                 "spectral NH: theta_vertical_transport='upwind3' needs uniform "
-                "levels (its interface values would distort a straight profile).")
+                "levels known at construction (its interface values would "
+                "distort a straight profile).")
         if (self._is_ws_rk3()
                 and not self.config.substep_horizontal_acoustic):
             raise ValueError(
