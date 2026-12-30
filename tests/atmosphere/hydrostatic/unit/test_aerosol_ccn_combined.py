@@ -326,12 +326,14 @@ def test_spectral_radiation_reads_the_aerosol_number(monkeypatch, nc_from_aeroso
 
 
 @pytest.mark.parametrize("model_type", ["nonhydrostatic", "plane", "mpas_nh"])
-def test_radiation_refuses_an_aerosol_number_it_cannot_read(model_type):
+def test_lanes_refuse_an_aerosol_number_they_cannot_read(model_type):
     from legoesm.atmosphere.physics.radiation.integration import make_radiation_physics
 
     with pytest.raises(ValueError, match="does not read the aerosol droplet number"):
         make_radiation_physics(RadiationConfig(scheme="gray"), model_type=model_type,
                                nc_from_aerosol=True)
+    with pytest.raises(ValueError, match="does not read the aerosol droplet number"):
+        make_microphysics_physics(_morrison_aerosol_config(), model_type, 300.0)
 
 
 def test_microphysics_and_radiation_share_one_droplet_number():

@@ -441,6 +441,13 @@ def make_microphysics_physics(
     if getattr(cloud_config, "cam6_carried_cover", False) and model_type != "mpas":
         raise ValueError("CloudConfig.cam6_carried_cover runs on the MPAS lane only; "
                          f"got model_type={model_type!r}.")
+    leaf = getattr(microphysics_config, microphysics_config.scheme, None)
+    if (model_type not in ("hydrostatic", "mpas", "spectral_pe")
+            and getattr(leaf, "nc_from_aerosol", False)
+            and not getattr(leaf, "predict_Nc", False)):
+        raise ValueError(
+            "nc_from_aerosol=True: the microphysics of model_type="
+            f"{model_type!r} does not read the aerosol droplet number.")
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
     elif gradient is not None:
