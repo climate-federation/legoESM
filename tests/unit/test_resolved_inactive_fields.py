@@ -7,6 +7,7 @@ pinned against the real kernel, with a control that the same fixture moves
 when the option that reads it is selected."""
 from __future__ import annotations
 
+import pytest
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -210,13 +211,15 @@ def test_clubb_mf_entrainment_frozen_unless_clubb_mf():
 @pytest.mark.parametrize("scheme", ["sundqvist", "cam6_clubb"])
 def test_constant_droplet_numbers_frozen_with_the_aerosol_number(scheme):
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.microphysics.arg_activation import ActivationConfig
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig
-    cl, shape = "atm.clouds.CloudConfig.", {"martin_pgam_slope", "martin_pgam_intercept", "pgam_max"}
+    cl = "atm.clouds.CloudConfig."
+    shape = {"martin_pgam_slope", "martin_pgam_intercept", "pgam_max"}
 
-    def frozen(aerosol):
+    def frozen(aerosol, activation="proxy"):
         cfg = _cfg()
-        micro = cfg.microphysics._replace(
-            morrison=cfg.microphysics.morrison._replace(nc_from_aerosol=aerosol))
+        micro = cfg.microphysics._replace(morrison=cfg.microphysics.morrison._replace(
+            nc_from_aerosol=aerosol, activation=ActivationConfig(scheme=activation)))
         return resolved_inactive_fields(cfg._replace(
             microphysics=micro, radiation=RadiationConfig(cloud_config=CloudConfig(scheme=scheme))),
             subgrid_orography=False)
@@ -225,3 +228,5 @@ def test_constant_droplet_numbers_frozen_with_the_aerosol_number(scheme):
     if scheme == "cam6_clubb":
         added |= {cl + f for f in shape}
     assert frozen(True) - frozen(False) == added
+    # "arg" can give no droplets, and then the constants act.
+    assert frozen(True, "arg") == frozen(False)

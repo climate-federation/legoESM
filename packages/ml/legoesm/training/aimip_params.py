@@ -1344,8 +1344,9 @@ def resolved_inactive_fields(physics_config, *,
     the size distribution) ``r_eff_ice``, which then only weights the floor's
     mass.
 
-    Droplet number from the aerosol (Morrison ``nc_from_aerosol``): it is above
-    the 1 per m3 fallback everywhere (``CCNFromAODConfig.n_ccn_min_cm3``), so
+    Droplet number from the aerosol (Morrison ``nc_from_aerosol``, activation
+    ``"proxy"``): it is above the 1 per m3 fallback everywhere
+    (``CCNFromAODConfig.n_ccn_min_cm3``; ``"arg"`` can give zero), so
     ``Nc_0`` and ``Nc_default`` are never read; under ``cam6_clubb`` the
     radius is MG2's and ``martin_pgam_slope``/``martin_pgam_intercept``/
     ``pgam_max`` are not either.
@@ -1368,7 +1369,8 @@ def resolved_inactive_fields(physics_config, *,
         resolve_warm_rain_scheme)
 
     out = set()
-    aerosol_number = aerosol_ccn_active(physics_config)
+    aerosol_number = (aerosol_ccn_active(physics_config)
+                      and physics_config.microphysics.morrison.activation.scheme == "proxy")
     if aerosol_number:
         out.add("atm.micro.MorrisonConfig.Nc_0")
     micro = getattr(physics_config, "microphysics", None)
