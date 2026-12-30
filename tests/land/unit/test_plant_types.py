@@ -202,7 +202,7 @@ def _layers(s):
     return SnowColumnState(s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers)
 
 
-@pytest.mark.parametrize("ground, heat", [("clm5", "shared"), ("sellers", "shared"), ("clm5", "own")])
+@pytest.mark.parametrize("ground, heat", [("clm5", "shared"), ("sellers", "shared"), ("clm5", "own"), ("sellers", "own")])
 @pytest.mark.parametrize("weather", ["cold", "melting", "rain"])
 def test_water_and_energy_close_with_snow_layers(weather, ground, heat):
     """RULE 0 with everything on: three plant types, snow and rain on their leaves, trees

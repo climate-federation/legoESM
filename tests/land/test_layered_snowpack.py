@@ -206,7 +206,7 @@ def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
         assert float(left[2]) == 0.0 and float(heat[2]) < float(draws[2])
 
 
-def _freezing_under_a_flux(canopy_skin, n=4800):
+def _freezing_under_a_flux(canopy_skin, own=False, n=4800):
     """Water on frozen ground under surface fluxes from -20 to 1500 W/m2, over no, little and
     much snow, one step: the solve with and without the water, and what a check needs.  The
     skin's cap is made narrow (1e-3 K), so that the heat of the water can cross it."""
@@ -222,7 +222,8 @@ def _freezing_under_a_flux(canopy_skin, n=4800):
     run = lambda **kw: solve_snow_soil_thermal(
         pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True,
         surface_conductance=jnp.full(n, lam), return_robin_flux=True,
-        T_snow_top_ref=ref, skin_ref=ref if canopy_skin else None, **kw)
+        T_snow_top_ref=ref, skin_ref=ref if canopy_skin else None,
+        to_snow=-80.0 * f * (1.0 - f) if own else None, **kw)
     dry, (Ts, Tg, robin, left) = run(), run(pond=(water, cover, 0.0))
     heat = RHO_W * constants.L_f * (water - left) / dt
     Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
@@ -236,19 +237,21 @@ def _freezing_under_a_flux(canopy_skin, n=4800):
                 dry_top=dry[0][:, 0], top=Ts[:, 0], swe=swe)
 
 
-@pytest.mark.parametrize("canopy_skin", [False, True])
-def test_heat_of_freezing_water_and_the_surface_flux_answer_each_other(canopy_skin):
+@pytest.mark.parametrize("canopy_skin, own", [(False, False), (True, False), (True, True)])
+def test_heat_of_freezing_water_and_the_surface_flux_answer_each_other(canopy_skin, own):
     """With a surface flux that depends on the temperature the freezing water has warmed: the
     column gains what the flux it took and the water give, the flux is the one of the final
     skin, held at freezing over melting snow, and the water gives what the final soil draws,
-    also where its heat takes the snow top, which gets less of the flux, off the cap."""
-    x = _freezing_under_a_flux(canopy_skin)
+    also where its heat takes the snow top, which gets less of the flux, off the cap.  ``own``:
+    also with surfaces of their own for snow and soil."""
+    x = _freezing_under_a_flux(canopy_skin, own)
     np.testing.assert_allclose(x["gained"], x["given"], rtol=1e-9, atol=1e-4)
     np.testing.assert_allclose(x["robin"], x["skin"], rtol=1e-7, atol=1e-7)
     np.testing.assert_allclose(x["heat"], x["draws"], rtol=1e-6, atol=1e-6)
     freezes = np.asarray(x["heat"]) > 5.0
     crosses = freezes & (np.asarray(x["swe"]) > 0) & (np.asarray(x["dry_top"]) > TF) & (np.asarray(x["top"]) < TF - 1e-3)
-    assert freezes.sum() > 1000 and (crosses.sum() > 5 or not canopy_skin), (freezes.sum(), crosses.sum())
+    # with surfaces of their own the soil's warmth takes nothing from the flux into the snow
+    assert freezes.sum() > 1000 and (crosses.sum() > 5 or own or not canopy_skin), (freezes.sum(), crosses.sum())
 
 
 def test_ice_joins_the_base_of_the_pack_with_its_mass_heat_and_thickness():

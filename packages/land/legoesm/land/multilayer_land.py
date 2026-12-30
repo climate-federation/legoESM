@@ -1203,9 +1203,10 @@ def _step_multilayer_land_impl(
         raise ValueError(f"Unknown MultiLayerLandConfig.snow_ground_heat "
                          f"{config.snow_ground_heat!r}; expected 'shared' or 'own'.")
     if config.snow_ground_heat == "own" and not (
-            layered and _sw_scheme == "clm5" and config.surface_scheme.implicit_ground_flux):
-        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered' and the two-leaf "
-                         "canopy with sw_scheme='clm5' and implicit_ground_flux")
+            layered and config.albedo_by_band and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            and _sw_scheme == "clm5" and config.surface_scheme.implicit_ground_flux):
+        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered', albedo_by_band and the "
+                         "two-leaf canopy with sw_scheme='clm5' and implicit_ground_flux")
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
         # advances soil thermal tentatively between passes.  These run before
@@ -1369,8 +1370,7 @@ def _step_multilayer_land_impl(
                     for x, soil, ground in zip(
                         (_light.par_ground, _light.sw_ground - _light.par_ground),
                         _soil_bands, _ground_bands))
-                if config.albedo_by_band:                     # an ice sheet has one brightness
-                    _to_snow = jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow)
+                _to_snow = jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow)     # it has one brightness
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
