@@ -326,8 +326,6 @@ def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
         visbeck=VisbeckConfig(enabled=False),
         treguier=_treguier,
         slope_scheme="centered",
-        # As NEMO (trazdf.F90): explicit, this term is unstable in the metre-thin top layers.
-        implicit_K33=cfg.implicit_vertical_mixing,
     )
 
 
@@ -468,6 +466,11 @@ def nemo_match_tripole_model_config(
             f"{cfg.A_h!r}, C_smag_lap={cfg.C_smag_lap!r}).")
     if physics is None:
         physics = _default_match_physics()
+    gm_redi = _nemo_match_gm_redi(cfg)
+    if gm_redi is not None and cfg.implicit_vertical_mixing:
+        # As NEMO (trazdf.F90): explicit, the vertical part of Redi is unstable in the
+        # metre-thin top layers.  The MPAS ocean has only the explicit form.
+        gm_redi = gm_redi._replace(implicit_K33=True)
     return LatLonCGridOceanConfig.from_flat(
         A_h=cfg.A_h,
         lateral_viscosity_mask_levels="per_level",
@@ -504,7 +507,7 @@ def nemo_match_tripole_model_config(
         bottom_drag_bg_velocity=cfg.bottom_drag_bg_velocity,
         freshwater_closure=cfg.freshwater_closure,
         normalize_freshwater=cfg.normalize_freshwater,
-        gm_redi=_nemo_match_gm_redi(cfg),
+        gm_redi=gm_redi,
         physics=physics,
     )
 

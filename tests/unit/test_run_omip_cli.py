@@ -1564,6 +1564,11 @@ def _latlon_bathy(**kw):
                          use_bathymetry=True, forcing_mode="jra55_do_tropical", **kw)
 
 
+def test_latlon_setup_puts_the_vertical_part_of_redi_into_the_implicit_solve():
+    for solve in (True, False):
+        assert _latlon_bathy(implicit_vertical_mixing=solve)[2].gm_redi.implicit_K33 is solve
+
+
 def test_latlon_setup_routes_shortwave_scheme_and_water_type():
     from legoesm.ocean.physics.surface_forcing.config import SurfaceForcingConfig
     sf = _latlon_bathy(water_type="IB", sw_scheme="jerlov_2band")[2].physics.surface_forcing
