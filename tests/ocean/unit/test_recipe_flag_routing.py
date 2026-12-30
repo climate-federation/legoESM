@@ -156,8 +156,11 @@ def test_run_omip_core2_keeps_the_explicit_form_when_it_is_named(monkeypatch, tr
         raise Built(k["gm_implicit_k33"])
 
     monkeypatch.setattr(run_omip, "_create_setup", seen)
-    with pytest.raises(Built, match="False"):
-        C.build_latlon_bathy(75, 5900.0, "unused.nc", gm_implicit_k33=False)
+    for flag in (None, True, False):            # None must arrive as None: the default
+        with pytest.raises(Built) as e:
+            C.build_latlon_bathy(75, 5900.0, "unused.nc", gm_implicit_k33=flag)
+        assert e.value.args[0] is flag
+    assert C._build_arg_parser().parse_args([]).gm_implicit_k33 is None
 
 
 def test_the_forced_driver_hands_the_option_to_both_builders():
@@ -182,6 +185,7 @@ def test_a_config_file_does_not_undo_the_choice():
     assert merge(keys, block, _old_block(), False) == block
     named = {**keys, "implicit_K33": False}
     assert merge(named, block, on, None) == merge(named, block, _old_block(), False) == block
+    assert merge({"implicit_K33": True}, on, _old_block(), None) == on
     assert merge({}, None, on, None) is None
     for args in ((named, block, on, True), ({}, None, on, False),
                  ({"implicit_K33": True}, on, _old_block(), False)):
@@ -209,9 +213,10 @@ def test_the_coupled_tripole_ocean_keeps_the_explicit_form_when_it_is_named(monk
     for flag in (True, False):
         cfg = CoupledConfig(tripole_mesh_path="unused.nc", ocean_dt_s=300.0,
                             **({} if flag else dict(tripole_gm_implicit_k33=False)))
-        with pytest.raises(Seen, match=str(flag)):
+        with pytest.raises(Seen) as e:
             D._init_tripole_dynamic_ocean(SimpleNamespace(
                 coupled_cfg=cfg, _build_tripole_ocean_config=seen))
+        assert e.value.args[0] is flag
 
 
 @pytest.mark.parametrize("script", ["run_tripole_20yr", "run_comparison_latlon"])
