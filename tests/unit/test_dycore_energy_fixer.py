@@ -260,12 +260,23 @@ def duo():
     return dyn, dyn.dcmip16_initial_state(n_tracers=3)
 
 
-def _duo_energy(col, st):
-    ph = col.sigma_coord.pressure_at_half(st.p_s.data)
+def _duo_columns(field6):
+    ci = slice(DUO_NG, DUO_NG + DUO_N)
+    return jnp.reshape(jnp.asarray(field6)[:, ci, ci], (-1, DUO_KM))
+
+
+def _duo_column_energy(st):
+    """[J/m^2] on the state's own layer masses, which rain takes off the
+    hybrid coordinate until the next remap."""
     ke = 0.5 * (st.u.data ** 2 + st.v.data ** 2)
-    e = dycore_column_energy(st.T.data, ke, ph[..., 1:] - ph[..., :-1],
-                             st.phis.data, st.p_s.data)
-    return float(jnp.sum(e * jnp.asarray(col.mesh.areaCell)))
+    return dycore_column_energy(st.T.data, ke,
+                                _duo_columns(st.native["state"]["delp"]),
+                                st.phis.data, st.p_s.data)
+
+
+def _duo_energy(col, st):
+    return float(jnp.sum(_duo_column_energy(st)
+                         * jnp.asarray(col.mesh.areaCell)))
 
 
 def _zero_physics(state, mesh, coord, phys_state=None, forcing=None):
@@ -273,7 +284,8 @@ def _zero_physics(state, mesh, coord, phys_state=None, forcing=None):
     z2 = jnp.zeros_like(state.p_s.data)
     f = lambda like, nm: like.replace(data=jnp.zeros_like(like.data), name=nm)  # noqa: E731
     return HydrostaticTendencies(
-        du_dt=f(state.u, "du"), dv_dt=f(state.v, "dv"), dT_dt=f(state.T, "dT"),
+        du_dt=f(state.u, "du"), dT_dt=f(state.T, "dT"),
+        dv_dt=None if state.v is None else f(state.v, "dv"),
         dp_s_dt=state.p_s.replace(data=z2, name="dps"),
         dphis_dt=state.phis.replace(data=z2, name="dphis"))
 
@@ -291,6 +303,246 @@ def test_duo_column_step_conserves_total_energy_with_the_fixer(duo, physics):
         rel[fixer] = (_duo_energy(col, s1) - e0) / e0
     assert abs(rel[False]) > 1e-10, rel        # non-vacuous
     assert abs(rel[True]) < 1e-13, rel
+
+
+def _move_vapour(layer_rates, charge=0.0):
+    """Physics that only moves water: ``{layer: kg/m^2/s}`` of vapour (a
+    negative sum is rain out, a positive one evaporation in), and books
+    ``charge`` [W/m^2] of heat in the lowest layer, as the coupler's charge
+    for the heat of the water arrives (#3157)."""
+    def physics(state, mesh, coord, phys_state=None, forcing=None):
+        dp = coord.layer_thickness_dp(state.p_s.data)
+        rate = jnp.zeros_like(dp)
+        for k, r in layer_rates.items():
+            rate = rate.at[..., k].set(r * constants.g / dp[..., k])
+        q_v = state.tracers["q_v"]
+        heat = jnp.zeros_like(dp).at[..., -1].set(
+            charge * constants.g / (constants.c_pd * dp[..., -1]))
+        return _zero_physics(state, mesh, coord)._replace(
+            dT_dt=state.T.replace(data=heat, name="dT"),
+            tracer_tendencies={"q_v": q_v.replace(data=rate, name="dq_v")})
+    return physics
+
+
+def _heat_above_freezing(T, ke, dp):
+    """Column energy [J/m^2] counted from water and air at 0 degC, without
+    the height energy, which the water has on both sides of the surface."""
+    return jnp.sum((constants.c_pd * (T - constants.T_freeze) + ke) * dp,
+                   axis=-1) / constants.g
+
+
+_MM_PER_DAY = 1.0 / 86400.0                                      # [kg/m^2/s]
+
+
+@pytest.mark.parametrize("water, charge", [
+    ("falls inside", 0.0), ("leaves", 0.0), ("enters", 0.0), ("cycle", 0.0),
+    ("leaves", -40.0), ("enters", 40.0), ("kessler", 0.0)])
+def test_duo_column_energy_closes_when_physics_moves_water(duo, water, charge):
+    """FV3's update moves water at unchanged temperature, so the energy of
+    the layer it arrives in comes for nothing, and leaves for nothing with
+    the rain.  Over the physics the energy of EVERY column, counted from
+    0 degC, may change by the heat the physics booked and by nothing else.
+
+    FV3's update alone fails in every case with 3 mm/day; a fixer that starts
+    from the hybrid coordinate's masses closes only the water that stays
+    inside the column, one step late."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
+        FV3DuoDynamicsModel)
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig)
+    from legoesm.atmosphere.physics.microphysics.integration import (
+        make_microphysics_physics)
+    from legoesm.core.fv3_native_physics_coupling import moist_cp_warm_rain
+    from legoesm.grids.fv3_native_gridstruct import (
+        FV3_C_LIQ, FV3_CP_AIR, FV3_CP_VAPOR)
+    dt, rate, low = 600.0, 3.0 * _MM_PER_DAY, DUO_KM - 1
+    moves = {"falls inside": {1: -rate, 3: rate}, "leaves": {1: -rate},
+             "enters": {low: rate}, "cycle": {1: -rate, low: rate}}.get(water)
+    physics = (_move_vapour(moves, charge) if moves else make_microphysics_physics(
+        MicrophysicsConfig(scheme="kessler"), "mpas", dt=dt))
+    dyn = FV3DuoDynamicsModel(duo[0].grid, duo[0].config._replace(moist=True))
+    ic = dyn.dcmip16_initial_state(n_tracers=3)
+    aloft = jnp.zeros_like(ic["q"][0]).at[..., 1:3].set(1e-3)
+    rain = aloft if water == "kessler" else 0.0 * aloft
+    dynamics, col = (FV3DuoColumnModel(dyn, energy_fixer=True)
+                     for _ in range(2))
+    area = jnp.asarray(col.mesh.areaCell)
+
+    def total(per_column):
+        return float(jnp.sum(per_column * area))
+    s0 = col.from_bundle({**ic, "q": [ic["q"][0] + aloft, rain, rain]})
+    for step in range(1, 8):
+        e0 = _duo_energy(col, s0)
+        s1 = dynamics.step(dynamics.from_bundle(s0.native), dt)
+        s2 = col.step(s0, dt, physics_fn=physics)
+        m1, m2 = (_duo_columns(s.native["state"]["delp"]) for s in (s1, s2))
+        q_v1 = s1.tracers["q_v"].data
+        q_v, q_c, q_r = (s2.tracers[k].data for k in ("q_v", "q_c", "q_r"))
+        cvm = moist_cp_warm_rain(q_v, q_c, q_r, cp_air=FV3_CP_AIR,
+                                 cp_vapor=FV3_CP_VAPOR, c_liq=FV3_C_LIQ)
+        # FV3 warms on the heat capacity of moist air: c_pd / cvm of the heat
+        booked = constants.c_pd / cvm[:, -1] * charge * dt
+        if water == "kessler":
+            booked = (constants.c_pd / cvm * constants.L_v * (
+                q_v1 - q_v * m2 / m1) * m1).sum(axis=-1) / constants.g
+        e1, e2 = (_heat_above_freezing(
+            s.T.data, 0.5 * (s.u.data ** 2 + s.v.data ** 2), m)
+            for s, m in ((s1, m1), (s2, m2)))
+        tol = 1e-13 * float(_duo_column_energy(s1).max())
+        assert moves or float(jnp.abs(booked).max()) > 1e6 * tol, step
+        # the dynamics close over the globe, the physics in every column
+        assert abs(total(_duo_column_energy(s1)) / e0 - 1.0) < 1e-13, step
+        np.testing.assert_allclose(e2 - e1, booked, rtol=0, atol=10 * tol,
+                                   err_msg=str(step))
+        np.testing.assert_allclose(s2.u.data, s1.u.data, atol=1e-11)
+        np.testing.assert_allclose(s2.v.data, s1.v.data, atol=1e-11)
+        if moves:       # by one dT per column, on the prescribed masses
+            warming = s2.T.data - s1.T.data
+            if not charge:
+                np.testing.assert_allclose(warming, warming[:, :1].repeat(
+                    DUO_KM, axis=1), rtol=0, atol=1e-11)
+            moved = np.zeros(DUO_KM)
+            moved[list(moves)] = [r * dt for r in moves.values()]
+            np.testing.assert_allclose(
+                (m2 - m1) / constants.g, np.broadcast_to(moved, m1.shape),
+                rtol=0, atol=1e-11)
+        else:           # the column loses the rain the scheme reports
+            np.testing.assert_allclose(
+                (m1 - m2).sum(axis=-1) / constants.g,
+                col._sfc_diag[2].data * dt, rtol=0, atol=1e-10)
+        s0 = s2
+
+
+_PS_WATER = {"leaves": {3: -1.0}, "enters": {NLEV - 1: 1.0},
+             "cycle": {3: -1.0, NLEV - 1: 1.0}, "falls inside": {2: -1.0, 6: 1.0}}
+
+
+def _water_books(lane, mpas, moves, charge, fixer=True):
+    """``(gain, p_s change, energy the water took along)`` per column over one
+    step of a ``p_s`` lane: with the physics of ``moves`` [3 mm/day] against
+    physics that does nothing."""
+    runs = []
+    for fn in (_zero_physics, _move_vapour(
+            {k: 3.0 * r * _MM_PER_DAY for k, r in moves.items()}, charge)):
+        if lane == "mpas":
+            mesh, sigma, s0 = mpas
+            s0 = s0._replace(tracers={"q_v": s0.T.replace(
+                data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
+            s = _mpas_model(mesh, sigma, fixer, fix_mass=True).step(
+                s0, DT, physics_fn=fn)
+            runs.append((s.T.data, kinetic_energy_cell_3d(s.u.data, mesh),
+                         s.p_s.data))
+        else:
+            from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+                latlon_trisk_kinetic_energy)
+            from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+                latlon_face_ke_weights)
+            grid, sigma, s0 = _latlon_setup()
+            # smooth: grid-scale noise at the poles amplifies the round-off
+            # between the two compiled steps
+            s0 = s0._replace(
+                u=jnp.full_like(s0.u, 10.0), v=0.0 * s0.v, phis=0.0 * s0.phis,
+                p_s=jnp.full_like(s0.p_s, 1.0e5),
+                T=jnp.broadcast_to(s0.T.mean(1, keepdims=True), s0.T.shape),
+                tracers={"q_v": jnp.full_like(s0.T, 0.01)})
+            s = _latlon_step(grid, sigma, s0, fixer, fn, fix_mass=True,
+                             vertical_form=lane.split()[1])
+            ke = (latlon_trisk_kinetic_energy(
+                s.u, s.v, *latlon_face_ke_weights(grid), jnp.asarray(grid.area))
+                if lane == "latlon as83" else 0.5 * (
+                    (0.5 * (s.u[:, 1:] + s.u[:, :-1])) ** 2
+                    + (0.5 * (s.v[1:] + s.v[:-1])) ** 2))
+            runs.append((s.T, ke, s.p_s))
+    dp = [sigma.layer_thickness_dp(r[2]) for r in runs]
+    e = [_heat_above_freezing(T, ke, m) for (T, ke, _), m in zip(runs, dp)]
+    return (np.asarray(e[1] - e[0]), np.asarray(runs[1][2] - runs[0][2]),
+            np.asarray(_heat_above_freezing(*runs[1][:2], dp[1] - dp[0])))
+
+
+@pytest.mark.parametrize("water", list(_PS_WATER))
+@pytest.mark.parametrize("charge", [0.0, 40.0], ids=["uncoupled", "coupled"])
+@pytest.mark.parametrize("lane", ["mpas", "latlon as83", "latlon legacy"])
+def test_the_air_keeps_no_energy_of_the_water(mpas, fp64_policy, lane, charge,
+                                              water):
+    """Rain and evaporation change ``p_s`` at unchanged temperature.  Counted
+    from 0 degC every column may gain only the heat that was booked: nothing
+    where no partner is charged (prescribed sea surface, slab ocean, land),
+    the coupler's charge where there is one."""
+    gain, dp_s, _ = _water_books(lane, mpas, _PS_WATER[water], charge)
+    kg = 3.0 * _MM_PER_DAY * DT * sum(_PS_WATER[water].values())
+    np.testing.assert_allclose(dp_s, constants.g * kg, rtol=0, atol=1e-7)
+    # round-off of the column's whole energy; the defect is c_pd (T - T_freeze)
+    # of 0.02 kg, some 100 J/m^2
+    np.testing.assert_allclose(gain, charge * DT, rtol=0, atol=2e-2)
+
+
+@pytest.mark.parametrize("lane", ["mpas", "latlon as83", "latlon legacy"])
+def test_without_the_energy_fixer_the_water_keeps_its_energy(
+        mpas, fp64_policy, lane):
+    """FV3's form: what the rain takes along is what the air is short of."""
+    gain, _, carried = _water_books(lane, mpas, _PS_WATER["leaves"], 0.0,
+                                    fixer=False)
+    assert np.abs(carried).max() > 400.0
+    np.testing.assert_allclose(gain, carried, rtol=0, atol=2e-2)
+
+
+def test_water_mass_energy_dT_gradient_and_zero_point():
+    """The closed form: exact derivative, and nothing for water at 0 degC."""
+    from legoesm.core.conservation import water_mass_energy_dT
+    rng = np.random.default_rng(4)
+    dp0 = jnp.asarray(rng.uniform(5e3, 2e4, (3, 6)))
+    dp1 = dp0 * (1.0 + jnp.asarray(rng.uniform(-1e-2, 1e-2, (3, 6))))
+    T = jnp.asarray(rng.uniform(210.0, 300.0, (3, 6)))
+    ke = jnp.asarray(rng.uniform(0.0, 400.0, (3, 6)))
+    dT = water_mass_energy_dT(T, ke, dp0, dp1)
+    assert dT.shape == (3, 1) and float(jnp.abs(dT).max()) > 1e-3
+    np.testing.assert_allclose(
+        _heat_above_freezing(T + dT, ke, dp1) - _heat_above_freezing(T, ke, dp0),
+        _heat_above_freezing(T, ke, dp0) * 0.0, rtol=0, atol=1e-6)
+    still = water_mass_energy_dT(jnp.full_like(T, constants.T_freeze), 0.0 * ke,
+                                 dp0, dp1)
+    np.testing.assert_array_equal(np.asarray(still), 0.0)
+    from jax.test_util import check_grads
+    check_grads(water_mass_energy_dT, (T, ke, dp0, dp1), order=2, modes=["rev"],
+                rtol=1e-6)
+
+
+def test_a_pressure_tendency_without_water_returns_nothing(mpas):
+    """``dp_s_dt`` is not water: the rule must not read it as rain."""
+    mesh, sigma, s0 = mpas
+    s0 = s0._replace(tracers={"q_v": s0.T.replace(
+        data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
+    model, T, p_s = _mpas_model(mesh, sigma, True), [], []
+    for tr, dp_s in (({}, 0.0), ({}, 10.0), (None, 10.0)):
+        def push(state, mesh, coord, phys_state=None, forcing=None):
+            t = _zero_physics(state, mesh, coord)
+            return t._replace(tracer_tendencies=tr, dp_s_dt=t.dp_s_dt.replace(
+                data=t.dp_s_dt.data + dp_s / DT))
+        s = model.step(s0, DT, physics_fn=push)
+        T.append(np.asarray(s.T.data)); p_s.append(np.asarray(s.p_s.data))
+    for p in p_s[1:]:
+        np.testing.assert_allclose(p - p_s[0], 10.0, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(T[1], T[0], rtol=0, atol=1e-11)
+    np.testing.assert_allclose(T[2], T[0], rtol=0, atol=1e-11)
+
+
+def test_mpas_step_is_differentiable_in_the_rain(mpas):
+    mesh, sigma, s0 = mpas
+    s0 = s0._replace(tracers={"q_v": s0.T.replace(
+        data=jnp.full_like(s0.T.data, 0.01), name="q_v")})
+    model = _mpas_model(mesh, sigma, True)
+
+    def rain(state, mesh, coord, phys_state=None, forcing=None):
+        return _move_vapour({3: forcing["rate"]})(state, mesh, coord)
+
+    def warmth(rate):
+        s = model.step_pure(s0, DT, rain, forcing={"rate": rate})[0]
+        return jnp.sum(s.T.data * mesh.areaCell[:, None]) / jnp.sum(mesh.areaCell)
+    r, h = -1e-3, 1e-4
+    g = float(jax.grad(warmth)(r))
+    fd = (float(warmth(r + h)) - float(warmth(r - h))) / (2 * h)
+    assert abs(g) > 1e-3 and abs(g / fd - 1.0) < 1e-5, (g, fd)
 
 
 # ---------------------------------------------------------------------------
@@ -411,13 +663,13 @@ def _spy_lid_work(monkeypatch, grid):
 
 
 def _latlon_step(grid, sigma, state, fixer, physics_fn=None, fix_mass=False,
-                 target_mass=None):
+                 target_mass=None, **form):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, CGridLatLonPrimitiveEquationModel)
     # viscosity ON (the sink the fixer closes); no mass fixer, so the step's
     # only energy change is the dynamics window's (plus the physics)
     cfg = CGridLatLonPrimitiveEquationConfig(A_h=1.0e5, fix_mass=fix_mass,
-                                             energy_fixer=fixer)
+                                             energy_fixer=fixer, **form)
     model = CGridLatLonPrimitiveEquationModel(grid, sigma, cfg, dt=DT)
     return model._step_cgrid(state, DT, target_mass, physics_fn, None)[0]
 

@@ -668,8 +668,16 @@ class FV3DuoColumnModel:
         on the compute window by the uniform ``dT`` [K, +warming] of
         :func:`legoesm.core.conservation.energy_fixer_dT`, which restores
         the column energy (``dycore_column_energy``, cell-centre KE of the
-        physics-facing A-grid winds, ``dp`` from the hybrid coordinate) of
-        ``bundle_pre``.  Reductions over every column (GSPMD-global).
+        physics-facing A-grid winds) of ``bundle_pre``.  Reductions over
+        every column (GSPMD-global).
+
+        The layer masses are the state's own ``delp``, as in FV3's fixer
+        (``compute_total_energy``, fv_mapz.F90:1147), not the hybrid
+        coordinate's for its ``p_s``: physics that moves water between
+        layers (rain) leaves ``bundle_pre`` off the coordinate until the
+        next remap.  The energy the water's moves take along is returned in
+        the physics update (:func:`legoesm.core.conservation.
+        water_mass_energy_dT`), so this window holds the dynamics alone.
 
         The per-column deficit ``e_pre - e_post`` is formed BEFORE the
         global reduction (as ``gridded_energy_fixer_dT`` does): the two
@@ -683,20 +691,21 @@ class FV3DuoColumnModel:
             conservation_accumulator, dycore_column_energy, energy_fixer_dT)
         acc = conservation_accumulator()
         area = jnp.asarray(self.mesh.areaCell, dtype=acc)
+        ci = slice(self.ng, self.ng + self.n)
 
-        def _col(cols):
-            ph = self.sigma_coord.pressure_at_half(cols.p_s.data)
-            dp = ph[..., 1:] - ph[..., :-1]
+        def _col(cols, faces):
+            dp = self._pin(jnp.reshape(faces["state"]["delp"][:, ci, ci],
+                                       cols.T.data.shape), self._col_sharding)
             ke = 0.5 * (cols.u.data ** 2 + cols.v.data ** 2)
             e = dycore_column_energy(cols.T.data, ke, dp, cols.phis.data,
                                      cols.p_s.data)
             return e, jnp.sum(dp.astype(acc), axis=-1) / constants.g
 
-        e0, _ = _col(self._view3(bundle_pre)[0])
-        e1, m1 = _col(cols)
+        cols_pre, _, faces_pre = self._view3(bundle_pre)
+        e0, _ = _col(cols_pre, faces_pre)
+        e1, m1 = _col(cols, faces)
         dT = energy_fixer_dT(jnp.sum((e0 - e1) * area), 0.0,
                              jnp.sum(m1 * area))
-        ci = slice(self.ng, self.ng + self.n)
         st = dict(faces["state"])
         st["pt"] = jnp.asarray(st["pt"]).at[:, ci, ci].add(
             dT.astype(st["pt"].dtype))
@@ -825,6 +834,24 @@ class FV3DuoColumnModel:
             getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
+        if q_dt_c and bundle_pre is not None:      # = the energy fixer is on
+            # KNOWN DIFFERENCE from FV3, which leaves the energy of the moved
+            # water in the air.  With energy_fixer=False (and in
+            # apply_column_physics, the closed lane's rain) this lane is
+            # FV3's own update, held against the closed lane to 1e-12
+            from legoesm.core.conservation import water_mass_energy_dT
+            ci = slice(self.ng, self.ng + self.n)
+            dT = water_mass_energy_dT(
+                out_cols.T.data,
+                0.5 * (out_cols.u.data ** 2 + out_cols.v.data ** 2),
+                *(jnp.reshape(x["delp"][:, ci, ci], out_cols.T.data.shape)
+                  for x in (faces["state"], st)))
+            pt = st["pt"].at[:, ci, ci].add(
+                self._faces(dT).astype(st["pt"].dtype))
+            new_bundle = self._rejoin(bundle, faces, {**st, "pt": pt}, press, q)
+            out_cols = out_cols._replace(native=new_bundle, T=out_cols.T.replace(
+                data=self._pin(jnp.reshape(pt[:, ci, ci], out_cols.T.data.shape),
+                               self._col_sharding)))
         if mom_in is None:
             return out_cols, phys_out, sfc_diag
         # momentum budget: every term a wind change over THIS step / dt
