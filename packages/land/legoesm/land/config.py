@@ -332,6 +332,12 @@ class MultiLayerLandConfig(NamedTuple):
     # ramp (0 = CLM5's straight one).
     rain_snow_split: str = "air"
     rain_snow_split_width: float = 0.1
+    # Heat of ground that snow covers in part (layered snowpack).  "shared" = snow and bare
+    # soil get the ground's mean flux per area.  "own" = each absorbs the sunlight of its own
+    # brightness and exchanges heat at its own temperature, as CLM5 (hs_top_snow, hs_soil).
+    # Known differences to CLM5: vapour leaves both parts at the ground's mean rate, no light
+    # passes through thin snow into the soil, snow under 1 cm keeps layers of its own.
+    snow_ground_heat: str = "shared"
 
 
 def resolve_land_config(land_mode: str, land_config=None):

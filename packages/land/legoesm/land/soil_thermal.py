@@ -829,6 +829,7 @@ def solve_snow_soil_thermal(
     return_robin_flux: bool = False,
     skin_ref: jnp.ndarray | None = None,
     pond: tuple | None = None,
+    to_snow: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, ...]:
     """ONE implicit (backward-Euler) heat solve of a snowpack stacked on the soil.
 
@@ -874,6 +875,13 @@ def solve_snow_soil_thermal(
     the soil stays below freezing.  ``smoothing``: width [K] of its onset and relative band of
     its limit.
 
+    ``to_snow`` [W/m^2, cell mean]: pack and bare soil each have their OWN surface (CLM5
+    ``hs_top_snow``, ``hs_soil``).  ``to_snow`` is what the pack takes beyond ``f*G`` and the
+    bare soil gives up (sunlight; negative, for snow is the brighter), and with ``skin_ref`` the
+    flux into each part falls with that part's temperature (the pack's capped at freezing),
+    ``G - lambda (T_part - skin_ref)``: their area mean is the flux over the blended skin.  Only
+    the division changes, the column receives the same heat at the same skin.
+
     Returns ``(T_snow_new (ncol, ns), T_soil_new (ncol, nlayers))``, with
     ``return_robin_flux`` the step-mean Robin term [W/m^2] as well: the column
     received ``G_surface`` minus it (zero without ``surface_conductance``); with ``pond``
@@ -912,8 +920,15 @@ def solve_snow_soil_thermal(
         diag = diag.at[:, :ns].add(coeff[:, :ns])
         rhs = jnp.concatenate([C_snow * T_s / dt_sub, r_soil], axis=-1)
         G_split = jnp.zeros_like(rhs).at[:, 0].set(f_snow).at[:, ns].set(1.0 - f_snow)
+        if to_snow is not None:
+            rhs = rhs.at[:, 0].add(to_snow).at[:, ns].add(-to_snow)
         if skin_ref is None:
             rhs = rhs + G_split * G_surface[:, None]
+        elif to_snow is not None:      # the bare soil's own surface; the pack's is solved below
+            lam_g = (1.0 - f_snow) * surface_conductance
+            diag = diag.at[:, ns].add(lam_g)
+            rhs = rhs.at[:, ns].add((1.0 - f_snow) * G_surface + lam_g * skin_ref)
+            G_split = jnp.zeros_like(rhs).at[:, 0].set(1.0)
         if surface_conductance is not None and skin_ref is None:
             lam_s = f_snow * surface_conductance
             lam_g = (1.0 - f_snow) * surface_conductance
@@ -927,12 +942,15 @@ def solve_snow_soil_thermal(
         T_new = thomas_solve(a, diag, c, rhs)
         if skin_ref is not None:
             dT_dG = thomas_solve(a, diag, c, G_split)
+            # one flux over the blended skin, or the pack's own over its top
+            _surface = ((G_surface, surface_conductance, f_snow) if to_snow is None else
+                        (f_snow * G_surface, f_snow * surface_conductance, jnp.ones_like(f_snow)))
 
             def _skin_flux(T):
                 return robin_ground_flux(
-                    G_surface, surface_conductance, skin_ref,
+                    *_surface[:2], skin_ref,
                     lambda g: (T[:, 0] + g * dT_dG[:, 0], T[:, ns] + g * dT_dG[:, ns]),
-                    f_snow, thermal_config.snow_skin_cap_width_K)[0]
+                    _surface[2], thermal_config.snow_skin_cap_width_K)[0]
             G = _skin_flux(T_new)
         if pond is not None:
             answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
@@ -958,6 +976,8 @@ def solve_snow_soil_thermal(
                 G = _skin_flux(T_new)
         if skin_ref is not None:
             T_new = T_new + G[:, None] * dT_dG
+            if to_snow is not None:
+                G = G + (1.0 - f_snow) * G_surface - lam_g * (T_new[:, ns] - skin_ref)
             robin = robin + (G_surface - G) / n_substeps
         elif surface_conductance is not None:
             robin = robin + (lam_s * (T_new[:, 0] - T_ref)

@@ -307,6 +307,7 @@ land_soil_water_scheme: clm5
 # 8.0 W/m2, of the leaves 7.3 and 7.1, of the ground 9.6 and 5.9, sensible heat 8.1 and 7.3;
 # April: evaporation 7.5 and 5.0, leaves 4.1 and 3.8, ground 7.1 and 4.2.
 land_plant_water_stress: hydraulics
+land_snow_ground_heat: own             # snow and the bare soil beside it take their own sunlight and heat
 land_rain_snow_split: clm5             # by the air temperature: snow at 0 degC, rain at 2 degC
 land_snow_scheme: layered
 land_snow_layers: clm5
