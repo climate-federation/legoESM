@@ -5,7 +5,7 @@ photosynthesis and temperature.  A year of all places through the hourly model w
 card most of an hour, the pools alone take a few processor cores a second.  So plant parameters can be fitted here
 first, with the photosynthesis of the hourly model written as
 
-    GPP = potential(day, place) * (1 - exp(-0.5 LAI)) * capacity^0.45 * slope^0.15
+    GPP = potential(day, place) * (1 - exp(-0.5 LAI)) * capacity^0.65 * slope^0.08
 
 (LAI of the plant-covered part, capacity and slope: ``leaf_capacity_scale`` and ``stomatal_slope_scale``).  The
 potential comes from the daily means of an hourly run, whatever its parameters
@@ -49,10 +49,10 @@ __physics_contract__ = {
     "idealized_test": "tests/land/unit/test_daily_year.py",
 }
 
-# --- response of monthly photosynthesis in the hourly model (five free runs, 4,692 places: 96 to 99.9 % of the changes) ---
-_EXTINCTION = 0.5                 # of light in the leaves, per LAI [1]
-_CAPACITY_POWER = 0.45            # with the slope's: .5 along the move of both that the runs share
-_SLOPE_POWER = 0.15
+# --- response of a year's photosynthesis in the hourly model with leaf area held (74 places spread over the land, 2001) ---
+_EXTINCTION = 0.5                 # of light in the leaves, per LAI [1]: with .8 of the leaves photosynthesis x .892, by this law x .895
+_CAPACITY_POWER = 0.65            # for capacity x 1.2; .6 in the tropics, .8 in boreal forests, .55 to .80 at 80 % of the places
+_SLOPE_POWER = 0.08               # for slope x 1.2; -.01 to .14 at 80 % of the places
 # --- numerics ---
 _SHORTEST_PART = 1e-6             # of a day, so that the light of a polar night and the dark of a polar day last no time but divide nothing by zero
 _BARE = 1e-3                      # LAI below which a run says nothing about the potential

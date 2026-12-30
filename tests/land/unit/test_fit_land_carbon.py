@@ -771,7 +771,7 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     ex, place, run, _ = daily_world(tmp_path)
     potential, light, ground, rain = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
-    np.testing.assert_allclose(potential * -np.expm1(-.5 * run['LAI']) * capacity ** .45 * slope ** .15, run['GPP'], rtol=1e-6)
+    np.testing.assert_allclose(potential * -np.expm1(-.5 * run['LAI']) * capacity ** .65 * slope ** .08, run['GPP'], rtol=1e-6)
     np.testing.assert_array_equal(light, run['sunlit'])
     np.testing.assert_allclose(ground[2:], np.array([300., 290.])[None, :, None] * np.ones((363, 2, 5)), rtol=1e-12)
     np.testing.assert_allclose(ground[:2, :, 0], [[290., 290.], [300., 300.]], rtol=1e-12)                          # without sun or night both parts have the day's

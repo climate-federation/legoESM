@@ -36,7 +36,7 @@ def test_two_steps_a_day_give_what_hourly_steps_give():
     def hourly(pools):
         def step(pools, xs):
             d, k = xs
-            full = POTENTIAL[d] * -jnp.expm1(-0.5 * pools.C_fol / CONFIG.LCMA) * CONFIG.leaf_capacity_scale ** 0.45 * CONFIG.stomatal_slope_scale ** 0.15
+            full = POTENTIAL[d] * -jnp.expm1(-0.5 * pools.C_fol / CONFIG.LCMA) * CONFIG.leaf_capacity_scale ** 0.65 * CONFIG.stomatal_slope_scale ** 0.08
             pools, _ = step_carbon(pools, jnp.zeros(3), jnp.asarray(GROUND)[k, d], jnp.zeros(3), jnp.zeros(3), LAT, d + k / 24, rain[d], CONFIG,
                                    3600.0, gpp_override=full * shine[k, d] / shine[:, d].mean(0) / SECONDS_PER_DAY)
             return pools, None
@@ -62,7 +62,7 @@ def test_what_the_pools_lose_is_the_co2_that_leaves():
 def test_the_potential_gives_the_photosynthesis_back():
     lai, capacity, slope = jnp.array([4.0, 0.3, 1e-6]), jnp.array([0.7, 1.4, 1.0]), jnp.array([1.1, 0.8, 1.0])
     potential = potential_photosynthesis(jnp.array([7.0, 1.0, 0.0]), lai, capacity, slope)
-    np.testing.assert_allclose(potential * -np.expm1(-0.5 * lai) * capacity ** 0.45 * slope ** 0.15, [7.0, 1.0, 0.0], rtol=1e-12)
+    np.testing.assert_allclose(potential * -np.expm1(-0.5 * lai) * capacity ** 0.65 * slope ** 0.08, [7.0, 1.0, 0.0], rtol=1e-12)
     assert np.all(np.isfinite(jax.grad(lambda a: potential_photosynthesis(jnp.ones(3), a, capacity, slope).sum())(lai)))
 
 
