@@ -134,23 +134,18 @@ def test_air_land_river_and_outside_sea_close_in_every_column(air, name, case): 
 
 
 # --- the same heat as with an ocean that keeps its water --------------------------------------
-@pytest.mark.parametrize("lane", ["owned", "shared"])
-def test_the_air_gets_the_same_from_a_prescribed_sea_a_slab_and_the_3d_ocean(lane):
+def test_the_air_gets_the_same_from_a_prescribed_sea_a_slab_and_the_3d_ocean():
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
-    from tests.unit.test_coupled_water_heat import _coupler_owned
-    d, _, _, _, wet = _driver(lane)
+    d, _, _, _, wet = _driver("owned")
     _, f = _weather(d)
     aux = {k: v * wet for k, v in d._atm._carry_aux.items()}      # nothing falls beside the sea
     d._atm._carry_aux = aux
     forcing = SimpleNamespace(precip_total=f["rain"] + f["snow"], precip_snow=f["snow"], T_lowest=f["T"])
-    given = _coupler_owned(d, forcing, f)
-    d._assemble_ocean_forcing = lambda atm: given
     sst = d._ocean_surface_KuvC()[0]
     CoupledESMDriver._step_ocean(d, forcing, DT_O)
     ocean = np.asarray(d._atm_water_heat)
     alone = prescribed_sea_water_heat(
-        wet * forcing.precip_total, wet * f["snow"],
-        aux["seg_evap_ow"] if lane == "owned" else given[1].evap, f["T"], sst)
+        wet * forcing.precip_total, wet * f["snow"], aux["seg_evap_ow"], f["T"], sst)
     np.testing.assert_allclose(np.asarray(alone), ocean, rtol=1e-12, atol=1e-12)
     assert np.abs(ocean).max() > 1.0
 
@@ -161,7 +156,7 @@ def test_the_air_gets_the_same_from_a_prescribed_sea_a_slab_and_the_3d_ocean(lan
     d._owned_slab_surface_flux = lambda: "its own"
     CoupledESMDriver._step_ocean(d, forcing, DT_O)
     np.testing.assert_allclose(np.asarray(d._atm_water_heat), ocean, rtol=1e-12, atol=1e-12)
-    assert seen["surface_flux"] == ("its own" if lane == "owned" else None)    # slab as before
+    assert seen["surface_flux"] == "its own"        # the slab's heat budget is as before
 
 
 def test_zero_point_and_gradients():

@@ -19276,7 +19276,8 @@ class ModelDriver:
             # no host sync; its skin T enters next step's forcing blend above.
             # Skipped (state held) only until the first radiation solve
             # populates the downwelling export.
-            if _sea_water_heat is not None and getattr(self.model, "_sfc_diag", None):
+            if (_sea_water_heat is not None and _is_phys_step
+                    and getattr(self.model, "_sfc_diag", None)):
                 _sea_sd = lambda k: (lambda f: None if f is None else f.data.reshape(-1))(  # noqa: E731
                     self.model._sfc_diag[_sfc_diag_slot(k)])
                 _held = getattr(_phys_state, "surface_air", None)       # as the land's air

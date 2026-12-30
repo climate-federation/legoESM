@@ -154,7 +154,7 @@ def closure_leak(t):
     if not all(k in t for k in _CLOSURE_TERMS):
         return leak, None
     return leak, (leak + t["energy_rad_above_top"] - t["energy_snowfall_fusion"]
-                  - np.nan_to_num(t.get("energy_sea_water_heat", 0.0)))
+                  - t.get("energy_sea_water_heat", 0.0))
 
 
 def load(path: pathlib.Path) -> dict[str, np.ndarray]:

@@ -2426,12 +2426,12 @@ class CoupledESMDriver:
         if self._ocean_step is None:
             return
         if not getattr(self, "_is_dynamic_ocean", False):
-            if self.coupled_cfg.atm_owns_surface or self.coupled_cfg.couple_surface_fluxes:
+            if self.coupled_cfg.atm_owns_surface:
                 # The slab stores no water, so this water's store lies outside, as under
                 # a prescribed SST: only what the air is charged is used (#3414).
-                self._add_water_heat(*(
-                    self._assemble_owned_ocean_forcing() if self.coupled_cfg.atm_owns_surface
-                    else self._assemble_ocean_forcing(atm_forcing)), atm_forcing)
+                # KNOWN GAP: with couple_surface_fluxes nobody pays it; the coupler solves
+                # that lane's evaporation after this step, at the new SST.
+                self._add_water_heat(*self._assemble_owned_ocean_forcing(), atm_forcing)
             self._ocean_state, sst_new, u_sfc, v_sfc = self._ocean_step(
                 self._ocean_state, atm_forcing, dt, q_flux=q_flux,
                 open_water_frac=self._slab_open_water_frac(),

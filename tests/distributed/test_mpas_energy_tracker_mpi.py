@@ -43,7 +43,7 @@ from legoesm.driver.model_driver import (  # noqa: E402
 )
 
 RES, NLEV, DT = 3, 20, 300.0  # level 3 = 642 cells
-N_SLOTS = _sfc_diag_slot("rad_absorbed_above_top") + 1
+N_SLOTS = _sfc_diag_slot("water_heat_sfc") + 1
 
 pytestmark = pytest.mark.skipif(
     MPI.COMM_WORLD.Get_size() < 2, reason="needs mpirun -n >= 2")
