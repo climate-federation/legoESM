@@ -167,6 +167,25 @@ def test_plants_hide_the_ground_and_a_buried_plant_takes_nothing():
     np.testing.assert_allclose(b.sw_ground[2], b.sw_net[2], rtol=1e-12)
 
 
+def test_a_crop_vanishes_smoothly_under_the_snow():
+    """The last thousandth, then millionth, of a crop above the snow: the leaf balance is solved
+    and brightness and heat run into those of the buried crop."""
+    from scipy.optimize import brentq
+    from legoesm.land.multilayer_land import _depth_over_cover
+    cfg = _cfg(3, sw_scheme="clm5")
+    deep = lambda swe: float(_depth_over_cover(jnp.asarray(swe), cfg)) - 0.2          # noqa: E731
+    out = []
+    for below in (1e-3, 1e-6, -1e-6):
+        swe = brentq(lambda s: deep(s) + 0.2 * below, 1.0, 5.0, xtol=1e-12)
+        _, resp, _, so = _step(_COLD._replace(sw_down=jnp.full(3, 200.0)), "clm5",
+                               lambda c: _start(c, 268.0, snow=swe))
+        assert int(np.asarray(so.n_held).sum()) == 0
+        out.append([float(x[2]) for x in (100.0 * resp.albedo, resp.shflx, resp.lhflx, so.sw_ground)])
+    assert np.isfinite(out).all()
+    np.testing.assert_allclose(out[0], out[2], atol=0.3)
+    np.testing.assert_allclose(out[1], out[2], atol=2e-3)
+
+
 def test_the_step_divides_the_light_with_the_two_stream_of_its_brightness(monkeypatch):
     """The brightness and the division see the same plants, snow and light: no factor in the
     step either (snow on the ground and on the leaves, crops half buried)."""

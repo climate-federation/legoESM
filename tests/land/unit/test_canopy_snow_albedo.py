@@ -689,7 +689,7 @@ def test_finite_and_bounded_over_all_plants_and_light():
     fallback, so it must never be produced."""
     pft = np.arange(17.0)
     cz = np.array([0.0, 0.02, 0.1, 0.4, 1.0])
-    vai = np.array([0.0, 0.06, 0.5, 2.0, 6.0])
+    vai = np.array([0.0, 1e-6, 1e-3, 0.06, 0.5, 2.0, 6.0])      # tiny: almost buried
     grd = np.array([0.05, 0.5, 0.95])
     fd = np.array([0.0, 0.5, 1.0])
     depth = np.array([0.0, 0.3, 1.0, 3.0])   # reaches short plants AND hbot = 2 m
