@@ -816,7 +816,7 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
 
 
 def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(tmp_path):
-    """Means of the training years, leaf area of the plant-covered part; a run with other marks is refused."""
+    """Means of the training years, leaf area of the plant-covered part; a pair that differs in anything else in one year is refused."""
     import xarray as xr
     from legoesm.land.carbon.daily_year import leaf_crowding
     ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
@@ -826,10 +826,10 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     for name, (g, a) in runs.items():
         (tmp_path / name).mkdir()
         for k, year in enumerate((2001, 2002)):
-            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), T_air=(('time', 'lat', 'lon'), np.full((12, 2, 4), 280.)),
+            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), T_air=(('time', 'lat', 'lon'), np.full((12, 2, 4), 280. + k)),
                             precip=(('time', 'lat', 'lon'), np.full((12, 2, 4), 2e-5)), n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
                        coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
-                       attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters='default')).to_netcdf(tmp_path / name / f'lmip_biophys.monthly.{year}.nc')
+                       attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f'/{name}/fit.npz md5 0a1b')).to_netcdf(tmp_path / name / f'lmip_biophys.monthly.{year}.nc')
     ex.cfg = {**ex.cfg, 'leaf_area_runs': [str(tmp_path / name) for name in runs]}
     found, plants = ex.leaf_crowding(), np.arange(8) != 5
     want = leaf_crowding(gpp.mean(0), lai / .8, runs['twice'][0].mean(0), 2 * lai / .8)
@@ -840,11 +840,12 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     with pytest.raises(ValueError, match='first of the run with fewer leaves'):
         ex.leaf_crowding()
     ex.cfg['leaf_area_runs'] = [once, twice]
-    path = tmp_path / 'twice/lmip_biophys.monthly.2002.nc'
-    whole = xr.load_dataset(path)
-    for other in (whole.assign_attrs(carbon_parameters='others'), whole.assign(precip=whole.precip * 1.01)):
+    paths = [tmp_path / f'twice/lmip_biophys.monthly.{year}.nc' for year in (2001, 2002)]
+    before, whole = (xr.load_dataset(path) for path in paths)
+    path = paths[1]
+    for other in (whole.assign_attrs(carbon_parameters='/twice/fit.npz md5 2c3d'), whole.assign_attrs(burned_area='none'), whole.assign(T_air=before.T_air)):
         other.to_netcdf(path)
-        with pytest.raises(ValueError, match='same weather and carbon parameters'):
+        with pytest.raises(ValueError, match='same weather, settings and carbon parameters in 2002'):
             ex.leaf_crowding()
     whole.assign(GPP=whole.GPP.where((whole.lat > 0) | (whole.lon != 90.))).to_netcdf(path)                                    # nothing at a place with plants
     with pytest.raises(ValueError, match='of every place are needed'):
@@ -900,9 +901,13 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
 
 
 def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path):
-    """Also with another seed: the file holds the untrained network as well, from which the values are counted."""
+    """But not from one trained in other years or at other places, some of which would count as held out."""
     T.train({**cfg, 'learning_rate': .03}, tmp_path / 'first')
-    T.train({**cfg, 'updates': 1, 'learning_rate': 1e-12, 'seed': 9, 'held_out_places': .1, 'start_network': str(tmp_path / 'first/network.eqx')}, tmp_path / 'second')
+    again = {**cfg, 'updates': 1, 'learning_rate': 1e-12, 'start_network': str(tmp_path / 'first/network.eqx')}
+    T.train(again, tmp_path / 'second')
+    for other in (dict(seed=9), dict(held_out_from=2005)):
+        with pytest.raises(ValueError, match='trained in other years or at other places'):
+            T.train({**again, **other}, tmp_path / 'third')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in ('first', 'second'))
     for k in T.PARAMETERS:
         np.testing.assert_allclose(b[k], a[k], rtol=1e-7, err_msg=k)

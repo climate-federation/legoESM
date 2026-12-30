@@ -563,7 +563,7 @@ class Experiment:
             return AtmToSurface(**{k: f[k][:, column] for k in f.files})
 
     def run_means(self, tape, year, *names, folder=None):
-        """((month or day, column) of every name, its carbon parameters) of the run that wrote the January-1 states, or of the one in ``folder``."""
+        """((month or day, column) of every name, the run's settings) of the run that wrote the January-1 states, or of the one in ``folder``."""
         import xarray as xr
         path = run_file(folder or self.cfg['restart_dir'], tape, year)
         with xr.open_dataset(path, decode_times=False) as run:
@@ -573,7 +573,7 @@ class Experiment:
             if (run.attrs['year_label'], run.attrs['tape_average']) != (str(year), 'mean') or not whole or not (
                     np.allclose(lat.ravel(), np.rad2deg(self.lat)) and np.allclose(lon.ravel(), np.rad2deg(self.lon))):
                 raise ValueError(f'{path}: not the means of all of {year} on the grid of the fit')
-            return [np.asarray(run[k].transpose('time', 'lat', 'lon'), float).reshape(-1, self.n) for k in names], run.attrs['carbon_parameters']
+            return [np.asarray(run[k].transpose('time', 'lat', 'lon'), float).reshape(-1, self.n) for k in names], run.attrs
 
     def weather_months(self):
         """Air temperature [K] and precipitation [mm/day] of the years of the fit, (year, month, column)."""
@@ -625,11 +625,14 @@ class DailyExperiment(Experiment):
 
     def leaf_crowding(self):
         """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
-        years = range(self.cfg['first_year'], self.cfg['held_out_from'])
-        runs = [[self.run_means('monthly', y, 'GPP', 'LAI', 'T_air', 'precip', folder=folder) for y in years] for folder in self.cfg['leaf_area_runs']]
-        (gpp, lai, *weather), (gpp_dense, lai_dense, *weather_dense) = means = np.array([np.mean([year for year, _ in run], axis=0) for run in runs])
-        if len({parameters for run in runs for _, parameters in run}) != 1 or not np.array_equal(weather, weather_dense, equal_nan=True):
-            raise ValueError('leaf_area_runs: the two runs must have the same weather and carbon parameters')
+        means = []
+        for year in range(self.cfg['first_year'], self.cfg['held_out_from']):
+            (thin, one), (dense, other) = (self.run_means('monthly', year, 'GPP', 'LAI', 'T_air', 'precip', folder=folder) for folder in self.cfg['leaf_area_runs'])
+            one, other = ({**s, 'carbon_parameters': s['carbon_parameters'].rpartition(' md5 ')[2]} for s in (one, other))      # their file may lie elsewhere
+            if one != other or not np.array_equal(thin[2:], dense[2:], equal_nan=True):
+                raise ValueError(f'leaf_area_runs: the two runs must have the same weather, settings and carbon parameters in {year}')
+            means.append(thin[:2] + dense[:2])
+        gpp, lai, gpp_dense, lai_dense = means = np.mean(means, axis=0)
         if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
         return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
@@ -638,8 +641,8 @@ class DailyExperiment(Experiment):
         """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
         (gpp, lai, light, warmth, in_light, rain), source = self.run_means(
             'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
-        used, (file, _, stamp) = CarbonConfig(), source.rpartition(' md5 ')
-        if source != 'default':
+        used, (file, _, stamp) = CarbonConfig(), source['carbon_parameters'].rpartition(' md5 ')
+        if file:
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
@@ -782,8 +785,11 @@ def train(cfg, out, stop_at=np.inf):
     climate = ex.climate()
     known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places])
     network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
+    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places)]             # what a network has been trained with, kept in its file
     if cfg['start_network']:
-        network, reference = load_checkpoint((reference, reference), Path(cfg['start_network']))
+        network, reference, before = load_checkpoint((reference, reference, seen), Path(cfg['start_network']))
+        if not np.array_equal(before, seen):
+            raise ValueError(f"{cfg['start_network']} was trained in other years or at other places: some would count as held out here")
     adam = optax.chain(optax.clip_by_global_norm(cfg['clip_norm']),
                        optax.adam(optax.cosine_decay_schedule(cfg['learning_rate'], cfg['updates']), b1=cfg['adam_b1']))
     opt, first = adam.init(eqx.filter(network, eqx.is_array)), 0
@@ -839,7 +845,7 @@ def train(cfg, out, stop_at=np.inf):
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
         save_parameters(out / 'parameters.npz', ex, climate, network, reference, update + 1, stamp)
-        save_checkpoint((network, reference), out / 'network.eqx')
+        save_checkpoint((network, reference, seen), out / 'network.eqx')
         save_checkpoint((network, opt, starts, np.asarray(update + 1), stamp), last)
         print(json.dumps(line), flush=True)
         slowest = max(slowest, time.time() - begin)
