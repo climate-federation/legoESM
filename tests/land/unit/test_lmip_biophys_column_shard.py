@@ -55,7 +55,7 @@ def halve(carry, given):
     return {"y": y, "passes": jnp.full(y.shape, passes, int), "table": given["table"] + given["shared"][:, None], "count": carry["count"] + 1}
 
 x = jnp.array([2.0, 3.0, 5.0, 600.0])
-carry = {"y": x, "passes": jnp.zeros(4, int), "table": jnp.zeros((3, 4)), "count": jnp.zeros(3)}
+carry = {"y": x, "passes": jnp.zeros(4, int), "table": jnp.full((3, 4), 0.0), "count": jnp.zeros(3)}      # table: a weak type
 given = {"table": jnp.arange(12.0).reshape(3, 4), "shared": jnp.array([10.0, 20.0, 30.0]), "missing": None}
 axes = {"y": 0, "passes": 0, "table": 1, "count": -1}
 run = on_each_device(halve, create_column_mesh(2), (axes, {"table": 1, "shared": -1, "missing": 0}), axes)

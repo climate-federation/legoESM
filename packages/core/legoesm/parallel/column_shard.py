@@ -184,8 +184,9 @@ def on_each_device(fn, mesh: Mesh, axes, out_axes):
     each pass of a solver waits for the slowest column of all.  Here every
     device loops for itself, and they meet at the end of ``fn``.
 
-    The arguments are laid out before the call: ``jit`` would compile once more
-    when a result, which is laid out already, comes back as an argument.
+    The arguments are laid out before the call, and their number types fixed:
+    ``jit`` would compile once more when a result comes back as an argument,
+    laid out already and never of a weak type.
     """
     from legoesm.parallel.shard_map_compat import shard_map
     name, = mesh.axis_names
@@ -193,4 +194,5 @@ def on_each_device(fn, mesh: Mesh, axes, out_axes):
     layout = jax.tree.map(lambda axis: NamedSharding(mesh, specs(axis)), axes)
     # check_vma off: loops start from shared zeros and end with columns of their own
     run = jax.jit(shard_map(fn, mesh=mesh, in_specs=specs(axes), out_specs=specs(out_axes), check_vma=False))
-    return lambda *args: run(*jax.device_put(args, layout))
+    fixed = lambda a: jax.numpy.asarray(a, a.dtype) if getattr(a, "weak_type", False) else a  # noqa: E731
+    return lambda *args: run(*jax.device_put(jax.tree.map(fixed, args), layout))
