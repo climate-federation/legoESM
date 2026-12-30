@@ -2433,10 +2433,9 @@ def _at_physical_poles(faces: jnp.ndarray, pole_value: jnp.ndarray) -> jnp.ndarr
     on a meridionally periodic domain; a latitude-band split leaves its interior
     cut rows on ``faces``.
     """
-    from legoesm.grids.halo_latlon import get_meridionally_periodic, zero_polar_lat_ends
-    if get_meridionally_periodic():
-        return pole_value
-    is_pole = zero_polar_lat_ends(jnp.ones_like(faces)) == 0
+    from legoesm.grids.halo_latlon import meridional_periodicity, zero_polar_lat_ends
+    with meridional_periodicity(False):     # else it finds no end row on one device
+        is_pole = zero_polar_lat_ends(jnp.ones_like(faces)) == 0
     return jnp.where(is_pole, pole_value, faces)
 
 
