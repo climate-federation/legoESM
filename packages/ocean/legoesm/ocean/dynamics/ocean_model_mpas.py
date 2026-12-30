@@ -1100,8 +1100,7 @@ class MPASOceanModel(IntegrationMixin):
                     return F - _num_l / jnp.maximum(_den_l, 1e-10) * mask
 
                 F_slow_eta = remove_global_water_mean(
-                    F_slow_eta, freshwater, config.rho_0, _minus_mean,
-                    config.freshwater_closure)
+                    F_slow_eta, freshwater, config.rho_0, _minus_mean)
 
         F_slow_u_data = tend.F_slow_u.data if tend.F_slow_u is not None else None
 

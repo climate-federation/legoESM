@@ -484,13 +484,12 @@ def normalize_freshwater_net(
     return F_fw - F_mean * mask
 
 
-def remove_global_water_mean(F_eta, fw, rho_0: float, normalize, closure: str):
+def remove_global_water_mean(F_eta, fw, rho_0: float, normalize):
     """``normalize_freshwater``: ``F_eta`` [m/s] minus the area mean of the water
     that ocean AND ice receive together.
 
-    ``virtual_salt_flux`` keeps the mean of its own salt flux
-    (:func:`normalized_virtual_salt_flux`): ice water in, restoring out (#3434).
-    All below is for ``real_freshwater``.
+    For every closure on a moving volume; a fixed volume has only the salt flux
+    and its own mean (:func:`normalized_virtual_salt_flux`).
 
     This is NEMO 5.0.1 with ``nn_fwb = 1`` and the shipped ``nn_fwb_voltype = 1``.
     ``src/OCE/SBC/sbcmod.F90:513`` and ``:515``, in this order::
@@ -523,13 +522,10 @@ def remove_global_water_mean(F_eta, fw, rho_0: float, normalize, closure: str):
     Without ``fw.ice_mass_rate`` the ocean alone is balanced.  ``normalize``
     removes the area mean of its argument (the core's own reduction).
     """
-    if closure == "real_freshwater":
-        extra, sign = getattr(fw, "ice_mass_rate", None), 1.0
-    else:
-        extra, sign = getattr(fw, "restoring", None), -1.0
+    extra = getattr(fw, "ice_mass_rate", None)
     if extra is None:
         return normalize(F_eta)
-    extra = sign * jnp.asarray(extra) / rho_0
+    extra = jnp.asarray(extra) / rho_0
     return normalize(F_eta + extra) - extra
 
 
