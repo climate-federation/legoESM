@@ -3033,6 +3033,7 @@ def soil_log_liquid_conduction(
     KNOWN DIFFERENCES: CLM5 takes the suction from the liquid alone too, which draws
     water towards freezing soil; here the suction is that of all water.  Between layers
     CLM5 takes K at the mean saturation, the solver here the geometric mean of both K.
+    The ratio is that of the start of the step, as the ice is in CLM5.
     """
     liq, _ = liquid_water_content(T_soil, theta, config.thermal)
     return ((2.0 * config.hydraulics.b_ch + 3.0)
