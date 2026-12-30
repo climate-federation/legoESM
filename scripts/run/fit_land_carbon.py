@@ -626,10 +626,10 @@ class DailyExperiment(Experiment):
     def leaf_crowding(self):
         """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
         years = range(self.cfg['first_year'], self.cfg['held_out_from'])
-        runs = [[self.run_means('monthly', y, 'GPP', 'LAI', folder=folder) for y in years] for folder in self.cfg['leaf_area_runs']]
-        (gpp, lai), (gpp_dense, lai_dense) = means = np.array([np.mean([year for year, _ in run], axis=0) for run in runs])
-        if len({parameters for run in runs for _, parameters in run}) != 1:
-            raise ValueError('leaf_area_runs: the two runs must have the same carbon parameters')
+        runs = [[self.run_means('monthly', y, 'GPP', 'LAI', 'T_air', 'precip', folder=folder) for y in years] for folder in self.cfg['leaf_area_runs']]
+        (gpp, lai, *weather), (gpp_dense, lai_dense, *weather_dense) = means = np.array([np.mean([year for year, _ in run], axis=0) for run in runs])
+        if len({parameters for run in runs for _, parameters in run}) != 1 or not np.array_equal(weather, weather_dense, equal_nan=True):
+            raise ValueError('leaf_area_runs: the two runs must have the same weather and carbon parameters')
         if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
         return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
@@ -808,6 +808,7 @@ def train(cfg, out, stop_at=np.inf):
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
             return (ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction), *jax.tree.map(beside, (observed, weight, light)))
         if rows is None or cfg['steps'] == 'hourly':           # in daily steps the same years every time: they stay on the device
+            rows = None                                        # frees the device of the last ones first
             rows = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, [row(one) for one in ys])
         (_, (each, shares, ends)), g = misfit_gradient(values, rows, jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0])))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))

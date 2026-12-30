@@ -826,7 +826,8 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     for name, (g, a) in runs.items():
         (tmp_path / name).mkdir()
         for k, year in enumerate((2001, 2002)):
-            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
+            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), T_air=(('time', 'lat', 'lon'), np.full((12, 2, 4), 280.)),
+                            precip=(('time', 'lat', 'lon'), np.full((12, 2, 4), 2e-5)), n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
                        coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
                        attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters='default')).to_netcdf(tmp_path / name / f'lmip_biophys.monthly.{year}.nc')
     ex.cfg = {**ex.cfg, 'leaf_area_runs': [str(tmp_path / name) for name in runs]}
@@ -841,9 +842,10 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     ex.cfg['leaf_area_runs'] = [once, twice]
     path = tmp_path / 'twice/lmip_biophys.monthly.2002.nc'
     whole = xr.load_dataset(path)
-    whole.assign_attrs(carbon_parameters='others').to_netcdf(path)
-    with pytest.raises(ValueError, match='same carbon parameters'):
-        ex.leaf_crowding()
+    for other in (whole.assign_attrs(carbon_parameters='others'), whole.assign(precip=whole.precip * 1.01)):
+        other.to_netcdf(path)
+        with pytest.raises(ValueError, match='same weather and carbon parameters'):
+            ex.leaf_crowding()
     whole.assign(GPP=whole.GPP.where((whole.lat > 0) | (whole.lon != 90.))).to_netcdf(path)                                    # nothing at a place with plants
     with pytest.raises(ValueError, match='of every place are needed'):
         ex.leaf_crowding()
