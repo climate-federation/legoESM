@@ -5230,7 +5230,8 @@ def gm_redi_tracer_tendency_latlon(
         if (getattr(z_coord, "is_active", None) is not None
                 and _flux_face_mode == "tpoint_jacobian"
                 and _divisor_mode == "reference_jacobian"
-                and _divisor_e3t is None):
+                and _divisor_e3t is None
+                and redi_face_thickness_override is None):
             # A partial bottom cell is thinner than dz_ref * J.  Dividing by the
             # thickness the tracer update stores content with keeps heat and salt;
             # the face takes the thinner of its two cells, as NEMO's e3u and e3v.

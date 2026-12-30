@@ -22,6 +22,7 @@ import pytest
 from legoesm import constants
 from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
 from legoesm.ocean.vertical import (
+    compute_layer_thickness,
     create_ocean_z_star, compute_ocean_jacobian, create_partial_cell_coordinate,
     create_z_star_from_thicknesses,
 )
@@ -677,6 +678,14 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
         redi_divisor_eta=eta)
     reference = seen[0]
     seen.clear()
+    # Faces handed in by the caller switch the pair off: nothing is mixed.
+    faces = (jnp.ones_like(T), jnp.ones_like(T))
+    gm_redi_tracer_tendency_latlon(
+        T, S, eta, H_bathy, grid, z_coord,
+        reference_cfg._replace(slope_positions="nemo_native"),
+        mask=mask, u_mask=u_mask, v_mask=v_mask, redi_face_thickness_override=faces)
+    assert seen[0] == (*faces, None)
+    seen.clear()
     routed_eta = eta + 0.03125
     gm_redi_tracer_tendency_latlon(
         T, S, eta, H_bathy, grid, z_coord, live_cfg,
@@ -692,9 +701,16 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
 
     # Only the divisor changes: both arms deliberately keep the pre-round-237
     # T-point/Jacobian face construction.
-    assert reference[0] is None and reference[1] is None
     assert live[0] is None and live[1] is None
-    assert reference[2] is None
+    # Partial cells: the default arm divides by the thickness the model stores
+    # tracer content with, and a face takes the thinner of its two cells.
+    active = np.asarray(z_coord.is_active)
+    stored = np.asarray(compute_layer_thickness(eta, H_bathy, z_coord))
+    np.testing.assert_allclose(
+        np.where(active, reference[2], 0.0), np.where(active, stored, 0.0), rtol=1e-13)
+    np.testing.assert_array_equal(
+        np.asarray(reference[0])[:, 0],
+        np.minimum(*(np.where(active, reference[2], 0.0)[:, i] for i in (0, 1))))
     assert live[2] is not None
     np.testing.assert_array_equal(live[2], explicit[2])
     with pytest.raises(ValueError, match="redi_divisor_thickness_evaluation"):
