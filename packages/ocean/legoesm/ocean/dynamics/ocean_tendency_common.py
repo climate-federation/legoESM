@@ -895,8 +895,13 @@ def bbl_distributed_drag_face_column(
     a column shallower than the band reaches (``h_bbl`` is then its own depth:
     12.8 m, r = 0.0142 m/s and dt = 1800 s give 2.0).  With ``dt`` the tendency is
     that of the backward-Euler drag step of each level, ``-q_k u_k / (1 + q_k dt)``:
-    less than ``u_k / dt`` for every ``q_k dt``.  Its column sum times ``h_k`` is
-    the stress on the sea floor, so nothing is lost between the two.
+    less than ``u_k / dt`` for every ``q_k dt``, so a forward step keeps the sign
+    of ``u``.  Its column sum times ``h_k`` is the stress on the sea floor, so
+    nothing is lost between the two.  Schemes that extrapolate or re-evaluate the
+    tendency (Adams-Bashforth, Runge-Kutta, leapfrog) get the same smaller rate:
+    always more stable than explicit, but no longer an exact implicit step.
+    Adams-Bashforth 2 with epsilon = 0.1 is stable up to ``q_k dt = 10``
+    (explicit: 0.9).
 
     The function is grid-agnostic — it operates per-face-column on
     arrays of shape ``(face_dim..., nlev)``.  Same logic used by both

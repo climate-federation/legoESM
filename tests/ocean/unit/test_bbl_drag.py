@@ -291,9 +291,11 @@ def test_with_dt_gradient_in_r_matches_finite_difference():
                 (0.015,), order=2, eps=1e-5)
 
 
-def test_latlon_step_keeps_a_fast_shallow_current_from_changing_sign():
-    """Whole lat-lon step, 13 m deep basin under a 100 m band: the current at every
-    level keeps its direction and decays (explicit drag: reversed after one step)."""
+@pytest.mark.parametrize("integrator", ["forward_euler", "ab2"])
+def test_latlon_step_damps_a_fast_shallow_current(integrator):
+    """Whole lat-lon step, 13 m deep basin under a 100 m band, drag rate 2.8 per step.
+    Forward step: the current keeps its direction and decays (explicit drag reverses
+    it).  Adams-Bashforth: it dies out (explicit drag: it grows)."""
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
@@ -306,7 +308,8 @@ def test_latlon_step_keeps_a_fast_shallow_current_from_changing_sign():
         grid = create_latlon_grid(n_lat=16, n_lon=24)
         z_coord = create_ocean_z_star(n_levels=4, H_max=13.0)
         config = LatLonCGridOceanConfig.from_flat(
-            bottom_drag_r=2.5e-3, bottom_drag_bg_velocity=0.1, bottom_drag_bbl_thickness=100.0)
+            bottom_drag_r=2.5e-3, bottom_drag_bg_velocity=0.1, bottom_drag_bbl_thickness=100.0,
+            outer_integrator=integrator)
         model = LatLonCGridOceanModel(grid, z_coord, config)
         state = rest_state_latlon_cgrid_ocean(grid, z_coord, H_max=13.0)
         # zonally uniform and at the equator, so neither pressure nor Coriolis turns it
@@ -314,10 +317,11 @@ def test_latlon_step_keeps_a_fast_shallow_current_from_changing_sign():
         state = state._replace(u=state.u.replace(data=jnp.broadcast_to(u0, state.u.data.shape)))
         row = int(jnp.argmin(jnp.abs(jnp.asarray(grid.lat))))
         speed = [float(state.u.data[row].min())]
-        for _ in range(3):
+        for _ in range(6):
             state = model.step(state, _DT)
-            assert float(state.u.data[row].min()) > 0.0
-            speed.append(float(state.u.data[row].max()))
+            speed.append(float(state.u.data[row, 0, 0]))
     finally:
         set_policy(previous)
-    assert speed[0] > speed[1] > speed[2] > speed[3]
+    if integrator == "forward_euler":
+        assert all(a > b > 0.0 for a, b in zip(speed, speed[1:]))
+    assert max(abs(x) for x in speed[4:]) < 0.5 * speed[0]

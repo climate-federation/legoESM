@@ -4681,7 +4681,7 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
     partial-cell seafloor / deepest level. Pure verbatim extraction (Q8) +
     the NEMO branch. ``h_k`` is the cell-centre actual layer thickness
     (NEMO e3t) required by the NEMO schemes. ``dt`` is the momentum step: the
-    distributed form is backward Euler over it (None: explicit). Returns ``(du_dt, dv_dt,
+    distributed form uses the backward-Euler rate over it (None: explicit). Returns ``(du_dt, dv_dt,
     diag_botdrag_u, diag_botdrag_v)``."""
     diag_botdrag_u = jnp.zeros_like(du_dt)
     diag_botdrag_v = jnp.zeros_like(dv_dt)
