@@ -298,6 +298,8 @@ def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
         apply_bbl_adv_step, bbl_static_geometry, bbl_transports)
     _, model, s, sf = _case(partial=True)
     s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
+    # flat sea surface: that update uses the thickness at rest, whatever eta is
+    s = s._replace(eta=s.eta.replace(data=jnp.zeros_like(s.eta.data)))
     h, g = model.z_coord.h_partial, model.grid
     geom = bbl_static_geometry(h, s.land_mask.data)
     dy, dx = g.dy_u[:, 1:-1], g.dx_v[1:-1]
