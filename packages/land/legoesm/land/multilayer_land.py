@@ -2190,12 +2190,10 @@ def _step_multilayer_land_impl(
     _ice = None
     if config.thermal.enable_freeze_thaw and config.thermal.supercooled is not None:
         # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
-        # Evaporation takes ice in the share it has of the top layer's water.
         _liquid = jnp.minimum(theta, jnp.maximum(
             liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
-        _drawn = -flux_top * dt / (jnp.maximum(theta[:, 0], 1e-6) * dz[0])   # share of the layer's water
-        _from_ice = (theta - _liquid)[:, 0] * jnp.minimum(positive_part_c1(
-            _drawn, 1.0 / (_DRAW_ONSET * _richards.ice_smoothing) if _richards.ice_smoothing else jnp.inf), 1.0)
+        _from_ice = ice_drawn_by_evaporation(
+            theta[:, 0], _liquid[:, 0], -flux_top * dt / dz[0], _richards.ice_smoothing)
         _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
         _ice_volume = room_of_ice(config.hydraulics, _liquid, _ice, _richards.ice_smoothing)
         psi, theta_moves = psi_from_theta(_liquid, hydraulics_beside_ice(
@@ -3098,6 +3096,14 @@ def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
         smooth_max_c1(pores - ice, ICE_FREE_PORES_MIN, width["w_num"]), pores,
         top(theta_from_psi(jnp.full_like(theta, _AIR_DRY_PSI_M), hydraulics)),
         top(hydraulics.b_ch), top(T_soil), **width)[1]
+
+
+def ice_drawn_by_evaporation(water, liquid, drawn, smoothing):
+    """Ice [m3/m3] that leaves the top layer when ``drawn`` [m3/m3] evaporates from it: the share
+    ice has of the layer's ``water``; none where water enters (``drawn`` <= 0)."""
+    share = positive_part_c1(drawn / jnp.maximum(water, 1e-6),
+                             1.0 / (_DRAW_ONSET * smoothing) if smoothing else jnp.inf)
+    return (water - liquid) * jnp.minimum(share, 1.0)
 
 
 def soil_ice_log_impedance(

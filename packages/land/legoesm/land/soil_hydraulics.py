@@ -229,8 +229,10 @@ def least_liquid(config: SoilHydraulicsConfig):
 
 def room_of_ice(config: SoilHydraulicsConfig, liquid, ice, smoothing: float):
     """Volume [m3/m3] that ``ice`` [m3 water/m3] takes beside ``liquid``: 9 % more than its water,
-    but never the liquid's place.  Known difference: CLM5 pushes that liquid up, layer by layer,
-    onto the ground; in our coupled solve it would seep back in every iteration, without end."""
+    but never the liquid's place, so in a full layer the expansion is cut off.  Known difference:
+    CLM5 pushes the liquid without room up, layer by layer, onto the ground; in our coupled solve
+    it would seep back in every iteration, without end.  Suction and conductivity do not depend on
+    this volume, only the most liquid a layer can hold (:func:`hydraulics_beside_ice`)."""
     return min_rel(ice * (constants.rho_water / constants.rho_ice),
                    jnp.maximum(config.theta_sat - liquid, 0.0), smoothing)
 

@@ -10,7 +10,7 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.multilayer_land import plant_water_limits, root_zone_beta_soil
+from legoesm.land.multilayer_land import ice_drawn_by_evaporation, plant_water_limits, root_zone_beta_soil
 from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
@@ -277,6 +277,13 @@ def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
     open_pores = hydraulics_beside_ice(soil, ice, 0.1).theta_sat
     free = settled & (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
     assert free.sum() > 150 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-3      # mm in the step
+
+
+def test_evaporation_takes_ice_in_its_share():
+    water, liquid, drawn = jnp.array([0.4, 0.4, 0.2]), jnp.array([0.1, 0.1, 0.2]), jnp.array([0.02, -0.02, 0.02])
+    for smoothing in (0.0, 0.1):                                              # the band is 1e-4 of the water
+        np.testing.assert_allclose(ice_drawn_by_evaporation(water, liquid, drawn, smoothing), [0.015, 0.0, 0.0], atol=1e-17)
+    assert ice_drawn_by_evaporation(0.4, 0.1, 9.0, 0.1) == 0.4 - 0.1          # never more than there is
 
 
 def test_plants_limits_are_per_layer_at_the_same_suctions():
