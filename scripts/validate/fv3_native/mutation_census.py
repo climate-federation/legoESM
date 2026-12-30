@@ -233,14 +233,14 @@ MUTATIONS: list[Mutation] = [
     # ---- 1. the two review-found real defects, replayed ------------
     Mutation(
         mid="M01",
-        title="_rezone: q_span = qsum / denom formed unconditionally",
+        title="_rezone: q_span = divide(qsum, denom) formed unconditionally",
         module=_MAPZ,
         old=("        den_safe = jnp.where(inside | (~found), "
              "jnp.ones_like(denom),\n"
              "                             denom)\n"
              "        q_span = divide(qsum, den_safe)                  "
              "# :1449\n"),
-        new=("        q_span = qsum / denom       "
+        new=("        q_span = divide(qsum, denom)       "
              "# MUTANT M01: mask removed\n"),
         oracle="fv_mapz.F90:1422-1425 (in map_scalar, :1361) vs :1449",
         why=("the contained-cell branch assigns q2 at :1422-1423 and "
