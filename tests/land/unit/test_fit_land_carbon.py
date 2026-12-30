@@ -290,10 +290,12 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     assert not (tmp_path / 'latest.eqx').exists()
 
 
-@pytest.mark.parametrize('kind', ['failed', 'nan', 'steep'])
-def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind):
-    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit."""
+@pytest.mark.parametrize('kind, window', [('failed', 1), ('nan', 1), ('steep', 1), ('failed', 2), ('nan', 2)])
+def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind, window):
+    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit.
+    With years in a row the whole piece (2003 and 2004 here) is left out."""
     monkeypatch.setattr(T, 'FAILED_SHARE', .05)
+    cfg = {**cfg, 'window': window, 'series': 2 if window == 1 else 3}
     world = cfg['world']; places = T.training_places(cfg, world); victims = [7, 9] if kind == 'steep' else [7]
     marks = world.forcing(2003, places)[0, victims]
     if kind != 'failed':
@@ -306,16 +308,15 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
         monkeypatch.setattr(T, 'forward_year', balance)
     world.failing = {(float(x), 0): 1. + i for i, x in enumerate(marks)}
     T.train({**cfg, 'updates': 1}, tmp_path / 'a')
-    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[v])] for v in victims]
+    assert rows(tmp_path / 'a')[0]['left_out'] == [[y, int(places[v])] for y in (2003, 2004)[:window] for v in victims]
     # The same fit with those place-years weighted zero: their misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
     def unobserved(values, rows, start, january):
-        (begins, batch, target, weight, light), = rows
-        weight = {k: np.where(np.isin(np.asarray(batch.forcing[0]), marks), 0., w) for k, w in weight.items()}
-        return real(values, [(begins, batch, target, weight, light)], start, january)
+        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for _, batch, *_ in rows], axis=0)
+        return real(values, [(begins, batch, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for begins, batch, target, weight, light in rows], start, january)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in 'ab')
@@ -453,7 +454,7 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     assert set(daily['streams']) == {'LAI', 'biomass', 'TROPOMI', 'gpp_fluxnet'}
     differ = {'steps', 'streams', 'window', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
     assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
-    for broken in ({**daily, 'series': 4}, {**daily, 'series': 6}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
+    for broken in ({**daily, 'series': 4}, {**daily, 'series': 6}, {**daily, 'window': 5.}, {**cfg, 'window': 5}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
         with pytest.raises(ValueError):
             T.load_fit_config(tmp_path / 'c.yaml')

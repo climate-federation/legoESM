@@ -36,8 +36,9 @@ is refined. The wood pools start at the observed biomass, so that they respire w
 and fine roots, some 5 to 10 % of the observed biomass, count as wood.
 
 Each series then hands its end state on: its next update continues with the following year, so the
-fit works on states its own parameters made, and no separate replay is needed. Gradients do not
-cross a year boundary. The score is the free-running 2001-2023 run (``--evaluate``), never the
+fit works on states its own parameters made, and no separate replay is needed. In the hourly fit
+gradients do not cross a year boundary: more years in a row do not fit on a card. In daily steps they
+run through ``window`` years. The score is the free-running 2001-2023 run (``--evaluate``), never the
 training misfit.
 
 The batch is this large because the land step costs nearly the same for 4,096 as for 16,384 places
@@ -109,7 +110,7 @@ SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop th
 # more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
 UNSOLVED_CAP = .05                       # share of hours whose canopy solve did not converge
 UNDONE_CAP = 5e-3                        # share of hours the land step took back
-STEEPNESS_CAP = 30.                      # slope per unit of the network's output, see steepness(); sound ones at the defaults: up to 4.2
+STEEPNESS_CAP = 30.                      # slope per unit of the network's output, for every year that the gradient runs through, see steepness(); sound ones at the defaults: up to 4.2
 FAILED_SHARE = 1e-3
 UNSOLVED_MEAN_CAP = 1e-3
 
@@ -800,11 +801,11 @@ def train(cfg, out, stop_at=np.inf):
         begins = np.repeat(ys == 0, n, axis=1)
         is_first = begins.any(0)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
-        def row(first, one):                                   # a column without a year (-1) runs through the last one and has no weight
+        def row(first, one):                                   # a column without a year (-1) runs through the last one, with nothing observed
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
             seen, weigh, glow = jax.tree.map(beside, (observed, weight, light))
             return (first, ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction),
-                    seen, {name: w * np.repeat(one >= 0, n) for name, w in weigh.items()}, glow)
+                    {name: np.where(np.repeat(one >= 0, n), a, np.nan) for name, a in seen.items()}, weigh, glow)
         side = lambda chosen: jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in chosen))
         (_, (each, shares, ends)), g = misfit_gradient(values, [row(*r) for r in zip(begins, ys, strict=True)], side(ys[0]),
                                                        side([0] * series) if window > 1 else None)
@@ -813,10 +814,10 @@ def train(cfg, out, stop_at=np.inf):
         bad, total = (broken(shares) & real).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
         steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
-        bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
-        left_out = [(years[ys[:, k // n].max()], int(places[k % n])) for k in np.flatnonzero(bad)]
+        bad |= steep > STEEPNESS_CAP * window                  # a finite slope can explode as well
+        left_out = [(years[ys[r, k // n]], int(places[k % n])) for r, k in zip(*np.nonzero(bad & real), strict=True)]      # all years of a piece
         unsolved = float(shares['unsolved'][:, ~bad].mean()) if not bad.all() else 1.
-        if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
+        if len(left_out) > FAILED_SHARE * real.sum() or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
         p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known, default), default))(network)
@@ -937,6 +938,8 @@ def load_fit_config(path):
         raise ValueError(f'steps must be one of {sorted(STEPS)}')
     if cfg['steps'] == 'daily' and not {COMPARED[k] for k in cfg['streams']} <= DAILY:
         raise ValueError(f'daily steps give only {sorted(DAILY)}: evaporation and water storage need the hourly model')
+    if not all(type(cfg[k]) is int and cfg[k] > 0 for k in ('series', 'window')) or cfg['steps'] == 'hourly' and cfg['window'] != 1:
+        raise ValueError('series and window are whole numbers, and hourly steps have a window of one year: more do not fit on a card')
     training_years = cfg['held_out_from'] - cfg['first_year']
     if cfg['window'] == 1 and not 1 <= cfg['series'] <= training_years:
         raise ValueError('series must be between 1 and the number of training years')
