@@ -206,7 +206,7 @@
   },
   "pe_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=ab392a6620",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=de070082c7",
     "mass0": 5.08946103949388e+19,
     "energy0": [
      1.2982010812767453e+24
@@ -385,7 +385,7 @@
   },
   "nh_cubed_sphere.fp32": {
    "deck": {
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=1d03a27c85",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=9c1d11d25d",
     "mass0": 5.0894610799678456e+19,
     "energy0": [
      1.2989402174056907e+24
@@ -488,7 +488,7 @@
   },
   "ocean_latlon.fp32": {
    "deck": {
-    "variant": "36x72L8 cfg=aff3b2a103",
+    "variant": "36x72L8 cfg=72366a1daa",
     "mass0": 2.0094073360149714e+18,
     "energy0": [
      -3.4938868417318835e+23,
@@ -538,7 +538,7 @@
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=1c87f4c047",
+    "variant": "ico3L8 cfg=56acaafce5",
     "mass0": 1.9951228311211292e+18,
     "energy0": [
      -3.468606054973542e+23,

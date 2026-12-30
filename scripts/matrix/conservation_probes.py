@@ -514,8 +514,9 @@ def active_fixers(config, prefix: str = "", _depth: int = 0,
     return out
 
 
-#: bound on the delegate walk (functions reachable from the step)
-REACH_MAX_FUNCTIONS = 400
+#: bound on the delegate walk (functions reachable from the step); the largest,
+#: the lat-lon ocean, has 420
+REACH_MAX_FUNCTIONS = 800
 REACH_MAX_DEPTH = 4
 
 
@@ -545,7 +546,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     to a bounded depth.  ``owners`` (optional) receives ``id(f) -> receiver``
     for every reached method. A 0–1 breadth-first walk visits each function
     at its minimum depth, independent of closure/global enumeration order.
-    Partial/JIT unwrap edges retain depth; delegate edges consume one level. Duplicate
+    Partial/JIT/decorator unwrap edges retain depth; delegate edges consume one level. Duplicate
     queue entries are checked on dequeue, never on enqueue. The bounded
     result retains functions while their identities are in ``seen``; an
     overfull result is refused rather than silently truncated."""
@@ -584,13 +585,17 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
         out.append(f)
         if owners is not None:
             owners.setdefault(id(f), []).append(own)
+        # a functools.wraps layer is no delegate: what it wraps keeps the depth
+        # and the receiver (so it is not walked again as a closure value below)
+        wrapped = _wrapper_chain(getattr(f, "__wrapped__", None))
+        frontier.extendleft((g, d, own) for g in reversed(wrapped))
         if d >= REACH_MAX_DEPTH:
             continue
-        nxt = [(g, own) for g in
-               (_wrapper_chain(getattr(f, "__wrapped__", None)) or [])]
+        nxt = []
         cv, names = _source_reads(f, sources)
         if cv is not None:
-            nxt += [(v, None) for v in cv.nonlocals.values() if callable(v)]
+            nxt += [(v, None) for v in cv.nonlocals.values()
+                    if callable(v) and v not in wrapped]
             # methods of captured OBJECTS the function calls (a probe
             # trampoline ``lambda: duo.step(...)`` captures ``duo``); the
             # object is the receiver of what they reach in turn

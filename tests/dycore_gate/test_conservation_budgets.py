@@ -1596,22 +1596,51 @@ def test_reachable_function_cap_is_closed_and_duplicates_are_allowed(monkeypatch
         cp.reachable_functions(ns["root"])
 
 
-def test_reachable_default_400_function_boundary(tmp_path):
+def test_reachable_default_800_function_boundary(tmp_path):
     from scripts.matrix import conservation_probes as cp
 
-    assert cp.REACH_MAX_FUNCTIONS == 400
-    ns = {"__name__": "tests.dycore_gate.reach_400"}
-    functions = "\n".join(f"def f{i}(): pass" for i in range(400))
-    for n in (399, 400):
+    assert cp.REACH_MAX_FUNCTIONS == 800
+    ns = {"__name__": "tests.dycore_gate.reach_800"}
+    functions = "\n".join(f"def f{i}(): pass" for i in range(800))
+    for n in (799, 800):
         calls = ",".join(f"f{i}()" for i in range(n))
         path = tmp_path / f"cap{n}.py"
         path.write_text(functions + f"\ndef root(): return ({calls})")
         exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), ns)
-        if n == 399:
-            assert len(cp.reachable_functions(ns["root"])) == 400
+        if n == 799:
+            assert len(cp.reachable_functions(ns["root"])) == 800
         else:
-            with pytest.raises(RuntimeError, match="scan exceeds 400"):
+            with pytest.raises(RuntimeError, match="scan exceeds 800"):
                 cp.reachable_functions(ns["root"])
+
+
+def test_a_decorator_costs_no_depth_and_keeps_the_receiver(tmp_path):
+    """The lat-lon ocean wraps every step method: at one level per wrapper the
+    equation of state fell out of the fingerprint (main 8465ca39c4)."""
+    from scripts.matrix import conservation_probes as cp
+
+    ns, _ = _load_source(tmp_path, """
+import functools
+def deco(body):
+    @functools.wraps(body)
+    def wrapped(self): return body(self)
+    return wrapped
+def leaf(): pass
+class Core:
+    @deco
+    @deco
+    def step(self): return self.a()
+    @deco
+    def a(self): return self.b()
+    @deco
+    def b(self): return self.c()
+    @deco
+    def c(self): return leaf()
+""")
+    core = ns["Core"]()
+    reach = cp.reachable_functions(ns["Core"].step, core)
+    assert ns["leaf"] in reach                  # at depth four
+    assert len({id(f) for f in reach}) == len(reach)
 
 
 def _load_source(tmp_path, source, **bindings):

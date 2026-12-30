@@ -123,7 +123,7 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 1.240649656685666e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=b5385ab5d1"
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=ff399b8cfc"
    },
    "note": "energy H = te + p_top Phi_top, what a column under a constant top pressure conserves; closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -188,7 +188,7 @@
     "mass_rel_max": 1.6096006808988932e-16,
     "energy_rel_max": 1.6532582659218558e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=b19a3564ed"
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=a7941b4007"
    },
    "note": "energy H = te + p_top Phi_top (cv T + g z + w^2/2 + K), closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -246,7 +246,7 @@
     "mass_rel_max": 1.5288089774272975e-15,
     "energy_rel_max": 4.4301831100295395e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=447b8b86dd",
+    "variant": "36x72L8 cfg=9e32d55a2d",
     "energy_component_rel_max": [
      2.172650706051793e-12,
      4.4301831100295395e-08,
@@ -279,7 +279,7 @@
     "mass_rel_max": 2.566258028382856e-16,
     "energy_rel_max": 4.429947450068455e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=d09331f00e",
+    "variant": "ico3L8 cfg=66790d3dcd",
     "energy_component_rel_max": [
      9.950436158267973e-13,
      4.429947450068455e-08,

@@ -50,7 +50,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "T21L8 cfg=075a5f08a2"),
     "pe_cubed_sphere": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=b5385ab5d1"),
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=ff399b8cfc"),
     "pe_latlon": (1e-13, 2.4e-11,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
         "36x72L8 cfg=91736502ca"),
@@ -59,14 +59,14 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "ico4L8 cfg=4fbdec878b"),
     "nh_cubed_sphere": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=b19a3564ed"),
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=a7941b4007"),
     "ocean_latlon": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=447b8b86dd",
+        "36x72L8 cfg=9e32d55a2d",
         (3e-12, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=d09331f00e",
+        "ico3L8 cfg=66790d3dcd",
         (3e-12, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
@@ -246,7 +246,9 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # 0e10370da3 -> 98b4f603a8): the ONLY change is main's new fields
     # pre_remap_diag = False and d_con_limiter_width_frac = 0.1 (read only with
     # d_con > 0); without them the config hashes to the old digests exactly
-    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "ca44290f97",
+    # and 2026-12-30 (-> c52d8e2f54, -> 717812a71c): only main's new field
+    # p_fac = 0.0 (no pressure floor; FV3's 0.05 gave the same bits)
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "c52d8e2f54",
     ('hydrostatic', 'latlon_cgrid', 'latlon'): "a01fa4b340",
     # re-bound 2026-12-19 (241adf1f48 -> 6b057a8a1f): vertical_form legacy ->
     # as83 (owner decision, #2977) and the new sponge_del2_base = 0.0 (off)
@@ -254,7 +256,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('hydrostatic', 'sfno', 'gaussian'): "dfa63db5e0",
     ('hydrostatic', 'spectral', 'gaussian'): "2f70170225",
     ('hydrostatic', 'u_cast', 'gaussian'): "6e2027f385",
-    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "98b4f603a8",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "717812a71c",
     # NH MPAS + NH spectral re-bound 2026-12-14 after merging main
     # 78192ab4e4: the ONLY config change is the new defaulted fields --
     # sponge_profile_shape='sin2' (#2879, both) and spectral_filter_order=8
