@@ -2481,6 +2481,9 @@ def _make_spectral_pe_combined(
             sfc_emissivity_override=sfc_emissivity_override,
             use_clubb_cloud_fraction=config.radiation.use_clubb_cloud_fraction,
             clubb_config=resolved_clubb_config(config.turbulence),
+            nc_from_aerosol=aerosol_ccn_active(config),
+            activation_config=aerosol_activation_config(config),
+            micro_leaf_config=getattr(config.microphysics, config.microphysics.scheme, None),
         ), False, None))
     if config.convection.scheme != "none":
         tagged_fns.append((make_convection_physics(

@@ -614,6 +614,28 @@ def activated_nc_field(
     )
 
 
+def forced_droplet_number(config: ActivationConfig | None, forcing, T, p, reader: str):
+    """Droplet number [1/m^3] of :func:`activated_nc_field` from a run's ``forcing``.
+
+    The microphysics and the radiation both call it, so autoconversion and
+    effective radius see ONE number.  ``config=None`` is the default proxy.
+    The proxy without ``forcing["aerosol_od"]`` raises, naming ``reader``.
+    """
+    config = ActivationConfig() if config is None else config
+    forcing = {} if forcing is None else forcing
+    od, number = forcing.get("aerosol_od"), forcing.get("aerosol_number")
+    if config.scheme == "proxy" and od is None:
+        raise ValueError(
+            f"nc_from_aerosol=True but no 'aerosol_od' was passed to the {reader} "
+            "physics_fn via forcing — enable external aerosol forcing "
+            "(--aerosol-forcing external) or disable --aerosol-ccn.")
+    return activated_nc_field(
+        config, T.shape,
+        aerosol_od=None if od is None else jnp.asarray(od), T=T, p=p,
+        aerosol_number=None if number is None else jnp.asarray(number),
+        ccn_aod=forcing.get("aerosol_ccn_aod"))
+
+
 # ===========================================================================
 # CAM6 ndrop.F90 activation (Abdul-Razzak & Ghan 2000 as coded in CAM6)
 # ===========================================================================

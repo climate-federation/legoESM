@@ -42,8 +42,7 @@ from legoesm.atmosphere.physics.gradient import (
     require_gradient_targets,
 )
 from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E501
-    ActivationConfig,
-    activated_nc_field,
+    forced_droplet_number,
 )
 from legoesm.atmosphere.physics.microphysics.config import mg2_rel_ice_params
 from legoesm.atmosphere.physics.physics_state import (
@@ -716,32 +715,6 @@ def _refuse_hydrostatic_only_cloud_options(radiation_config, lane):
         raise ValueError(
             "CloudConfig.cam6_snow_in_rad / cam6_rad_specified_nc are wired on "
             f"the hydrostatic radiation lane only, not the {lane} lane.")
-
-
-def _aerosol_droplet_number(activation_config, forcing, T_col, p_full_col):
-    """In-cloud droplet number [1/m3] from the aerosol, ``(ncol, nlev)``.
-
-    The activation dispatch of the microphysics ``N_c`` fill (proxy | arg), so
-    the effective radius and the autoconversion see ONE droplet number per
-    step.  ``activation_config=None`` is the default proxy.  The proxy needs
-    ``forcing["aerosol_od"]``; it raises as the microphysics does.
-    """
-    cfg = activation_config if activation_config is not None else ActivationConfig()
-    get = (lambda key: None) if forcing is None else forcing.get
-    od, number = get("aerosol_od"), get("aerosol_number")
-    if cfg.scheme == "proxy" and od is None:
-        raise ValueError(
-            "nc_from_aerosol=True but no 'aerosol_od' was passed to "
-            "the radiation physics_fn via forcing — enable external "
-            "aerosol forcing (--aerosol-forcing external) or disable "
-            "--aerosol-ccn.")
-    return activated_nc_field(
-        cfg, T_col.shape,
-        aerosol_od=None if od is None else jnp.asarray(od),
-        T=T_col, p=p_full_col,
-        aerosol_number=None if number is None else jnp.asarray(number),
-        ccn_aod=get("aerosol_ccn_aod"),
-    )
 
 
 def _specified_droplet_number(radiation_config, micro_leaf, nc_from_aerosol):
@@ -1809,6 +1782,7 @@ def make_radiation_physics(
             clubb_config=clubb_config,
             nc_from_aerosol=nc_from_aerosol,
             activation_config=activation_config,
+            micro_leaf_config=micro_leaf_config,
         )
     elif model_type == "mpas":
         return _make_mpas_radiation(radiation_config, rrtmgp_solver,
@@ -2166,8 +2140,8 @@ def _make_hydrostatic_radiation(
         # instead of computing a droplet field the gray optics would discard.
         _nc_in_cloud = False
         if nc_from_aerosol and radiation_config.scheme == "rrtmgp":
-            n_cloud_col = _aerosol_droplet_number(
-                activation_config, forcing, T_col, p_full_col)
+            n_cloud_col = forced_droplet_number(
+                activation_config, forcing, T_col, p_full_col, "radiation")
             _nc_in_cloud = True  # specified in-cloud number (MG2 nccons)
 
         f_day_col = f_day.reshape(ncol) if f_day is not None else None
@@ -3414,6 +3388,7 @@ def _make_spectral_pe_radiation(
     clubb_config=None,
     nc_from_aerosol: bool = False,
     activation_config=None,
+    micro_leaf_config=None,
 ) -> Callable:
     """Create radiation physics_fn for SpectralPEModel.
 
@@ -3440,6 +3415,7 @@ def _make_spectral_pe_radiation(
     run finish on a single GPU.
     """
     _refuse_hydrostatic_only_cloud_options(radiation_config, "spectral")
+    _mg2_ice_dcs_m, _mg2_ice_slope_w = mg2_rel_ice_params(micro_leaf_config)
     _time, set_time = _make_time_state()
     _T_sfc_override_cell, set_T_sfc_override = _make_T_sfc_override_cell()
     # CAM6 ``cam6_clubb`` cloud fraction takes its liquid fraction from the
@@ -3602,8 +3578,8 @@ def _make_spectral_pe_radiation(
         # Only rrtmgp reads a droplet number (as in the hydrostatic builder).
         _nc_in_cloud = nc_from_aerosol and radiation_config.scheme == "rrtmgp"
         if _nc_in_cloud:
-            n_cloud_col = _aerosol_droplet_number(
-                activation_config, forcing, T_col, p_full_col)
+            n_cloud_col = forced_droplet_number(
+                activation_config, forcing, T_col, p_full_col, "radiation")
 
         f_day_col = f_day.reshape(ncol) if f_day is not None else None
 
@@ -3671,6 +3647,8 @@ def _make_spectral_pe_radiation(
             q_ice=q_ice_col,
             n_cloud=n_cloud_col,
             n_cloud_in_cloud=_nc_in_cloud,
+            mg2_ice_dcs_m=_mg2_ice_dcs_m,
+            mg2_ice_slope_log_width=_mg2_ice_slope_w,
             n_ice=n_ice_col,
             f_day=f_day_col,
             rrtmgp_solver=rrtmgp_solver,
