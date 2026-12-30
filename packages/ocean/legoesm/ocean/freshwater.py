@@ -241,6 +241,17 @@ def volume_is_fixed(config, z_coord=None) -> bool:
             or bool(getattr(z_coord, "linear_free_surface", False)))
 
 
+def refuse_water_under_a_volume_fixer(config) -> None:
+    """The conservation fixer drives the global volume back to its old value and
+    so deletes the water, and with it the freshening (#1484).  Called where water
+    arrives: the default closure also covers runs without any."""
+    if config.use_conservation_fixer and config.fix_volume:
+        raise ValueError(
+            "fresh water on a moving free surface is incompatible with "
+            "use_conservation_fixer=True + fix_volume=True: the fixer deletes "
+            "the volume the water brings.  Set fix_volume=False.")
+
+
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):
     """Top-cell temperature tendency [K/s] that the virtual-salt closure owes
     for the water whose HEAT CONTENT the surface heat flux already carries.

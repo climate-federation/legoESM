@@ -47,6 +47,7 @@ from legoesm.ocean.freshwater import (
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
     refuse_multiprocess_eta_normalization,
+    refuse_water_under_a_volume_fixer,
     resolve_runoff_spread_arg,
 )
 from legoesm.ocean.mpas_config import (
@@ -1071,6 +1072,7 @@ class MPASOceanModel(IntegrationMixin):
                 raise NotImplementedError(
                     "MPASOceanModel takes fresh water through the layer "
                     "thickness, which a linear_free_surface coordinate holds fixed.")
+            refuse_water_under_a_volume_fixer(config)
             F_slow_eta = freshwater_eta_tendency(freshwater, config.rho_0) * mask
 
             # Global freshwater normalization: subtract the area-weighted
