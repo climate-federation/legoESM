@@ -302,7 +302,9 @@ land_soil_heat_scheme: clm5
 land_soil_water_scheme: clm5
 # The soil's depth as CLM5's: 20 layers to 8.6 m and rock below the original's depth to bedrock,
 # which no water passes; what gathers above it drains sideways from the water table.
-# @@SCORES@@
+# Before, 3 m of soil drained freely and the ground dried where the original's water table is
+# shallow: our land alone under the original's weather, ground evaporation of 262 tropical columns
+# from April to July 11.8 W/m2, now 20.6, original 22.3; error of July's evaporation 7.2 -> 6.0.
 # KNOWN DIFFERENCE: the saturated share of the ground stays the original's own, given by month.
 land_soil_column: clm5
 # Plants close their stomata by the water that roots, stem and leaves can lift (CLM5's plant

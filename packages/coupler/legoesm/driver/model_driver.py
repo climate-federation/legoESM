@@ -6298,7 +6298,7 @@ class ModelDriver:
                                           surfdata_file),
                     make_soil_grid(cfg.soil_grid).dz,
                     land_mask=_f_land_ic > 0.0, file_column_sig=_sig_ic,
-                    path=_land_ic_path)
+                    path=_land_ic_path, rock=cfg.thermal.bedrock)
                 # Soil water below the Richards dry floor would be lifted for free
                 # on the first solve (water created).  The conversion above lifts
                 # files on other hydraulics; one on this run's hydraulics must

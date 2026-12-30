@@ -1573,11 +1573,12 @@ def test_soil_column_on_bedrock_drains_sideways_and_closes():
     np.testing.assert_allclose(first[1:], 1e-3 * np.tan(np.radians([5.0, 10.0])) * (np.array([3.26, 8.60]) - 1.95), rtol=0.01)
 
 
-def test_a_wet_soil_that_freezes_lifts_the_same_water_at_any_step():
+def test_a_wet_soil_that_freezes_lifts_water_and_closes():
     """Nearly full soils just above freezing under four frosty days, no rain: ice needs 9 % more room
     and pushes liquid up onto the ground, where it freezes.  Water and energy close in every step;
-    the water that leaves the soil hardly depends on the time step or on the smooth band, is no more
-    than the expansion of the ice, and has the derivative of finite differences."""
+    the water on the ground is no more than the expansion of the ice, grows with a shorter step (the
+    drainage between two lifts is split from the freezing, as in CLM5) by less than a factor of two,
+    hardly depends on the smooth band, and has the derivative of finite differences."""
     cfg, _, lp = _water_on_the_ground()
     cfg = _clm5_soil(cfg, 3)
     lp = lp._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2))
@@ -1601,6 +1602,10 @@ def test_a_wet_soil_that_freezes_lifts_the_same_water_at_any_step():
     (up, ice), (half, _) = lifted(cfg, 1800.0), lifted(cfg, 900.0)
     hard, _ = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
     print("FREEZE", up, ice, half, hard)
+    room = (constants.rho_water / constants.rho_ice - 1.0) * ice
+    assert (up > 0.0).all() and (up <= room).all() and (half <= room).all(), (up, half, room)
+    assert (half >= up).all() and (half < 2.0 * up).all(), (up, half)
+    np.testing.assert_allclose(up, hard, rtol=0.1)
 
     def after(warmer, wet):
         out = _run(cfg, start(cfg, warmer, wet), f, 3, 1800.0, lp=lp)[0]
@@ -1610,6 +1615,8 @@ def test_a_wet_soil_that_freezes_lifts_the_same_water_at_any_step():
     h = 1e-4
     by_differences = (after(*(a + h * b for a, b in zip(x, d))) - after(*(a - h * b for a, b in zip(x, d)))) / (2 * h)
     print("SLOPE", slope, by_differences)
+    assert abs(slope) > 1e-3
+    np.testing.assert_allclose(slope, by_differences, rtol=1e-3)
 
 
 def test_the_store_needs_its_inputs():
