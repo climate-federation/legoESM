@@ -266,8 +266,8 @@ classical:
   rrtmgp_compute_fp32: true    # AMIP production: fp32 optics + RTE solve (dycore stays fp64)
   # AMIP production aerosol (config/amip/amip_production.sh files), as a
   # calendar-month climatology over 2005-2014: the files end 2014 and the WB
-  # windows are 2015-2020 (owner 2026-10-16). Radiation optics + Morrison
-  # droplet number from aerosol (nc_from_aerosol below), as AMIP runs them.
+  # windows are 2015-2020 (owner 2026-10-16). Radiation optics as AMIP
+  # runs them; the droplet number from aerosol is off (nc_from_aerosol below).
   aerosol_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/forcing/cmip6_1979-2014/aeropt_macv2sp_sw_b14_tot_1850-2014_MACv1bg.nc
   aerosol_ccn_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/forcing/cmip6_1979-2014/aeropt_macv2sp_sw_b14_fin_1850-2014_MACv1bg.nc
   # Production names the 1850-2014 IACETH-v4 build, not staged here; its

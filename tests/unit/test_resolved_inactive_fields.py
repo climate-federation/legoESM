@@ -205,3 +205,23 @@ def test_clubb_mf_entrainment_frozen_unless_clubb_mf():
 
     assert n in resolved_inactive_fields(cfg(False), subgrid_orography=False)
     assert n not in resolved_inactive_fields(cfg(True), subgrid_orography=False)
+
+
+@pytest.mark.parametrize("scheme", ["sundqvist", "cam6_clubb"])
+def test_constant_droplet_numbers_frozen_with_the_aerosol_number(scheme):
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+    cl, shape = "atm.clouds.CloudConfig.", {"martin_pgam_slope", "martin_pgam_intercept", "pgam_max"}
+
+    def frozen(aerosol):
+        cfg = _cfg()
+        micro = cfg.microphysics._replace(
+            morrison=cfg.microphysics.morrison._replace(nc_from_aerosol=aerosol))
+        return resolved_inactive_fields(cfg._replace(
+            microphysics=micro, radiation=RadiationConfig(cloud_config=CloudConfig(scheme=scheme))),
+            subgrid_orography=False)
+
+    added = {"atm.micro.MorrisonConfig.Nc_0", cl + "Nc_default"}
+    if scheme == "cam6_clubb":
+        added |= {cl + f for f in shape}
+    assert frozen(True) - frozen(False) == added

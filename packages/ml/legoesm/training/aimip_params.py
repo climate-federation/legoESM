@@ -1344,6 +1344,12 @@ def resolved_inactive_fields(physics_config, *,
     the size distribution) ``r_eff_ice``, which then only weights the floor's
     mass.
 
+    Droplet number from the aerosol (Morrison ``nc_from_aerosol``): it is above
+    the 1 per m3 fallback everywhere (``CCNFromAODConfig.n_ccn_min_cm3``), so
+    ``Nc_0`` and ``Nc_default`` are never read; under ``cam6_clubb`` the
+    radius is MG2's and ``martin_pgam_slope``/``martin_pgam_intercept``/
+    ``pgam_max`` are not either.
+
     ``mf_cldfrac_fac``: read only with ``clubb_mf_cloud`` (the CAM7 CLUBB-MF
     deep cloud, cloud_fraction.py), any cloud scheme.
 
@@ -1357,10 +1363,14 @@ def resolved_inactive_fields(physics_config, *,
     CLUBB (``turbulence.clubb``): ``pdf_variance_scale`` only by the
     diagnostic closure, never with ``prognostic``.
     """
+    from legoesm.atmosphere.physics.combined import aerosol_ccn_active
     from legoesm.atmosphere.physics.microphysics.config import (
         resolve_warm_rain_scheme)
 
     out = set()
+    aerosol_number = aerosol_ccn_active(physics_config)
+    if aerosol_number:
+        out.add("atm.micro.MorrisonConfig.Nc_0")
     micro = getattr(physics_config, "microphysics", None)
     if getattr(micro, "scheme", None) == "morrison":
         out |= {f"atm.micro.MorrisonConfig.{f}"
@@ -1419,6 +1429,11 @@ def resolved_inactive_fields(physics_config, *,
             out |= {cl + "T_ice_only", cl + "adiabatic_lwc_rate"}
             if getattr(micro, "scheme", None) == "morrison":
                 out.add(cl + "r_eff_ice")
+        if aerosol_number:
+            out.add(cl + "Nc_default")
+            if cloud.scheme == "cam6_clubb":
+                out |= {cl + f for f in ("martin_pgam_slope",
+                                         "martin_pgam_intercept", "pgam_max")}
         if not cloud.clubb_mf_cloud:
             out.add(cl + "mf_cldfrac_fac")
         if not (cloud.convective_cloud
