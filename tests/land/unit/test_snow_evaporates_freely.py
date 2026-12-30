@@ -144,7 +144,8 @@ def test_the_canopy_solves_with_the_latent_heat_the_pack_pays(constant, monkeypa
 
 def test_a_thin_layered_pack_pays_its_own_part():
     """3 mm in layers cover part of the ground.  The snow takes far more of the vapour than of the
-    area; the pack loses exactly that as ice, and the air receives the sum of the two masses."""
+    area; the pack loses exactly that as ice, and the air receives the sum of the two masses.
+    The ground's is that of the end of the step, a little less than the solve's (#3349)."""
     _, [(old, new, response, surface)] = _two_leaf_step("layered", swe=3.0)
     T = float(old.T_soil[0, 0])
     L_v, L_s = float(latent_heat_vaporization(T)), float(latent_heat_sublimation(T))
@@ -154,4 +155,5 @@ def test_a_thin_layered_pack_pays_its_own_part():
     assert of_snow > 1.2 * cover * of_ground
     np.testing.assert_allclose(float(old.snow_depth[0] - new.snow_depth[0]), of_snow / L_s * 1800.0, rtol=1e-9)
     np.testing.assert_allclose(float(response.surface_mass_flux[0]),
-                               of_snow / L_s + (of_all - of_snow) / L_v, rtol=1e-9)
+                               of_snow / L_s + (float(response.lhflx[0]) - of_snow) / L_v, rtol=1e-9)
+    np.testing.assert_allclose(float(response.lhflx[0]), of_all, rtol=1e-6)

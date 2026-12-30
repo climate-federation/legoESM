@@ -319,8 +319,8 @@ def min_cell_to_uface(f: jnp.ndarray) -> jnp.ndarray:
     -------
     f_u : (n_lat, n_lon+1, ...) at u-faces.
     """
-    f_u = jnp.minimum(jnp.roll(f, 1, axis=1), f)
-    return jnp.concatenate([f_u, f_u[:, 0:1]], axis=1)
+    f_pad = pad_lon_cgrid(f)  # true neighbour columns under a longitude split
+    return jnp.minimum(f_pad[:, :-1], f_pad[:, 1:])
 
 
 def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
@@ -352,6 +352,32 @@ def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
         north = jnp.minimum(f[-1:], f_partner)
         f_v = apply_north_fold(f_v, north, grid, north_mask=nmask)
     return f_v
+
+
+def implicit_zonal_mixing(q: jnp.ndarray, h: jnp.ndarray, h_u: jnp.ndarray,
+                          r: jnp.ndarray, rows: jnp.ndarray) -> jnp.ndarray:
+    """Backward-Euler zonal diffusion of a tracer along whole latitude rows.
+
+    Solves ``h q' - r d(h_u dq')= h q`` with ``d`` the difference over a cell and
+    ``r = nu dt / dx^2`` per row, one periodic tridiagonal system per row and level.
+    What leaves a cell through a face enters its neighbour, so ``sum(h q)`` of the
+    row stays; ``h_u = 0`` cuts the row into separate stretches; the matrix is an
+    M-matrix with row sum ``h``, so no value outside the range of its stretch
+    appears and a constant stays constant.
+
+    Parameters: ``q``, ``h`` (n_lat, n_lon, nlev), ``h`` = 0 in rock; ``h_u``
+    (n_lat, n_lon+1, nlev) open face thickness, last = first; ``r`` (n_lat,); ``rows``
+    (n_lat,) bool.  Other rows and cells of rock come back bit for bit.
+    """
+    from legoesm.timestepping.tridiagonal import cyclic_thomas_batched
+
+    rh = jnp.moveaxis(r[:, None, None] * h_u, 1, -1)        # (n_lat, nlev, n_lon+1)
+    west, east = rh[..., :-1], rh[..., 1:]
+    hh, qq = jnp.moveaxis(h, 1, -1), jnp.moveaxis(q, 1, -1)
+    wet = hh > 0.0
+    hh = jnp.where(wet, hh, 1.0)
+    out = cyclic_thomas_batched(-west, hh + west + east, -east, hh * qq)
+    return jnp.moveaxis(jnp.where(wet & rows[:, None, None], out, qq), -1, 1)
 
 
 # =============================================================================
@@ -1071,6 +1097,7 @@ def flux_divergence_viscosity_cgrid(
     kdiss_h_cell : (n_lat, n_lon[, nlev]) non-negative KE-dissipation density
         [m²/s³] at cell centres, or ``None`` when ``want_dissipation=False``.
     """
+    refuse_split_latitude("lateral_viscosity_operator='flux_divergence'")   # the end rows below are walls
     if is_tripolar(grid):
         raise ValueError(
             "lateral_viscosity_operator='flux_divergence' is not yet implemented "

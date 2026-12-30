@@ -361,3 +361,35 @@ class TestGMOperatorFlags:
             monkeypatch)
         with pytest.raises(SystemExit, match="tripole only"):
             main()
+
+
+def test_the_forced_latlon_ocean_asks_for_the_implicit_solve_at_set_up(monkeypatch):
+    """``_create_setup`` puts the vertical part of Redi where the vertical mixing is; this
+    driver used to switch the implicit solve on only afterwards, which left Redi explicit."""
+    from scripts.run import run_omip, run_omip_core2
+
+    class Seen(Exception):
+        pass
+
+    def spy(*args, **kw):
+        raise Seen(kw["implicit_vertical_mixing"])
+
+    monkeypatch.setattr(run_omip, "_create_setup", spy)
+    with pytest.raises(Seen, match="True"):
+        run_omip_core2.build_latlon_bathy(75, 5900.0, "unused.nc")
+
+
+@pytest.mark.parametrize("positions", [None, "mode_b", "nemo_native"])
+def test_the_nemo_operator_needs_its_own_slopes(positions):
+    from scripts.run.run_omip_core2 import _validate_omip_redi_selection as check
+    kw = dict(redi_coefficient=None, gm_slope_positions=positions,
+              gm_slope_scheme="nemo_iso_lap", gm_treguier=False, gm_kappa_min=None,
+              redi_aht0=None)
+    if positions == "nemo_native":
+        check(**kw, no_gm_redi=False, grid="tripole")
+    else:
+        with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
+            check(**kw, no_gm_redi=False, grid="tripole")
+    if positions is None:           # refused by their own checks, not by this one
+        check(**kw, no_gm_redi=True, grid="tripole")
+        check(**kw, no_gm_redi=False, grid="mpas")

@@ -202,14 +202,14 @@ def _layers(s):
     return SnowColumnState(s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers)
 
 
-@pytest.mark.parametrize("ground", ["clm5", "sellers"])
+@pytest.mark.parametrize("ground, heat", [("clm5", "shared"), ("sellers", "shared"), ("clm5", "own"), ("sellers", "own")])
 @pytest.mark.parametrize("weather", ["cold", "melting", "rain"])
-def test_water_and_energy_close_with_snow_layers(weather, ground):
+def test_water_and_energy_close_with_snow_layers(weather, ground, heat):
     """RULE 0 with everything on: three plant types, snow and rain on their leaves, trees
     that hide the ground's snow, five snow layers, soil that freezes, and an ice sheet
     whose snow takes no part in the heat conduction (third cell).  Water to 1e-9 kg/m2,
     snow plus soil heat to 1e-3 J/m2 per step."""
-    cfg, lp = _snowy(firn=(False, False, True))._replace(ground_exchange=ground), _lp(3)
+    cfg, lp = _snowy(firn=(False, False, True))._replace(ground_exchange=ground, snow_ground_heat=heat), _lp(3)
     f = {"cold": _COLD,
          "melting": _DAY._replace(T_lowest=jnp.asarray([279.0, 277.0, 278.0]), q_lowest=jnp.full(_N, 0.005),
                                   precip_total=jnp.zeros(_N)),
@@ -247,29 +247,32 @@ def test_water_and_energy_close_with_snow_layers(weather, ground):
     np.testing.assert_allclose(land_skin_temperature(s, cfg), cover * np.minimum(s.snow_T_layers[:, 0],
                                constants.T_freeze) + (1.0 - cover) * s.T_soil[:, 0], rtol=1e-12)
     np.testing.assert_allclose(s.snow_T_layers[2], constants.T_freeze, rtol=0, atol=1e-9)     # the ice sheet's: no heat
-    melted = np.asarray(first.snow_depth - s.snow_depth)
+    melted = np.asarray(first.snow_depth - s.snow_depth + s.snow_liq_layers.sum(-1))   # drained or held
     if weather == "cold":
         assert float(s.snow_T_layers[0, 0]) < constants.T_freeze - 3.0
     if weather == "melting":
-        assert (melted > 1.0).all(), melted
+        assert (melted > 4.0).all(), melted
 
 
 def test_gradient_through_the_snow_layers_with_everything_on():
-    """d(snow and soil surface temperature)/d(snow on the ground, snow on the leaves), the
-    third cell an ice sheet: finite, not zero, and equal to a central difference."""
-    cfg, lp = _snowy(firn=(False, False, True)), _lp(3)
+    """d(snow and soil surface temperature, snow mass)/d(snow on the ground, snow on the leaves,
+    sunlight [100 W/m2], water on the ground [cm]), snow, bare soil and water with their own heat,
+    the third cell an ice sheet: finite, not zero, and equal to a central difference."""
+    cfg = _snowy(firn=(False, False, True))._replace(snow_ground_heat="own", surface_water_scheme="clm5")
+    lp = _lp(3)._replace(saturated_area=jnp.full(_N, 0.1), topographic_slope_deg=jnp.full(_N, 0.5))
     base = seed_snow_layers(_start(cfg, 266.0, snow=30.0), cfg)
+    sunny = _COLD._replace(sw_down=jnp.full(_N, 200.0), cos_zenith=jnp.full(_N, 0.5))
 
     @jax.jit
     def out(x):
         s = base._replace(snow_ice_layers=base.snow_ice_layers + 0.2 * x[0], snow_depth=base.snow_depth + x[0],
-                          W_canopy_snow=jnp.asarray([4.0, 3.0, 1.0]) + x[1])
-        new = step_multilayer_land_with_diagnostics(s, _COLD, cfg, 1.0, 1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]),
-                                                    land_params=lp)[0]
-        return jnp.sum(new.snow_T_layers[:, 0]) + jnp.sum(new.T_soil[:, 0])
+                          W_canopy_snow=jnp.asarray([4.0, 3.0, 1.0]) + x[1], surface_water=0.01 * (1.0 + x[3]) * jnp.ones(_N))
+        new = step_multilayer_land_with_diagnostics(s, sunny._replace(sw_down=sunny.sw_down + 100.0 * x[2]), cfg, 1.0,
+                                                    1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp)[0]
+        return jnp.sum(new.snow_T_layers[:, 0]) + jnp.sum(new.T_soil[:, 0]) + jnp.sum(new.snow_depth)
 
-    g, h = np.asarray(jax.jit(jax.grad(out))(jnp.zeros(2))), 1.0e-3
-    fd = np.asarray([(out(h * e) - out(-h * e)) / (2 * h) for e in jnp.eye(2)])
+    g, h = np.asarray(jax.jit(jax.grad(out))(jnp.zeros(4))), 1.0e-3
+    fd = np.asarray([(out(h * e) - out(-h * e)) / (2 * h) for e in jnp.eye(4)])
     assert np.isfinite(g).all() and (np.abs(g) > 1e-6).all(), g
     np.testing.assert_allclose(g, fd, rtol=1e-3)
 

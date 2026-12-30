@@ -790,3 +790,25 @@ def test_repeated_root_disc_zero_grad_is_finite():
 
     assert float(loss(jnp.asarray(1.0))) == 1.0                # β defaults (root 0 not in (0,5))
     assert np.isfinite(float(jax.grad(loss)(jnp.asarray(1.0))))  # finite grad (disc guard)
+
+
+def test_gradient_is_finite_with_a_level_at_rest():
+    # Issue #3456: |S| of the test-filtered strain is sqrt(0) on a level without strain; its
+    # infinite slope times zero made the whole backward pass NaN. Levels do not see each other,
+    # so the active ones must keep the gradient they have without the level at rest.
+    ny, nx, nz = 8, 8, 3
+    rng = np.random.default_rng(5)
+    active = np.array([0.0, 1.0, 1.0])
+    x = jnp.asarray(rng.standard_normal((9, ny, nx, nz)) * active)   # u, v, w and six strains
+
+    def loss(x):
+        s11, s22, s33, s12, s13, s23 = x[3:]
+        smag = jnp.sqrt(jnp.maximum(2.0 * (s11**2 + s22**2 + s33**2
+                                           + 2.0 * (s12**2 + s13**2 + s23**2)), 1e-30))
+        return jnp.sum(lasd_cs2(*x, smag, jnp.full((x.shape[-1],), 10.0)))
+
+    g, g_active = _np(jax.grad(loss)(x)), _np(jax.grad(loss)(x[..., 1:]))
+    assert np.all(np.isfinite(g))
+    assert np.all(np.any(g_active != 0.0, axis=(1, 2)))
+    np.testing.assert_array_equal(g[..., 0], 0.0)
+    np.testing.assert_allclose(g[..., 1:], g_active, rtol=1e-9, atol=1e-12 * np.abs(g_active).max())

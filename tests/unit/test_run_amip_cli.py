@@ -6417,6 +6417,23 @@ def test_land_plant_water_stress_round_trip_and_refusal():
         assert "land_plant_water_stress='hydraulics' requires" in _errors_of(on._replace(**off))
 
 
+def test_land_snow_ground_heat_round_trip_and_refusal():
+    """Shared by default; in the CAM6-like deck snow and bare soil take their own heat."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_snow_ground_heat == "shared"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_snow_ground_heat == "own" and "land_snow_ground_heat" not in _errors_of(on)
+    assert build("--land-snow-ground-heat", "shared").land_snow_ground_heat == "shared"
+    assert "Unknown land_snow_ground_heat" in _errors_of(on._replace(land_snow_ground_heat="x"))
+    assert "land_snow_ground_heat='own' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
 def test_land_rain_snow_split_round_trip_and_refusal():
     """Rain and snow as the atmosphere delivers them by default; CLM5's split in the deck."""
     from legoesm.driver.config import ExperimentConfig
@@ -6450,6 +6467,25 @@ def test_land_soil_water_scheme_round_trip_and_refusal():
     assert "Unknown land_soil_water_scheme" in _errors_of(on._replace(land_soil_water_scheme="clm4"))
     for off in ("use_multilayer_land", "land_soil_freeze_thaw"):
         assert "land_soil_water_scheme='clm5' requires" in _errors_of(on._replace(**{off: False}))
+
+
+def test_land_soil_column_round_trip_and_refusal():
+    """The land set-up's layers by default; CLM5's column needs its soil water, soil heat and ground water."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_column == "calibrated"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-column", "clm5")
+    assert on.land_soil_column == "clm5" and "land_soil_column" not in _errors_of(on)
+    assert build("--land-soil-column", "calibrated").land_soil_column == "calibrated"
+    assert "Unknown land_soil_column" in _errors_of(on._replace(land_soil_column="clm4"))
+    for off in (dict(land_soil_water_scheme="reference"), dict(land_soil_heat_scheme="calibrated"),
+                dict(land_surface_water_scheme="pond")):
+        assert "land_soil_column='clm5' requires" in _errors_of(on._replace(**off))
 
 
 def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():

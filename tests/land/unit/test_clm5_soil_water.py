@@ -1,6 +1,6 @@
 """CLM5's soil water: properties per layer (SoilStateInitTimeConstMod.F90), water that stays
-liquid below freezing (SoilTemperatureMod.F90, PhaseChange_beta) and frozen soil that conducts
-with its liquid water (SoilWaterMovementMod.F90).  Run with JAX_ENABLE_X64=1."""
+liquid below freezing (SoilTemperatureMod.F90, PhaseChange_beta) and frozen soil whose liquid
+water alone moves (SoilWaterMovementMod.F90).  Run with JAX_ENABLE_X64=1."""
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -10,11 +10,12 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.multilayer_land import (
-    plant_water_limits, root_zone_beta_soil, soil_log_liquid_conduction)
+from legoesm.land.multilayer_land import ice_drawn_by_evaporation, plant_water_limits, root_zone_beta_soil
 from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
-from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta, theta_from_psi
+from legoesm.land.soil_hydraulics import (
+    SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, least_liquid, lift_beside_ice, moisture_capacity,
+    psi_from_theta, theta_from_psi)
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
     invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
@@ -156,26 +157,163 @@ def test_frozen_soil_conducts_heat_by_its_own_share_of_ice():
         np.testing.assert_allclose(k, share * wet + (1.0 - share) * dry, rtol=5e-3)
 
 
-def test_frozen_soil_conducts_with_its_liquid_water():
+def _by_ice(soil, share_ice=0.6, share_liquid=0.2):
+    ice, liquid = share_ice * soil.theta_sat, share_liquid * soil.theta_sat
+    return ice, liquid, hydraulics_beside_ice(soil, ice, 0.0)
+
+
+def test_liquid_beside_ice_keeps_the_curves_of_all_pores():
+    """compute_hydraulic_properties: suction and conductivity from the liquid's share of ALL pores,
+    their slope, and no more liquid than the ice leaves room for; what liquid holds at -1e5 m
+    and 1 % of the soil stay open."""
     soil = _soil()
-    cfg = MultiLayerLandConfig(hydraulics=soil, thermal=_thermal(soil))
-    theta = 0.8 * soil.theta_sat
-    T = jnp.full(theta.shape, TF - 1.0)
-    log_k = soil_log_liquid_conduction(T, theta, cfg)
-    liq = liquid_water_content(T, theta, cfg.thermal)[0]
-    np.testing.assert_allclose(log_k, (2.0 * soil.b_ch + 3.0) * np.log(np.asarray(liq / theta)), rtol=1e-12)
-    np.testing.assert_allclose(soil_log_liquid_conduction(T + 40.0, theta, cfg), 0.0, atol=1e-9)
-    rain, none, dt = jnp.full(5, 2e-7), jnp.zeros_like(theta), 1800.0
-    run = lambda lk: solve_richards(psi_from_theta(theta, soil), theta, GRID, soil, RichardsConfig(), rain, none, dt,  # noqa: E731
-                                    log_impedance=none, log_liquid_conduction=lk)
-    open_, shut, same = run(None), run(log_k), run(none)
-    np.testing.assert_allclose(same.theta_new, open_.theta_new, rtol=1e-12)
-    assert np.all(np.asarray(shut.runoff_subsurface) < 0.2 * np.asarray(open_.runoff_subsurface))
-    for out in (open_, shut):              # water that came = water that stayed + ran off
-        kept = np.asarray(((out.theta_new - theta) * GRID.dz).sum(1)) * constants.rho_water
-        pond = 0.0 if out.surface_water is None else np.asarray(out.surface_water) * constants.rho_water
-        left = np.asarray(out.runoff_surface + out.runoff_subsurface) * dt
-        np.testing.assert_allclose(kept + pond + left, 2e-7 * dt * constants.rho_water, atol=1e-7)
+    ice, liquid, beside = _by_ice(soil)
+    share = np.asarray(liquid / soil.theta_sat)
+    psi = psi_from_theta(liquid, beside)
+    np.testing.assert_allclose(psi, soil.psi_sat * share ** -np.asarray(soil.b_ch), rtol=1e-12)
+    np.testing.assert_allclose(theta_from_psi(psi, beside), liquid, rtol=1e-12)
+    np.testing.assert_allclose(hydraulic_conductivity(psi, liquid, beside),
+                               soil.K_sat * share ** (2.0 * np.asarray(soil.b_ch) + 3.0), rtol=1e-12)
+    np.testing.assert_allclose(moisture_capacity(psi, liquid, beside), -liquid / (soil.b_ch * psi), rtol=1e-12)
+    least = jnp.maximum(theta_from_psi(jnp.asarray(-1e5), soil), 0.01)
+    np.testing.assert_allclose(beside.theta_sat, jnp.maximum(soil.theta_sat - ice, least), rtol=1e-12)
+    full = hydraulics_beside_ice(soil, 1.09 * soil.theta_sat, 0.0)
+    np.testing.assert_allclose(full.theta_sat, least, rtol=1e-12)
+    np.testing.assert_allclose(theta_from_psi(jnp.asarray(0.0), full), full.theta_sat, rtol=1e-2)        # no store in tension
+    dry = hydraulics_beside_ice(soil, 0.0, 0.0)
+    for k in ("theta_sat", "psi_sat", "K_sat", "b_ch", "S_s"):
+        np.testing.assert_allclose(getattr(dry, k), jnp.broadcast_to(getattr(soil, k), dry.theta_sat.shape), rtol=1e-12)
+    with pytest.raises(ValueError, match="clapp_hornberger"):
+        hydraulics_beside_ice(SoilHydraulicsConfig(retention_curve="van_genuchten"), 0.0, 0.0)
+
+
+@pytest.mark.parametrize("between", ["geometric", "mean_wetness"])
+def test_flux_between_a_frozen_and_a_thawed_layer(between):
+    """A twentieth of a second: what crosses each interface is K (d psi / dz + 1), K of CLM5 (SoilWaterMovementMod:
+    upper layer's, at the mean of both liquid shares, with 10^(-6 mean ice share)) or the geometric mean."""
+    soil = _soil()
+    k = jnp.arange(10)
+    ice = jnp.where(k < 3, 0.5, 0.0) * soil.theta_sat
+    liquid = jnp.where(k < 3, 0.35, 0.7) * soil.theta_sat
+    beside = hydraulics_beside_ice(soil, ice, 0.1)
+    psi, log_imp, dt = psi_from_theta(liquid, beside), -6.0 * np.log(10.0) * ice / soil.theta_sat, 0.05
+    cfg = RichardsConfig(interface_conductivity=between, bottom_bc="zero_flux", theta_tol=1e-15, max_iter=60)
+    out = solve_richards(psi, liquid, GRID, soil, cfg, jnp.zeros(5), jnp.zeros_like(liquid), dt,
+                         log_impedance=log_imp, ice_volume=ice)
+    down = -np.cumsum(np.asarray(out.theta_new - liquid) * GRID.dz, 1)[:, :-1] / dt                     # m/s through each interface
+    share = np.asarray(liquid / soil.theta_sat)
+    b, imp = np.asarray(soil.b_ch), np.exp(0.5 * np.asarray(log_imp[:, :-1] + log_imp[:, 1:]))
+    if between == "mean_wetness":
+        K = np.asarray(soil.K_sat)[:, :-1] * (0.5 * (share[:, :-1] + share[:, 1:])) ** (2.0 * b[:, :-1] + 3.0)
+    else:
+        node = np.asarray(soil.K_sat) * share ** (2.0 * b + 3.0)
+        K = np.sqrt(node[:, :-1] * node[:, 1:])
+    want = K * imp * (np.asarray(psi[:, :-1] - psi[:, 1:]) / np.asarray(GRID.dz_interface) + 1.0)
+    np.testing.assert_allclose(down, want, rtol=5e-3, atol=1e-12)
+    assert (want[:, 2] < -1e-9).all() and out.converged.all()                                           # up, into the frozen soil
+
+
+@pytest.mark.parametrize("between", ["geometric", "mean_wetness"])
+def test_freezing_soil_draws_water_from_below(between):
+    """Ten days, top 9 cm at -1 C beside thawed soil, closed below: the frozen layers gain, the ones
+    below lose as much."""
+    soil = _soil()
+    thermal = _thermal(soil)
+    T = jnp.broadcast_to(jnp.where(GRID.z_node < 0.09, TF - 1.0, TF + 2.0), soil.theta_sat.shape)
+    start = theta = 0.6 * soil.theta_sat
+    cfg = RichardsConfig(interface_conductivity=between, bottom_bc="zero_flux")
+
+    @jax.jit
+    def step(theta):
+        liquid = liquid_water_content(T, theta, thermal)[0]
+        ice = theta - liquid
+        out = solve_richards(psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil, cfg,
+                             jnp.zeros(5), jnp.zeros_like(theta), 1800.0, ice_volume=ice,
+                             log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
+        return theta - liquid + out.theta_new, out.converged
+
+    for _ in range(480):
+        theta, converged = step(theta)
+        assert converged.all()
+    gain = np.asarray((theta - start) * GRID.dz) * 1000.0                                               # kg/m2
+    frozen = np.asarray(GRID.z_node) < 0.09
+    np.testing.assert_allclose(gain.sum(1), 0.0, atol=1e-8)
+    assert (gain[:, frozen].sum(1) > 0.3).all(), gain
+
+
+def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
+    """Melt water on 300 columns that are full or nearly so.  When the ice counted 9 % more than its
+    water it pushed liquid out, which seeped back in every iteration: half of the columns at -1 C
+    never settled."""
+    rng = np.random.default_rng(3)
+    n = 300
+    soil, thermal = _soil(ncol=n), SoilThermalConfig(enable_freeze_thaw=True)
+    T = jnp.asarray(TF + rng.uniform(-2.0, 0.5, (n, 1)) + rng.uniform(-0.2, 0.2, (n, 10)))
+    theta = soil.theta_sat * jnp.asarray(rng.uniform(0.8, 1.0, (n, 10)))
+    liquid = liquid_water_content(T, theta, thermal._replace(supercooled=soil))[0]
+    ice = theta - liquid
+    solve = lambda iterations, tolerance: solve_richards(                      # noqa: E731
+        psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil,
+        RichardsConfig(interface_conductivity="mean_wetness", max_iter=iterations, theta_tol=tolerance, pond_max=jnp.inf),
+        jnp.full(n, 5e-8), jnp.zeros_like(theta), 1800.0, surface_water=jnp.zeros(n), ice_volume=ice,
+        log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
+    out, exact = solve(30, 1e-6), solve(400, 1e-11)
+    gained = ((out.theta_new - liquid) * GRID.dz).sum(1) + out.surface_water
+    np.testing.assert_allclose(gained, 1800.0 * (5e-8 - out.runoff_subsurface / constants.rho_water), atol=1e-12)
+    assert out.converged.all()
+    # What counts as settled is the solution, not a state that the limits hold still: the same with
+    # 400 iterations to 1e-11, and Darcy's flux written out by hand carries what the layers gained.
+    assert exact.converged.all() and jnp.abs(out.theta_new - exact.theta_new).max() < 2e-6
+    mean = lambda x: 0.5 * (x[:, :-1] + x[:, 1:])                                    # noqa: E731
+    filled = mean(out.theta_new / soil.theta_sat)
+    frozen = mean(ice / soil.theta_sat)
+    K = soil.K_sat[:, :-1] * filled ** (2.0 * soil.b_ch[:, :-1] + 3.0) * 10.0 ** (-6.0 * frozen)
+    K = jnp.minimum(K, 0.9 * jnp.minimum(GRID.dz[:-1], GRID.dz[1:]) / 1800.0)
+    darcy = K * ((out.psi_new[:, :-1] - out.psi_new[:, 1:]) / GRID.dz_interface + 1.0)
+    passed = 5e-8 - (out.surface_water[:, None] + jnp.cumsum((out.theta_new - liquid) * GRID.dz, 1))[:, :-1] / 1800.0
+    open_pores = hydraulics_beside_ice(soil, ice, 0.1).theta_sat
+    free = (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
+    assert free.sum() > 200 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-4      # mm in the step
+
+
+def test_dry_layers_count_as_one_percent_full_before_the_mean():
+    """CLM5 floors the filled share of each LAYER (s2), then averages (s1): 0.5 % and 2 % full give
+    the conductivity of (1 % + 2 %) / 2; the floor on their mean, 1.25 %, would give a fifth of it."""
+    soil = SoilHydraulicsConfig(retention_curve="clapp_hornberger", theta_r=0.0, theta_sat=0.45, psi_sat=-0.1, b_ch=3.0, K_sat=0.1)
+    theta = 0.45 * jnp.full((1, 10), 0.02).at[:, 4].set(0.005)
+    psi = psi_from_theta(theta, soil)
+    out = solve_richards(psi, theta, GRID, soil, RichardsConfig(interface_conductivity="mean_wetness", bottom_bc="zero_flux"),
+                         jnp.zeros(1), jnp.zeros_like(theta), 100.0)
+    down = 0.1 * 0.015 ** 9.0 * ((psi[0, 3] - psi[0, 4]) / GRID.dz_interface[3] + 1.0)
+    np.testing.assert_allclose(jnp.sum((theta - out.theta_new)[0, :4] * GRID.dz[:4]), 100.0 * down, rtol=1e-3)
+
+
+@pytest.mark.parametrize("smoothing", [0.0, 0.1])
+def test_full_frozen_soil_takes_in_no_more_than_its_pores(smoothing):
+    """Two days of melt water on nearly full ground at -1 C: freezing makes no new room, step after
+    step (up to the elastic 3e-5 of the pores under the weight of the water)."""
+    soil, thermal = _soil(), SoilThermalConfig(enable_freeze_thaw=True)
+    thermal = thermal._replace(supercooled=soil)
+    T, start = jnp.full((5, 10), TF - 1.0), 0.97 * soil.theta_sat
+
+    def step(theta, _):
+        liquid = liquid_water_content(T, theta, thermal)[0]
+        ice = theta - liquid
+        out = solve_richards(
+            psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, smoothing)), liquid, GRID, soil,
+            RichardsConfig(interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=0.0, ice_smoothing=smoothing),
+            jnp.full(5, 5e-8), jnp.zeros_like(theta), 100.0, surface_water=jnp.zeros(5), ice_volume=ice)
+        return theta - liquid + out.theta_new, None
+
+    end = jax.jit(lambda x: jax.lax.scan(step, x, None, length=1728)[0])(start)
+    assert (end <= soil.theta_sat * (1.0 + 1e-4)).all() and (((end - start) * GRID.dz).sum(1) > 5e-4).all()
+
+
+def test_evaporation_takes_ice_in_its_share():
+    water, liquid, drawn = jnp.array([0.4, 0.4, 0.2]), jnp.array([0.1, 0.1, 0.2]), jnp.array([0.02, -0.02, 0.02])
+    for smoothing in (0.0, 0.1):                                              # the band is 1e-4 of the water
+        np.testing.assert_allclose(ice_drawn_by_evaporation(water, liquid, drawn, smoothing), [0.015, 0.0, 0.0], atol=1e-17)
+    assert ice_drawn_by_evaporation(0.4, 0.1, 9.0, 0.1) == 0.4 - 0.1          # never more than there is
 
 
 def test_plants_limits_are_per_layer_at_the_same_suctions():
@@ -193,3 +331,52 @@ def test_plants_limits_are_per_layer_at_the_same_suctions():
     flat = root_zone_beta_soil(fc, root, wp[:, 0], fc[:, 0], 0.0, spatial=True)
     np.testing.assert_array_equal(flat[1], root_zone_beta_soil(
         fc, root, jnp.broadcast_to(wp[:, :1], (5, 10)), jnp.broadcast_to(fc[:, :1], (5, 10)), 0.0, spatial=True)[1])
+
+
+def _icy_columns(n=60, seed=5):
+    """Columns with some layers full or nearly so, a random part of their water frozen."""
+    rng, soil = np.random.default_rng(seed), _soil(ncol=n, seed=seed)
+    pores = np.asarray(soil.theta_sat)
+    water = pores * np.where(rng.random(pores.shape) < 0.8, rng.uniform(0.97, 1.0, pores.shape), rng.uniform(0.5, 1.0, pores.shape))
+    liquid = np.minimum(water, np.maximum(least_liquid(soil), water * rng.uniform(0.1, 1.1, pores.shape)))
+    return soil, jnp.asarray(liquid), jnp.asarray((water - liquid) * constants.rho_water / constants.rho_ice)
+
+
+def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
+    """SoilHydrologyMod.F90, LateralFlowPowerLaw, "excess water above saturation", line by line (hard
+    limit), water kept; the smooth default's difference on the ground per column, stored."""
+    soil, liquid, ice = _icy_columns()
+    dz, pores = np.asarray(GRID.dz) * 1e3, np.asarray(soil.theta_sat)
+    held = np.array(liquid) * dz                                                      # mm
+    least = np.maximum(0.01, least_liquid(soil))           # known difference: what cannot freeze stays
+    ground = np.zeros(60)
+    for c in range(60):
+        eff = np.maximum(least[c], pores[c] - np.minimum(pores[c], np.asarray(ice[c]))) * dz
+        for j in range(9, 0, -1):
+            xsi = max(held[c, j] - eff[j], 0.0)
+            held[c, j] = min(eff[j], held[c, j])
+            held[c, j - 1] += xsi
+        ground[c] = max(held[c, 0] - eff[0], 0.0)
+        held[c, 0] -= ground[c]
+    out, onto = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.0)
+    np.testing.assert_allclose(out * dz, held, atol=1e-10)
+    np.testing.assert_allclose(onto * 1e3, ground, atol=1e-10)
+    assert (ground > 1.0).sum() > 20 and (ground == 0.0).sum() == 5
+    smooth, up = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.1)
+    np.testing.assert_allclose((smooth * dz).sum(1) + up * 1e3, (np.asarray(liquid) * dz).sum(1), rtol=1e-13)
+    gap = np.asarray(up) * 1e3 - ground
+    stored = {0: -0.329873861, 18: -0.0128417764, 23: -1.66260028, 25: -0.108697233, 32: -0.774553681,
+              46: -0.201872019, 48: -2.05604081, 49: -0.0987331813, 56: -0.071793529}    # mm; mean lift 7.3
+    np.testing.assert_allclose(gap[list(stored)], list(stored.values()), rtol=1e-6, atol=1e-12)
+    assert np.abs(np.delete(gap, list(stored))).max() < 1e-12
+
+
+def test_nothing_is_lifted_without_ice_and_the_lift_has_a_slope():
+    soil, liquid, ice = _icy_columns()
+    full = soil.theta_sat
+    out, onto = lift_beside_ice(full, jnp.zeros_like(full), soil, GRID.dz, 0.1)
+    np.testing.assert_array_equal(out, full)
+    np.testing.assert_array_equal(onto, 0.0)
+    f = lambda x, i: jnp.sum(lift_beside_ice(x, i, soil, GRID.dz, 0.1)[1]) * 10.0
+    check_grads(f, (liquid, ice), order=1, modes=("rev",), eps=1e-7, atol=1e-3, rtol=1e-3)
+    assert (jnp.abs(jax.grad(f)(liquid, ice)).sum(1) > 0).mean() > 0.3

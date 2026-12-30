@@ -1,7 +1,7 @@
 """CLM surface file (the 17-type form ``--clm-surfdata-path`` reads) with the soil of an original CAM6/CLM5 run.
 
-Sand, clay and organic matter of the ten soil levels, soil colour, glacier share and height variation come
-unchanged from the run's own surface file (``--surfdata``, 0.9 x 1.25 degrees, 78 plant types).  The shares and
+Sand, clay and organic matter of the ten soil levels, soil colour, glacier share, height variation and depth to
+bedrock come unchanged from the run's own surface file (``--surfdata``, 0.9 x 1.25 degrees, 78 plant types).  The shares and
 leaves of the 17 plant types are those of ``--plants`` (``build_cam6_plants_surfdata.py``, same grid: the run's
 plants of 1979, C3 crops in type 15 and C4 crops in type 16), scaled to the part of the land that carries soil.
 
@@ -14,7 +14,7 @@ import sys
 
 import numpy as np
 
-SOIL = ("LATIXY", "LONGXY", "PCT_SAND", "PCT_CLAY", "ORGANIC", "SOIL_COLOR", "PCT_GLACIER", "PCT_LAKE", "STD_ELEV")
+SOIL = ("LATIXY", "LONGXY", "PCT_SAND", "PCT_CLAY", "ORGANIC", "SOIL_COLOR", "PCT_GLACIER", "PCT_LAKE", "STD_ELEV", "zbedrock")
 N_NATURAL = 15
 
 

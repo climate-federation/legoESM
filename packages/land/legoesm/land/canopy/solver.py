@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
-from legoesm.core.smooth import max_rel, min_rel
+from legoesm.core.smooth import max_c1, max_rel, min_rel
 from legoesm.land.canopy.config import (
     LEAF_SURFACE_STOMATA, RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
 from legoesm.land.canopy.energy_balance import (
@@ -71,6 +71,7 @@ from legoesm.thermo import saturation_vapor_pressure_aerk
 # fSun = 0.08 with transition half-width 0.03 (differentiable replacement for
 # the old hard ``where(fSun < 0.05, ...)`` kink).
 _VPD_FLOOR_PA = 50.0         # [Pa] smallest vapour deficit of CLM5's Medlyn stomata
+_EVAP_RAMP_PER_WM2 = 0.1     # [m2 W-1] 1 / width of the C1 ramp from dew (0) to evaporation
 _ANCHOR_FSUN_CENTER = 0.08   # [-] tanh centre in sunlit fraction
 _ANCHOR_FSUN_WIDTH  = 0.03   # [-] tanh transition half-width
 
@@ -697,6 +698,20 @@ def canopy_forward(
         rah_below, raw_ground, ground_efficiency,
         b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)
 
+    # Vapour [kg m-2 s-1] the snow-free ground gains per unit of its evaporation efficiency,
+    # all else fixed: the land step takes the pore humidity at the end of its step
+    # (richards.py).  A tangent: where the energy cap on LE binds it is nearly 0 and the
+    # flux stays that of the start.  Dew (a negative slope) stays as solved: taken at the
+    # end it would feed itself; the transition is a C1 ramp.
+    def _le_bare(efficiency):
+        raw, eff, lam_g, snow = _ground_vapour_path(raw_below, b._replace(fStress_soil=efficiency))
+        le = soil_energy_balance_bt(Ts, Tc, q_s, q_c, lam_g, b.rhoa, b.Cp, rah_below, raw,
+                                    eff, b.ASW_Soil, ALW_Soil, le_cap_mode=le_cap_mode)[1]
+        return le if snow is None else (1.0 - snow) * le
+    _, slope = jax.jvp(_le_bare, (b.fStress_soil,), (jnp.ones_like(b.fStress_soil),))
+    E_bare_slope = (max_c1(slope, 0.0, _EVAP_RAMP_PER_WM2)
+                    / (lam_ground if snow_part is None else b.lam))
+
     # Canopy-air condensation (the dew limit; see canopy_air_update), with the
     # residual's exact inputs so it is the condensation the closure balanced.
     # Mass flux [kg m-2 s-1], deposited on the surface by the caller; its
@@ -724,7 +739,7 @@ def canopy_forward(
         condensation=condensation, raw_above=raw_above,
         An_Sun=An_Sun, An_Sh=An_Sh,
         Agross_Sun=Agross_Sun, Agross_Sh=Agross_Sh,
-        LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil,
+        LE_Sun=LE_Sun, LE_Sh=LE_Sh, LE_Soil=LE_Soil, E_bare_slope=E_bare_slope,
         **({} if snow_part is None else {"LE_snow": snow_part * LE_Soil}),
         LE_wet_Sun=LE_wet_Sun, LE_wet_Sh=LE_wet_Sh,
         H_Sun=H_Sun,   H_Sh=H_Sh,   H_Soil=H_Soil,

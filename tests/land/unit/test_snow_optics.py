@@ -59,6 +59,53 @@ def test_brightness_is_the_originals():
     assert float(clean[:, 0].min()) > -1e-6 and float(clean[:, 0].max()) > 0.05
 
 
+def _absorbed(table):
+    c = _ALBEDO
+    return so.snow_layer_albedo(c["water"], c["radius"], c["mu"], c["ground"], c["soot"], table, layers=True)
+
+
+def test_what_each_layer_and_the_soil_absorb_is_the_originals():
+    want = np.asarray(_ALBEDO["absorbed"])                          # (column, band, light, 5 layers + soil)
+    for table in ("nearest", "linear"):
+        albedo, got = map(np.asarray, _absorbed(table))
+        np.testing.assert_array_equal(albedo, _albedo(table))
+        np.testing.assert_allclose(got.sum(-1), 1.0 - albedo, rtol=0, atol=1e-14)
+        assert got.min() > -1e-14
+    got = np.asarray(_absorbed("nearest")[1])
+    np.testing.assert_allclose(got[:, :, 1], want[:, :, 1], rtol=0, atol=1e-8)
+    np.testing.assert_allclose(got[:, :, 0], want[:, :, 0], rtol=0, atol=2e-6)      # its sign, as above
+    assert np.median(want[..., 1:].sum(-1) / want.sum(-1)) > 0.2                    # much passes the top layer
+
+
+def test_thin_snow_leaves_much_of_the_light_to_the_soil():
+    water = jnp.asarray([[0.4, 0.6], [4.0, 6.0], [40.0, 60.0], [0.0, 0.0]])
+    albedo, takes = so.snow_layer_albedo(water, jnp.full((4, 2), 100.0), jnp.full(4, 0.5), jnp.full((4, 2), 0.2),
+                                         layers=True)
+    soil = np.asarray(jnp.mean(takes[:, :, 1, -1], 1) / jnp.mean(1.0 - albedo[:, :, 1], 1))
+    assert soil[3] == pytest.approx(1.0, abs=1e-12) and (np.diff(soil[[2, 1, 0, 3]]) > 0.0).all()
+    assert soil[0] > 0.4 and 0.05 < soil[1] < 0.4 and soil[2] < 0.05, soil
+    f = lambda w, r: so.snow_layer_albedo(w, r, jnp.full(3, 0.5), jnp.full((3, 2), 0.2), layers=True)[1]     # noqa: E731
+    check_grads(f, (water[:3], jnp.full((3, 2), 100.4)), order=1, modes=("rev",), eps=1e-5, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("mu", [0.5, 1e-3, 0.0, -0.2])
+def test_slopes_of_the_absorbed_light_where_snow_begins_and_the_sun_sets(mu):
+    """No snow, and a top layer alone, any sun: the slopes of what EVERY layer and the soil absorb are
+    finite, and in the mass of either layer, empty ones too, the one-sided differences."""
+    base = jnp.asarray([[0.0, 0.0], [5.0, 0.0]])
+    takes = lambda w, m: so.snow_layer_albedo(w, jnp.full((2, 2), 100.0), jnp.full(2, m), jnp.full((2, 2), 0.2),   # noqa: E731
+                                              layers=True)[1]
+    by_mass, by_sun = jax.jacrev(takes, (0, 1))(base, mu)                 # (column, band, light, layer; column, layer)
+    assert np.isfinite(by_mass).all() and np.isfinite(by_sun).all()
+    h, seen = 1e-8, 0.0
+    for column in (0, 1):
+        for layer in (0, 1):
+            fd = (takes(base.at[column, layer].add(h), mu) - takes(base, mu)) / h
+            np.testing.assert_allclose(by_mass[..., column, layer], fd, rtol=1e-3, atol=1e-5)
+            seen = max(seen, float(jnp.abs(fd[..., :2]).max()))
+    assert seen > 1e-3                                                    # the layers themselves, not the soil
+
+
 def test_growth_is_the_originals():
     np.testing.assert_allclose(_grown("nearest"), _FIX["grown"], rtol=1e-12)
     grown = _FIX["grown"] - np.clip(_FIX["growth_radius"], so.RADIUS_MIN_UM, so.RADIUS_MAX_UM)
@@ -68,6 +115,7 @@ def test_growth_is_the_originals():
 def test_gaps_of_the_interpolated_tables():
     got = {"albedo": (_albedo("linear") - _ALBEDO["albedo"]).ravel().tolist(),
            "albedo_nearest": (_albedo("nearest") - _ALBEDO["albedo"]).ravel().tolist(),
+           "absorbed": np.asarray(_absorbed("linear")[1] - _ALBEDO["absorbed"]).ravel().tolist(),
            "growth_um": (_grown("linear") - _FIX["grown"]).ravel().tolist()}
     if os.environ.get("LEGOESM_REGEN_SNOW_OPTICS_GAPS"):
         _GAPS.write_text(json.dumps(got))
@@ -75,7 +123,7 @@ def test_gaps_of_the_interpolated_tables():
     assert set(want) == set(got)
     for k in want:
         np.testing.assert_allclose(got[k], want[k], rtol=1e-6, atol=1e-10, err_msg=k)
-    assert np.abs(want["albedo"]).max() < 5e-4 and np.abs(want["growth_um"]).max() < 0.6
+    assert max(np.abs(want[k]).max() for k in ("albedo", "absorbed")) < 5e-4 and np.abs(want["growth_um"]).max() < 0.6
 
 
 def test_gradients_of_the_default():
@@ -204,8 +252,12 @@ def test_the_fixture_takes_lit_columns_with_five_layers(tmp_path):
             r.createVariable(v, "f8", ("column", "levsno"))[:] = rng.uniform(1.0, 9.0, (n, 12))
         for v in ("albsoi", "albsnd_hst", "albsni_hst"):
             r.createVariable(v, "f8", ("column", "numrad"))[:] = rng.uniform(0.0, 1.0, (n, 2))
+        r.createDimension("levsno1", 13)
+        for v in ("dv", "dn", "iv", "in"):                                   # layer by layer, the soil last
+            r.createVariable("flx_abs" + v, "f8", ("column", "levsno1"))[:] = np.arange(13.0)
     c = m.columns_of_restart(tmp_path / "r.nc", per_choice=50)
     good = (layers == -5) & (mu > 1e-3) & (unit == 1)
     np.testing.assert_allclose(np.sort(c["mu"]), np.sort(mu[good]))
     assert c["water"].shape == (good.sum(), 5) and c["soot"].shape == (good.sum(), 5, 8)
     assert (c["soot"][..., 2:4] == 0.0).all() and c["albedo"].shape == (good.sum(), 2, 2)
+    assert c["absorbed"].shape == (good.sum(), 2, 2, 6) and (c["absorbed"] == np.arange(7.0, 13.0)).all()

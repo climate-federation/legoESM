@@ -82,10 +82,11 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
     centered_advection, full_level_centred_d_dz, moisture_buoyancy_w_half,
-    plane_total_density, safe_sqrt_strain, sgs_brunt_vaisala_sq,
+    plane_total_density, sgs_brunt_vaisala_sq,
     vertical_advection_van_leer_plane, vertical_K_diffusion_full,
     vertical_K_diffusion_w,
 )
+from legoesm.atmosphere.physics.turbulence.lasd_core import safe_sqrt_strain
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.core.state import (
     PlaneNonHydrostaticState, PlaneNonHydrostaticTendencies,
@@ -142,7 +143,7 @@ def _compute_smagorinsky_K_m_plane_halo(
     :func:`compressible_euler_plane._compute_smagorinsky_K_m_plane`
     operating on already-halo-padded u, v, w slabs. Vertical gradients
     are column-local — reuses :func:`full_level_centred_d_dz` +
-    :func:`safe_sqrt_strain` from the serial module so the inner
+    :func:`safe_sqrt_strain` from the serial code so the inner
     arithmetic stays in one canonical implementation.
 
     The SAM ``dosmagor`` stratification correction
@@ -292,7 +293,7 @@ def _compute_smagorinsky_K_m_plane_halo(
         n2_pos = jnp.maximum(n2_sgs, 1.0e-10)
         smix_stable = jnp.minimum(delta, jnp.maximum(
             0.1 * delta,
-            jnp.sqrt(0.76 * tk_grd / (Ck * jnp.sqrt(n2_pos)))))
+            safe_sqrt_strain(0.76 * tk_grd / (Ck * jnp.sqrt(n2_pos)))))
         smix = jnp.where(n2_sgs > 0.0, smix_stable, delta)
         ratio = smix / jnp.clip(delta, 1.0e-12, None)
         Cee = Ce / 0.7 * (0.19 + 0.51 * ratio)
