@@ -2,8 +2,8 @@
 
 Near the pole the cells of a lat-lon grid are so narrow that the explicit zonal part
 of the lateral tracer mixing breaks its limit ``nu dt / dx^2 <= 1/2`` (89.5 degrees at
-1 degree and 300 s: ``dx`` = 971 m).  With ``use_polar_filter`` the rows poleward of
-the filter's cutoff in which that number can exceed 1/8
+1 degree and 300 s: ``dx`` = 971 m).  With ``use_polar_filter`` the rows poleward of 45
+degrees in which that number can exceed 1/8
 
 * take no part in the explicit zonal mixing: the zonal faces are closed for ``K_h`` and
   ``K_bih``, and GM and Redi are off there, cross terms and ``K_33`` included, whole
@@ -43,6 +43,9 @@ from legoesm.ocean.physics.lateral_mixing.config import __param_spec__ as _SPEC
 # Explicit zonal mixing number a row may have; the limit is 1/2, the rest is left for
 # advection and the other explicit terms of the same step.
 _EXPLICIT_LIMIT = 0.125
+# Rows are looked at poleward of 45 degrees.  Nearer the equator the zonal number is less
+# than twice the meridional one, which stays explicit and sets the step there.
+NARROW_FROM_LAT = np.pi / 4
 
 
 def _top(cfg, scheme: str, name: str) -> float:
@@ -109,27 +112,18 @@ def largest_diffusivities(config) -> tuple[float, float]:
     return harmonic + max(skew) + along, biharmonic
 
 
-def _narrow(config, grid, dt, bounds, xp, cutoff_deg=None):
+def _narrow(grid, dt, bounds, xp):
     """(rows that mix implicitly, dx^2 of every row); ``xp`` is numpy or jax.numpy."""
     dx2 = (xp.asarray(grid.cos_lat) * grid.radius * grid.dlon) ** 2
     number = (bounds[0] + 4.0 * bounds[1] / dx2) * dt / dx2
-    cutoff = np.deg2rad(config.polar_filter.polar_filter_cutoff_lat_deg
-                        if cutoff_deg is None else cutoff_deg)
-    return (number > _EXPLICIT_LIMIT) & (xp.abs(xp.asarray(grid.lat)) >= cutoff), dx2
+    return (number > _EXPLICIT_LIMIT) & (xp.abs(xp.asarray(grid.lat)) >= NARROW_FROM_LAT), dx2
 
 
 def narrow_rows(config, grid, dt: float) -> np.ndarray:
-    """The rows at step ``dt``, for a plain number ``dt``; prints them once.  Refuses a
-    cutoff that leaves out rows which are too narrow as well."""
+    """The rows at step ``dt``, for a plain number ``dt``; prints them once."""
     bounds = largest_diffusivities(config)
-    rows, _ = _narrow(config, grid, float(dt), bounds, np)
-    everywhere, _ = _narrow(config, grid, float(dt), bounds, np, cutoff_deg=0.0)
+    rows, _ = _narrow(grid, float(dt), bounds, np)
     lat = np.rad2deg(np.asarray(grid.lat, np.float64))
-    if (everywhere & ~rows).any():
-        raise ValueError(
-            "polar_filter_cutoff_lat_deg leaves out rows too narrow for the explicit lateral "
-            f"tracer mixing at step {float(dt):g} s: latitudes "
-            f"{lat[everywhere & ~rows].round(2).tolist()}. Lower the cutoff.")
     _print_once(
         f"[polar] zonal tracer mixing implicit in {int(rows.sum())} of {rows.size} rows, "
         f"latitudes {lat[rows].round(2).tolist()} (diffusivity at most {bounds[0]:g} m2/s, "
@@ -147,13 +141,13 @@ def explicit_row_weight(config, grid, dt, bounds=None) -> jax.Array | None:
     ``None`` without the polar filter."""
     if not config.polar_filter.use_polar_filter:
         return None
-    rows, _ = _narrow(config, grid, dt, bounds or largest_diffusivities(config), jnp)
+    rows, _ = _narrow(grid, dt, bounds or largest_diffusivities(config), jnp)
     return jnp.where(rows, 0.0, 1.0)
 
 
 def implicit_row_number(config, grid, dt, bounds=None) -> tuple[jax.Array, jax.Array]:
     """``nu dt / dx^2`` of the implicit solve per row, and which rows it is for."""
-    rows, dx2 = _narrow(config, grid, dt, bounds or largest_diffusivities(config), jnp)
+    rows, dx2 = _narrow(grid, dt, bounds or largest_diffusivities(config), jnp)
     nu = config.K_h + 4.0 * config.K_bih / dx2
     gm = config.gm_redi
     if gm is not None:

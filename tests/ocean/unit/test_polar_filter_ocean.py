@@ -370,8 +370,8 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
             largest_diffusivities(both._replace(**bad))
     assert not narrow_rows(base, grid, 1.0).any()
     short = base._replace(polar_filter=base.polar_filter._replace(polar_filter_cutoff_lat_deg=85.0))
-    with pytest.raises(ValueError, match="Lower the cutoff"):
-        narrow_rows(short, grid, _DT)
+    np.testing.assert_array_equal(                      # the filter's cutoff has no say
+        np.flatnonzero(narrow_rows(short, grid, _DT)), [0, 1, 2, 45, 46, 47])
     off = base._replace(polar_filter=base.polar_filter._replace(use_polar_filter=False))
     plain = LatLonCGridOceanModel(grid, model.z_coord, off)
     assert plain._mix_tracers_in_narrow_rows(state, _DT) is state

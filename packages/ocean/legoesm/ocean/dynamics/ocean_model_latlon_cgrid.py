@@ -79,6 +79,7 @@ from legoesm.ocean.dynamics.eta_floor import (
     clamp_and_redistribute as _clamp_redistribute,
 )
 from legoesm.ocean.dynamics.narrow_row_mixing import (
+    NARROW_FROM_LAT,
     explicit_row_weight,
     implicit_row_number,
     largest_diffusivities,
@@ -16500,7 +16501,7 @@ class LatLonCGridOceanModel:
     def _mix_tracers_in_narrow_rows(self, state, dt, *, grid=None, z_coord=None):
         """The implicit zonal tracer mixing of the narrow polar rows (``narrow_row_mixing``).
 
-        Inside ``jit`` the step is an argument, so all rows poleward of the cutoff are
+        Inside ``jit`` the step is an argument, so all rows poleward of 45 degrees are
         solved; those that mix explicitly get their values back."""
         if not self.config.polar_filter.use_polar_filter:
             return state
@@ -16512,8 +16513,7 @@ class LatLonCGridOceanModel:
         zc = self.z_coord if z_coord is None else z_coord
         if grid is None or grid is self.grid:
             grid = self.grid
-            rows = np.flatnonzero(np.abs(np.asarray(grid.lat, np.float64)) >= np.deg2rad(
-                self.config.polar_filter.polar_filter_cutoff_lat_deg))
+            rows = np.flatnonzero(np.abs(np.asarray(grid.lat, np.float64)) >= NARROW_FROM_LAT)
             if rows.size == 0:
                 return state
         else:                       # a latitude band inside shard_map: its rows are data
