@@ -6256,14 +6256,9 @@ class ModelDriver:
             # Graft the restart's prognostic columns onto the canonical template
             # (fixes the pytree structure), then cast the array leaves to the
             # run's storage precision (the restart deserialises float64).
-            _merged = merge_land_restart_into_template(_ic_state, _template)
-            # A land IC without snow layers (bulk spin-up) seeds the layered pack
-            # from its SWE — the template's layers were built from the
-            # cold-start SWE and would not match the grafted snow_depth.
-            if (cfg.snow_scheme == "layered"
-                    and getattr(_ic_state, "snow_T_layers", None) is None):
-                from legoesm.land.multilayer_land import seed_snow_layers
-                _merged = seed_snow_layers(_merged, cfg)
+            # What the file lacks (snow layers, growth temperature) starts from its own
+            # snow and soil, not from the template's cold start.
+            _merged = merge_land_restart_into_template(_ic_state, _template, cfg)
             # The spin-up's matric potential belongs to ITS hydraulics.  Water
             # content is the conserved quantity: keep it (moved into the band
             # the Richards step can hold, column water conserved) and re-derive

@@ -102,7 +102,7 @@ _RETRY_RH_CAP = 0.95
 # the state-carried ``TgC`` field; this module exposes the constant so
 # callers can stay consistent.
 TGC_EMA_TAU_S: float = 30.0 * 86400.0
-CLM5_TGC_EMA_TAU_S: float = 10.0 * 86400.0    # CLM5 T10
+CLM5_TGC_EMA_TAU_S: float = 10.0 * 86400.0    # CLM5 T10: also a mean of this form (accumulMod)
 
 # Virtual-temperature coefficient (1−ε)/ε ≈ 0.608, derived from the repo epsilon
 # (never hardcoded per CLAUDE.md constants hygiene).

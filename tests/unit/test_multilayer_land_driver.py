@@ -581,9 +581,15 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
 
     # 2) A fresh driver with land_ic_path set must load THAT column, not the
     #    cold start.
+    from legoesm.land import restart
+    merge, given = restart.merge_land_restart_into_template, []
+    monkeypatch.setattr(restart, "merge_land_restart_into_template",
+                        lambda *args: given.append(args[2:]) or merge(*args))
     cfg = _small_cfg()._replace(land_ic_path=str(ic))
     dst = ModelDriver(cfg, output_dir=tmp_path / "dst")
     dst.setup()
+    # What the file lacks can only start from the file's own snow and soil with the settings.
+    assert len(given) == 1 and given[0][0].soil_grid == dst.physics.land_ml_cfg.soil_grid
 
     assert dst._land_ml_state.T_soil.shape == (ncol, n_layers)
     # Bit-identical to the saved spun-up column (modulo the storage-dtype cast),
