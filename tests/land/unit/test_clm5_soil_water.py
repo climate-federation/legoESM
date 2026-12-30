@@ -253,13 +253,30 @@ def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
     liquid = liquid_water_content(T, theta, thermal._replace(supercooled=soil))[0]
     ice = room_of_ice(soil, liquid, theta - liquid, 0.1)
     assert (soil.theta_sat - ice >= liquid * (1.0 - 1e-12)).all() and (ice >= 0.0).all()
-    out = solve_richards(psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil,
-                         RichardsConfig(interface_conductivity="mean_wetness", max_iter=30, theta_tol=1e-6, pond_max=jnp.inf),
-                         jnp.full(n, 5e-8), jnp.zeros_like(theta), 1800.0, surface_water=jnp.zeros(n), ice_volume=ice,
-                         log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
+    solve = lambda iterations, tolerance: solve_richards(                      # noqa: E731
+        psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil,
+        RichardsConfig(interface_conductivity="mean_wetness", max_iter=iterations, theta_tol=tolerance, pond_max=jnp.inf),
+        jnp.full(n, 5e-8), jnp.zeros_like(theta), 1800.0, surface_water=jnp.zeros(n), ice_volume=ice,
+        log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
+    out, exact = solve(30, 1e-6), solve(400, 1e-11)
     gained = ((out.theta_new - liquid) * GRID.dz).sum(1) + out.surface_water
     np.testing.assert_allclose(gained, 1800.0 * (5e-8 - out.runoff_subsurface / constants.rho_water), atol=1e-12)
     assert (~out.converged).mean() < 0.005
+    # What counts as settled is the solution, not a state that the limits hold still: the same with
+    # 400 iterations to 1e-11, and Darcy's flux written out by hand carries what the layers gained.
+    assert (out.converged & exact.converged).mean() > 0.99
+    settled = out.converged & exact.converged
+    assert jnp.abs(out.theta_new - exact.theta_new)[settled].max() < 2e-6
+    mean = lambda x: 0.5 * (x[:, :-1] + x[:, 1:])                                    # noqa: E731
+    filled = mean(out.theta_new / soil.theta_sat)
+    frozen = mean(ice / soil.theta_sat)
+    K = soil.K_sat[:, :-1] * filled ** (2.0 * soil.b_ch[:, :-1] + 3.0) * 10.0 ** (-6.0 * frozen)
+    K = jnp.minimum(K, 0.9 * jnp.minimum(GRID.dz[:-1], GRID.dz[1:]) / 1800.0)
+    darcy = K * ((out.psi_new[:, :-1] - out.psi_new[:, 1:]) / GRID.dz_interface + 1.0)
+    passed = 5e-8 - (out.surface_water[:, None] + jnp.cumsum((out.theta_new - liquid) * GRID.dz, 1))[:, :-1] / 1800.0
+    open_pores = hydraulics_beside_ice(soil, ice, 0.1).theta_sat
+    free = settled & (out.theta_new < open_pores * (1.0 - 1e-9)).all(1)            # no layer brim-full
+    assert free.sum() > 150 and jnp.abs(darcy - passed)[free].max() * 1.8e6 < 1e-3      # mm in the step
 
 
 def test_plants_limits_are_per_layer_at_the_same_suctions():
