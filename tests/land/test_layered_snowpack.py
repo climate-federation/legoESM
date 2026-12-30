@@ -886,6 +886,29 @@ def test_snow_and_bare_soil_with_surfaces_of_their_own(T_pack, G):
     assert (apart(Ts1, Tg1) < apart(Ts0, Tg0)).all()
 
 
+def test_light_below_the_top_layer_melts_there():
+    """Closed cover, a cold night's flux at the surface and strong light in the second layer and the
+    soil: that layer melts beneath a dry top below freezing, the soil warms, water and heat close."""
+    grid, T, theta, hc, tc = _column_inputs(False)
+    T, theta = T[1:2], theta[1:2]
+    pack = seed_snow_state(jnp.full(1, 60.0), jnp.full(1, TF - 0.5))
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), jnp.ones(1), _CRIT)
+    ns = pack.T.shape[1]
+    light = jnp.zeros((1, ns + 1)).at[0, jnp.array([0, 1, ns])].set(jnp.array([-330.0, 300.0, 30.0]))
+    run = lambda x: solve_snow_soil_thermal(                              # noqa: E731
+        pack.T, C, coeff, rb, jnp.ones(1), T, theta, grid, hc, tc, jnp.full(1, 270.0), 1800.0, linear=True,
+        surface_conductance=jnp.full(1, 15.0), skin_ref=jnp.full(1, TF - 5.0), return_robin_flux=True, own_light=x)
+    (Ts, Tg, robin), (Ts0, Tg0, _) = run(light), run(0.0 * light)
+    after, drained, heat = snow_phase_and_percolate(pack._replace(T=Ts))
+    assert float(after.T[0, 0]) < TF - 0.05 and float(after.swe_liq[0, 0]) == 0.0
+    assert float(Ts[0, 1]) > TF and float(jnp.sum(after.swe_liq) + drained[0]) > 0.2
+    assert float(Ts[0, 0]) < float(Ts0[0, 0]) and float(Tg[0, 0]) > float(Tg0[0, 0])
+    np.testing.assert_allclose(total_water(after) + drained, total_water(pack), rtol=1e-12)
+    Cg = compute_heat_capacity(theta, hc, tc) * grid.dz
+    gained = column_enthalpy(after) + heat - column_enthalpy(pack) + jnp.sum(Cg * (Tg - T), -1)
+    np.testing.assert_allclose(gained, 1800.0 * (270.0 - robin + tc.Q_geothermal), rtol=1e-9, atol=1e-3)
+
+
 def test_own_surfaces_have_the_slopes_of_their_values():
     grid, T, theta, hc, tc = _column_inputs(True)
     swe = jnp.array([0.0, 3.0, 40.0, 400.0])
