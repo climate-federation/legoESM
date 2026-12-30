@@ -15,7 +15,7 @@ level with a constructed marine-Sc column and ZERO surface flux (closed column,
 entrainment isolated):
 
 * the term DRIES the cloud top and MOISTENS the free troposphere just above it;
-* the column water AND potential temperature are CONSERVED (rho*dz weighted);
+* the column water AND energy (c_pd T + KE) are CONSERVED (rho*dz weighted);
 * efficiency=0 / default-off is byte-identical to no entrainment;
 * the standalone helper is >=0 and needs ALL THREE gates (drying, inversion,
   cloudy-below) to be non-zero.
@@ -64,7 +64,7 @@ def _marine_sc_column(nlev: int = 40):
          z_full[:, -1:] - 40.0], axis=1)
     p_half = p_sfc * jnp.exp(-z_half / 8000.0)
     zero = jnp.zeros((1,))
-    # ZERO surface flux => closed column: any q/theta change is interior only.
+    # ZERO surface flux => closed column: any change of water or heat is interior only.
     surface_flux = (zero, zero, zero, zero, zero + 0.1)
     return dict(
         u=u, v=v, T=T, q_v=q_v, p_full=p_full, p_half=p_half,
@@ -135,13 +135,17 @@ def test_entrainment_dries_cloud_top_not_surface_and_conserves():
     # (2) The moisture is exported ALOFT: net moistening above the cloud top.
     assert float(jnp.sum(dq[: i_ct + 1])) > 0.0
     # (3) Conservation (closed column): rho*dz-weighted integral of the
-    #     entrainment moisture AND potential-temperature contribution ~ 0.
+    #     entrainment moisture AND energy (c_pd T + KE) contribution ~ 0.
     z_half = col["z_half"][0]
     dz_layer = jnp.abs(z_half[:-1] - z_half[1:])          # (nlev,)
     dm = col["rho"][0] * dz_layer                          # layer mass [kg/m^2]
-    exner_inv = (constants.p_ref / col["p_full"][0]) ** constants.kappa
-    dtheta = (on.dT_dt[0] - off.dT_dt[0]) * exner_inv
-    for tend in (dq, dtheta):
+
+    def energy(out):
+        du, dv = out.du_dt[0], out.dv_dt[0]
+        return (constants.c_pd * out.dT_dt[0] + du * (col["u"][0] + 0.5 * col["dt"] * du)
+                + dv * (col["v"][0] + 0.5 * col["dt"] * dv))
+
+    for tend in (dq, energy(on) - energy(off)):
         col_int = float(jnp.sum(tend * dm))
         scale = float(jnp.sum(jnp.abs(tend) * dm)) + 1e-30
         assert abs(col_int) < 1e-6 * scale
