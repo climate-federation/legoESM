@@ -44,8 +44,7 @@ carried here.
 from __future__ import annotations
 
 import hashlib
-import os
-import socket
+import tempfile
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
@@ -832,8 +831,9 @@ def disaggregate_forcing(
 
 
 def _kept_columns_file(lat_rad, lon_rad, *, year, data_dir, cache_dir, k_neighbors) -> Path:
-    """Name of the file of :func:`keep_forcing_columns`: it changes with the grid, the source files and this code."""
-    key = hashlib.sha256(b"".join(np.asarray(a, np.float64).tobytes() for a in (lat_rad, lon_rad)) + str(k_neighbors).encode())
+    """Name of the file of :func:`keep_forcing_columns`: it changes with the grid, the precision, the source files and this code."""
+    key = hashlib.sha256(b"".join(np.asarray(a, np.float64).tobytes() for a in (lat_rad, lon_rad)))
+    key.update(f"{k_neighbors} {jax.config.jax_enable_x64}".encode())
     for f in _v4_files(data_dir, year).values():
         key.update(f"{f} {f.stat().st_size} {f.stat().st_mtime_ns}".encode())
     for module in (__file__, regridding.__file__):
@@ -846,14 +846,21 @@ def keep_forcing_columns(lat_rad, lon_rad, *, year: int, data_dir, cache_dir, k_
 
     :func:`stage_forcing` then reads this file: 1.3 GB instead of regridding the globe with 25 GB
     of memory, which the many processes of a run on processors cannot do at the same time.
+    The unpacked source files, 12 GB, are removed again.
     """
     kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
     if not kept.exists():
-        forcing = read_crujra_v4_year(data_dir, year, cache_dir=cache_dir)
-        cols = regrid_forcing(forcing, build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors, conservative=True))
-        part = kept.with_suffix(f".{os.getpid()}.{socket.gethostname()}.npz")
-        np.savez(part, **cols._asdict())
-        part.replace(kept)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=kept.parent, prefix="unpacked_") as work:
+            forcing = read_crujra_v4_year(data_dir, year, cache_dir=work)
+            known = np.isfinite(forcing.tbot)
+            if not np.array_equal(known.any(axis=0), known.all(axis=0)):
+                raise ValueError(f"CRU-JRA {year}: cells with a temperature in a part of the year only; "
+                                 "a shorter window would be regridded with other weights")
+            cols = regrid_forcing(forcing, build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors, conservative=True))
+            part = Path(work) / "part.npz"
+            np.savez(part, **cols._asdict())
+            part.replace(kept)
     return kept
 
 

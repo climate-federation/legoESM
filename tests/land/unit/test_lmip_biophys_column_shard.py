@@ -68,23 +68,6 @@ for k in ("y", "table", "count"):
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
-def _assert_same_run(one, other):
-    """Tapes, revert counts and the restart of two runs, to rounding."""
-    import numpy as np
-    import xarray as xr
-    for name in ("lmip_biophys.step.nc", "lmip_biophys.reverts.nc"):
-        with xr.open_dataset(one / name) as a, xr.open_dataset(other / name) as b:
-            assert set(a.data_vars) == set(b.data_vars) and a.sizes == b.sizes
-            for v in a.data_vars:
-                np.testing.assert_allclose(b[v].values, a[v].values, rtol=1e-12, atol=1e-12, err_msg=v)
-    (a,), (b,) = (sorted(p.glob("restart_*.npz")) for p in (one, other))
-    with np.load(a) as a, np.load(b) as b:
-        assert set(a.files) == set(b.files)
-        for k in a.files:
-            if a[k].dtype.kind == "f":
-                np.testing.assert_allclose(b[k], a[k], rtol=1e-12, atol=1e-12, err_msg=k)
-
-
 def test_run_lmip_biophys_sharded_vs_serial_parity_nondivisible(tmp_path):
     """End-to-end 3-device emulated column-sharded run vs 1-device serial run on the 32
     land columns of MPAS I1 (ncol=42, so one share is filled up) through the public
@@ -191,21 +174,6 @@ for bad in ("0", "999"):
     env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-
-    # Three processes with two devices each, as srun starts them: 11, 11 and 10 of the 32 columns, one set of files.
-    sys.path.insert(0, str(_REPO_ROOT / "tests" / "parallel"))
-    from multihost_harness import run_federated
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=2"
-    slurm = dict(SLURM_STEP_NODELIST="localhost", SLURM_NTASKS="3", SLURM_STEP_NUM_TASKS="3")
-    out = tmp_path / "run_3processes"
-    codes, logs = run_federated(
-        lambda rank, port: [sys.executable, "-c", f"import os, sys; os.environ.update(SLURM_JOB_ID='{port}', SLURM_PROCID='{rank}', SLURM_LOCALID='{rank}'); "
-                            "import runpy; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')",
-                            str(script), "--config", str(tmp_path / "config.yaml"), "--output-dir", str(out), "--n-devices", "2", "--multicontroller"],
-        3, {**env, **slurm}, 600)
-    assert codes == [0, 0, 0], "\n".join(logs)
-    assert "in 3 processes with 2 devices" in logs[0] and "stepping" not in logs[1] + logs[2]
-    _assert_same_run(tmp_path / "run_1dev", out)
 
 
 def test_run_lmip_biophys_sharded_slab_and_transient_years_parity(tmp_path):

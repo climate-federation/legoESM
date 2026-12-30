@@ -75,6 +75,22 @@ def _run_config(mod, cfg_path, out_dir, restart_from=""):
     ])
 
 
+def _run_in_processes(cfg_path, out_dir, processes, devices):
+    """The driver as several processes with several devices each, started as srun starts them.  Returns their logs."""
+    import os
+    import sys
+    from tests.parallel.multihost_harness import run_federated
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_ENABLE_X64="1", XLA_FLAGS=f"--xla_force_host_platform_device_count={devices}",
+               SLURM_STEP_NODELIST="localhost", SLURM_NTASKS=str(processes), SLURM_STEP_NUM_TASKS=str(processes))
+    start = ("import os, runpy, sys; os.environ.update(SLURM_JOB_ID='{0}', SLURM_PROCID='{1}', SLURM_LOCALID='{1}'); "
+             "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+    codes, logs = run_federated(lambda rank, port: [
+        sys.executable, "-c", start.format(port, rank), str(_DRIVER), "--config", str(cfg_path), "--output-dir", str(out_dir),
+        "--n-devices", str(devices), "--multicontroller"], processes, env, 900)
+    assert codes == [0] * processes, "\n".join(logs)
+    return logs
+
+
 def test_declared_reconstruction_on_static_surfdata_fails_fast(tmp_path):
     """LULCC guard through the driver: declaring a transient reconstruction on a
     single-year surfdata must raise BEFORE the run (silent no-LULCC is forbidden)."""
@@ -1192,8 +1208,8 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
 
 def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
-    forest cleared at New Year, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the state
-    the run started from, also when that came from a file."""
+    forest cleared at New Year, harvest, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the
+    state the run started from, also when that came from a file.  Three processes with two devices each give the same files."""
     import netCDF4
     import xarray as xr
     mod = _load_driver()
@@ -1201,11 +1217,18 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     with netCDF4.Dataset(sd, "a") as ds:
         ds["f_land"][:, :, 4:12] = 0.0
     _write_weather(tmp_path / "weather", (1902, 1903))
-    _write_burned_area(tmp_path / "ba.nc", 4, {1902: .2, 1903: .4})
+    burned, wood = np.linspace(0.0, 0.5, 12 * 32).reshape(12, 4, 8), np.linspace(0.0, 80.0, 32).reshape(4, 8)
+    _write_burned_area(tmp_path / "ba.nc", 4, {1902: burned, 1903: burned[::-1]})
+    _write_wood_harvest(tmp_path / "wood.nc", 4, {1902: (wood, 2 * wood, 0.0), 1903: (wood[::-1], wood, 0.0)})
     lat, lon = (np.rad2deg(np.asarray(v)) for v in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
     leaf_mass, place = np.random.default_rng(1).uniform(60.0, 120.0, (32, 17)), np.arange(32)
     np.savez(tmp_path / "fit.npz", place=place, lat=lat, lon=lon, LCMA=leaf_mass[:, 4], by_type_place=place, by_type_LCMA=leaf_mass)
-    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "T_soil_top"]
+    names = ["GPP", "ET", "LAI", "C_total", "c_fire", "f_luc", "wood_harvest", "wood_not_found", "T_soil_top"]
+
+    def read(out):
+        with xr.open_dataset(out / "lmip_biophys.step.nc") as ds:
+            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
+            return tapes, ds["land_fraction"].values.ravel() > 0, max(out.glob("restart_*.npz"))
 
     def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
         folder = tmp_path / name; folder.mkdir()
@@ -1213,14 +1236,13 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
             "physics.carbon_prognostic=true", "physics.use_prognostic_lai=true", "physics.growth_temperature=true",
             f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
+            f"land_use_change.harvest_file={tmp_path / 'wood.nc'}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
             "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
             f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
         assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
-        with xr.open_dataset(folder / "out" / "lmip_biophys.step.nc") as ds:
-            tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
-            return tapes, ds["land_fraction"].values.ravel() > 0, max((folder / "out").glob("restart_*.npz"))
+        return read(folder / "out")
 
     (all_tapes, land, whole), (tapes, _, packed) = run("all", -1.0), run("land", 0.0)
     assert 8 < land.sum() < 28 and tapes["f_luc"][24:, land].min() > 0 and tapes["c_fire"][:, land].max() > 0
@@ -1234,3 +1256,16 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
         np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
         np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
     assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
+
+    assert land.sum() % 6 and not list((tmp_path / "cache").glob("columns_*"))
+    logs = _run_in_processes(tmp_path / "land" / "config.yaml", tmp_path / "many", 3, 2)
+    assert "in 3 processes with 2 devices" in logs[0] and "stepping" not in logs[1] + logs[2]
+    assert len(list((tmp_path / "cache").glob("columns_190[23]_*.npz"))) == 2           # the weather came from the kept files
+    many, _, file = read(tmp_path / "many")
+    for k in names:
+        np.testing.assert_allclose(many[k], tapes[k], rtol=1e-11, err_msg=k)
+    d = np.load(file)
+    assert set(d.files) == set(b.files)
+    for k in b.files:
+        if b[k].dtype.kind == "f":
+            np.testing.assert_allclose(d[k], b[k], rtol=1e-9, atol=1e-12, err_msg=k)

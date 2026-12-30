@@ -858,6 +858,8 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
 
 
 def run(args) -> int:
+    if getattr(args, "multicontroller", False) and not jax.distributed.is_initialized():
+        raise SystemExit("--multicontroller is for this script started by srun; other code that calls main() has to start jax.distributed itself")
     out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
     grid = make_grid(args.grid_type, args.resolution)
     lat_rad, lon_rad = grid_latlon_rad(grid)
