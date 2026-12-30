@@ -647,15 +647,19 @@ def test_burial_matches_executed_ctsm_fortran(inp, ref):
 
 @pytest.mark.parametrize("pft, top, bot", [(2, 1.5, 0.2), (11, 0.5, 0.1), (13, 0.5, 0.0)])
 def test_the_same_snow_on_less_ground_buries_deeper(pft, top, bot):
-    """0.06 m of snow over the whole ground are 0.12 m on a half that is covered: the plants
-    there stand in 0.12 m, the others in none; finite slopes, also without snow."""
+    """Snow over the whole ground lies twice as deep on a half that is covered: the plants
+    there stand in that depth, the others in none; finite slopes, also without snow.  By hand:
+    a tree from 0.2 to 1.5 m in 0.6 m, a shrub from 0.1 to 0.5 m in 0.3 m, grass in 0.12 m."""
     from legoesm.land.canopy.radiative_transfer import clm5_exposed_area
     leaves = lambda thick, f: clm5_exposed_area(2.0, 1.0, top, bot, pft, f, thick)[0]
-    np.testing.assert_allclose(leaves(0.06, 0.5), 0.5 * 2.0 + 0.5 * leaves(0.12, 1.0), rtol=1e-12)
+    thick, buried = {2: (0.3, 0.4 / 1.3), 11: (0.15, 0.2 / 0.4), 13: (0.06, 0.12 / 0.2)}[pft]
+    np.testing.assert_allclose(leaves(thick, 0.5), 2.0 * (1.0 - 0.5 * buried), rtol=1e-12)
+    np.testing.assert_allclose(leaves(2.0 * thick, 1.0), 2.0 * (1.0 - buried), rtol=1e-12)
     assert np.all(np.isfinite(jax.grad(leaves, argnums=(0, 1))(0.0, 0.0)))
-    g = jax.grad(leaves, argnums=(0, 1))(0.07, 0.5)
+    g = jax.grad(leaves, argnums=(0, 1))(thick, 0.45)
+    assert abs(g[0]) > 0.1 and abs(g[1]) > 0.01
     for k, h in ((0, 1e-7), (1, 1e-7)):
-        up, dn = ([0.07, 0.5] for _ in "ab"); up[k] += h; dn[k] -= h
+        up, dn = ([thick, 0.45] for _ in "ab"); up[k] += h; dn[k] -= h
         np.testing.assert_allclose(g[k], (leaves(*up) - leaves(*dn)) / (2 * h), rtol=1e-6, atol=1e-9)
 
 
