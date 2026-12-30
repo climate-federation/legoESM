@@ -157,11 +157,13 @@ def test_both_callers_resolve_it_the_same_way():
     from legoesm.land import multilayer_land as ml
 
     for fn in (ml.land_tile_beta_soil, ml._step_multilayer_land_impl):
-        src = inspect.getsource(fn)
-        called = {n.func.id for n in ast.walk(ast.parse(src.lstrip()))
-                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-        assert "resolve_plant_wilting_point" in called, (
-            f"{fn.__name__} resolves the plant wilting point itself instead "
+        # Straight into an assignment: the step also calls the helper in its
+        # plant-type branch, which most setups never run.
+        direct = [n for n in ast.walk(ast.parse(inspect.getsource(fn).lstrip()))
+                  if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                  and getattr(n.value.func, "id", None) == "plant_water_limits"]
+        assert direct, (
+            f"{fn.__name__} resolves the plants' water limits itself instead "
             "of through the shared helper, which is how the two paths came "
             "to disagree in the first place")
 

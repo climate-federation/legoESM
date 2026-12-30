@@ -56,6 +56,7 @@ from legoesm.core.operators_voronoi import (
     vector_laplacian_del2_3d,
     vector_laplacian_del4_3d,
 )
+from legoesm.core.param_overrides import is_active
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.operator_adapters import mpas_neighbour_operators
 from legoesm.grids.mpas_fill import fill_land_cells_mpas
@@ -523,14 +524,14 @@ def _mpas_tendencies_outside_core(
     # it handles only vertical viscosity/diffusivity, not drag.
     _drag_scheme = validate_bottom_drag_scheme(
         str(getattr(config, "bottom_drag_scheme", "legacy")))
-    if config.bottom_drag_r > 0 or _drag_scheme != "legacy":
+    if is_active(config.bottom_drag_r) or _drag_scheme != "legacy":
         H_BBL = config.bottom_drag_bbl_thickness
         # Quadratic-with-floor drag (MOM6 DRAG_BG_VEL).  When
         # ``bottom_drag_bg_velocity > 0``, the effective drag coefficient
         # scales with velocity: ``r_eff = (r/u_bg) * sqrt(u² + u_bg²)``.
         # Recovers linear ``r`` at |u|→0, quadratic ``Cd·|u|`` at high
         # speed.  u_bg=0 → bit-exact legacy linear drag.
-        _u_bg = float(config.bottom_drag_bg_velocity)
+        _u_bg = config.bottom_drag_bg_velocity
         if _drag_scheme != "legacy":
             # NEMO zdfdrg drag law (np_non_lin / np_loglayer) on the Voronoi
             # mesh, with NEMO's exact operator placement: rCdU is evaluated
@@ -563,7 +564,7 @@ def _mpas_tendencies_outside_core(
             _c2 = mesh.cellsOnEdge[1]
             _r_eff = (0.5 * (_r_cell[_c1] + _r_cell[_c2])
                       )[:, jnp.newaxis]  # (nEdges, 1) — broadcasts over levels
-        elif _u_bg > 0.0:
+        elif is_active(_u_bg):
             _Cd_eq = config.bottom_drag_r / _u_bg
             # Compute per-edge, per-level effective r from the speed at
             # each level (the drag sees the FULL velocity, not just bottom).
@@ -572,7 +573,7 @@ def _mpas_tendencies_outside_core(
         else:
             _r_eff = config.bottom_drag_r  # scalar, legacy linear
 
-        if H_BBL > 0:
+        if is_active(H_BBL):
             # Distributed BBL drag (Killworth & Edwards 1999, MOM6
             # ``BBL_thick_min``): spread drag over a fixed Ekman thickness
             # near the seafloor instead of applying ``r·u/h_partial_bot``
@@ -1391,8 +1392,8 @@ def _outside_shared_core(z_coord, config) -> str | None:
     if config.pgf_scheme not in ("centered", "adcroft", "smc03", "ahh08"):
         return f"pgf_scheme={config.pgf_scheme!r}"
     if validate_bottom_drag_scheme(str(config.bottom_drag_scheme)) != "legacy" or (
-            config.bottom_drag_r > 0 and (config.bottom_drag_bbl_thickness > 0
-                                          or config.bottom_drag_bg_velocity > 0)):
+            is_active(config.bottom_drag_r) and (is_active(config.bottom_drag_bbl_thickness)
+                                                 or is_active(config.bottom_drag_bg_velocity))):
         return "bottom drag other than linear bottom-level drag"
     # The core runs the upwind perturbation form only (NEMO viscosity needs
     # partial cells, already excluded above).

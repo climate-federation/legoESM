@@ -130,8 +130,8 @@ class Spectral:
         w = sh_synthesis_3d(g, s.w_hat.data)
         th = hc.theta_ref + sh_synthesis_3d(g, s.theta_prime_hat.data)
         rho = hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data)
-        ke = 0.5 * ((uc ** 2 + vc ** 2) / cos ** 2
-                    + (0.5 * (w[..., 1:] + w[..., :-1])) ** 2)
+        ke = 0.5 * ((uc ** 2 + vc ** 2) / cos ** 2       # w^2 as in the core's energy
+                    + 0.5 * (w[..., 1:] ** 2 + w[..., :-1] ** 2))
         mass = g.grid_area[..., None] * hc.dz * rho
         return {"P_vor": power(s.vor_hat), "P_div": power(s.div_hat),
                 "P_w": power(s.w_hat), "P_theta": power(s.theta_prime_hat),

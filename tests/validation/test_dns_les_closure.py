@@ -74,6 +74,27 @@ def test_smagorinsky_stability_length_dosmagor():
     assert np.any(ks[m] < kd[m] * 0.99)
 
 
+def test_stability_length_gradient_is_finite_at_rest():
+    """The stable mixing length is a square root of K_m, and K_m is exactly zero on stable
+    levels at rest: its infinite slope made the whole gradient NaN (#3456)."""
+    from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
+        _compute_smagorinsky_K_m_plane)
+    grid, hc, _ = _setup(nx=8, ny=8, nlev=20, dx=2000.0, LZ=20000.0)
+    rng = np.random.default_rng(3)
+    moving = jnp.arange(20) >= 10                                  # upper half at rest
+    u, v = (jnp.asarray(rng.normal(size=(8, 8, 20)) * 3.0) * moving for _ in range(2))
+    w, n2 = jnp.zeros((8, 8, 21)), jnp.full((8, 8, 20), 5.0e-6)
+
+    def loss(u, n2):
+        return jnp.sum(_compute_smagorinsky_K_m_plane(
+            u, v, w, grid, hc, 0.19, n2_sgs=n2, wall_damping=False, stability_length=True))
+
+    for g in jax.grad(loss, argnums=(0, 1))(u, n2):
+        assert np.all(np.isfinite(g))
+        assert np.any(np.asarray(g)[..., 12:] != 0.0)
+        np.testing.assert_array_equal(np.asarray(g)[..., :8], 0.0)
+
+
 def _setup(nx, ny, nlev, dx, LZ):
     grid = create_plane_grid(nx=nx, ny=ny, nlev=nlev, dx=dx, dy=dx,
                              coriolis_mode="none")

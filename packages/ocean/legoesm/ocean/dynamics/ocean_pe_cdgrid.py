@@ -42,6 +42,7 @@ from legoesm.core.operators_cdgrid import (
     interp_center_to_corner,
     extrapolate_boundary_corners,
 )
+from legoesm.core.param_overrides import is_active
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import CubedSphereCDGrid
 from legoesm.ocean.eos import make_eos_fn
@@ -217,7 +218,7 @@ def _bc_bottom_drag_cdgrid(du_dt, dv_dt, u_a, v_a, h_k, z_coord, config):
         )
         r_eff_u = r_t[..., jnp.newaxis]
         r_eff_v = r_t[..., jnp.newaxis]
-    elif u_bg > 0.0:
+    elif is_active(u_bg):
         # Co-located cell-centre velocities → the physical quadratic bottom
         # stress is the VECTOR form τ = -Cd·|u|·u (MOM6 BOTTOMDRAGLAW), one
         # coefficient from the SPEED magnitude shared by both components.  The
@@ -232,7 +233,7 @@ def _bc_bottom_drag_cdgrid(du_dt, dv_dt, u_a, v_a, h_k, z_coord, config):
     else:
         r_eff_u = r
         r_eff_v = r
-    if H_BBL > 0.0:
+    if is_active(H_BBL):
         # Distributed BBL drag (Killworth & Edwards 1999 / MOM6): spread the
         # stress over a fixed near-seafloor thickness ``H_BBL`` instead of
         # dumping r·u/h into a single (possibly <1 m) partial cell — the
@@ -871,7 +872,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     # scheme="none") — still gets it.  Gated by ``bottom_drag_r`` → off =
     # bit-exact.  ``u_a``/``v_a`` are already zeroed below seafloor (partial),
     # and the final active_3d gate keeps the rock inert.
-    if (config.bottom_drag_r > 0
+    if (is_active(config.bottom_drag_r)
             or validate_bottom_drag_scheme(
                 str(getattr(config, "bottom_drag_scheme", "legacy")))
             != "legacy"):

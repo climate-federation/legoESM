@@ -56,6 +56,20 @@ def test_rain_on_leaves_and_dry_ground_are_off_unless_chosen_and_need_the_two_le
             validate_config(bad)
 
 
+def test_share_of_the_leaves_is_fixed_unless_chosen_and_needs_prognostic_carbon():
+    assert validate_config(_minimal()).physics["leaf_allocation"] == "fixed"
+    carbon = {"land_mode": "multilayer", "surface_scheme": "two_leaf_canopy", "bulk_scheme": "most",
+              "stomata_enabled": True, "carbon_prognostic": True, "leaf_allocation": "by_leaf_area"}
+    chosen = _minimal()
+    chosen["physics"].update(carbon)
+    assert validate_config(chosen).physics["leaf_allocation"] == "by_leaf_area"
+    for wrong in ({"leaf_allocation": "by_leaves"}, {"carbon_prognostic": False}):
+        bad = _minimal()
+        bad["physics"].update(carbon | wrong)
+        with pytest.raises(ValueError, match="physics.leaf_allocation"):
+            validate_config(bad)
+
+
 def test_missing_required_field_raises():
     bad = _minimal()
     del bad["grid"]["resolution"]
@@ -565,7 +579,7 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
                       for n in ("trendy_spinup", "lai_restart_library"))
     assert spinup == starts and spinup["use_prognostic_lai"] is True
     assert spinup["plant_mixture"] is spinup["growth_temperature"] is True
-    assert spinup["snow_scheme"] == "layered"
+    assert spinup["snow_scheme"] == "layered" and spinup["leaf_allocation"] == "by_leaf_area"
     assert spinup["interception"] is True and spinup["ground_exchange"] == "clm5"
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.

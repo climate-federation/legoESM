@@ -55,6 +55,7 @@ from legoesm.thermo import saturation_specific_humidity
 from legoesm.atmosphere.physics._shared import (
     buoyancy_coefficient,
     exner_function,
+    ke_dissipation_heating,
     louis_stability_functions,
     mixing_length,
     virtual_temperature,
@@ -75,7 +76,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     diagnostic_heat_flux_full,
     implicit_vertical_diffusion,
-    implicit_vertical_diffusion_theta,
+    dry_static_energy_diffusion_increment,
 )
 
 # Machine-checked scheme contract (see tests/test_physics_contracts.py).
@@ -83,7 +84,7 @@ __physics_contract__ = {
     "summary": (
         "Louis (1979) stability-dependent PBL turbulence: mixing-length eddy "
         "diffusivities Km, Kh scaled by Richardson-number stability functions "
-        "f_m, f_h; mixes momentum, heat (theta-space) and moisture implicitly. "
+        "f_m, f_h; mixes momentum, heat (dry static energy) and moisture implicitly. "
         "Optional (default-off) marine-Sc cloud-top entrainment adds a "
         "flux-matched interior diffusivity K_ent at the inversion that vents "
         "BL-top moisture into the free troposphere (column-conserving; surface "
@@ -102,11 +103,11 @@ __physics_contract__ = {
     "sign_convention": (
         "Down-gradient eddy diffusion, Km = l^2*|S|*f_m >= 0, Kh = l^2*|S|*f_h "
         ">= 0; stability functions enhance mixing for Ri<0 (unstable) and "
-        "suppress it for Ri>0 (stable). The column budget is OPEN: the surface "
-        "flux (shflx > 0 upward, lhflx > 0 upward/moistening) is injected as "
-        "the bottom boundary condition, top is zero-flux; z increases upward."
+        "suppress it for Ri>0 (stable). Column water and energy change only by "
+        "the surface flux (shflx > 0 upward, lhflx > 0 upward/moistening), the "
+        "bottom boundary condition; top is zero-flux; z increases upward."
     ),
-    "conserves": ["none"],
+    "conserves": ["moisture", "energy"],   # c_pd T + KE + L_v q against the surface fluxes
     "differentiable": True,
     "reference": (
         "Louis (1979), Boundary-Layer Meteorol. 17, 187-202; "
@@ -335,7 +336,7 @@ def louis_turbulence(
     # When on, a saturated, inversion-capped cloud top vents moisture UP into the
     # dry free troposphere (thins the cloud) instead of trapping it (Louis' local
     # f_h->0 at Ri>>0).  Interior K + UNCHANGED surface flux => the implicit solver
-    # conserves the column q/theta integral (redistributes BL<->FT), and the
+    # conserves the column water and energy (redistributes BL<->FT), and the
     # surface EVAPORATION flux (bottom BC) is structurally untouched => NO evap
     # trade.  Momentum gets a Prandtl fraction.  REGIME: the 3-gate product fires
     # at ANY saturated (rh_below>~0.9), inversion-capped (dtheta_v/dz>~1e-2),
@@ -385,14 +386,19 @@ def louis_turbulence(
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
     sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
-    # Implicit vertical diffusion.  Heat in θ-space so a dry adiabat
-    # stays neutral; moisture and momentum stay in physical space.
+    # Implicit vertical diffusion.  Heat as dry static energy: a dry adiabat
+    # stays neutral and mixing makes no energy; moisture and momentum stay in physical space.
     u_new = implicit_vertical_diffusion(u, Km_half, rho, dz_layer, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, Km_half, rho, dz_layer, dz_half, dt, sflx_v)
-    T_new = implicit_vertical_diffusion_theta(
-        T, Kh_half, rho, dz_layer, dz_half, p_full, dt, sflx_T,
+    dT_mix = dry_static_energy_diffusion_increment(
+        T, Kh_half, rho, dz_layer, dz_half, z_full, dt, sflx_T,
     )
     q_new = implicit_vertical_diffusion(q_v, Kh_half, rho, dz_layer, dz_half, dt, sflx_q)
+
+    du_dt = (u_new - u) / dt
+    dv_dt = (v_new - v) / dt
+    # The kinetic energy the mixing and the surface stress take out returns as heat.
+    dT_dt = dT_mix / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
 
     # Q1 diagnostic (LES-suite): local down-gradient heat flux F = -Kh·∂θ/∂z (γ=0)
     # with the final (entrainment-augmented) Kh_half.  θ = T·exner_pref [=T/Π].
@@ -400,9 +406,9 @@ def louis_turbulence(
     wtheta_flux = diagnostic_heat_flux_full(T * exner_pref, dz_half, Kh_half)
 
     return TurbulenceOutput(
-        du_dt=(u_new - u) / dt,
-        dv_dt=(v_new - v) / dt,
-        dT_dt=(T_new - T) / dt,
+        du_dt=du_dt,
+        dv_dt=dv_dt,
+        dT_dt=dT_dt,
         dq_v_dt=(q_new - q_v) / dt,
         Km=Km_full,
         Kh=Kh_full,

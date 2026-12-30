@@ -79,6 +79,8 @@ ROOT_PROFILE_BETA = (0.976, 0.976, 0.943, 0.943, 0.993, 0.966, 0.993, 0.966, 0.9
 FINE_ROOT_PER_LEAF = (0.0,) + (1.5,) * 14 + (2.0, 2.0)   # [gC/gC], also root over plant area
 LEAF_AREA_PER_CARBON = (0.01, 0.01, 0.01, 0.02018, 0.019, 0.019, 0.0308, 0.0308, 0.0308, 0.01798, 0.03072,
                         0.03072, 0.04024, 0.04024, 0.03846, 0.035, 0.05)            # slatop [m2/gC]
+LEAF_LIFE_YEARS = (0.0, 3.3092, 3.3092, 0.5067, 1.4025, 1.4025, 0.4833, 0.4833, 0.4833, 1.3233, 0.39,
+                   0.39, 0.3208, 0.3208, 0.14, 1.0, 1.0)                            # leaf_long
 
 LOWEST_POTENTIAL_M = -1.0e5      # CLM5 smpmin: traces of water in frozen or bone-dry soil
 _M_TO_MM = 1000.0

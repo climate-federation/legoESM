@@ -76,6 +76,7 @@ def test_nemo_sco_pressure_gradient_refuses_a_band_and_runs_on_one_block(band):
 
 
 @pytest.mark.parametrize("module, name", [
+    (latlon_cgrid_operators, "flux_divergence_viscosity_cgrid"),
     (latlon_cgrid_operators, "nemo_hpg_sco_literal_cgrid"),
     (latlon_cgrid_operators, "pv_flux_al81_partial_cell"),
     (latlon_cgrid_operators, "_om4_mom6_tendency"),

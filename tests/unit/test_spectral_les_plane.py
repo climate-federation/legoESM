@@ -131,7 +131,9 @@ _GOLDEN_KW = {"smagorinsky": dict(), "lasd": dict(smagorinsky_dynamic=True),
 def _golden_outputs(kw):
     """rhs + each gradient consumer on a small x64 grid, through the PUBLIC
     pre-sharing call signatures (no ``hg``), so the same function generated the
-    fixture on the pre-change code (commit aecb5e2)."""
+    fixture on the pre-change code (commit aecb5e2).  The ``lasd/`` entries come
+    from that same commit with only ``lasd_core.py`` replaced by the version that
+    has the bracketed beta root (the older solver missed roots)."""
     g = _grid_cfg(nx=8, ny=8, nz=8, div_damping_coeff=0.05, **kw)
     u, v, w = _rand_uvw(g)
     th = 300.0 + 0.5 * u

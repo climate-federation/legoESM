@@ -18,6 +18,8 @@ from legoesm.grids.gaussian import (
     create_gaussian_grid, sh_analysis_3d, sh_synthesis_3d, uv_from_vordiv_3d)
 
 SPONGE = {"sponge_coeff": 0.02, "sponge_width": 15000.0, "hyperdiff_coeff": 2.0e15}
+FILTER = {"sound_damping": 0.1}
+WS_RK3 = {"outer_integrator": "ws_rk3", **FILTER}
 
 
 def _setup(h=0.0, wet=False, nlev=12, **cfg):
@@ -111,7 +113,8 @@ def _momentum(model, s, axis=(0.0, 0.0, 1.0)):
 @pytest.mark.parametrize("h,wet,cfg", [
     (0.0, False, {}), (1000.0, True, {}), (1000.0, False, {"semi_implicit_acoustic": True}),
     (0.0, True, {"substep_horizontal_acoustic": False}),
-    (1000.0, False, {"conserve_energy": False})])
+    (1000.0, False, {"conserve_energy": False}),
+    (0.0, True, WS_RK3), (0.0, False, FILTER)])
 def test_angular_momentum_closes(h, wet, cfg):
     """Mean wind after 10 steps, less the push of the mountain, and the size of what
     the scheme loses without the return.  The step takes the push before the heat
@@ -216,7 +219,8 @@ def test_the_momentum_return_is_differentiable():
 @pytest.mark.parametrize("h", [0.0, 1000.0])
 @pytest.mark.parametrize("cfg", [
     {}, {"semi_implicit_acoustic": True}, {**SPONGE, "sponge_w_only": False},
-    {"semi_implicit_acoustic": True, "substep_horizontal_acoustic": False}])
+    {"semi_implicit_acoustic": True, "substep_horizontal_acoustic": False},
+    WS_RK3, FILTER])
 def test_energy_closes(h, wet, cfg):
     rel = {}
     for on in (True, False):
@@ -271,11 +275,39 @@ def test_physics_work_is_kept(name):
         _change(model, s, _run(model, s, 1, physics_fn=physics)), expect, rtol=1e-2)
 
 
-def _heating_linear_in_w(nlev=12, planted=None):
+def test_ws_rk3_keeps_the_physics_of_its_last_stage():
+    """Only the last of its stages reaches the end of the step: a source that acts
+    in that one alone (as the state-dependent part of any physics does) counts in
+    full, with the weights of ssp_rk3 for 2/3."""
+    model, s = _setup(**WS_RK3)
+    zero, stages = jax.tree.map(jnp.zeros_like, s), []
+
+    def source(*_):
+        stages.append(len(stages))
+        on = float(stages[-1] == 2)
+        return zero._replace(
+            theta_prime_hat=zero.theta_prime_hat.replace(
+                data=zero.theta_prime_hat.data.at[0].set(1e-3 * on)),       # K/s
+            vor_hat=zero.vor_hat.replace(data=1e-3 * on * model._spins[0][:, None, 2]
+                                         + zero.vor_hat.data))              # m/s^2
+
+    end = model.step(s, 10.0, physics_fn=nh.tag_tracer_tendency_encoding(source))
+    assert stages == [0, 1, 2]
+    stages[:] = [0, 1]                      # the source of the last stage, alone
+    alone = jax.tree.map(lambda a, b: a + 10.0 * b, s, source())
+    expect = _change(model, s, alone)
+    assert abs(expect) > 1e-10
+    np.testing.assert_allclose(_change(model, s, end), expect, rtol=1e-2)
+    turned = [_momentum(model, x)[0] - _momentum(model, s)[0] for x in (end, alone)]
+    assert abs(turned[1]) > 0.0
+    np.testing.assert_allclose(*turned, rtol=1e-6)
+
+
+def _heating_linear_in_w(nlev=12, planted=None, **cfg):
     """Largest part [K/day] of one step's closing heat that changes sign with a
     slow wave of vertical wind in air at rest."""
-    model, s = _setup(wet=True, nlev=nlev)
-    off, _ = _setup(wet=True, nlev=nlev, conserve_energy=False)
+    model, s = _setup(wet=True, nlev=nlev, **cfg)
+    off, _ = _setup(wet=True, nlev=nlev, conserve_energy=False, **cfg)
     s = jax.tree.map(jnp.zeros_like, s)
     g, hc = model.grid, model.height_coord
     qv = jnp.linspace(1e-3, 2e-2, nlev)       # and the condensate that cancels
@@ -313,6 +345,15 @@ def test_no_flux_error_heats_a_cell():
     print("K/day: %.2e, 24 levels %.2e, planted %.2e" % (coarse, fine, wrong))
     assert coarse < 0.2 * wrong
     assert fine < 0.4 * coarse
+
+
+def test_ws_rk3_heats_no_cell_by_its_stage_weights():
+    """The fluxes of its last stage are the ones that moved the air and the heat."""
+    ws = _heating_linear_in_w(**WS_RK3)
+    wrong = _heating_linear_in_w(**WS_RK3, planted=(
+        "STAGE_WEIGHTS", {"ws_rk3": nh.STAGE_WEIGHTS["ssp_rk3"]}))
+    print("K/day: %.2e, weights of ssp_rk3 %.2e" % (ws, wrong))    # 0.29, 2.5
+    assert ws < 0.2 * wrong
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])

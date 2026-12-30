@@ -950,6 +950,7 @@ def bbl_distributed_drag_face_column(
     drag_r: float,
     H_BBL: float,
     *,
+    dt: float | None = None,
     eps: float = 1e-10,
 ) -> jnp.ndarray:
     """Killworth & Edwards (1999) / MOM6 ``BBL_thick_min`` distributed
@@ -988,6 +989,19 @@ def bbl_distributed_drag_face_column(
       ``r·dt < H_BBL``).  Cells above absorb the rest of the BBL band
       with overlap-weighted drag.
 
+    Step length: the explicit rate ``q_k = r · overlap_k / (h_k · h_bbl)`` flips
+    the sign of ``u`` once ``q_k dt > 1`` and grows without bound beyond 2, which
+    a column shallower than the band reaches (``h_bbl`` is then its own depth:
+    12.8 m, r = 0.0142 m/s and dt = 1800 s give 2.0).  With ``dt`` the tendency is
+    that of the backward-Euler drag step of each level, ``-q_k u_k / (1 + q_k dt)``:
+    less than ``u_k / dt`` for every ``q_k dt``, so a forward step keeps the sign
+    of ``u`` (``r`` is held at the value the caller passes, normally that of the
+    old velocity).  Its column sum times ``h_k`` is the stress on the sea floor,
+    so nothing is lost between the two.  Schemes that extrapolate or re-evaluate
+    the tendency (Adams-Bashforth, Runge-Kutta, leapfrog) get the same smaller
+    rate without being an exact implicit step; for the drag alone Adams-Bashforth 2
+    with epsilon = 0.1 is then stable up to ``q_k dt = 10`` (explicit: 0.9).
+
     The function is grid-agnostic — it operates per-face-column on
     arrays of shape ``(face_dim..., nlev)``.  Same logic used by both
     the lat-lon C-grid and MPAS Voronoi PE entries.
@@ -1004,6 +1018,8 @@ def bbl_distributed_drag_face_column(
     H_BBL : float
         BBL thickness [m] (typical ocean: 10–100 m; ``MOM6 BBL_thick_min``
         defaults to 10 m).  Must be > 0.
+    dt : float or None
+        Step the returned tendency is multiplied by [s]; None: explicit rate.
     eps : float
         Safety floor on ``h_face`` to keep the divide finite at fully
         dry cells; ``h = 0`` inactive cells get ``overlap = 0`` so the
@@ -1048,7 +1064,10 @@ def bbl_distributed_drag_face_column(
     # weak by ``total_wet_depth / H_BBL`` (codex iter-39 #2).
     total_overlap = jnp.sum(overlap, axis=-1, keepdims=True)
     h_bbl_eff = jnp.minimum(jnp.maximum(total_overlap, eps), H_BBL)
-    return -drag_r * u_field * overlap / (h_safe * h_bbl_eff)
+    if dt is None:
+        return -drag_r * u_field * overlap / (h_safe * h_bbl_eff)
+    rate = drag_r * overlap / (h_safe * h_bbl_eff)
+    return -rate * u_field / (1.0 + rate * dt)
 
 
 # --- NEMO zdfdrg non-linear bottom drag (np_non_lin / np_loglayer) -----------
