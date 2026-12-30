@@ -649,7 +649,7 @@ def test_moved_water_heat_conducts_and_closes():
     th1 = th0.at[0, 0].add(0.02).at[0, 3].add(-up / grid.dz[3])
     E = lambda t, th: jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc), -1)   # noqa: E731
     for heat_top in (0.0, 5.0e3):
-        T1, sensible = add_moved_water_heat(T, th0, th1, jnp.zeros(1), jnp.zeros_like(T),
+        T1, sensible, _ = add_moved_water_heat(T, th0, th1, jnp.zeros(1), jnp.zeros_like(T),
                                             jnp.full(1, heat_top), grid, hc, tc, 1800.0)
         np.testing.assert_allclose(sensible, 0.0, atol=1e-6)
         np.testing.assert_allclose(E(T1, th1) - E(T, th0), heat_top, atol=1e-3)
@@ -676,7 +676,7 @@ def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below, carrier):
     E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
     for old, new in ((lo, hi), (hi, lo)):
         draw = RHO_W * grid.dz * (old - new) if carrier == "roots" else jnp.zeros_like(T)
-        T1, sensible = add_moved_water_heat(T, old, new, jnp.zeros(1), draw,
+        T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.zeros(1), draw,
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(sensible[0]) == pytest.approx(0.0, abs=1e-6)
         assert E(T1, new) - E(T, old) == pytest.approx(0.0, abs=1e-3)
@@ -698,7 +698,7 @@ def test_roots_turn_from_drawing_to_giving_smoothly():
         new = old - draw / (RHO_W * grid.dz)
         return (new, *add_moved_water_heat(T, old, new, jnp.zeros(1), draw, jnp.zeros(1), grid, hc, tc, 1800.0))
     for d in (-0.2, -1e-4, -3e-5, 0.0, 3e-5, 0.2):
-        new, T1, sensible = step(d)
+        new, T1, sensible, _ = step(d)
         gained = float(jnp.sum(soil_layer_enthalpy(T1, new, grid.dz, hc, tc) - soil_layer_enthalpy(T, old, grid.dz, hc, tc)))
         assert gained == pytest.approx(-constants.L_f * (0.5 + d) + float(sensible[0]), abs=1e-3)   # latent-ok: reference energy
     slope = jax.grad(lambda d: step(d)[2][0])
@@ -719,7 +719,7 @@ def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():
     old = jnp.full_like(T, 0.2)
     new = old.at[0, 0].add(1e-3 / grid.dz[0])
     draw = jnp.zeros_like(T).at[0, 2].set(0.5)
-    T1, sensible = add_moved_water_heat(T, old, new, jnp.full(1, 2.0), draw, jnp.zeros(1),
+    T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.full(1, 2.0), draw, jnp.zeros(1),
                                         grid, hc, tc, 1800.0)
     x, c_w = np.asarray(T1[0]) - TF, tc.C_water_vol / constants.rho_water
     want = c_w * (2.0 * x[0] - 0.5 * x[2] - 0.5 * x[-1])
@@ -739,7 +739,7 @@ def test_water_flowing_through_makes_no_new_extremes(water_in):
     theta, E = jnp.full((1, 10), 0.2), lambda t: float(jnp.sum(soil_layer_enthalpy(t, theta, grid.dz, hc, tc)))
     for T in (jnp.full((1, 10), 290.0).at[0, 0].set(300.0), jnp.full((1, 10), 290.0).at[0, -1].set(300.0),
               jnp.linspace(300.0, 280.0, 10)[None, :]):
-        T1, sensible = add_moved_water_heat(T, theta, theta, jnp.full(1, water_in), jnp.zeros_like(T),
+        T1, sensible, _ = add_moved_water_heat(T, theta, theta, jnp.full(1, water_in), jnp.zeros_like(T),
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(T1.max()) < float(T.max()) + 1e-9 and float(T1.min()) > float(T.min()) - 1e-9
         c_w = tc.C_water_vol / constants.rho_water
@@ -882,16 +882,16 @@ def test_moist_cold_night_follows_the_short_step_solution():
 
 
 def test_rain_on_hot_soil_does_not_chill_it_to_freezing_water():
-    """Two hours of rain on soil at 317 K: it enters at the temperature of the top layer
-    and carries its heat down.  Top layer -13.24 K with 60 s steps, -13.09 K here; -19.4 K
-    while moved water was booked at 0 C, -12.6 K where water takes the temperature of its
-    new layer, as in CLM5."""
+    """Two hours of rain of 303 K on soil at 317 K: it enters at the temperature of the air
+    and carries its heat down.  Top layer -13.59 K with 60 s steps, -13.75 K here (-13.24 and
+    -13.09 K while it entered at the temperature of the top layer); -19.4 K while moved water
+    was booked at 0 C, -12.6 K where water takes the temperature of its new layer, as in CLM5."""
     cfg = _cfg_ft(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True))
     st0 = seed_snow_layers(init_multilayer_land_state(1, cfg, T_init=317.0, theta_init=0.12), cfg)
     f = _forcing(1, T_air=303.0, rain=2e-3, sw=0.0, lw=400.0, q=0.015)
     st, _ = _run(cfg, st0, f, 4, 1800.0, lp=bare_canopy_params(1)._replace(LAI=jnp.full(1, 0.5)))
     assert float((st.theta_soil - st0.theta_soil)[0, 0]) > 0.05                  # it soaked in
-    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-13.24, abs=0.3)
+    assert float((st.T_soil - st0.T_soil)[0, 0]) == pytest.approx(-13.59, abs=0.3)
 
 
 def test_gradient_through_the_sub_stepped_canopy_flux_matches_fd():
@@ -1360,9 +1360,12 @@ def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
         # what the air did not take, unmet demand included, went into the column
         want = sfc.Rn_ext - sfc.residual_ext - resp.shflx - resp.lhflx
         np.testing.assert_allclose(sfc.snow_ground_heat_applied, want, rtol=0, atol=1e-6)
-        # ... and all of the unmet demand (no canopy dew here) left as sensible heat
-        np.testing.assert_allclose(resp.shflx - sfc.shflx, sfc.lhflx - resp.lhflx,
-                                   rtol=0, atol=1e-9)
+        # ... and all of the unmet demand (no canopy dew here) left as sensible heat, with
+        # freeze/thaw also the heat above 0 degC of the water that evaporated from the soil
+        water = (resp.shflx - sfc.shflx) - (sfc.lhflx - resp.lhflx)
+        hottest = jnp.maximum(s.T_soil.max(), s_new.T_soil.max()) - constants.T_freeze
+        most = tc.C_water_vol / constants.rho_water * resp.surface_mass_flux * hottest
+        assert (water > -1e-9).all() and (water <= (most if ft else 0.0) + 1e-9).all(), (water, most)
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
               + _soil_dE(s, s_new, grid, hc, tc))
         src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat

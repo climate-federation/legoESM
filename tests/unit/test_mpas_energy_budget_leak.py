@@ -324,6 +324,9 @@ def test_closure_terms_close_the_budget_and_each_is_needed(tmp_path):
     no_top = dict(t, energy_rad_above_top=np.zeros_like(leak))
     assert np.all(np.abs(mod.closure_leak(no_snow)[1][1:]) > 1.0)
     assert np.all(np.abs(mod.closure_leak(no_top)[1][1:]) > 0.5)
+    # the heat of the sea's water, + into the air, is in dE/dt and in no other flux
+    sea = dict(t, energy_sea_water_heat=np.full_like(leak, 0.4))
+    np.testing.assert_allclose(mod.closure_leak(sea)[1], leak_new - 0.4, rtol=0, atol=1e-12)
     # The old closure carries both terms: +L_f*S - A_top.
     assert np.all(np.abs(leak[1:]) > 0.5)
 

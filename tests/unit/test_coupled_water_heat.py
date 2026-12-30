@@ -177,6 +177,58 @@ def test_window_closes_between_ocean_heat_atmosphere_and_snow(lane, cross, fixer
         assert np.sum(a * np.abs(np.asarray(x))) * DT > 1e-3 * scale
 
 
+@pytest.mark.parametrize("lane", ["owned", "shared"])
+def test_window_closes_between_ocean_heat_the_air_itself_and_snow(lane):
+    """The window above, with the AIR's own energy in place of the charge:
+    the same rain, snow and evaporation also change the mass of a real
+    lat-lon atmosphere step, which must gain the charge and nothing else."""
+    from tests.unit.test_dycore_energy_fixer import (
+        _heat_above_freezing, _move_vapour)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
+        latlon_trisk_kinetic_energy)
+    from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
+        CGridLatLonHydrostaticState, CGridLatLonPrimitiveEquationConfig,
+        CGridLatLonPrimitiveEquationModel, latlon_face_ke_weights)
+    from legoesm.grids.vertical import make_cam6_l32_levels
+    d, zc, aa, ao, wet = _driver(lane)
+    forcing, f = _weather(d)
+    if lane == "shared":
+        d._assemble_ocean_forcing = lambda atm: _coupler_owned(d, atm, f)
+    H0 = _heat(d, zc, ao, wet)
+    seen, add = {}, d._add_water_heat
+    d._add_water_heat = lambda sf, fw, atm: seen.update(fw=fw) or add(sf, fw, atm)
+    CoupledESMDriver._step_ocean(d, forcing, DT)
+    gain = _heat(d, zc, ao, wet) - H0
+    fw = seen["fw"]
+    snow = (np.asarray(d._owned_exports_to_ocean(f["snow"])) if lane == "owned"
+            else np.asarray(f["snow"]) * wet)
+
+    grid, coord = d._atm.grid, make_cam6_l32_levels()
+    shape = tuple(grid.grid_shape_2d)
+    K = np.asarray(coord.A_full).size
+    T = np.linspace(210.0, 295.0, K) + 8.0 * np.cos(np.asarray(grid.lat))[:, None, None]
+    s0 = CGridLatLonHydrostaticState(
+        u=jnp.full((shape[0], shape[1] + 1, K), 10.0),
+        v=jnp.zeros((shape[0] + 1, shape[1], K)),
+        T=jnp.asarray(np.broadcast_to(T, (*shape, K))), p_s=jnp.full(shape, 1.0e5),
+        phis=jnp.zeros(shape), tracers={"q_v": jnp.full((*shape, K), 0.01)})
+    model = CGridLatLonPrimitiveEquationModel(
+        grid, coord, CGridLatLonPrimitiveEquationConfig(fix_mass=True, energy_fixer=True), dt=DT)
+    # what the air loses and gains is the water the ocean received
+    water = {K // 2: -jnp.asarray(fw.precip), K - 1: jnp.asarray(fw.evap)}
+
+    def books(moves, charge):
+        s = model._step_cgrid(s0, DT, None, _move_vapour(moves, charge), None)[0]
+        ke = latlon_trisk_kinetic_energy(s.u, s.v, *latlon_face_ke_weights(grid),
+                                         jnp.asarray(grid.area))
+        return np.asarray(_heat_above_freezing(s.T, ke, coord.layer_thickness_dp(s.p_s)))
+    air = np.sum(aa * (books(water, d._atm_water_heat) - books({}, 0.0)))
+    fusion = -constants.L_f * np.sum(ao * wet * snow) * DT
+    scale = np.sum(aa * np.abs(np.asarray(d._atm_water_heat))) * DT
+    # the defect, c_pd (T - T_freeze) of the net water, is 1e-2 of it and more
+    assert abs(gain + air - fusion) < 1e-5 * scale
+
+
 def test_the_water_heat_uses_the_heat_capacity_of_the_ocean_model():
     """Heat of liquid water in, dilution out, both proportional to c_sw: an
     ocean configured with another c_sw must end at the same temperature."""
@@ -229,10 +281,11 @@ def test_the_owned_window_hands_the_charge_back():
     d._atm_water_heat = None
 
     def step(forcing, dt, q_flux=None):
-        d._atm_water_heat = owed
+        d._atm_water_heat, d._atm_rain_capacity = owed, 2.0 * owed
     d._step_ocean = step
     CoupledESMDriver._segment_hook(d, None, 1.0, 1800.0)
     np.testing.assert_array_equal(np.asarray(d._surface_handback.water_heat), np.asarray(owed))
+    np.testing.assert_array_equal(np.asarray(d._surface_handback.rain_capacity), 2.0 * np.asarray(owed))
     assert float(d._surface_handback.shflx[0]) == 7.0
 
 

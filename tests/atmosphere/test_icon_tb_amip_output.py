@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# The last commit that changed output files on purpose (lat-lon halo across the poles).
-BASE = "284461366ce300c87295486730c716e48166844d"
+# The last commit that changed output files on purpose (energy of the water's mass, #3348).
+BASE = "10d9a7ae62f167cb57eb17c30fa228d324a0876c"
 DT = 120.0
 START = 31.0 - 2.5 * DT / 86400.0
 RUN_DAYS = 4.0 * DT / 86400.0

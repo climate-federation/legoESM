@@ -231,8 +231,8 @@ class RichardsOutput(NamedTuple):
     water_created: jnp.ndarray  # (ncol,) remaining signed budget residual [m]:
     #   dStorage - (flux_top - sum(sink dz) - runoff) dt - refill
     converged: jnp.ndarray     # (ncol,) bool; False = last iterate kept (residual in water_created)
-    refill_roots: jnp.ndarray  # (ncol,) the part of ``refill`` that the root sink drew [m], in
-    #   proportion to its share of the draws on the layers at the floor
+    refill_roots: jnp.ndarray  # (ncol, nlayers) the part of ``refill`` that the root sink drew
+    #   [m], in proportion to its share of the draws on the layers at the floor
     flux_top: jnp.ndarray      # (ncol,) net downward flux at the surface [m/s] of the solve: the
     #   argument, with ``evap_slope`` its evaporation at the pore humidity of the last iterate.
     #   The storage closes on this number; the closing moves the top layer of a column that
@@ -952,11 +952,12 @@ def solve_richards(
     created = _budget(theta_final)
     # Only draws on layers the floor clamp holds can have been refilled.
     pinned = (psi_final <= _psi_dry_floor).astype(created.dtype)       # (ncol, nlayers)
-    draw_roots = jnp.sum(jnp.maximum(sink, 0.0) * dz[None, :] * pinned, axis=1)
-    draw = (jnp.maximum(-flux_top, 0.0) * pinned[:, 0] + draw_roots) * dt
+    draw_roots = jnp.maximum(sink, 0.0) * dz[None, :] * pinned
+    draw = (jnp.maximum(-flux_top, 0.0) * pinned[:, 0] + jnp.sum(draw_roots, axis=1)) * dt
     refill = jnp.clip(created, 0.0, draw)
     drawn = draw > 0.0
-    refill_roots = jnp.where(drawn, refill * draw_roots * dt / jnp.where(drawn, draw, 1.0), 0.0)
+    refill_roots = jnp.where(drawn[:, None], (refill * dt / jnp.where(drawn, draw, 1.0))[:, None]
+                             * draw_roots, 0.0)
     excess = jnp.maximum(created - refill, 0.0)
     deficit = jnp.maximum(-created, 0.0)    # refill = 0 whenever created < 0
     # Unsaturated layers only (psi below the saturation head, see

@@ -143,6 +143,7 @@ __param_spec__ = {
             "most_zeta_cap_width": "numerics: RULE 5 half-width of the smooth |zeta| cap at 10 (0 = hard clip)",
             "gfs_unstable_join_width": "numerics: RULE 5 width of the GFS unstable smooth join at zeta = -0.5 (0 = exact step)",
             "cam_dew_limiter_rel_width": "numerics: RULE 5 band of the CAM qneg4 dew limit, a fraction of |limit| (0 = CAM's hard max)",
+            "rain_zero_width_K": "numerics: RULE 5 rounding width [K] at 0 degC of the heat falling rain takes from the layers (0 = hard)",
             "cice_neutral_width": "numerics: RULE 5 half-width in zeta of CICE's stable/unstable switch at neutral (0 = the source's hard switch)",
             "cice_outbreak_width": "numerics: RULE 5 onset width [K] of CICE's cold-air-outbreak wind enhancement (0 = the source's square root)",
             # gustiness_w_zi is no longer spec-eligible: annotated
@@ -396,6 +397,9 @@ class SurfaceLayerConfig(NamedTuple):
     # Off here; the driver sets it (ExperimentConfig.cam_dew_limiter).
     cam_dew_limiter: bool = False
     cam_dew_limiter_rel_width: float = 0.01
+    # Rain that falls from 0 degC warms layer by layer (``_shared.falling_rain_heating``):
+    # width [K] above 0 degC of the rounded onset (RULE 5; 0 = hard).
+    rain_zero_width_K: float = 1.0
     # sea_ice_tile_law="cice" (RULE 5; 0 = CICE's own form): half-width in zeta of
     # the blend across neutral, where CICE's psi jumps by 0.025, and width [K] of
     # the outbreak onset at -10 K, where its slope is infinite.

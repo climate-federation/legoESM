@@ -152,9 +152,13 @@ class SurfaceHandback(NamedTuple):
     3-D ocean exchanged in this window (evaporation at the SST minus rain and
     snow at the air temperature), written by the driver after the ocean step.
     The atmosphere counts liquid water at zero enthalpy, so it books this at
-    its heat lower boundary; zero over a slab ocean, which stores no water.
+    its heat lower boundary.  A slab ocean stores no water: the same heat, from
+    and to a store outside the model.
 
     ``evap_frozen``: the part of ``evap`` that left the ice, charged L_s there.
+
+    ``rain_capacity`` [W/m2/K, per grid cell]: ``c_sw`` x the rain in ``water_heat``,
+    whose heat the atmosphere takes from the layers the rain falls through.
     """
 
     shflx: jnp.ndarray
@@ -171,6 +175,7 @@ class SurfaceHandback(NamedTuple):
     emissivity_lake: jnp.ndarray
     water_heat: jnp.ndarray
     evap_frozen: jnp.ndarray
+    rain_capacity: jnp.ndarray
 
 
 class OwnedOceanExchange(NamedTuple):
@@ -224,7 +229,7 @@ def initial_handback(sfc_state: SurfaceState, tile_config: TileConfig,
     fr = compute_tile_fractions(tile_config,
                                 sfc_state.ice.concentration.data)
     return SurfaceHandback(
-        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z, water_heat=z,
+        shflx=z, lhflx=z, evap=z, tau_x=z, tau_y=z, water_heat=z, rain_capacity=z,
         evap_frozen=z,
         **_tile_optics(sfc_state.ice, sfc_state.lake, fr, ice_config,
                        lake_config))
@@ -882,7 +887,7 @@ def make_coupler(
             evap=f_water * ice_r.surface_mass_flux + fk * lake_r.surface_mass_flux,
             tau_x=f_stress * ice_r.tau_x + fk * lake_r.tau_x,
             tau_y=f_stress * ice_r.tau_y + fk * lake_r.tau_y,
-            water_heat=jnp.zeros_like(fi),
+            water_heat=jnp.zeros_like(fi), rain_capacity=jnp.zeros_like(fi),
             evap_frozen=f_water * ice_r.surface_mass_flux,
             **_tile_optics(ice1, lake1, fr1, ice_config, lake_config),
         )

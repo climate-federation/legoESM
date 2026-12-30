@@ -455,6 +455,10 @@ class DycoreConfig(NamedTuple):
     # MPAS / lat-lon, after the dycore step on the segment lanes) is made
     # energy-neutral the same way, as CAM's window covers its mass fixer
     # (review 2026-10-14 F15 V8, vote B).
+    # On the MPAS hydrostatic, FV3-duo column and lat-lon C-grid (not its
+    # compiled segments) lanes it also returns, per column, the energy that
+    # rain and evaporation take along when p_s follows the physics' water:
+    # conservation.water_mass_energy_dT.
     energy_fixer: bool = True
     # (appended last: positional ABI)
     # Tracer names whose vertical del4 filter uses the mass-weighted FLUX form

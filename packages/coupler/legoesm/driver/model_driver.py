@@ -352,8 +352,8 @@ def land_radiating_surface(T_sea, f_land, E_sea, T_rad_land, eps_land):
 
 # Per-cell fields of the MPAS land step tuple, after the state: T_sfc, albedo,
 # q_surface, shflx, lhflx, surface_mass_flux, frozen_mass_flux, stress, held,
-# T_rad, emissivity, 2 m temperature.
-_LAND_STEP_N_CELL = 12
+# T_rad, emissivity, heat capacity flux of the rain, 2 m temperature.
+_LAND_STEP_N_CELL = 13
 
 
 def gather_land_step(run, ncol, padded, proc, allgather):
@@ -1566,7 +1566,8 @@ class _MPASSfcFluxAccum:
     # TOA fluxes; NOT in ENERGY_SLOTS, so a backend that does not publish it
     # leaves the energy sample's interval means intact (the term is NaN).
     # 41 = evap_frozen_sfc (the part of slot 13 that left ice), averaged alike.
-    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25, 41)
+    # 42 = water_heat_sfc (heat of the sea's water, energy-budget source), alike.
+    SLOTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 22, 23, 24, 25, 41, 42)
     #: The slots the column energy budget reads (sw/lw net sfc, lw_up, sw_up,
     #: sw_dn, hfss, hfls).  After the first radiation call every one of them
     #: is non-None on EVERY step (the MPAS model holds the last radiation
@@ -2064,14 +2065,16 @@ def surface_handback_payload(H):
 def surface_handback_from_payload(payload):
     """The ``SurfaceHandback`` a checkpoint carries, or ``None`` when it
     carries none; a partial set is refused, except that a checkpoint written
-    before ``water_heat`` existed holds none (zero), and from one before
+    before ``water_heat`` or ``rain_capacity`` existed holds none (zero: the rain's
+    heat then comes from the lowest layer for one window), and from one before
     ``evap_frozen`` the ice's part is recovered from the latent heat."""
     from legoesm.coupler.coupler import SurfaceHandback
     old = "cpl_win_hb_evap_frozen" not in payload
     if "cpl_win_hb_shflx" in payload:
         zero = np.zeros_like(payload["cpl_win_hb_shflx"])
         payload = {"cpl_win_hb_water_heat": zero,
-                   "cpl_win_hb_evap_frozen": zero, **payload}
+                   "cpl_win_hb_evap_frozen": zero,
+                   "cpl_win_hb_rain_capacity": zero, **payload}
     keys = [f"cpl_win_hb_{f}" for f in SurfaceHandback._fields]
     have = [k for k in keys if k in payload]
     if not have:
@@ -2108,6 +2111,8 @@ _LAND_HELD_FLUX = ("qsfc", "shflx", "lhflx", "evap")
 # The land's radiating pair (U11-1): persisted together (vote V8a); a
 # checkpoint written before it existed carries neither.
 _LAND_HELD_RAD = ("T_rad", "emis")
+# Beside the land's held fluxes: the sea's water heat, and c_w x rain of sea and land.
+_WATER_HEAT_KEYS = ("land_held_sea_water_heat", "land_held_sea_rain", "land_held_rain")
 _ICON_LAND_EXCHANGE_KEYS = ("land_held_icon_km", "land_held_icon_kh")
 
 
@@ -3000,6 +3005,9 @@ class ModelDriver:
             scheme_config=registry_scheme_config(config),
         )
         self.get_sst_sic = None
+        # The sea's SST is prescribed: its water comes from and goes to a store outside
+        # the model.  A coupler whose ocean model gives the SST sets this False.
+        self.sea_is_outside = True
         # Seasonal insolation offset (days): align model day 0 to
         # config.insolation_start_doy for the radiation day_of_year ONLY, so an
         # AMIP run from a non-January ERA5 date can run the matching solar season
@@ -11909,8 +11917,11 @@ class ModelDriver:
     # layer's discarded heating, a sink) and L_f x the frozen water the surface
     # received (the tracker's column energy carries -L_f*q_frozen, which snowfall
     # removes; hfls charges sublimated ice L_s, of which the air got L_v).
+    # energy_sea_water_heat: what the sea's rain and evaporation bring, + into the air,
+    # on top of hfss; under a prescribed SST or a slab its store lies outside the model.
     _ENERGY_OPT_KEYS = ("hfss", "hfls", "evspsbl",
-                        "energy_rad_above_top", "energy_snowfall_fusion")
+                        "energy_rad_above_top", "energy_snowfall_fusion",
+                        "energy_sea_water_heat")
     _ENERGY_SERIES_KEYS = ("energy_toa_net", "energy_dE_dt",
                            "energy_toa_minus_dE_dt", "sw_net_sfc", "lw_net_sfc",
                            ) + _ENERGY_OPT_KEYS
@@ -11996,6 +12007,9 @@ class ModelDriver:
                 _efz = _closure_slot(_efz_slot)
                 _pfz = None if _efz is None else _pfz - _efz
             _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
+            _wh_slot = _sfc_diag_slot("water_heat_sfc")
+            _swh = (_closure_slot(_wh_slot) if len(_sd or ()) > _wh_slot
+                    and _sd[_wh_slot] is not None else jnp.zeros_like(p_s_data))
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:
@@ -12010,7 +12024,7 @@ class ModelDriver:
                 None, None, None, (None,) * 5,
                 (None,) * len(self._ENERGY_OPT_KEYS), False,
                 p_s_data, elapsed_day)
-        _opt = (_shf, _lhf, _evp, _atop, _lfs)
+        _opt = (_shf, _lhf, _evp, _atop, _lfs, _swh)
         if _partitioned:
             return self._mpas_energy_partitioned(
                 _ebd, _qv_e, _qfrz_e, _rad, _opt, _use_accum,
@@ -16606,6 +16620,7 @@ class ModelDriver:
         _land_lhflx_cells = None       # (nCells,) land's own latent flux
         _land_evap_cells = None        # (nCells,) land's own water flux [kg/m2/s]
         _land_evap_frozen_cells = None  # (nCells,) the part of it that left ice
+        _land_rain_cells = None        # (nCells,) c_w x rain into the soil [W/m2/K]
         _land_taumag_cells = None      # (nCells,) land's last valid |stress| [Pa]
         _land_taumag_valid = None      # (nCells,) a land step has succeeded
         _land_taumag_fresh = None      # (nCells,) value from the LAST land step
@@ -17104,6 +17119,8 @@ class ModelDriver:
                 _alb_out = (resp.albedo if resp.albedo_bands is None else
                             jnp.concatenate((resp.albedo[:, None],
                                              resp.albedo_bands), axis=-1))
+                _rain_c = getattr(_sfc, "rain_heat_capacity", None)
+                _rain_c = jnp.zeros_like(resp.shflx) if _rain_c is None else _rain_c
                 icon_exchange = ()
                 if _icon_vdiff:
                     if _sfc.exchange is None:
@@ -17125,7 +17142,8 @@ class ModelDriver:
                                     resp.T_sfc, _alb_out, resp.q_surface,
                                     resp.shflx, resp.lhflx, resp.surface_mass_flux,
                                     resp.frozen_mass_flux,
-                                    _taumag, _held_f, resp.T_rad, _emis, *icon_exchange))
+                                    _taumag, _held_f, resp.T_rad, _emis, _rain_c,
+                                    *icon_exchange))
                             # 2 m T: NaN (= no land screen value) off the
                             # land columns, never a valid-looking 0 K
                             + (jnp.full((_land_ncol_full,), jnp.nan, _t2m.dtype)
@@ -17135,7 +17153,7 @@ class ModelDriver:
                 return (new_state, resp.T_sfc, _alb_out, resp.q_surface,
                         resp.shflx, resp.lhflx, resp.surface_mass_flux,
                         resp.frozen_mass_flux,
-                        _taumag, _held_f, resp.T_rad, _emis, *icon_exchange, _t2m,
+                        _taumag, _held_f, resp.T_rad, _emis, _rain_c, *icon_exchange, _t2m,
                         _n_held, _n_held_land, _n_fb_land, _n_fb_rej,
                         _n_unconv_land, _n_iter_max)
 
@@ -17435,7 +17453,7 @@ class ModelDriver:
             "energy_toa_net": [], "energy_dE_dt": [], "energy_toa_minus_dE_dt": [],
             "sw_net_sfc": [], "lw_net_sfc": [], "hfss": [], "hfls": [],
             "evspsbl": [], "energy_rad_above_top": [],
-            "energy_snowfall_fusion": [],
+            "energy_snowfall_fusion": [], "energy_sea_water_heat": [],
             # 1.0 = the seven energy channels above (and evspsbl) are diagnostic-INTERVAL
             # MEANS; 0.0 = end-of-interval snapshots, which alias the diurnal
             # cycle of the land-dominated turbulent fluxes (#1354/#1353).
@@ -17891,6 +17909,7 @@ class ModelDriver:
                 _land_lhflx_cells = jnp.zeros_like(_q_air0)
                 _land_evap_cells = jnp.zeros_like(_q_air0)
                 _land_evap_frozen_cells = jnp.zeros_like(_q_air0)
+                _land_rain_cells = jnp.zeros_like(_q_air0)
                 if _icon_vdiff:
                     _icon_land_exchange = jnp.zeros((_q_air0.size, 2), dtype=_q_air0.dtype)
                 if _land_stress_on or _icon_vdiff:
@@ -18094,6 +18113,41 @@ class ModelDriver:
                     "  Coupling window: the checkpoint carries no coupling "
                     "window (written before it was persisted); the pending "
                     "steps of the previous link are lost.")
+        # Heat [W/m2 of the cell, + up] of the water a prescribed sea takes and gives, from
+        # the last physics step's rain and evaporation; the air gets it in the next one, as
+        # it gets the land's fluxes.  Where the energy fixer takes the water's mass at 0 degC.
+        # Beside it c_w x rain [W/m2/K]: the turbulence takes the rain's heat from the
+        # layers it falls through.
+        _own_sfc_heat = cfg.turbulence in ("icon_vdiff", "icon_tmx")     # no such boundary
+        _sea_water_heat = _sea_rain = _sea_heat_core = None
+        _swh_ck, _srn_ck, _lrn_ck = (_lw_ck.pop(k, None) for k in _WATER_HEAT_KEYS)
+        if _land_rain_cells is not None and _lrn_ck is not None:
+            _land_rain_cells = jnp.asarray(_lrn_ck, _land_rain_cells.dtype).reshape(-1)
+        if (_land_ml_on and _native_land_fluxes and _sst_forcing and _hb_fn is None
+                and self.sea_is_outside and not _own_sfc_heat and cfg.dycore.energy_fixer):
+            from legoesm.coupler import ocean_forcing
+            _sea_dt = self.state.T.data.dtype
+            _sea_water_heat, _sea_rain = (
+                jnp.zeros(_f_land_cells.shape, _sea_dt) if v is None
+                else jnp.asarray(v, _sea_dt).reshape(-1) for v in (_swh_ck, _srn_ck))
+
+            @jax.jit
+            def _sea_heat_core(precip, frozen, evap_ow, T_air, sst):
+                sea, rains = 1.0 - _f_land_cells, precip is not None
+                precip = precip if rains else jnp.zeros_like(evap_ow)
+                snow = land_snowfall_from_frozen(frozen, rains, precip)
+                return (ocean_forcing.prescribed_sea_water_heat(
+                    sea * precip, sea * snow, evap_ow, T_air, sst).astype(_sea_dt),
+                    (constants.c_sw * sea * (precip - snow)).astype(_sea_dt))
+            if start_step > 0 and _swh_ck is None:
+                logger.warning(
+                    "  Prescribed sea: the checkpoint carries no heat of its water "
+                    "(written before it was persisted); the first step gets none.")
+            logger.info("  Prescribed sea: the heat of its rain and evaporation is booked "
+                        "(series energy_sea_water_heat)")
+        elif _sst_forcing and self.sea_is_outside and cfg.dycore.energy_fixer:
+            logger.info("  Prescribed sea: the heat of its rain and evaporation is NOT "
+                        "booked (needs the multilayer land's own fluxes)")
         if _icon_vdiff and _icon_land_exchange is not None and _lw_ck:
             if not all(k in _lw_ck for k in _ICON_LAND_EXCHANGE_KEYS):
                 raise ValueError("Checkpoint lacks held icon_vdiff land surface exchange")
@@ -18833,6 +18887,11 @@ class ModelDriver:
                     _forcing["lhflx_land"] = _land_lhflx_cells
                     _forcing["evap_land"] = _land_evap_cells
                     _forcing["evap_land_frozen"] = _land_evap_frozen_cells
+                    if _sea_water_heat is not None:
+                        _forcing["water_heat_hb"] = _sea_water_heat
+                    if _land_rain_cells is not None and not _own_sfc_heat:
+                        _forcing["rain_heat_capacity"] = _f_land_cells * _land_rain_cells + (
+                            0.0 if _sea_rain is None else _sea_rain)
                     if _ice_sheet_bulk_w is not None:
                         # Prescribed 'ts_fluxes': land-tile-law sensible
                         # heat on the glacier-dominant cells.
@@ -18895,6 +18954,8 @@ class ModelDriver:
                                    ("tauy_hb", _H.tau_y),
                                    ("water_heat_hb", _H.water_heat)):
                         _forcing[_k] = _hc(_v)
+                    _forcing["rain_heat_capacity"] = _hc(_H.rain_capacity) + _forcing.get(
+                        "rain_heat_capacity", 0.0)      # the land's
                     # Radiative boundary (plan L2'): land and open water emit
                     # at their own skin this step, ice and lake what the
                     # coupler debits for this window (V15).  No land albedo
@@ -19235,6 +19296,17 @@ class ModelDriver:
             # no host sync; its skin T enters next step's forcing blend above.
             # Skipped (state held) only until the first radiation solve
             # populates the downwelling export.
+            if (_sea_water_heat is not None and _is_phys_step
+                    and getattr(self.model, "_sfc_diag", None)):
+                _sea_sd = lambda k: (lambda f: None if f is None else f.data.reshape(-1))(  # noqa: E731
+                    self.model._sfc_diag[_sfc_diag_slot(k)])
+                _held = getattr(_phys_state, "surface_air", None)       # as the land's air
+                _sea_water_heat, _sea_rain = _sea_heat_core(
+                    _sea_sd("precip"), _sea_sd("precip_frozen"), _sea_sd("evap_ow"),
+                    self.state.T.data[:, -1] if _held is None else _held[:, 2], _sst_day)
+                if _is_mpas_cell_partitioned(self):      # as the land's fluxes below
+                    _sea_water_heat, _sea_rain = _exchange_halo_cell_fields(
+                        self._voronoi_layout.halo_exchange, (_sea_water_heat, _sea_rain))
             if _land_ml_on:
                 if _land_sw_exact and _use_rad and _is_phys_step:
                     # Held with the solve's other fluxes.  The land albedo is
@@ -19308,7 +19380,7 @@ class ModelDriver:
                      _land_shflx_step, _land_lhflx_step, _land_evap_step,
                      _land_evap_frozen_step,
                      _land_taumag_step, _land_held_step,
-                     _land_Trad_cells, _land_emis_cells, *_icon_exchange_step,
+                     _land_Trad_cells, _land_emis_cells, _land_rain_step, *_icon_exchange_step,
                      _land_T2m_step,
                      _land_n_held_step, _land_n_held_land_step,
                      _land_n_fb_step, _land_n_fb_rej_step,
@@ -19375,6 +19447,7 @@ class ModelDriver:
                         _land_lhflx_cells = _land_lhflx_step
                         _land_evap_cells = _land_evap_step
                         _land_evap_frozen_cells = _land_evap_frozen_step
+                        _land_rain_cells = _land_rain_step
                         if _icon_vdiff:
                             _new_exchange = jnp.stack(
                                 [jnp.asarray(v).reshape(-1) for v in _icon_exchange_step],
@@ -19414,7 +19487,7 @@ class ModelDriver:
                          _land_beta_cells, _land_taumag_cells,
                          _land_taumag_valid, _land_taumag_fresh,
                          _land_Trad_cells, _land_emis_cells,
-                         _land_evap_frozen_cells
+                         _land_evap_frozen_cells, _land_rain_cells
                          ) = _exchange_halo_cell_fields(
                             self._voronoi_layout.halo_exchange,
                             (_land_T_skin, _land_albedo_cells,
@@ -19424,7 +19497,7 @@ class ModelDriver:
                              _land_taumag_cells, _land_taumag_valid,
                              _land_taumag_fresh,
                              _land_Trad_cells, _land_emis_cells,
-                             _land_evap_frozen_cells))
+                             _land_evap_frozen_cells, _land_rain_cells))
                         if _by_band:
                             _land_bands_cells = jnp.stack(_exchange_halo_cell_fields(
                                 self._voronoi_layout.halo_exchange,
@@ -19451,6 +19524,8 @@ class ModelDriver:
                      _land_lhflx_cells, _land_evap_cells, _land_beta_cells,
                      _land_Trad_cells, _land_emis_cells, _land_evap_frozen_cells,
                      *(() if _land_bands_cells is None else _land_bands_cells.T)))
+                self._land_window.update({k: v for k, v in zip(_WATER_HEAT_KEYS, (
+                    _sea_water_heat, _sea_rain, _land_rain_cells)) if v is not None})
                 if _icon_land_exchange is not None:
                     self._land_window.update(zip(
                         _ICON_LAND_EXCHANGE_KEYS, _icon_land_exchange.T))
@@ -20035,7 +20110,9 @@ class ModelDriver:
                         for _key, _s in (("precip", _cpl_sums[2]),
                                          ("precip_frozen", _cpl_sums[3])):
                             if _s is None:
-                                continue
+                                if _cpl_sums[2] is not None:
+                                    continue
+                                _s = jnp.zeros_like(_fo)    # physics without precipitation
                             for _t, _ft in _tiles:
                                 self._carry_aux[f"seg_{_key}_{_t}"] = (
                                     jnp.reshape(_ft * _s / _cpl_n, _shp))
@@ -20075,7 +20152,7 @@ class ModelDriver:
                         "_land_beta_cells", "_land_taumag_cells",
                         "_land_taumag_valid", "_land_taumag_fresh",
                         "_land_Trad_cells", "_land_emis_cells",
-                        "_land_evap_frozen_cells",
+                        "_land_evap_frozen_cells", "_sea_water_heat", "_sea_rain", "_land_rain_cells",
                         "_land_a2s_sum", "_land_a2s_n", "_land_cz_wsum",
                         "_land_w_sum",
                         *(("_cpl_sums", "_cpl_n") if _CPL_K is not None
@@ -21407,6 +21484,8 @@ class ModelDriver:
                                   if "energy_rad_above_top" in ts else nan),
             energy_snowfall_fusion=(_arr("energy_snowfall_fusion")
                                     if "energy_snowfall_fusion" in ts else nan),
+            energy_sea_water_heat=(_arr("energy_sea_water_heat")
+                                   if "energy_sea_water_heat" in ts else nan),
             # Flux-timing provenance for the seven channels above and evspsbl. WITHOUT
             # this the closure probe refuses every real series as "timing
             # unknown" -- which is the correct refusal, and exactly what

@@ -58,9 +58,15 @@ def test_richards_returns_the_floor_refill(where):
     refill = float(out.refill[0])
     assert refill > 0.1 * (-imposed), (refill, imposed)        # the floor refilled
     assert refill <= -imposed * (1 + 1e-12)                    # never beyond the draw
-    assert float(out.refill_roots[0]) == pytest.approx(refill if where == "roots" else 0.0, rel=1e-12)
+    assert float(out.refill_roots[0].sum()) == pytest.approx(refill if where == "roots" else 0.0, rel=1e-12)
     assert abs(dW - (imposed + refill)) < 1e-15
     assert abs(float(out.water_created[0])) < 1e-15
+    if where == "roots":       # a wet layer the roots also draw from supplies its own water
+        wet = theta.at[:, 2].add(0.1)
+        some = solve_richards(psi_from_theta(wet, hyd), wet, grid, hyd,
+                              RichardsConfig(bottom_bc="zero_flux"), flux, sink, dt,
+                              surface_water=jnp.zeros(1)).refill_roots[0]
+        assert float(some[2]) == 0.0 < float(some[0]), some
 
 
 @pytest.mark.parametrize("curve", ["van_genuchten", "pdi", "lu"])

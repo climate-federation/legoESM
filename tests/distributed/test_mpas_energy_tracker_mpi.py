@@ -43,7 +43,7 @@ from legoesm.driver.model_driver import (  # noqa: E402
 )
 
 RES, NLEV, DT = 3, 20, 300.0  # level 3 = 642 cells
-N_SLOTS = _sfc_diag_slot("rad_absorbed_above_top") + 1
+N_SLOTS = _sfc_diag_slot("water_heat_sfc") + 1
 
 pytestmark = pytest.mark.skipif(
     MPI.COMM_WORLD.Get_size() < 2, reason="needs mpirun -n >= 2")
@@ -128,7 +128,8 @@ def _serial_and_mpi():
 
 
 KEYS = ("energy_toa_net", "sw_net_sfc", "lw_net_sfc", "hfss", "hfls",
-        "evspsbl", "energy_rad_above_top", "energy_snowfall_fusion")
+        "evspsbl", "energy_rad_above_top", "energy_snowfall_fusion",
+        "energy_sea_water_heat")
 
 
 # Area weights are float32 (grid_area), and the serial mean sums them in a

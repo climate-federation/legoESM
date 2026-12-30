@@ -72,7 +72,8 @@ def test_serial_sample_equals_direct_tracker_update(drv):
     a_top = float(area_weighted_mean(
         sd[_sfc_diag_slot("rad_absorbed_above_top")].data, awt))
     lfs = constants.L_f * float(area_weighted_mean(
-        sd[_sfc_diag_slot("precip_frozen")].data, awt))
+        sd[_sfc_diag_slot("precip_frozen")].data
+        - sd[_sfc_diag_slot("evap_frozen_sfc")].data, awt))
     assert a_top != 0.0 and lfs != 0.0
     assert got["energy_rad_above_top"] == pytest.approx(a_top, rel=1e-12)
     assert got["energy_snowfall_fusion"] == pytest.approx(lfs, rel=1e-12)
@@ -87,14 +88,15 @@ def test_serial_sample_books_the_fusion_heat_of_sublimated_ice(drv):
     drv.diagnostics.energy_tracker = EnergyBudgetTracker()
     before = drv._mpas_energy_sample(drv.state.p_s.data, 0.0)
     held = drv.model._sfc_diag
-    ice = SimpleNamespace(data=0.25 * held[_sfc_diag_slot("evap_sfc")].data + 1.0e-6)
-    drv.model._sfc_diag = (tuple(held) + (None,) * (i - len(held)))[:i] + (ice,) + tuple(held[i + 1:])
+    more = 0.25 * held[_sfc_diag_slot("evap_sfc")].data + 1.0e-6
+    ice = SimpleNamespace(data=held[i].data + more)
+    drv.model._sfc_diag = tuple(held[:i]) + (ice,) + tuple(held[i + 1:])
     try:
         drv.diagnostics.energy_tracker = EnergyBudgetTracker()
         out = drv._mpas_energy_sample(drv.state.p_s.data, 0.0)
     finally:
         drv.model._sfc_diag = held
-    gone = constants.L_f * float(area_weighted_mean(ice.data, awt))
+    gone = constants.L_f * float(area_weighted_mean(more, awt))
     assert gone > 0.0
     assert out["energy_snowfall_fusion"] == pytest.approx(
         before["energy_snowfall_fusion"] - gone, rel=1e-9)

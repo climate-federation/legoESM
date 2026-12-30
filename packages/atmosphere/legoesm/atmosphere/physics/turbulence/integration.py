@@ -29,6 +29,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
 )
 from legoesm.atmosphere.physics._shared import (
     diagnose_grid_w_from_omega,
+    falling_rain_heating,
     ke_dissipation_heating,
     mpas_midpoint_work_heating,
 )
@@ -1754,7 +1755,7 @@ def _make_mpas_turbulence(
         icon_tiles = []
         icon_glacier_exchange = None
         _ow_flux = None
-        _hb_wh = 0.0
+        _hb_wh, _ev_open, _rain_above, _rain_dT = 0.0, None, 0.0, None
         _ice_flux = None
         # Cover [-] of the non-land share whose tile charges its water L_s.
         _ice_charged_Ls = None
@@ -2007,14 +2008,29 @@ def _make_mpas_turbulence(
                 _hb_sh, _hb_lh, _hb_ev = (_hb_cells("shflx_hb"),
                                           _hb_cells("lhflx_hb"),
                                           _hb_cells("evap_hb"))
-                if forcing.get("water_heat_hb") is not None:
-                    _hb_wh = _hb_cells("water_heat_hb")
                 _hb_ev_fr = (None if forcing.get("evap_frozen_hb") is None
                              else _hb_cells("evap_frozen_hb"))
             else:
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
                 _hb_ev_fr = None
+            _wh, _rain_c = forcing.get("water_heat_hb"), forcing.get("rain_heat_capacity")
+            if scheme_name in ("icon_vdiff", "icon_tmx") and not (_wh is None and _rain_c is None):
+                raise ValueError(
+                    f"{scheme_name} cannot take forcing['water_heat_hb'] / ['rain_heat_capacity']: "
+                    "it heats the air by surface fluxes of its own or by the reported one, which "
+                    "holds neither, so this heat would be lost.")
+            if _wh is not None:
+                # with the ice/lake handback, or from the driver over a prescribed sea
+                _hb_wh = jnp.asarray(_wh, dtype=q_sfc.dtype).reshape(nCells)
+            # c_w x rain [W/m2/K of the cell] of the rain whose heat the land's flux and
+            # ``water_heat_hb`` charge: taken from the layers it falls through (after the
+            # solve), so only the lowest layer's own share stays in the heat boundary.
+            if _rain_c is not None:
+                _rain_above, _rain_dT = falling_rain_heating(
+                    T_col, p_half_col[:, 1:] - p_half_col[:, :-1],
+                    jnp.asarray(_rain_c, dtype=q_sfc.dtype).reshape(nCells),
+                    _surf.rain_zero_width_K)
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             _sh_bulk = _sh   # the "ts_lh" land share keeps the unlimited value
             if getattr(_surf, "cam_dew_limiter", False):
@@ -2112,10 +2128,11 @@ def _make_mpas_turbulence(
                     "with forcing['shflx_land_bulk_weight'].")
             _surface_flux = (
                 _tx, _ty,
-                # + the sensible heat of rain and evaporated water, which the
-                # atmosphere's energy has no store for: into the heat lower
+                # + the sensible heat of the rain on the sea and of the water that
+                # evaporates from it, which the atmosphere's energy has no
+                # store for: into the heat lower
                 # boundary, taken out of the reported flux again below.
-                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh,
+                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh + _rain_above,
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
@@ -2189,6 +2206,10 @@ def _make_mpas_turbulence(
                 _ow_flux = (
                     _w_bulk * _sh, _w_bulk * _lh, _w_bulk * _ev_bulk,
                     _w_bulk * _tx, _w_bulk * _ty)
+            elif _wh is not None:
+                # What the open water gave, for the next step's ``water_heat_hb``.
+                _ev_open = _w_bulk * (_ev_bulk if _sic_split is None else
+                                      (1.0 - _sic_c) * _evap_of(_lh_w, _T_wat_t))
         elif forcing is not None and forcing.get("T_sfc_ocean") is not None:
             raise ValueError(
                 "forcing['T_sfc_ocean'] (non-land surface anchor) is only "
@@ -2390,6 +2411,8 @@ def _make_mpas_turbulence(
                 f"turbulence scheme {scheme_name!r} accepted the liquid "
                 "partition but returned no dq_c_dt, so the liquid removed from "
                 "vapour would vanish. This is a scheme bug, not a config one.")
+        if _rain_dT is not None:
+            turb_out = turb_out._replace(dT_dt=turb_out.dT_dt + _rain_dT)
         # ZM's detrained condensate handed over by the combined macmic loop
         # (CAM6 clubb_intr.F90:2345-2376): booked on state1 AFTER the CLUBB
         # update (:2251), so everything below -- the PBL height included
@@ -2514,7 +2537,7 @@ def _make_mpas_turbulence(
         # unset, byte-identical to the pre-export tendency.
         _shf = getattr(turb_out, "shflx", None)
         if _shf is not None:
-            _shf = _shf - _hb_wh
+            _shf = _shf - _hb_wh - _rain_above
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         _evp_frozen = getattr(getattr(step_config, "surface", None),
@@ -2560,6 +2583,10 @@ def _make_mpas_turbulence(
                 for _k, _v, _u in zip(
                     ("shflx_ow", "lhflx_ow", "evap_ow", "taux_ow", "tauy_ow"),
                     _ow_flux, ("W/m^2", "W/m^2", "kg/m^2/s", "Pa", "Pa"))}),
+            **({} if _ev_open is None else dict(evap_ow=state.p_s.replace(
+                data=_ev_open.reshape(p_s.shape), name="evap_ow_turb", units="kg/m^2/s"))),
+            **({} if isinstance(_hb_wh, float) else dict(water_heat_sfc=state.p_s.replace(
+                data=_hb_wh.reshape(p_s.shape), name="water_heat_sfc_turb", units="W/m^2"))),
             **({} if _land_flux is None else {
                 _k: state.p_s.replace(data=_v.reshape(p_s.shape), name=_k, units=_u)
                 for _k, _v, _u in zip(
