@@ -630,7 +630,7 @@ __all__ = [
 ]
 
 
-def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
+def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *, h_k,
                        gamma_s: float, rho_0: float,
                        area_2d, dy_u_faces, dx_v_faces, nlev: int):
     """HOST post-step BBL application (the faithful-runner pattern, like the
@@ -643,16 +643,14 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     right-hand side of the step itself (``stprk3_stg.F90:468,498,588`` on the
     RK3 lane, ``stpmlf.F90`` on the MLF lane), reading the BEFORE-level
     tracers; this wrapper applies the SAME operator as a separate forward-
-    Euler update after the step, on the updated tracers and the reference
-    thicknesses.  The arithmetic is shared: ``bbl_transports`` and
-    ``apply_bbl_adv_tendency`` below are the single transcription of
+    Euler update after the step, on the updated tracers.  The arithmetic is
+    shared: ``bbl_transports`` and ``apply_bbl_adv_tendency`` below are the single transcription of
     ``trabbl.F90:243-284``, and this function adds no arithmetic of its own
-    beyond one forward-Euler update.  It does feed them DIFFERENT operands
-    though: the reference ladder ``geom.h_ref`` / ``geom.dep_bot``, where the
-    in-model site passes the live stage thickness and a recomputed live bottom
-    depth (``ocean_model_latlon_cgrid.py:1290-1298``) -- an O(eta/H) ~ 3e-4
-    difference.  So the placement is a host operator split with no NEMO arm,
-    and its operands are the reference ones.  It exists
+    beyond one forward-Euler update.  The volumes are the live ones, as in the
+    model (else heat and salt are not kept); the density gate still reads the
+    depth at rest ``geom.dep_bot``, where the in-model site recomputes a live
+    bottom depth, an O(eta/H) difference.  So the placement is a host operator
+    split with no NEMO arm.  It exists
     because the only in-model BBL site lives in the WS-RK3 tracer lane
     (``ocean_model_latlon_cgrid.py``, ``tracer_time_integrator="rk3_ws"``)
     and the OMIP driver runs the forward-Euler tracer lane, which itself has
@@ -677,6 +675,8 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     ----------
     state : LatLonCGridOceanState-like (T, S Fields with (..., nlev) data)
     geom : BBLGeometry from :func:`bbl_static_geometry` (STATIC, build once)
+    h_k : (n_lat, n_lon, nlev) thickness the model stores tracer content with
+        [m]: ``compute_layer_thickness`` at the sea surface of ``state``
     dy_u_faces : (n_lat, n_lon-1) i-face widths [m] (NEMO e2u at the face)
     dx_v_faces : (n_lat-1, n_lon) j-face widths [m] (NEMO e1v)
     nlev : static Python int.
@@ -685,11 +685,6 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     """
     T = jnp.asarray(state.T.data, dtype=jnp.float64)
     S = jnp.asarray(state.S.data, dtype=jnp.float64)
-    # actual thicknesses for the volume weights: reuse the static reference
-    # h embedded in the geometry via the caller (h_k passed implicitly when
-    # the geometry was built from h_partial; eta-induced J deviation is
-    # O(eta/H) and irrelevant for an exchange tendency).
-    h_k = geom.h_ref
     utr, vtr = bbl_transports(
         T, S, geom, dy_u_faces, dx_v_faces,
         gamma_s=gamma_s, rho_0=rho_0)

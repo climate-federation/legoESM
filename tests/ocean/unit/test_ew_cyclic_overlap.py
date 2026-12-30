@@ -291,24 +291,33 @@ def test_in_step_boundary_layer_advection_is_refused():
                 ew_cyclic_overlap=True, bbl_adv_option=2, bbl_gamma_s=10.0))
 
 
+def test_shallow_water_integrator_is_refused():
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        LatLonCGridOceanModel)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    with pytest.raises(ValueError, match="steps every stored column"):
+        LatLonCGridOceanModel._validate_config(LatLonCGridOceanConfig.from_flat(
+            ew_cyclic_overlap=True, outer_integrator="swe_rk3"))
+
+
 def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
     """The driver exchanges between neighbouring stored columns after a step.
     The seam pair is stored twice, once for each of its two real columns."""
     from legoesm.ocean.physics.bbl_adv import (
         apply_bbl_adv_step, bbl_static_geometry, bbl_transports)
     from legoesm.ocean.dynamics.cyclic_overlap import refresh_copies
+    from legoesm.ocean.vertical import compute_layer_thickness
     _, model, s, sf = _case(partial=True)
     s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
-    # flat sea surface: that update uses the thickness at rest, whatever eta is
-    s = s._replace(eta=s.eta.replace(data=jnp.zeros_like(s.eta.data)))
-    h, g = model.z_coord.h_partial, model.grid
-    geom = bbl_static_geometry(h, s.land_mask.data)
+    g = model.grid
+    geom = bbl_static_geometry(model.z_coord.h_partial, s.land_mask.data)
+    h = compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord)
     dy, dx = g.dy_u[:, 1:-1], g.dx_v[1:-1]
     utr, _ = bbl_transports(s.T.data, s.S.data, geom, dy, dx,
                             gamma_s=10.0, rho_0=1025.0)
     assert np.abs(np.asarray(utr[:, 0])).max() > 0      # flow through the seam
     np.testing.assert_array_equal(np.asarray(utr[:, 0]), np.asarray(utr[:, -1]))
-    out = apply_bbl_adv_step(s, geom, DT, gamma_s=10.0, rho_0=1025.0,
+    out = apply_bbl_adv_step(s, geom, DT, h_k=h, gamma_s=10.0, rho_0=1025.0,
                              area_2d=g.area_T, dy_u_faces=dy, dx_v_faces=dx,
                              nlev=NLEV)
     bare, out = out, refresh_copies(out, N_LAT, N_LON + 2)

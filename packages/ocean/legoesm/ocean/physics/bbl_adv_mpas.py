@@ -180,15 +180,15 @@ def apply_bbl_adv_tendency_mpas(dT_dt, dS_dt, T, S, h_k, area,
     return _apply(dT_dt, T), _apply(dS_dt, S)
 
 
-def apply_bbl_adv_step_mpas(state, geom: BBLGeometryMPAS, dt: float, *,
+def apply_bbl_adv_step_mpas(state, geom: BBLGeometryMPAS, dt: float, *, h_k,
                             gamma_s: float, rho_0: float, area, dv_edge,
                             nlev: int):
     """HOST post-step BBL application on the Voronoi mesh — the exact twin
     of :func:`.bbl_adv.apply_bbl_adv_step` (recompute transports from the
-    CURRENT bottom T/S, cap the exchange fraction, forward-Euler step)."""
+    CURRENT bottom T/S, cap the exchange fraction, forward-Euler step;
+    ``h_k``: the live thickness the model stores tracer content with)."""
     T = jnp.asarray(state.T.data, dtype=jnp.float64)
     S = jnp.asarray(state.S.data, dtype=jnp.float64)
-    h_k = geom.h_ref
     tr = bbl_transports_mpas(T, S, geom, dv_edge,
                              gamma_s=gamma_s, rho_0=rho_0)
     # Exchange cap — the structured twin's 0.25*V_min/dt bound, additionally

@@ -165,6 +165,7 @@ def test_many_to_one_convergence_bounded():
     h = np.zeros((n_cells, nlev))
     h[0, :] = 100.0                          # deep: all wet
     h[1:, :2] = 100.0                        # shelves: 2 wet levels
+    live = h * (1.0 + 0.004 * np.arange(n_cells)[:, None])  # stretched columns
     T = np.full((n_cells, nlev), 4.0)
     S = np.full((n_cells, nlev), 34.8)
     T[1:], S[1:] = 0.0, 36.5                 # very dense shelf water
@@ -194,7 +195,7 @@ def test_many_to_one_convergence_bounded():
 
     s0 = _State(jnp.asarray(T), jnp.asarray(S))
     s1 = apply_bbl_adv_step_mpas(
-        s0, ge, dt, gamma_s=GAMMA, rho_0=RHO0,
+        s0, ge, dt, h_k=jnp.asarray(live), gamma_s=GAMMA, rho_0=RHO0,
         area=jnp.asarray(area), dv_edge=jnp.asarray(dv), nlev=nlev)
 
     T1 = np.asarray(s1.T.data)
@@ -204,7 +205,7 @@ def test_many_to_one_convergence_bounded():
     assert T1.min() >= -1e-9 and T1.max() <= 4.0 + 1e-9
     assert S1.min() >= 34.8 - 1e-9 and S1.max() <= 36.5 + 1e-9
     # conservation under the tendency's volume weights
-    V = area[:, None] * np.maximum(h, 1.0e-3)
+    V = area[:, None] * live
     for f0, f1, name in ((T, T1, "heat"), (S, S1, "salt")):
         tot0, tot1 = float((V * f0).sum()), float((V * f1).sum())
         assert abs(tot1 - tot0) / abs(tot0) < 1e-12, name

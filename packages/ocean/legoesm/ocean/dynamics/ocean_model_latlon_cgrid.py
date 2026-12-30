@@ -6217,6 +6217,10 @@ class LatLonCGridOceanModel:
                 "transport-selector arm) on this integrator.")
         if config.bbl_adv_option not in (0, 2):
             raise ValueError("bbl_adv_option must be 0 or 2")
+        if config.outer_integrator == "swe_rk3" and config.ew_cyclic_overlap:
+            raise ValueError(
+                "outer_integrator='swe_rk3' steps every stored column and "
+                "cannot run with ew_cyclic_overlap=True")
         if config.bbl_adv_option == 2 and config.ew_cyclic_overlap:
             # its faces are the pairs (i, i+1) without the periodic one, so
             # the seam of the real columns would have no boundary-layer flow
