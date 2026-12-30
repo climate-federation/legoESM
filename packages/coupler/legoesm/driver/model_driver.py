@@ -2531,6 +2531,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     logger.info("  land ground evaporation and exchange: %s", config.land_ground_exchange)
     cfg = cfg._replace(surface_water_scheme=config.land_surface_water_scheme)
     logger.info("  land water on the ground: %s", config.land_surface_water_scheme)
+    cfg = cfg._replace(rain_snow_split=config.land_rain_snow_split,
+                       snow_ground_heat=config.land_snow_ground_heat)
+    logger.info("  land rain and snow: %s; heat of snow and bare soil: %s",
+                config.land_rain_snow_split, config.land_snow_ground_heat)
     _ft = bool(config.land_soil_freeze_thaw)
     cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=_ft))
     logger.info("  land soil freeze/thaw: %s", "ON" if _ft else "off")

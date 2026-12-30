@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import smooth_max_c1
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
@@ -711,6 +711,40 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
         fcansno=fcansno)
 
 
+# --- CLM5's split of rain and snow (CESM 2.1 namelist precip_repartition_*) ---
+_ALL_SNOW_C = 0.0            # the lowest air at which everything falls as snow [degC]
+_ALL_SNOW_ICE_SHEET_C = -2.0
+_RAIN_RAMP_K = 2.0           # warmer than that by this much: everything is rain
+
+
+def resort_precipitation(forcing, config):
+    """``(forcing, heat)`` with rain and snow sorted again by the temperature of the lowest
+    air, as CLM5 does (atm2lndMod.F90 partition_precip): all snow up to 0 degC, all rain from
+    2 degC, linear between (ice sheets, ``thermal.firn_ground``: -2 to 0 degC).
+
+    The sum stays.  ``heat`` [W/m2, positive up] is the heat of fusion of what changed: rain
+    that becomes snow gives it to the air, snow that becomes rain takes it, so that air and
+    land together keep their energy.  The heat that snow colder or rain warmer than 0 degC
+    carries is booked as for precipitation the air delivers in that form (the change: up to
+    0.017 W/m2 in any latitude belt over 1979).  KNOWN DIFFERENCE: the corners of the ramp
+    are rounded (``rain_snow_split_width`` w of the ramp: at most w/8 of the precipitation,
+    there)."""
+    if config.rain_snow_split == "air":
+        return forcing, None
+    if config.rain_snow_split != "clm5":
+        raise ValueError(f"Unknown MultiLayerLandConfig.rain_snow_split "
+                         f"{config.rain_snow_split!r}; expected 'air' or 'clm5'.")
+    ice_sheet = config.thermal.firn_ground
+    all_snow = constants.T_freeze + (_ALL_SNOW_C if ice_sheet is None else jnp.where(
+        ice_sheet, _ALL_SNOW_ICE_SHEET_C, _ALL_SNOW_C))
+    width = config.rain_snow_split_width
+    rain = smooth_max_c1(smooth_min_c1(
+        (forcing.T_lowest - all_snow) / _RAIN_RAMP_K, 1.0, width), 0.0, width)
+    snow = forcing.precip_total * (1.0 - rain)
+    heat = latent_heat_fusion(constants.T_freeze) * (snow - forcing.precip_snow)
+    return forcing._replace(precip_snow=snow), heat
+
+
 def _step_multilayer_land_impl(
     state: MultiLayerLandState,
     forcing: AtmToSurface,
@@ -746,6 +780,7 @@ def _step_multilayer_land_impl(
     the non-CLM-ML schemes and by forward-only runs.
     """
     lp = scale_leaf_traits(land_params, config)
+    forcing, _resorted_heat = resort_precipitation(forcing, config)
     T_soil = state.T_soil        # (ncol, n_layers)
     psi = state.psi_soil         # (ncol, n_layers)
     theta = state.theta_soil     # (ncol, n_layers)
@@ -1164,6 +1199,15 @@ def _step_multilayer_land_impl(
     _alpha_applied = None    # set by the two-leaf branch: one albedo, absorbed + exported
     _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
+    _to_snow = None          # snow_ground_heat "own": sunlight the snow takes beyond its share
+    if config.snow_ground_heat not in ("shared", "own"):
+        raise ValueError(f"Unknown MultiLayerLandConfig.snow_ground_heat "
+                         f"{config.snow_ground_heat!r}; expected 'shared' or 'own'.")
+    if config.snow_ground_heat == "own" and not (
+            layered and config.albedo_by_band and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            and _sw_scheme == "clm5" and config.surface_scheme.implicit_ground_flux):
+        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered', albedo_by_band and the "
+                         "two-leaf canopy with sw_scheme='clm5' and implicit_ground_flux")
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
         # advances soil thermal tentatively between passes.  These run before
@@ -1176,7 +1220,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_pack, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, linear=True)
+                    config.hydraulics, config.thermal, G, dt_, linear=True, to_snow=_to_snow)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_pack)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -1306,15 +1350,27 @@ def _step_multilayer_land_impl(
             _share, *_above, _kind = _plants_above_snow(
                 lp, lp.LAI if LAI_override is None else LAI_override, snow, config,
                 _pack_depth(state, config))
+            _soil_bands = (_lp_soil.ALB_VIS, _lp_soil.ALB_NIR)
+            _ground_bands = [_ground_albedo(
+                a, ib, _band, lp, config, forcing, _diffuse_share(forcing, ib),
+                state.T_soil, grid.z_interface) for ib, a in enumerate(_soil_bands)]
             _light = clm5_canopy_light(
-                forcing.sw_down, forcing.cos_zenith, lp.ALB_VIS, lp.ALB_NIR,
-                [_ground_albedo(a, ib, _band, lp, config, forcing, _diffuse_share(forcing, ib),
-                                state.T_soil, grid.z_interface)
-                 for ib, a in enumerate((_lp_soil.ALB_VIS, _lp_soil.ALB_NIR))],
+                forcing.sw_down, forcing.cos_zenith, lp.ALB_VIS, lp.ALB_NIR, _ground_bands,
                 _share, *_above, _kind, _snowy_canopy_share(
                     state.W_canopy_snow if _canopy_snow_on else None, lp,
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
+            if config.snow_ground_heat == "own":
+                # Sunlight [W/m2 of the cell] the snow takes beyond its area share of the
+                # ground's: f (1 - f) (S_snow - S_soil), S = (1 - own brightness) times the light
+                # that reaches the ground; < 0 for snow brighter than the soil.
+                _to_snow = (1.0 - f_snow) * sum(
+                    jnp.sum(_share * x, axis=1) * (soil - ground) / jnp.maximum(1.0 - ground, 1e-6)
+                    for x, soil, ground in zip(
+                        (_light.par_ground, _light.sw_ground - _light.par_ground),
+                        _soil_bands, _ground_bands))
+                # none on an ice sheet: one brightness, and its snow takes no heat
+                _to_snow = _on_node(jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow))
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         # What a unit of pore humidity adds to the efficiency of the ground's evaporation.
         _per_humidity = (1.0 if config.soil_evap_series_resistance
@@ -2050,7 +2106,7 @@ def _step_multilayer_land_impl(
             skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
-            return_robin_flux=True, pond=_standing)
+            return_robin_flux=True, pond=_standing, to_snow=_to_snow)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2].  The semi-implicit
@@ -2697,6 +2753,8 @@ def _step_multilayer_land_impl(
         state, new_state, response, surface_out, forcing, config, ncol,
         carbon_old=carbon_state, carbon_new=carbon_state_new,
         fallback_ok=_fallback_ok, albedo=alpha_start, albedo_bands=bands_start)
+    if _resorted_heat is not None:           # held columns too: they took the sorted snow
+        response = response._replace(shflx=response.shflx + _resorted_heat)
     if _canopy_snow_on:
         # A held column's store and fluxes were reverted: so is its diagnostic.
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(

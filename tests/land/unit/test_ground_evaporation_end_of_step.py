@@ -16,13 +16,17 @@ from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.config import MultiLayerLandConfig, RichardsConfig
 from legoesm.land.multilayer_land import (
-    init_multilayer_land_state, step_multilayer_land_with_diagnostics)
+    init_multilayer_land_state, resort_precipitation, seed_snow_layers,
+    step_multilayer_land_with_diagnostics)
 from legoesm.land.richards import dry_floor, pore_humidity, solve_richards
+from legoesm.land.snow_column import SnowColumnState, column_enthalpy
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, psi_from_theta, theta_from_psi)
+from legoesm.land.soil_thermal import soil_layer_enthalpy
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.thermo import latent_heat_vaporization
+from tests.land.unit.test_plant_types import _BARE, _lp, _snowy, _surface
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"),
@@ -232,3 +236,51 @@ def test_an_open_budget_makes_no_dew():
                          evap_slope=slope, T_top=jnp.full(2, 300.0))
     np.testing.assert_allclose(out.flux_top, 0.0, atol=1e-12)
     assert (out.water_created > 1e-6).all(), out
+
+
+@pytest.mark.parametrize("option", ["none", "split", "split and own heat"])
+def test_sleet_on_dry_ground_closes(option):
+    """Precipitation at 0.8 degC on dry, partly snow-covered ground that evaporates, as the air
+    delivers it (rain) and sorted into rain and snow by the land: water,
+    the surface and the heat of pack and soil close, and the split's heat of fusion
+    reaches the air once.  Last case: the CAM6-like deck's land, snow and bare soil each with
+    its own sunlight and heat, bare cells."""
+    lp, n, cfg = None, _N, _config("layered")
+    cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=True))
+    if option == "split and own heat":
+        n, cfg = 3, _snowy(2)._replace(snow_ground_heat="own", richards=cfg.richards)
+        lp = _lp(2, _surface(({_BARE: 1.0},) * n))
+    split = "air" if option == "none" else "clm5"
+    cfg, o, dt = cfg._replace(rain_snow_split=split), jnp.ones(n), 1800.0
+    air = jax.tree.map(lambda x: x[0] * o, _weather())._replace(T_lowest=273.95 * o, q_lowest=0.002 * o, precip_total=1e-5 * o)
+    theta = jnp.max(dry_floor(cfg.hydraulics)[1]) + 0.06 * jnp.ones((n, cfg.soil_grid.n_layers))
+    s = init_multilayer_land_state(n, cfg, T_init=280.0, theta_init=0.2)._replace(
+        theta_soil=theta, psi_soil=psi_from_theta(theta, cfg.hydraulics),
+        snow_depth=jnp.arange(n) * 1.0)
+    s = seed_snow_layers(s, cfg)
+    dz, L_f = jnp.asarray(make_soil_grid(cfg.soil_grid).dz), constants.L_f      # latent-ok: the snow's reference energy
+
+    def stores(s):
+        soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, cfg.hydraulics, cfg.thermal)
+        pack = column_enthalpy(SnowColumnState(
+            s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers))
+        water = (s.theta_soil @ dz + s.surface_water) * constants.rho_water + s.snow_depth
+        return water, (soil - constants.rho_water * L_f * dz * s.theta_soil).sum(1) + pack
+
+    def step(s, _):
+        n, r, _, d = step_multilayer_land_with_diagnostics(s, air, cfg, 1.0, dt, lat=0.3 * o, land_params=lp)
+        (w1, e1), (w0, e0) = stores(n), stores(s)
+        fusion = 0.0 if split == "air" else resort_precipitation(air, cfg)[1]
+        liquid = r.surface_mass_flux - r.frozen_mass_flux
+        return n, dict(
+            water=w1 - w0 + dt * (r.surface_mass_flux + r.freshwater_flux - air.precip_total),
+            surface=d.sw_net + d.lw_net - (r.shflx - fusion) - r.lhflx - d.snow_ground_heat_applied,
+            heat=e1 - e0 - dt * (d.snow_ground_heat_applied + cfg.thermal.Q_geothermal)
+            - d.snow_advected_heat, evaporated=liquid, held=d.held * 1.0, fusion=fusion + 0.0 * o)
+
+    out = jax.jit(lambda s: jax.lax.scan(step, s, None, length=24)[1])(s)
+    out = {k: np.asarray(v) for k, v in out.items()}
+    assert (out["evaporated"][:, 0] > 1e-6).any() and not out["held"].any()
+    assert (np.abs(out["fusion"]) > 1.0).all() == (split == "clm5")
+    for k, most in dict(water=1e-10, surface=1e-9, heat=1e-3).items():
+        assert np.abs(out[k]).max() < most, (k, np.abs(out[k]).max())
