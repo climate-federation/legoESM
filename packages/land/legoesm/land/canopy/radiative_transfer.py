@@ -906,6 +906,7 @@ class CanopyLight(NamedTuple):
     sw_sun: jax.Array     # all sunlight absorbed by sunlit leaves and stems [W m-2 ground]
     sw_sha: jax.Array     # ... by shaded ones
     sw_ground: jax.Array  # ... by the ground
+    par_ground: jax.Array  # visible light absorbed by the ground
     leaf_sun: jax.Array   # sunlit leaf area times its capacity over the plant type's [m2 m-2]
     leaf_sha: jax.Array   # shaded leaf area, likewise
 
@@ -959,6 +960,7 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
     return CanopyLight(
         fSun=jnp.where(vai > 0.0, f_sun, 0.0),
         par_sun=visible[0], par_sha=visible[1], sw_sun=sun, sw_sha=sha, sw_ground=soil,
+        par_ground=visible[2],
         leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (decay_mean(decay) - top_sun))
 
 
