@@ -4,7 +4,7 @@
 # hourly run with its parameters (gcb2026_lai_restart_library.yaml), this fit again with that run as restart_dir, until
 # both agree.  The first hourly run should have about the leaf area of the satellite: photosynthesis under far more or
 # far fewer leaves misleads the fit.
-# A processor node with 128 cores is as fast as a graphics card (1.4 s per update) if every core has its own places, 114 being a divisor of 4,218:
+# If every core has its own places, a processor node with 128 cores needs 1.8 s per update, files included (graphics card 1.9 s); 114 is a divisor of 4,218:
 # XLA_FLAGS="--xla_force_host_platform_device_count=114 --xla_cpu_multi_thread_eigen=false --xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=1000000000000000000"
 steps: daily
 start_network: ''
