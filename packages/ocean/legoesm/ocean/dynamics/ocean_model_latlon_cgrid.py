@@ -19217,7 +19217,8 @@ def _on_real_columns(body):
 
 for _name in ("_step_impl", "_ab2_step", "_leapfrog_step", "_nemo_mlf_step",
               "_unsplit_ab2_step", "tendencies", "tendencies_with_diagnostics",
-              "diagnose_vertical_K", "seed_scan_carry", "_apply_polar_filter"):
+              "diagnose_vertical_K", "seed_scan_carry", "_apply_polar_filter",
+              "_assert_runtime_invariants"):
     setattr(LatLonCGridOceanModel, _name, _on_real_columns(
         getattr(LatLonCGridOceanModel, _name)))
 

@@ -238,6 +238,18 @@ def test_estimated_parameters_reach_the_step():
         float(loss(model, _stored(s), slice(1, -1))), want, rtol=1e-9)
 
 
+def test_runtime_checks_accept_land_at_the_seam():
+    # last real column land, both its neighbours wet: the face masks of the
+    # stored grid with the stored period would differ from the filled ones
+    _, model, s, _ = _case(island=True)
+    out = model.step_checked(_stored(s), DT)
+    model._assert_runtime_invariants(out)
+    shut = out._replace(u_mask=out.u_mask.replace(
+        data=jnp.zeros_like(out.u_mask.data)))
+    with pytest.raises(ValueError, match="inconsistent with land_mask"):
+        model._assert_runtime_invariants(shut)
+
+
 def test_host_accumulators_get_the_stored_columns():
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
         _hook_with_copies)
