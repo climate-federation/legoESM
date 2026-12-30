@@ -29,6 +29,7 @@ def _fp64():
 def test_a_number_keeps_the_sign_test_and_a_traced_value_is_on():
     assert is_active(1e-3) and is_active(np.float32(2.0))
     assert not is_active(0.0) and not is_active(0) and not is_active(-1.0)
+    assert is_active(jnp.asarray(1.0)) and not is_active(jnp.asarray(0.0))
     seen = []
     jax.make_jaxpr(lambda x: seen.append(is_active(x)) or x)(0.0)
     assert seen == [True]
@@ -119,9 +120,28 @@ def test_trained_coefficient_gives_the_fixed_result_and_the_right_gradient(
     def total(x):
         return 1e6 * jnp.sum(run(**{trained: x}, **fixed) ** 2)
 
-    value, slope = jax.jit(jax.value_and_grad(total))(x0)
-    np.testing.assert_allclose(float(value), float(total(x0)), rtol=1e-12)
+    fixed_du = np.asarray(run(**{trained: x0}, **fixed))
+    np.testing.assert_allclose(
+        np.asarray(jax.jit(lambda x: run(**{trained: x}, **fixed))(x0)), fixed_du,
+        rtol=0.0, atol=1e-12 * np.abs(fixed_du).max())
+    slope = jax.jit(jax.grad(total))(x0)
     h = 1e-4 * x0
     difference = float(total(x0 + h) - total(x0 - h)) / (2 * h)
     assert difference != 0.0
     np.testing.assert_allclose(float(slope), difference, rtol=1e-5)
+
+
+def test_all_three_coefficients_trained_together(grid_case):
+    run, _ = grid_case
+    names = ("bottom_drag_r", "bottom_drag_bg_velocity", "bottom_drag_bbl_thickness")
+    x0 = (R, U_BG, BAND)
+
+    def total(x):
+        return 1e6 * jnp.sum(run(**dict(zip(names, x))) ** 2)
+
+    slopes = jax.jit(jax.grad(total))(x0)
+    for i, slope in enumerate(slopes):
+        h = 1e-4 * x0[i]
+        up, down = (total(x0[:i] + (x0[i] + s * h,) + x0[i + 1:]) for s in (1, -1))
+        assert float(slope) != 0.0
+        np.testing.assert_allclose(float(slope), float(up - down) / (2 * h), rtol=1e-5)
