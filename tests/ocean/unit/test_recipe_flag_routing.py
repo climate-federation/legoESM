@@ -163,16 +163,34 @@ def test_run_omip_core2_keeps_the_explicit_form_when_it_is_named(monkeypatch, tr
     assert C._build_arg_parser().parse_args([]).gm_implicit_k33 is None
 
 
-def test_the_forced_driver_hands_the_option_to_both_builders():
+def test_the_drivers_hand_the_option_on():
     import ast
     import inspect
-    from scripts.run import run_omip_core2 as C
-    calls = {n.func.id: {k.arg: ast.unparse(k.value) for k in n.keywords}
-             for n in ast.walk(ast.parse(inspect.getsource(C.main)))
-             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-             and n.func.id in ("build_tripole", "build_latlon_bathy")}
-    assert len(calls) == 2
-    assert all(kw["gm_implicit_k33"] == "args.gm_implicit_k33" for kw in calls.values())
+    from types import SimpleNamespace
+    from legoesm.driver.coupled_config import CoupledConfig
+    from scripts.run import run_coupled, run_omip, run_omip_core2
+
+    def handed(module, name, caller):
+        found = [{k.arg: ast.unparse(k.value) for k in n.keywords}["gm_implicit_k33"]
+                 for n in ast.walk(ast.parse(inspect.getsource(getattr(module, caller))))
+                 if isinstance(n, ast.Call) and ast.unparse(n.func) == name]
+        assert len(found) == 1
+        return found[0]
+
+    for builder in ("build_tripole", "build_latlon_bathy"):
+        assert handed(run_omip_core2, builder, "main") == "args.gm_implicit_k33"
+    expr = handed(run_omip, "_create_setup", "run_omip_single")
+    # The coupled driver collects overrides of its configuration: run that statement itself.
+    block = [n for n in ast.walk(ast.parse(inspect.getsource(run_coupled)))
+             if isinstance(n, ast.If) and "tripole_gm_implicit_k33" in ast.unparse(n)
+             and ast.unparse(n.test) == "args.gm_implicit_k33 is not None"]
+    assert len(block) == 1
+    for flag in (None, True, False):
+        args, overrides = SimpleNamespace(gm_implicit_k33=flag), {}
+        assert eval(expr, {"args": args}) is flag
+        exec(compile(ast.Module(body=block, type_ignores=[]), "<run_coupled>", "exec"),
+             {"args": args, "overrides": overrides})
+        assert CoupledConfig(**overrides).tripole_gm_implicit_k33 is (flag is not False)
 
 
 def test_a_config_file_does_not_undo_the_choice():
