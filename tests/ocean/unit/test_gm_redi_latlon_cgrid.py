@@ -1505,6 +1505,21 @@ class TestImplicitK33AndKisoSteep:
         assert corr > 0.999, f"explicit vs implicit K_33 mismatch (corr={corr:.5f})"
         np.testing.assert_allclose(b, a, rtol=0, atol=1e-2 * float(jnp.abs(a).max()))
 
+    @pytest.mark.parametrize("scheme", ["triads", "centered"])
+    def test_the_solve_moves_the_operators_flux_above_a_partial_cell(self, scheme):
+        (grid, z_coord, mask, _, _, eta, _,
+         _, _, T, S, cfg) = _stratified_with_meridional_tilt(slope=3e-3)
+        H = jnp.asarray(np.random.default_rng(0).uniform(1500.0, 3900.0, mask.shape))
+        zc = create_partial_cell_coordinate(z_coord, H)
+        cfg = cfg._replace(slope_scheme=scheme, implicit_K33=True)
+        solve, operator = (compute_isoneutral_K33_latlon(
+            T, S, eta, H, grid, zc, cfg, mask=mask, for_vertical_solve=f) for f in (True, False))
+        true = 0.5 * (zc.h_partial[..., :-1] + zc.h_partial[..., 1:])
+        wet = np.asarray(zc.is_active[..., 1:])
+        assert np.abs(np.asarray(solve - operator))[wet].max() > 0.1 * float(operator.max())
+        np.testing.assert_allclose(np.asarray(solve / true)[wet],
+                                   np.asarray(operator / zc.dz_half_ref)[wet], rtol=1e-12)
+
     def test_nemo_operator_with_mode_b_slopes_has_no_matching_diagonal(self):
         (grid, z_coord, mask, _, _, eta, H_bathy,
          _, _, T, S, cfg) = _stratified_with_meridional_tilt()

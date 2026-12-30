@@ -2236,7 +2236,7 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
 # Tracer tendency (single tracer)
 # =====================================================================
 
-def _for_the_vertical_solve(K33, z_coord):
+def _for_the_vertical_solve(K33, z_coord, wanted):
     """``K33`` such that the vertical solve moves the flux the explicit operator would.
 
     Slopes and gradients of the operator use the distance of the reference levels, the
@@ -2244,7 +2244,7 @@ def _for_the_vertical_solve(K33, z_coord):
     diffusivity would move more there and break the balance with the off-diagonal part.
     """
     h = getattr(z_coord, "h_partial", None)
-    if h is None:
+    if h is None or not wanted:
         return K33
     partial = z_coord.is_active[..., 1:] & (h[..., 1:] != z_coord.dz_ref[1:])
     return K33 * jnp.where(
@@ -5488,6 +5488,7 @@ def compute_isoneutral_K33_latlon(
     v_mask: jnp.ndarray | None = None,
     dt: float | None = None,
     eos_depth: str = "insitu",
+    for_vertical_solve: bool = True,
 ) -> jnp.ndarray:
     """Vertical isoneutral diffusivity K_33 at w-faces, for the implicit solve.
 
@@ -5507,6 +5508,9 @@ def compute_isoneutral_K33_latlon(
     core/isoneutral/diffusion.py:154, ``delta = dt/dzw · K_33``), applying the
     vertical isoneutral diffusion backward-Euler-implicitly as in Veros rather than
     explicitly.  Density-independent of the tracer, so one call serves both T and S.
+
+    ``for_vertical_solve=False`` returns the diffusivity for gradients over the distance of
+    the reference levels, as the explicit operator takes them (:func:`_for_the_vertical_solve`).
     """
     validate_redi_coefficient(cfg)
     if cfg.redi_coefficient == "nemo21" and (
@@ -5684,7 +5688,7 @@ def compute_isoneutral_K33_latlon(
             rho, mask, z_coord, jacobian, grid, cfg,
             T=T, S=S, eos_fn=eos_fn, rho_0=rho_0, g=g, eos=eos)
         K_33 = centred_redi_k33(S_x, S_y, kappa_Redi)
-        return _for_the_vertical_solve(K_33, z_coord) * mask[:, :, jnp.newaxis]
+        return _for_the_vertical_solve(K_33, z_coord, for_vertical_solve) * mask[:, :, jnp.newaxis]
     nlev = T.shape[-1]
     # K_33 is evaluated at the nlev-1 w-faces, so kappa_Redi is needed there.
     # The shared dispatch (``_kappa_center_uvw``) puts a 3-D interface kappa on
@@ -5711,7 +5715,7 @@ def compute_isoneutral_K33_latlon(
     K_33 = 0.25 * kappa_Redi_w * (
         tWx1 * S_Wx1 ** 2 + tWx2 * S_Wx2 ** 2 + tWx3 * S_Wx3 ** 2 + tWx4 * S_Wx4 ** 2
         + tWy1 * S_Wy1 ** 2 + tWy2 * S_Wy2 ** 2 + tWy3 * S_Wy3 ** 2 + tWy4 * S_Wy4 ** 2)
-    return _for_the_vertical_solve(K_33, z_coord) * mask[:, :, jnp.newaxis]
+    return _for_the_vertical_solve(K_33, z_coord, for_vertical_solve) * mask[:, :, jnp.newaxis]
 
 
 # =====================================================================
@@ -6216,6 +6220,7 @@ def compute_realized_signed_conversions(
             K33 = compute_isoneutral_K33_latlon(
                 T, S, eta, H_bathy, grid, z_coord,
                 cfg._replace(slope_scheme="triads"), eos=eos,
+                for_vertical_solve=False,      # multiplied by the gradients used here
                 eos_linear=eos_linear, mask=mask, rho_0=rho_0, g=g,
                 kappa_redi_override=kappa_redi,
                 # #1226: same wall masks as this function's flux path.
