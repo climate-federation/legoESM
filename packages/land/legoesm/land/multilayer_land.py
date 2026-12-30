@@ -1376,7 +1376,8 @@ def _step_multilayer_land_impl(
                     _takes = (1.0 - _dif) * _snow_takes[:, ib, 0, 1:] + _dif * _snow_takes[:, ib, 1, 1:]
                     _below = _below + _down[:, None] * (f_snow[:, None] * _takes).at[:, -1].add(
                         (1.0 - f_snow) * (_ground_bands[ib] - _soil_bands[ib]))
-                _below = jnp.where(lp.ice_sheet[:, None] > 0.0, 0.0, _below)     # it has one brightness
+                # none on an ice sheet: one brightness, and its snow takes no heat
+                _below = jnp.where(((lp.ice_sheet > 0.0) | _firn)[:, None], 0.0, _below)
                 _own_light = jnp.concatenate([-jnp.sum(_below, 1, keepdims=True), _below], axis=1)
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
         _r_dry = _w_bare = _z0_ground = None
