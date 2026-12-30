@@ -141,6 +141,11 @@ def init_network(n_input, width, *, key):
     return init_dense_mlp(n_input, len(PARAMETERS) + len(INITIAL_POOLS), width, 3, key=key)
 
 
+def leaves(lai, cover):
+    """Leaf area of the plant-covered part, from that of the land; 0 where a main plant type covers nothing."""
+    return lai * (cover > 0.) / np.where(cover > 0., cover, 1.)
+
+
 def leaf_area_of_types(lai, pft, area, n_pft):
     """Mean observed leaf area (year, month, place) at the places of every main plant type, by area; of all places for a type without any."""
     seen = np.isfinite(lai)
@@ -161,8 +166,11 @@ def plant_defaults(pft, leaf_area):
     """
     default = CarbonConfig()
     fixed = default.f_fol + (1. - default.f_fol) * default.f_lab
+    half, (lo, hi) = leaf_area[pft] * fixed / (1. - fixed), __param_spec__['CarbonConfig']['params']['half_share_lai']['bounds']
+    if not np.all((lo < half) & (half < hi)):
+        raise ValueError(f'a leaf area of {leaf_area} for the plant types starts half_share_lai outside its range')
     return {name: getattr(default, name) for name in PARAMETERS} | dict(
-        half_share_lai=leaf_area[pft] * fixed / (1. - fixed),
+        half_share_lai=half,
         leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
 
 
@@ -544,6 +552,7 @@ class Experiment:
         self.woody = np.broadcast_to(np.asarray(self.model.carbon.woody, float), (self.n,))
         self.vegetated = self.land & (np.asarray(self.canopy.lut_isveg)[self.pft] > 0)
         self.area = np.where(self.land, np.asarray(self.gsd.cell_area) * np.asarray(self.gsd.f_land)[0], 0.)
+        self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
         with np.load(cfg['fluorescence_network']) as learned:
             self.fluorescence_network = dict(learned)
         self.held_towers = self.fluorescence_network['held_cells']
@@ -632,12 +641,7 @@ class DailyExperiment(Experiment):
 
     def __init__(self, cfg):
         super().__init__(cfg)
-        self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
         self.crowding = self.leaf_crowding()
-
-    def leaves(self, lai):
-        """Leaf area of the plant-covered part."""
-        return lai / np.where(self.cover > 0., self.cover, 1.)
 
     def leaf_crowding(self):
         """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
@@ -651,7 +655,7 @@ class DailyExperiment(Experiment):
         gpp, lai, gpp_dense, lai_dense = means = np.mean(means, axis=0)
         if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated & (self.cover > 0.)])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
-        return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
+        return np.asarray(leaf_crowding(gpp, leaves(lai, self.cover), gpp_dense, leaves(lai_dense, self.cover)))
 
     def forcing(self, year, places):
         """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
@@ -664,7 +668,7 @@ class DailyExperiment(Experiment):
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
         crowding = np.repeat(self.crowding, observations.DAYS_IN_MONTH, axis=0)
-        potential = potential_photosynthesis(gpp, self.leaves(lai), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
+        potential = potential_photosynthesis(gpp, leaves(lai, self.cover), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
         light, warmth, in_light = (a[:, places] for a in (light, warmth, in_light))
         part = lambda total, share: np.where(share > 0., total / np.where(share > 0., share, 1.), warmth)
         kelvin = lambda factor: self.model.carbon.T_ref_ra + np.log(factor) / self.model.carbon.Q10_exp
@@ -793,7 +797,7 @@ def train(cfg, out, stop_at=np.inf):
     layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
-    leaf_area = leaf_area_of_types(observed['LAI'], ex.pft[places], ex.area[places], ex.n_pft)
+    leaf_area = leaf_area_of_types(leaves(observed['LAI'], ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 

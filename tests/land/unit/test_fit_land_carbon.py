@@ -64,6 +64,7 @@ class World:
         self.vegetated = np.arange(N) != 3
         self.area = 1. + np.arange(N) % 3
         self.woody = np.ones(N)
+        self.cover = np.where(np.arange(N) % 5 == 1, .5, np.where(np.arange(N) == 9, 0., 1.))
         self.failing = {}
     def forcing(self, year, places):
         return (100. + 10. * (year - 2000) + np.arange(N)[places] / 10)[None] * np.ones((4, 1))     # unique per place-year
@@ -139,6 +140,10 @@ def test_leaf_area_of_a_plant_type_is_the_mean_of_its_places_by_area():
     lai[:, :, 0], lai[0, 3:5, 1], lai[1, 6, 1], lai[:, 5, 2], lai[:, :, 3] = 1., 2., 5., .5, 1.5
     got = T.leaf_area_of_types(lai, np.array([0, 0, 2, 2, 2]), np.array([1., 3., 1., 1., 9.]), 3)
     np.testing.assert_allclose(got, [(1. + 3. * 3.) / 4., (1. + 9. + .5 + 1.5) / 6., 1.], rtol=1e-14)
+    np.testing.assert_array_equal(T.leaves(np.array([1., 1., 0.]), np.array([.5, 1., 0.])), [2., 1., 0.])       # of the plant-covered part
+    for wrong in (.02, np.nan, 40.):
+        with pytest.raises(ValueError, match='outside its range'):
+            T.plant_defaults(np.array([0, 1]), np.array([1., wrong]))
 
 
 def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
@@ -199,7 +204,9 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     T.train({**cfg, 'updates': 1, 'streams': streams, 'steps': steps, 'series': series}, tmp_path)
     places = T.training_places(cfg, world); n = len(places)
     handed_on = T.load_checkpoint(_template({**cfg, 'steps': steps}, places), tmp_path / 'latest.eqx')[2]
-    leaf_area = T.leaf_area_of_types(observations(None, None, range(2001, 2006), places)[0]['LAI'], world.pft[places], world.area[places], 2)
+    lai, covered = observations(None, None, range(2001, 2006), places)[0]['LAI'], world.cover[places]
+    lai = np.where(covered > 0, lai / np.where(covered > 0, covered, 1.), np.nan)
+    leaf_area = T.leaf_area_of_types(lai, world.pft[places], world.area[places], 2)
     x, default = T.predictors(world, world.climate(), places, world.pft[places]), T.plant_defaults(world.pft[places], leaf_area)
     ref = init(x.shape[1], 32, key=jax.random.PRNGKey(3)); assert len(calls) == 2                     # the fit's and the template's
     assert float(T.prior(T.place_values(ref, ref, x, default), default)) > 1e-4
