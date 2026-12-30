@@ -473,7 +473,7 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
         seen.append(combined.aerosol_ccn_active(cfg))
         return real(cfg, *a, **k)
     monkeypatch.setattr(combined, "make_physics", spy)
-    radiation = importlib.import_module("legoesm.atmosphere.physics.radiation")
+    radiation = importlib.import_module("legoesm.atmosphere.physics.radiation.integration")
     rad_seen, build_radiation = [], radiation.make_radiation_physics
 
     def rad_spy(*a, **k):
