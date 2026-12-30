@@ -104,23 +104,25 @@ def rows(out):
 
 
 def test_network_starts_at_the_defaults_and_stays_inside_bounds():
-    x = T.static_predictors(jnp.linspace(-1.5, 1.5, 9), jnp.linspace(0., 6., 9), jnp.arange(9) % 2, 2)
-    net = T.init_network(x.shape[1], 16, key=jax.random.PRNGKey(4))
-    values = T.place_values(net, net, x)
+    kind = np.array([2, 4, 7, 9, 12, 14, 15, 16, 3])
+    x = T.static_predictors(jnp.linspace(-1.5, 1.5, 9), jnp.linspace(0., 6., 9), kind, 17)
+    net, default = T.init_network(x.shape[1], 16, key=jax.random.PRNGKey(4)), T.plant_defaults(kind)
+    values = T.place_values(net, net, x, default)
+    leaves = dict(leaf_lifespan=[3.3092, 1.4025, 1.1, 1.3233, 1.1, 1.1, 1.1, 1.1, 1.1], LCMA=1 / np.array([.01, .019, .0308, .01798, .04024, .03846, .035, .05, .02018]))      # leaf_long and slatop of clm5_params.c171117
     for name, v in values['parameters'].items():
-        np.testing.assert_allclose(v, getattr(T.CarbonConfig(), name), rtol=1e-14)
-    assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values)) < 1e-25
-    moved = T.place_values(jax.tree.map(lambda a: 1.5 * a, net), net, x)
+        np.testing.assert_allclose(v, leaves.get(name, getattr(T.CarbonConfig(), name)), rtol=1e-13)
+    assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values, default)) < 1e-25
+    moved = T.place_values(jax.tree.map(lambda a: 1.5 * a, net), net, x, default)
     for name, v in moved['parameters'].items():
         lo, hi = T.__param_spec__['CarbonConfig']['params'][name]['bounds']
         assert np.all((v >= lo) & (v <= hi)) and np.ptp(v) > 0
     # The same step away from the default costs more where the table values are well known, and less for wood.
-    step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}))
-    for name, width in (('LCMA', 1.), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
+    step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}, default))
+    for name, width in (('tor_root', 1.), ('LCMA', .35), ('leaf_lifespan', .35), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
         np.testing.assert_allclose(step('parameters', name, values['parameters'][name] * np.exp(.1)), (.1 / width) ** 2, rtol=1e-9)
     np.testing.assert_allclose([step('initial', 'C_wood', jnp.full(9, .1)), step('initial', 'C_fol', jnp.full(9, .1))], [.05 ** 2, .1 ** 2], rtol=1e-9)
     # Every layer receives a gradient although all outputs are still at the defaults.
-    grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x))))(net)
+    grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x, default))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
 
 
@@ -130,7 +132,7 @@ def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
     start = T.init_network(x.shape[1], 32, key=jax.random.PRNGKey(4))
     fitted = jax.tree.map(lambda a: 1.5 * a, start)
     T.save_parameters(tmp_path / 'parameters.npz', world, world.climate(), fitted, start, 7, np.arange(3))
-    values, degrees = T.place_values(fitted, start, x)['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
+    values, degrees = T.place_values(fitted, start, x, T.plant_defaults(world.pft))['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
     fixed, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees)
     yearly, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees, main_type=np.stack([world.pft, 0 * world.pft]))
     for name in T.PARAMETERS:
@@ -174,13 +176,13 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     monkeypatch.setattr(T, 'init_network', moved)
     values_of = T.place_values
     away = lambda net: jax.tree.map(lambda a: 1.2 * a, net)
-    monkeypatch.setattr(T, 'place_values', lambda net, reference, x: values_of(away(net), reference, x))
+    monkeypatch.setattr(T, 'place_values', lambda net, reference, x, default: values_of(away(net), reference, x, default))
     streams = dict(LAI=1., biomass=1., TROPOMI=.5, gpp_fluxnet=2., et_fluxnet=1., GRACE=3.)
     T.train({**cfg, 'updates': 1, 'streams': streams}, tmp_path)
     places = T.training_places(cfg, world); n = len(places)
-    x = T.predictors(world, world.climate(), places, world.pft[places])
+    x, default = T.predictors(world, world.climate(), places, world.pft[places]), T.plant_defaults(world.pft[places])
     ref = init(x.shape[1], 32, key=jax.random.PRNGKey(3)); assert len(calls) == 1
-    assert float(T.prior(T.place_values(ref, ref, x))) > 1e-4
+    assert float(T.prior(T.place_values(ref, ref, x, default), default)) > 1e-4
     observed, towers_ok, light = observations(None, None, range(2001, 2006), places)
     field = dict(LAI='LAI', biomass='biomass', TROPOMI='GPP', gpp_fluxnet='GPP', et_fluxnet='ET', GRACE='TWS')
     target, each, var = {}, {}, {}
@@ -193,7 +195,7 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
         var[k] = np.nansum((target[k] - mean) ** 2 * w) / w.sum() * w.sum() / 5            # per value of an average year
     assert 0 < np.isfinite(target['gpp_fluxnet']).sum() < np.isfinite(observed['gpp_fluxnet']).sum()
     def direct(net):
-        values, total = T.place_values(net, ref, x), .01 * T.prior(T.place_values(net, ref, x))
+        values, total = T.place_values(net, ref, x, default), .01 * T.prior(T.place_values(net, ref, x, default), default)
         for y in T.series_years(0, 2, 5):
             v = values if y == 0 else {**values, 'initial': {k: jnp.zeros(n) for k in values['initial']}}
             start = T.start_from_biomass(world.january(2001 + y, places)[0], observed['biomass'][0, 0], world.woody[places])
@@ -297,7 +299,7 @@ def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit(
     """Pools count in the first year only; a place with little misfit left is measured by the mean one,
     to which a place that is left out already (NaN) adds nothing."""
     rng, n = np.random.default_rng(0), len(T.PARAMETERS + T.INITIAL_POOLS)
-    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta),
+    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta, T.plant_defaults(np.arange(1, 9))),
                             jnp.asarray(rng.normal(size=(8, n))))                    # the network's output itself
     slopes = jax.tree.map(lambda v: rng.normal(size=8), values)
     is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., np.nan])

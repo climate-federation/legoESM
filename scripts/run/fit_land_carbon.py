@@ -77,6 +77,7 @@ from legoesm.land.observation_operators import DRIVER_PLANT_COVER, MOST_IRRIGATE
 from legoesm.land.boundary_data import (
     apply_canopy_updater, cover_fracs, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
 )
+from legoesm.land.canopy.plant_hydraulics import LEAF_AREA_PER_CARBON, LEAF_LIFE_YEARS
 from legoesm.land.carbon.config import CarbonConfig, __param_spec__
 from legoesm.land.carbon.daily_year import daily_year, potential_photosynthesis
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
@@ -102,6 +103,7 @@ WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants) 
 PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
+SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
 
 # A place-year that fails or breaks one of the first three is left out of the update and logged;
 # more than FAILED_SHARE of them, or too many unsolved hours overall, stops the fit.
@@ -138,26 +140,37 @@ def init_network(n_input, width, *, key):
     return init_dense_mlp(n_input, len(PARAMETERS) + len(INITIAL_POOLS), width, 3, key=key)
 
 
-def place_values(network, reference, predictors):
+def plant_defaults(pft):
+    """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig, and
+    CLM5's table for the leaves.
+
+    What a leaf area costs in a year is its carbon over its life, and the satellites see little more than this ratio: from one
+    default for all plants the fit gave conifers needles of a quarter of their weight and shed them every year.
+    """
+    return {name: getattr(CarbonConfig(), name) for name in PARAMETERS} | dict(
+        leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
+
+
+def place_values(network, reference, predictors, default):
     """Per-place parameters inside their declared bounds, and log-factors on the initial pools.
 
-    ``reference`` is the untrained network: subtracting its output starts every place at the
-    default while all layers still receive a gradient at the first update.
+    ``reference`` is the untrained network: subtracting its output starts every place at its
+    ``default`` (:func:`plant_defaults`) while all layers still receive a gradient at the first update.
     """
     def run(net):
         return jax.vmap(lambda x: apply_dense_mlp(*net, x, activation=jax.nn.relu))(predictors)
     delta = run(network) - run(reference)
-    default, spec, parameters = CarbonConfig(), __param_spec__['CarbonConfig']['params'], {}
+    spec, parameters = __param_spec__['CarbonConfig']['params'], {}
     for i, name in enumerate(PARAMETERS):
         lo, hi = spec[name]['bounds']
-        share = (getattr(default, name) - lo) / (hi - lo)
+        share = (default[name] - lo) / (hi - lo)
         parameters[name] = lo + (hi - lo) * jax.nn.sigmoid(jnp.log(share) - jnp.log1p(-share) + delta[:, i])
     return dict(parameters=parameters,
                 initial={n: delta[:, len(PARAMETERS) + i] for i, n in enumerate(INITIAL_POOLS)})
 
 
 # Expected spread around the default; 1 for all others. The table values of the leaf traits are well observed.
-PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'C_wood': 2.}
+PRIOR_WIDTH = {'leaf_capacity_scale': .35, 'stomatal_slope_scale': .25, 'leaf_lifespan': .35, 'LCMA': .35, 'C_wood': 2.}
 
 
 def steepness(slopes, values, is_first, misfit):
@@ -171,11 +184,11 @@ def steepness(slopes, values, is_first, misfit):
     return np.abs(np.stack(each)).max(0) / np.maximum(misfit, np.nanmean(misfit))
 
 
-def prior(values):
+def prior(values, default):
     """Squared distance from the defaults: log-ratio, logit for fractions, circular for dates."""
-    default, total = CarbonConfig(), jnp.asarray(0.)
+    total = jnp.asarray(0.)
     for name, value in values['parameters'].items():
-        base = getattr(default, name)
+        base = default[name]
         if name in ('f_fol', 'f_root', 'f_lab'):
             d = jnp.log(value / (1 - value)) - jnp.log(base / (1 - base))
         elif name in ('Bday', 'Fday'):
@@ -699,7 +712,7 @@ def save_parameters(path, ex, climate, network, reference, update, stamp):
     """
     places, land = np.flatnonzero(ex.vegetated), np.flatnonzero(ex.land)
     def fitted(places, pft):
-        return place_values(network, reference, predictors(ex, climate, places, pft))
+        return place_values(network, reference, predictors(ex, climate, places, pft), plant_defaults(pft))
     values = fitted(places, ex.pft[places])
     by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
@@ -725,7 +738,7 @@ def train(cfg, out, stop_at=np.inf):
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     climate = ex.climate()
-    known = predictors(ex, climate, places, ex.pft[places])
+    known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places])
     network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
     if cfg['start_network']:
         network, reference = load_checkpoint((reference, reference), Path(cfg['start_network']))
@@ -748,7 +761,7 @@ def train(cfg, out, stop_at=np.inf):
             return
         ys = series_years(update, series, len(years))
         is_first = np.repeat(np.asarray(ys) == 0, n)
-        values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known), is_first, series), network)
+        values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
         beside = lambda a: np.concatenate([a[y] for y in ys], axis=-1)
         (_, (each, _, shares, end)), g = misfit_gradient(
             values, ex.batch([years[y] for y in ys], [forcing[y] for y in ys], places, frozen_fraction),
@@ -764,7 +777,7 @@ def train(cfg, out, stop_at=np.inf):
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
-        p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known)))(network)
+        p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known, default), default))(network)
         gradient = jax.tree.map(lambda a, b: a + cfg['prior_weight'] * b, chain(g)[0], slope)
         assert_no_inert({**g['parameters'], **({k: v[is_first] for k, v in g['initial'].items()} if 0 in ys else {}),
                          **{jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(gradient)}})
