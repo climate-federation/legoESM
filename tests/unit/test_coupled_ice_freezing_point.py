@@ -133,8 +133,11 @@ def test_remap_is_the_mean_of_the_wet_cells():
     assert sea.any() and coast.any() and (share == 0).any()
     np.testing.assert_allclose(got[sea], np.asarray(remap_field(own, r.o2a))[sea], atol=1e-10)
     np.testing.assert_array_equal(got[share == 0], constants.T_freeze_ocean)
-    one = _driver(S=jnp.full((*shape, 1), 5.0), wet=jnp.asarray(wet), o2a=r.o2a)._ocean_freezing_point_K()
-    np.testing.assert_allclose(np.asarray(one)[coast], float(freezing_point(jnp.asarray(5.0), scheme="unesco")), atol=1e-10)
+    # another salinity on land changes nothing; one salinity in the sea gives its point exactly
+    point = lambda S: np.asarray(_driver(S=jnp.asarray(np.where(wet > 0, S, 60.0))[..., None],
+                                         wet=jnp.asarray(wet), o2a=r.o2a)._ocean_freezing_point_K())
+    np.testing.assert_array_equal(point(S), got)
+    np.testing.assert_allclose(point(5.0)[coast], float(freezing_point(jnp.asarray(5.0), scheme="unesco")), atol=1e-10)
 
 
 def test_both_coupled_lanes_pass_the_point():
