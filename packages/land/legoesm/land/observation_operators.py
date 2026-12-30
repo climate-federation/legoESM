@@ -33,6 +33,7 @@ TOWER_MIN_VALID_FRACTION = 0.8
 # fraction to be put on a land basis; ET, which rises with open water, needs more.
 MIN_LAND_FRACTION = 0.5
 MIN_LAND_FRACTION_ET = 0.95
+LEAST_OVERLAP = 1e-6                     # share of a column from which a native cell touches it; the smallest real one is about 1/64 (cells of .25 in columns of 2 degrees)
 # Monthly tower means outside these are processing errors, not fluxes: photosynthesis of -31 to 40 gC/m2/day occurs
 # (14 of 10,844 months), as does its evaporation [mm/day].
 TOWER_RANGE = {'gpp_fluxnet': (-1.0, 30.0), 'et_fluxnet': (-1.0, 15.0)}
@@ -389,9 +390,13 @@ def fluxnet_holdout(pft, observed, *, fraction, seed):
 
 
 def uncontaminated_training_cells(weights, native_holdout):
-    """Exclude training columns overlapping any held native FLUXNET cell."""
+    """Exclude training columns overlapping any held native FLUXNET cell.
+
+    A cell next to a column overlaps it by a rounding error of the coordinates, or not at all: that differs between
+    processors and graphics cards and must not decide.
+    """
     return ~jnp.any(jnp.asarray(native_holdout)[weights.src_indices]
-                    & (weights.weights > 0), axis=-1)
+                    & (weights.weights > LEAST_OVERLAP), axis=-1)
 
 
 def local_last_year_holdout(times):

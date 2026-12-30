@@ -275,6 +275,8 @@ def test_fluxnet_native_holdout_pft_all_years_and_no_coarse_leak():
     assert np.broadcast_to(held,(23,20)).sum()==92
     w=SimpleNamespace(src_indices=jnp.array([[0,1],[2,3]]),weights=jnp.array([[.5,.5],[1.,0.]]))
     close(op.uncontaminated_training_cells(w,[True,False,False,True]),[False,True])
+    beside=SimpleNamespace(src_indices=w.src_indices,weights=jnp.array([[.5,.5],[1.,6e-16]]))   # a held-out cell next to the column
+    close(op.uncontaminated_training_cells(beside,[True,False,False,True]),[False,True])
     no_obs=op.fluxnet_holdout(pft,np.zeros(20,dtype=bool),fraction=.2,seed=20261222)
     assert not no_obs.any()
 
