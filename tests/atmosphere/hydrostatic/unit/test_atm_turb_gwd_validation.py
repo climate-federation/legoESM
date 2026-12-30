@@ -220,7 +220,7 @@ def test_sign_gwd_momentum_sink(gwd, mk):
 
 @pytest.mark.parametrize("name", list(TURB_SCHEMES))
 def test_conservation_closed_column(name):
-    """Closed column: mass-weighted theta, water, momentum conserved."""
+    """Closed column: c_pd T + KE, water, momentum conserved."""
     fn, mk = TURB_SCHEMES[name]
     d = closed_column()
     out = _run_turb(fn, mk(), d)
@@ -244,14 +244,13 @@ def test_conservation_closed_column(name):
         assert jnp.max(jnp.abs(du)) < 1e-9, f"{name}: momentum not conserved"
         return
 
-    exner = (d["p_full"] / constants.p_ref) ** constants.kappa
     rdz = d["rho"] * jnp.abs(d["z_half"][:, :-1] - d["z_half"][:, 1:])
 
-    theta0 = d["T"] / exner
-    theta_new = (d["T"] + DT * out.dT_dt) / exner
-    mtheta0 = jnp.sum(rdz * theta0, axis=1)
-    mtheta_drift = jnp.sum(rdz * (theta_new - theta0), axis=1) / mtheta0
-    assert jnp.max(jnp.abs(mtheta_drift)) < 1e-12, f"{name}: theta not conserved"
+    u1, v1 = d["u"] + DT * out.du_dt, d["v"] + DT * out.dv_dt
+    dke = 0.5 * (u1 ** 2 + v1 ** 2 - d["u"] ** 2 - d["v"] ** 2)
+    e0 = jnp.sum(rdz * constants.c_pd * d["T"], axis=1)
+    de = jnp.sum(rdz * (constants.c_pd * DT * out.dT_dt + dke), axis=1) / e0
+    assert jnp.max(jnp.abs(de)) < 1e-12, f"{name}: c_pd T + KE not conserved"
 
     q0 = jnp.sum(rdz * d["q_v"], axis=1)
     dq = jnp.sum(rdz * out.dq_v_dt, axis=1) * DT / q0
