@@ -6,6 +6,7 @@ takes ``snwice_fmass`` out of the mean, and sbc_ssr has added the restoring wate
 """
 import inspect
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -111,6 +112,9 @@ def test_ice_mass_rate_is_the_change_of_ice_snow_and_ponds():
     new = new._replace(h_ice=new.h_ice.replace(data=jnp.where(sea > 0, 2.0, jnp.nan)))
     want = 0.5 * (2.0 * cfg.rho_ice + 0.3 * cfg.snow.rho_snow + 0.02 * constants.rho_water)
     np.testing.assert_allclose(ice_mass_rate(old, new, cfg, sea, 10.0), want / 10.0 * sea, rtol=1e-6)
+    grad = jax.grad(lambda c: jnp.sum(ice_mass_rate(old, new._replace(
+        concentration=new.concentration.replace(data=c)), cfg, sea, 10.0)))(new.concentration.data)
+    np.testing.assert_allclose(grad, 2.0 * want / 10.0 * sea, rtol=1e-6)
 
 
 def test_the_drivers_hand_over_the_ice_mass():

@@ -335,19 +335,20 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
     ``FreshwaterForcing.ice_mass_rate`` (NEMO ``snwice_fmass``, iceupdate.F90:191-193)."""
     from legoesm.diagnostics.water_budget import ice_water_content
 
+    sea = jnp.asarray(ocean_mask) > 0.0
+
     def mass(ice):
-        snow, area = getattr(ice, "h_snow", None), getattr(ice, "pond_area", None)
-        pond = None
-        if area is not None:
-            lid = getattr(ice, "h_il", None)
-            pond = area.data * (ice.pond_depth.data + (0.0 if lid is None else lid.data))
+        def f(name):        # 0 on land before any product: a NaN there stays out of values and gradients
+            x = getattr(ice, name, None)
+            if x is None:
+                return 0.0
+            return jnp.where(sea[..., None] if x.data.ndim > sea.ndim else sea, x.data, 0.0)
         return ice_water_content(
-            ice.h_ice.data, ice.concentration.data, ocean_mask,
-            h_snow=None if snow is None else snow.data, h_pond=pond,
+            f("h_ice"), f("concentration"), ocean_mask, h_snow=f("h_snow"),
+            h_pond=f("pond_area") * (f("pond_depth") + f("h_il")),
             rho_ice=ice_config.rho_ice, rho_snow=ice_config.snow.rho_snow)
 
-    # where, not a product: a NaN on land must not reach the global mean
-    return jnp.where(ocean_mask > 0.0, (mass(new_ice) - mass(old_ice)) / dt, 0.0)
+    return (mass(new_ice) - mass(old_ice)) / dt
 
 
 def omip_sea_ice_surface_forcing(
