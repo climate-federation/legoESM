@@ -43,6 +43,31 @@ np.testing.assert_allclose(np.asarray(out), np.asarray(forcing * 2.0 + 1.0 / for
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
+def test_every_device_loops_for_itself():
+    """on_each_device: a loop on one device does not wait for the columns of another (one loop would give 10 passes everywhere)."""
+    code = """
+import jax, jax.numpy as jnp, numpy as np
+from legoesm.parallel.column_shard import create_column_mesh, on_each_device
+
+def halve(carry, given):
+    y, passes = jax.lax.while_loop(lambda c: jnp.any(c[0] >= 1), lambda c: (jnp.where(c[0] >= 1, c[0] / 2, c[0]), c[1] + 1), (carry["y"], 0))
+    return {"y": y, "passes": jnp.full(y.shape, passes), "table": given["table"] + given["shared"][:, None], "count": carry["count"] + 1}
+
+x = jnp.array([2.0, 3.0, 5.0, 600.0])
+carry = {"y": x, "passes": jnp.zeros(4, int), "table": jnp.zeros((3, 4)), "count": jnp.zeros(3)}
+given = {"table": jnp.arange(12.0).reshape(3, 4), "shared": jnp.array([10.0, 20.0, 30.0]), "missing": None}
+axes = {"y": 0, "passes": 0, "table": 1, "count": -1}
+out = on_each_device(halve, create_column_mesh(2), (axes, {"table": 1, "shared": -1, "missing": 0}), axes)(carry, given)
+np.testing.assert_array_equal(out["passes"], [2, 2, 10, 10])
+one = halve(carry, given)
+for k in ("y", "table", "count"):
+    np.testing.assert_array_equal(out[k], one[k])
+"""
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_ENABLE_X64="1", XLA_FLAGS="--xla_force_host_platform_device_count=2")
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
 def test_run_lmip_biophys_sharded_vs_serial_parity_nondivisible(tmp_path):
     """End-to-end 3-device emulated column-sharded run vs 1-device serial run on the 32
     land columns of MPAS I1 (ncol=42, so one share is filled up) through the public
