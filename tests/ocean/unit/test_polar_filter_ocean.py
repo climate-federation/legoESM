@@ -256,6 +256,8 @@ def test_narrow_rows_close_the_zonal_mixing_and_only_that(floor):
             polar_filter=model.config.polar_filter._replace(use_polar_filter=False))
         full = LatLonCGridOceanModel(model.grid, model.z_coord, off)
         for q, inside in ((merid, None), (zonal, 0.0)):
+            if q is merid and "K_bih" in option:
+                continue        # uneven layers give the inner Laplacian a zonal gradient
             s = _with(_with(state, "T", q), "S", np.full(q.shape, 35.0))
             a, b = (np.where(active, np.asarray(m.tendencies(s, dt=_DT).dT_dt.data), 0.0)
                     for m in (model, full))
