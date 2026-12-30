@@ -1131,6 +1131,25 @@ def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
                 "builder applied the flag. Drop one of the two.")
 
 
+def yaml_gm_redi_block(named, block, built, flag):
+    """The GM/Redi block of a ``--config`` file with its vertical part where the run wants it.
+
+    The file's block replaces the builder's whole block.  If it does not name
+    ``implicit_K33`` (``named``: its keys) the choice of the builder stays, the default or
+    ``--gm-implicit-k33``; if it names the opposite of the flag, refuse."""
+    if block is None:
+        if flag is not None:
+            raise ValueError("--gm-implicit-k33 conflicts with --config: ocean.gm_redi is off")
+        return None
+    if "implicit_K33" not in named:
+        return block._replace(implicit_K33=built is None or built.implicit_K33)
+    if flag is not None and block.implicit_K33 != flag:
+        raise ValueError(
+            f"--{'' if flag else 'no-'}gm-implicit-k33 conflicts with --config: "
+            f"ocean.gm_redi.implicit_K33={block.implicit_K33}. Drop one of the two.")
+    return block
+
+
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
     """Refuse a z=0 surface-TKE placement without a held Dirichlet value.
 
@@ -9358,6 +9377,10 @@ def main() -> int:
             # (A_h/C_smag_lap/barotropic_solver/...) live in nested sub-configs,
             # so read via flat_get (getattr would AttributeError on them).
             _ovr = {k: _yaml_cfg.flat_get(k) for k in _explicit}
+            if "gm_redi" in _ovr:
+                _ovr["gm_redi"] = yaml_gm_redi_block(
+                    _explicit["gm_redi"] or {}, _ovr["gm_redi"], model.config.gm_redi,
+                    args.gm_implicit_k33)
             # The builders force implicit_vertical_mixing=True (the root-cause
             # fix; explicit KPP vertical viscosity is CFL-unstable at the NEMO
             # 75-level ~1 m top cell -> cold-start blowup). A YAML override must

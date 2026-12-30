@@ -1380,6 +1380,10 @@ def main(argv=None, *, build_only=False):
             f"latlon:48). The {args.grid_type} atmosphere couples to the lat-lon 3-D "
             "ocean via the conservative cross-grid remap; a co-located 3-D "
             f"ocean dycore for --grid {args.grid_type} does not exist.")
+    if args.gm_implicit_k33 is not None and not (
+            args.ocean == "dynamic" and args.tripole_mesh):
+        raise SystemExit("--gm-implicit-k33 is wired for the tripole ocean only "
+                         "(--ocean dynamic --tripole-mesh).")
     if args.ocean_vertical_mixing is not None and not (
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
@@ -1423,9 +1427,6 @@ def main(argv=None, *, build_only=False):
                 "  Ocean grid: DISTINCT lat-lon %dx%d; %s atm -> lat-lon ocean "
                 "conservative cross-grid remap",
                 ocean_grid_obj.n_lat, ocean_grid_obj.n_lon, args.grid_type)
-        if args.gm_implicit_k33 is not None and not args.tripole_mesh:
-            raise SystemExit("--gm-implicit-k33 is wired for the tripole ocean "
-                             "(--tripole-mesh) only.")
         if args.tripole_mesh and args.grid_type != "latlon":
             # --tripole-mesh is a lat-lon-atm option (the eORCA tripole ocean
             # couples to a lat-lon atmosphere via the cross-grid remap); reject

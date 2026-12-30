@@ -6355,12 +6355,13 @@ def run_omip_single(grid_type: str, args) -> dict:
     # run so an earlier SPMD run in the same interpreter cannot leak its count.
     _MPAS_SPMD_N_DEVICES[0] = int(_mpas_spmd_nd) if _mpas_spmd_nd > 1 else 0
     check_shortwave_options(args, grid_type)
-    if getattr(args, "gm_implicit_k33", None) is not None and not (
-            grid_type == "tripole"
-            or (grid_type == "latlon" and args.bathymetry is not None)):
+    if getattr(args, "gm_implicit_k33", None) is not None and (
+            getattr(args, "no_gm_redi", False) or not (
+                grid_type == "tripole"
+                or (grid_type == "latlon" and args.bathymetry is not None))):
         raise SystemExit(
-            "--gm-implicit-k33 is wired for --grid tripole and --grid latlon "
-            f"with --bathymetry; on --grid {grid_type} it would be silently inert.")
+            "--gm-implicit-k33 needs GM/Redi on --grid tripole or --grid latlon "
+            f"with --bathymetry; on this run ({grid_type}) it would be silently inert.")
     if getattr(args, "B_h_gamma0", None) is not None and grid_type != "tripole":
         raise SystemExit(
             f"--B-h-gamma0 is wired for --grid tripole only (2-D face metrics); "

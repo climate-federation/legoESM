@@ -170,6 +170,22 @@ def test_the_forced_driver_hands_the_option_to_both_builders():
     assert all(kw["gm_implicit_k33"] == "args.gm_implicit_k33" for kw in calls.values())
 
 
+def test_a_config_file_does_not_undo_the_choice():
+    """``omip_latlon_kpp.yaml`` names a GM/Redi block without this field; it replaces the
+    builder's block after the option was applied."""
+    from scripts.run.run_omip_core2 import yaml_gm_redi_block as merge
+    block, on = _old_block(kappa_GM=1000.0), _old_block(implicit_K33=True)
+    keys = {"kappa_GM": 1000.0}
+    assert merge(keys, block, on, None) == block._replace(implicit_K33=True)
+    assert merge(keys, block, _old_block(), False) == block
+    named = {**keys, "implicit_K33": False}
+    assert merge(named, block, on, None) == merge(named, block, _old_block(), False) == block
+    assert merge({}, None, on, None) is None
+    for args in ((named, block, on, True), ({}, None, on, False)):
+        with pytest.raises(ValueError, match="conflicts with --config"):
+            merge(*args)
+
+
 def test_the_coupled_tripole_ocean_keeps_the_explicit_form_when_it_is_named(monkeypatch):
     from types import SimpleNamespace
     from legoesm.driver.coupled_config import CoupledConfig
