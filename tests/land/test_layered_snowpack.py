@@ -560,6 +560,29 @@ def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below, carrier):
             assert (float(T1[0, 0]) - T_top) * (T_below - T_top) > 0.0
 
 
+def test_roots_turn_from_drawing_to_giving_smoothly():
+    """The top layer, 15 K above the third that gives 0.5 kg/m2, turns from giving to getting: the books
+    close on the way and the derivative of the heat that leaves does not jump (by 4188 x 15 J/kg if the
+    water took the temperature of its source at once)."""
+    _, _, _, hc, tc = _column_inputs(True)
+    grid = make_soil_grid(_PROD_GRID)
+    T = jnp.full((1, 10), 285.0).at[0, 0].set(300.0)
+    old = jnp.full_like(T, 0.2)
+
+    def step(d):
+        draw = jnp.zeros_like(T).at[0, 0].set(d).at[0, 2].set(0.5)
+        new = old - draw / (RHO_W * grid.dz)
+        return (new, *add_moved_water_heat(T, old, new, jnp.zeros(1), draw, jnp.zeros(1), grid, hc, tc, 1800.0))
+    for d in (-0.2, -1e-4, -3e-5, 0.0, 3e-5, 0.2):
+        new, T1, sensible = step(d)
+        gained = float(jnp.sum(soil_layer_enthalpy(T1, new, grid.dz, hc, tc) - soil_layer_enthalpy(T, old, grid.dz, hc, tc)))
+        assert gained == pytest.approx(-constants.L_f * (0.5 + d) + float(sensible[0]), abs=1e-3)   # latent-ok: reference energy
+    slope = jax.grad(lambda d: step(d)[2][0])
+    jump = 4188.0 * 15.0
+    assert abs(float(slope(1e-9) - slope(-1e-9))) < 1e-3 * jump
+    assert abs(float(slope(1e-3) - slope(-1e-3))) > 0.5 * jump                  # both sides are there
+
+
 def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():
     """2 kg/m2 of rain in, 0.5 to the roots of the third layer, 0.5 out at the base, 1
     stays in the top layer: enthalpy gained = L_f x 1 kg + the reported heat, which is

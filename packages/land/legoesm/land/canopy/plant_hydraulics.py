@@ -10,9 +10,10 @@ that goes with that flow over the unstressed one; it multiplies the leaf capacit
 Potentials are heads of water [m], negative when dry, relative to free water at the same place; heights
 and depths enter as gravity.  Flows are kg m-2 s-1 per ground area, positive from soil to leaf.
 
-KNOWN DIFFERENCES from CLM5: the conductance of a tissue follows its curve to the end (CLM5 cuts what is
-below 0.5 % of the largest to 0, a jump); the demand starts smoothly over ``demand_width`` (at most 4/27 of
-it is missing); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
+KNOWN DIFFERENCES from CLM5: the conductance of a tissue follows its curve to the end and the stress ends
+smoothly at ``least_stress`` (CLM5 cuts conductances below 0.5 % and stresses below 1 % to 0, jumps that
+``clm5_cutoffs`` brings back); the demand starts smoothly over ``demand_width`` (at most 4/27 of it is
+missing); fine roots weigh ``fine_root_per_leaf`` times the leaves, CLM5 predicts their carbon; the
 uppermost ``rootless_depth_m`` of the soil gives no water, CLM5's uppermost layer.
 """
 from __future__ import annotations
@@ -62,8 +63,9 @@ class PlantHydraulicsConfig(NamedTuple):
     fine_root_radius_m: float = 2.9e-4
     fine_root_density_g_m3: float = 3.1e5    # [g biomass m-3]
     rootless_depth_m: float = 0.02
-    least_stress: float = 0.01               # [-] KNOWN DIFFERENCE: left in a dead dry plant; CLM5 cuts below it to 0
+    least_stress: float = 0.01               # [-] left in a dead dry plant
     demand_width: float = 1.0e-7             # [kg m-2 s-1] (0.25 W m-2); 0 = CLM5's switch at zero transpiration
+    clm5_cutoffs: bool = False               # jumps to 0: no derivative there; ``least_stress`` is not read
 
 
 # --- Plant types, in the order of ``CLM5_PFT_NAMES`` (clm5_params.c171117; wheat for C3, corn for C4 crops) ---
@@ -83,6 +85,7 @@ _M_TO_MM = 1000.0
 _BIOMASS_PER_CARBON = 2.0        # [g/gC]
 _MIN_ROOT_CARBON = 1.0           # [gC m-3 soil] CLM5's least root density
 _MIN_CONDUCTANCE = 1.0e-16       # [1/s] CLM5's floor of the soil and root conductance
+_CUT_CONDUCTANCE, _CUT_STRESS = 0.005, 0.01   # CLM5's cut-offs (plc, bsun)
 _MAX_DRYNESS = 6.0               # suction over psi50 beyond which nothing flows (2**-1185)
 _MIN_STEM_AREA = 1.0e-3
 _N_HALVINGS = 20                 # 1e-6, squared by the Newton step after it
@@ -100,10 +103,11 @@ class PlantWater(NamedTuple):
     flow: jax.Array          # [kg m-2 s-1]
 
 
-def vulnerability(psi, psi50_m, shape):
+def vulnerability(psi, psi50_m, cfg):
     """Share of a tissue's conductance left at the potential ``psi`` [m]: 2**-(suction / psi50)**shape."""
     dryness = jnp.clip(-psi / psi50_m, 0.0, _MAX_DRYNESS)
-    return 2.0 ** (-(dryness ** shape))
+    left = 2.0 ** (-(dryness ** cfg.vulnerability_shape))
+    return jnp.where(left < _CUT_CONDUCTANCE, 0.0, left) if cfg.clm5_cutoffs else left
 
 
 def root_profile(beta, z_interface):
@@ -128,7 +132,7 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
     length_density = biomass / (cfg.fine_root_density_g_m3 * jnp.pi * cfg.fine_root_radius_m ** 2)
     half_distance = jnp.sqrt(1.0 / (jnp.pi * length_density))                        # [m]
     soil = conductivity / half_distance
-    root = (vulnerability(psi_soil, of(PSI50_M)[:, None], cfg.vulnerability_shape) * root_frac
+    root = (vulnerability(psi_soil, of(PSI50_M)[:, None], cfg) * root_frac
             * ((leaf_area + stem_area) * per_leaf * of(ROOT_CONDUCTANCE))[:, None]) / (
                 cfg.lateral_root_length_m + z_node)
     soil, root = jnp.maximum(soil, _MIN_CONDUCTANCE), jnp.maximum(root, _MIN_CONDUCTANCE)
@@ -172,7 +176,7 @@ def plant_water(demand_sun, demand_shade, leaf_sun, leaf_shade, stem_area, heigh
             jnp.maximum(stem_area, _MIN_STEM_AREA), psi50_m)
 
     def left(psi, p50):
-        return vulnerability(psi, p50, cfg.vulnerability_shape)
+        return vulnerability(psi, p50, cfg)
 
     def stem_and_root(flow, a):
         _, _, _, _, tot, rest, h, stem, p50 = a
@@ -216,8 +220,10 @@ def leaf_stress(demand_sun, demand_shade, ratio_sun, ratio_shade, leaf_sun, leaf
     asked = [positive_part_c1(d, sharp) for d in (demand_sun, demand_shade)]
     water = plant_water(*asked, leaf_sun, leaf_shade, stem_area, height, conductance,
                         psi_soil, z_node, kind, cfg)
-    return tuple(cfg.least_stress + (1.0 - cfg.least_stress) * stress_from_opening(o, r)
-                 for o, r in ((water.open_sun, ratio_sun), (water.open_shade, ratio_shade)))
+    stress = [stress_from_opening(o, r) for o, r in ((water.open_sun, ratio_sun), (water.open_shade, ratio_shade))]
+    if cfg.clm5_cutoffs:
+        return tuple(jnp.where(s < _CUT_STRESS, 0.0, s) for s in stress)
+    return tuple(cfg.least_stress + (1.0 - cfg.least_stress) * s for s in stress)
 
 
 def layer_uptake(transpiration, area, conductance, psi_soil, z_node):

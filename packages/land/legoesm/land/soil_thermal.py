@@ -543,7 +543,7 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     liquid = (liquid_water_content(T_soil, pores, thermal_config)[0] / pores  # a share: any water
               if thermal_config.enable_freeze_thaw else 1.0)
     thaw = liquid
-    if thermal_config.supercooled is not None:   # its share depends on the water; CLM5's switch
+    if thermal_config.enable_freeze_thaw and thermal_config.supercooled is not None:   # its share depends on the water; CLM5's switch
         water = jnp.maximum(theta, 1e-6)
         liquid = liquid_water_content(T_soil, water, thermal_config)[0] / water
         thaw = jax.nn.sigmoid((T_soil - constants.T_freeze) / thermal_config.freeze_curve_width_K)
@@ -667,7 +667,8 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     # Heat capacity before the water came (rhs is C T_soil / dt, without any boundary term).
     had = rhs * dt / T_soil - c_w * gained
     # Roots carry ``got`` to drier layers; the others lend it at their old temperature.
-    gave, got = jnp.maximum(draw, 0.0), jnp.maximum(-draw, 0.0)
+    # Both start smoothly at 0; the few 1e-5 kg/m2 this leaves out cross at their layer's temperature.
+    gave, got = (positive_part_c1(d, 1.0 / _FLOW_TURN_KG_M2) for d in (draw, -draw))
     gave = gave / jnp.maximum(jnp.sum(gave, -1, keepdims=True), _FLOW_TURN_KG_M2**2)
     lent = gave * jnp.sum(got, -1, keepdims=True)
     root = jnp.sum(gave * x, -1, keepdims=True)

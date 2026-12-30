@@ -182,14 +182,14 @@ _SMOOTH_START_GAP = {-2.0: 0.0, 0.1: -3.749413884812647e-06, 1.0 / 3.0: -6.86769
                      0.9: -4.191613685033957e-07, 1.0: 0.0, 300.0: 0.0}
 
 
-def _stress(demand, width, lai=2.0):
+def _stress(demand, width, lai=2.0, soil=-80.0, **traits):
     n = np.shape(demand)[0]
     one = jnp.ones(n)
-    psi = jnp.full((n, Z.size), -80.0)
-    kind = jnp.full(n, 13)
-    k = ph.soil_to_root_conductance(kind, lai * one, 0.3 * one, psi, jnp.full_like(psi, 1e-12), Z_I, CFG)
+    psi = jnp.asarray(soil) * jnp.ones((n, Z.size))
+    kind, cfg = jnp.full(n, 13), CFG._replace(demand_width=width, **traits)
+    k = ph.soil_to_root_conductance(kind, lai * one, 0.3 * one, psi, jnp.full_like(psi, 1e-12), Z_I, cfg)
     return ph.leaf_stress(jnp.asarray(demand), 0.0 * one, one, one, lai * one, one, 0.3 * one, 0.5 * one, k, psi, Z,
-                          kind, CFG._replace(demand_width=width))[0]
+                          kind, cfg)[0]
 
 
 def test_demand_starts_smoothly():
@@ -211,3 +211,20 @@ def test_refusals():
                 dict(plant_water_stress="hydraulics", stomatal_model="medlyn_clm")):
         with pytest.raises(ValueError, match="plant_water_stress"):
             TwoLeafCanopyConfig(**bad).validate()
+
+
+# potential of the soil [m] -> stress with CLM5's cut-offs less that of the default
+_CUTOFF_GAP = {-1.0: -1.758726534084598e-05, -200.0: -0.003184460756041063, -400.0: -0.008849882738736992,
+               -500.0: -0.009834243934037909, -600.0: -0.010524256397766605, -1500.0: -0.01}
+
+
+def test_cutoffs_of_clm5_come_back():
+    """RULE 5: with the switch, what is left of a tissue below 0.5 % and a stress below 1 % are 0; stored gap."""
+    psi = -np.linspace(1.0, 900.0, 400)
+    smooth, cut = (np.asarray(ph.vulnerability(psi, 340.0, CFG._replace(clm5_cutoffs=c))) for c in (False, True))
+    np.testing.assert_array_equal(cut, np.where(smooth < 0.005, 0.0, smooth))
+    assert (cut == 0).any() and (cut > 0).any()
+    soil = np.asarray(list(_CUTOFF_GAP))[:, None]
+    hard, default = (np.asarray(_stress(np.full(soil.size, 3.0e-5), 0.0, soil=soil, clm5_cutoffs=c)) for c in (True, False))
+    assert hard[0] > 0.9 and hard[-1] == 0.0 and np.all((hard == 0.0) | (hard >= 0.01))
+    np.testing.assert_allclose(hard - default, list(_CUTOFF_GAP.values()), rtol=1e-6, atol=1e-12)
