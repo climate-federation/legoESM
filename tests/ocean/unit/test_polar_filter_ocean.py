@@ -344,18 +344,21 @@ def test_narrow_rows_close_the_zonal_mixing_and_only_that(floor):
                     for m in (model, full))
             assert np.abs(b[-2:]).max() > 0.0
             np.testing.assert_array_equal(a[-2:], b[-2:] if inside is None else 0.0)
-        # advection is no part of this tendency, so the closed faces cannot stop it
-        u = rng.uniform(-0.1, 0.1, state.u.data.shape)
-        plain = LatLonCGridOceanModel(model.grid, model.z_coord, model.config.replace_flat(
-            K_h=0.0, K_bih=0.0))
-        moving = _with(_with(state, "T", zonal), "u", u)
-        np.testing.assert_array_equal(plain.tendencies(moving, dt=_DT).dT_dt.data, 0.0)
     w = jnp.ones(48).at[-3:].set(0.0)
     dT = gm_redi_tracer_tendency_latlon(
         jnp.asarray(zonal), jnp.full(zonal.shape, 35.0), state.eta.data, state.H_bathy.data,
         model.grid, model.z_coord, GM._replace(K_iso_steep=5.0e4), mask=state.land_mask.data,
         u_mask=state.u_mask.data, v_mask=state.v_mask.data, row_weight=w)[0]
     assert np.abs(np.asarray(dT))[-2:].max() == 0.0 and np.abs(np.asarray(dT))[-6:-4].max() > 0.0
+
+
+def test_currents_still_carry_tracer_through_the_narrow_rows():
+    """The closed faces are those of the mixing alone: a zonal current moves heat there."""
+    model, state, active, _ = _stepped()
+    still = model._step_impl(state, _DT, config=model.config).T.data
+    moving = _with(state, "u", 0.05 * state.u_mask.data[..., None] * np.ones(6))
+    carried = np.abs(np.where(active, model._step_impl(moving, _DT).T.data - still, 0.0))
+    assert carried[-1].max() > 1e-2
 
 
 @pytest.mark.parametrize("scheme", ["triads", "centered"])

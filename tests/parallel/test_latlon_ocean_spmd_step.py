@@ -90,6 +90,40 @@ def _have_sharded_step():
         return False
 
 
+@pytest.mark.skipif(not _have_sharded_step(), reason="sharded ocean step not available")
+@pytest.mark.parametrize("scheme", ["triads", "centered"])
+def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme):
+    """A cut between two bands is also where the mixing turns implicit (45 degrees here).
+    Both bands must give the shared face one flux, or heat appears at the cut."""
+    from legoesm.ocean.dynamics.narrow_row_mixing import narrow_rows
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
+    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
+    from legoesm.parallel.mesh import create_latlon_mesh
+    grid = create_latlon_grid(n_lat=48, n_lon=96)
+    z_coord = create_ocean_z_star(n_levels=10, H_max=4000.0)
+    cfg = LatLonCGridOceanConfig.from_flat(
+        use_polar_filter=True, K_h=3.0e6, implicit_vertical_mixing=True,
+        gm_redi=GMRediConfig(kappa_GM=2.0e4, kappa_Redi=2.0e4, S_max=0.01,
+                             slope_scheme=scheme, implicit_K33=scheme == "triads"))
+    model = LatLonCGridOceanModel(grid, z_coord, cfg)
+    dt = 3600.0
+    assert np.flatnonzero(narrow_rows(cfg, grid, dt)).tolist() == [
+        *range(12), *range(36, 48)]                        # the bands are 12 rows each
+    state = _perturbed_state(grid, z_coord)
+    rng = np.random.default_rng(1)
+    state = state._replace(T=state.T.replace(data=state.T.data + 2.0 * jnp.asarray(
+        rng.uniform(-1.0, 1.0, (48, 96, 1)))))
+    one = model.step(state, dt)
+    model._ensure_vertex_mask(state)
+    mesh = create_latlon_mesh(n_devices=4).mesh
+    cut = gather_state_latlon(
+        make_sharded_ocean_step(model, mesh)(shard_state_latlon(state, mesh), dt), mesh)
+    for name in ("T", "S"):
+        np.testing.assert_allclose(getattr(cut, name).data, getattr(one, name).data,
+                                   rtol=0, atol=1e-7, err_msg=name)
+
+
 @pytest.mark.skipif(jax.device_count() < 4,
                     reason="needs >=4 devices (XLA_FLAGS host device count)")
 @pytest.mark.skipif(not _have_sharded_step(),

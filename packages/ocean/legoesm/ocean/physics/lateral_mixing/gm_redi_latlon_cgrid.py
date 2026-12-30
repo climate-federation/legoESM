@@ -85,7 +85,9 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, OceanZStarCoordinate, compute_ocean_jacobian,
 )
-from legoesm.grids.halo_latlon import pad_with_pole_bc_lat, refuse_split_latitude
+from legoesm.grids.halo_latlon import (
+    band_pole_flags, pad_with_pole_bc_lat, refuse_split_latitude,
+)
 
 __physics_contract__ = {
     "summary": (
@@ -3581,18 +3583,27 @@ def _to_uface_east(field: jnp.ndarray) -> jnp.ndarray:
     return jnp.concatenate([field, field[:, 0:1]], axis=1)
 
 
+def _with_neighbour_rows(field: jnp.ndarray) -> jnp.ndarray:
+    """``field`` with one more row on each side: the next latitude band's at a cut, a copy
+    of its own last row at a pole (the masks close the face there)."""
+    rows = pad_with_pole_bc_lat(field)
+    at_south, at_north = band_pole_flags()
+    rows = rows.at[0].set(jnp.where(at_south, field[0], rows[0]))
+    return rows.at[-1].set(jnp.where(at_north, field[-1], rows[-1]))
+
+
 def _to_vface_south(field: jnp.ndarray) -> jnp.ndarray:
     """Lift a cell-centre field to the *south* neighbour of every v-face.
 
     No periodic wrap in latitude — wall BCs at the poles.  The pole
     sentinels are inert because the v-face mask zeroes the flux there.
     """
-    return jnp.concatenate([field[0:1], field], axis=0)
+    return _with_neighbour_rows(field)[:-1]
 
 
 def _to_vface_north(field: jnp.ndarray) -> jnp.ndarray:
     """Lift a cell-centre field to the *north* neighbour of every v-face."""
-    return jnp.concatenate([field, field[-1:]], axis=0)
+    return _with_neighbour_rows(field)[1:]
 
 
 
