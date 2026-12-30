@@ -19,7 +19,8 @@ from legoesm.land.multilayer_land import (
     init_multilayer_land_state, step_multilayer_land_with_diagnostics)
 from legoesm.land.richards import dry_floor, pore_humidity, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
-from legoesm.land.soil_hydraulics import SoilHydraulicsConfig, psi_from_theta
+from legoesm.land.soil_hydraulics import (
+    SoilHydraulicsConfig, psi_from_theta, theta_from_psi)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.thermo import latent_heat_vaporization
 
@@ -195,3 +196,26 @@ def test_capped_evaporation_does_not_turn_into_dew():
         lost.append(r.surface_mass_flux * dt)
         np.testing.assert_allclose((s.theta_soil - n.theta_soil) @ dz, lost[-1], atol=1e-10)
     assert (lost[1] > lost[0]).all(), lost
+
+
+def test_water_standing_on_saturated_soil_pays_for_its_evaporation():
+    """The solve offers the top layer the whole pond and what has no room flows back: the water
+    stays as it was, the step of the suction is large, and so was what the straight line of the
+    humidity debited beyond the flux on record: 0.02 kg/m2 here, 0.004 in the coupled model.
+    A layer with room takes the difference back, a saturated column lost it."""
+    hyd, grid = SoilHydraulicsConfig(), make_soil_grid(_GRID)
+    head = jnp.array([-0.02, 0.0, 0.0, 0.0])             # first column: just below saturation
+    psi = head[:, None] + jnp.asarray(grid.z_node)
+    psi = psi.at[0].set(-0.02)
+    pond = jnp.array([0.05, 0.05, 0.02, 0.045])                                   # [m]
+    theta, T, dt = theta_from_psi(psi, hyd), jnp.full(4, 300.0), 1800.0
+    dry, slope = jnp.zeros_like(theta), jnp.full(4, 4.5e-7)
+    for rain in (0.0, 1.0e-7, 3.0e-6):
+        out = solve_richards(psi, theta, grid, hyd, RichardsConfig(),
+                             rain - slope * pore_humidity(psi[:, 0], T), dry, dt,
+                             surface_water=pond, evap_slope=slope, T_top=T)
+        gained = (out.theta_new - theta) @ jnp.asarray(grid.dz) + out.surface_water - pond
+        runoff = (out.runoff_surface + out.runoff_subsurface) / constants.rho_water
+        np.testing.assert_allclose(gained, (out.flux_top - runoff) * dt + out.refill, atol=1e-13)
+        np.testing.assert_allclose(
+            rain - out.flux_top, slope * pore_humidity(out.psi_new[:, 0], T), rtol=1e-3)
