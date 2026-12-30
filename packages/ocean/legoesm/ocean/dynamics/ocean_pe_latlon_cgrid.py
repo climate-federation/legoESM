@@ -40,6 +40,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
+from legoesm.core.param_overrides import is_active
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
 from legoesm.core.weno import (
     point_to_cellavg_bounded,
@@ -2450,11 +2451,6 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
-def _estimated_or_positive(coefficient) -> bool:
-    """Is this mixing term on?  A traced coefficient (parameter estimation) always is."""
-    return isinstance(coefficient, jax.core.Tracer) or coefficient > 0
-
-
 def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
@@ -2507,7 +2503,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     #
     # Skipped when ``implicit_vertical_mixing`` is enabled — the
     # K_v floor is folded into the implicit K profile in the model step.
-    if (_estimated_or_positive(config.K_v) and nlev_t >= 2
+    if (is_active(config.K_v) and nlev_t >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v = jnp.maximum(J[..., jnp.newaxis], 1e-10)  # (n_lat, n_lon, 1)
         dz_actual_loc = z_coord.dz_ref * jac_v           # (n_lat, n_lon, nlev)
@@ -4687,8 +4683,8 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
     _scheme = validate_bottom_drag_scheme(
         str(getattr(config.bottom_drag, "bottom_drag_scheme", "legacy")))
     _nemo_drag = _scheme != "legacy"
-    u_bg = float(getattr(config.bottom_drag, "bottom_drag_bg_velocity", 0.0))
-    if config.bottom_drag.bottom_drag_r > 0 or _nemo_drag:
+    u_bg = getattr(config.bottom_drag, "bottom_drag_bg_velocity", 0.0)
+    if is_active(config.bottom_drag.bottom_drag_r) or _nemo_drag:
         # Drag acts on the full velocity (not perturbation) — the ocean
         # floor sees the total flow.  Consistent with MPAS and MOM6.
         # r is in [m/s]: du/dt = -r * u / dz_bottom  (resolution-independent stress).
@@ -4744,14 +4740,14 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
         # quadratic Cd · |u| at |u| ≫ u_bg (production-equivalent
         # to MOM6 OM4's `BOTTOMDRAGLAW="quadratic"` with `DRAG_BG_VEL`).
         # u_bg=0 → exactly the legacy linear formula (bit-exact path).
-        elif u_bg > 0.0:
+        elif is_active(u_bg):
             Cd_eq = config.bottom_drag.bottom_drag_r / u_bg
             r_eff_u = Cd_eq * jnp.sqrt(u * u + u_bg * u_bg)
             r_eff_v = Cd_eq * jnp.sqrt(v * v + u_bg * u_bg)
         else:
             r_eff_u = config.bottom_drag.bottom_drag_r
             r_eff_v = config.bottom_drag.bottom_drag_r
-        if H_BBL > 0:
+        if is_active(H_BBL):
             # Distributed BBL drag (Killworth & Edwards 1999, MOM6 BBL_thick_min):
             # spread drag over a fixed Ekman thickness ``H_BBL`` near the
             # seafloor instead of applying ``r*u/h_partial_bot`` to a single
@@ -4827,7 +4823,7 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
             dz_bot_u = z_coord.dz_ref[-1] * jnp.maximum(interp_cell_to_uface(J), 1e-10)
             dz_bot_v = z_coord.dz_ref[-1] * jnp.maximum(interp_to_v_points(J, grid=grid), 1e-10)
             # Capture only at the bottom level; zeros elsewhere.
-            _r_is_3d = u_bg > 0.0 or _nemo_drag
+            _r_is_3d = is_active(u_bg) or _nemo_drag
             r_eff_u_bot = r_eff_u[..., -1] if _r_is_3d else r_eff_u
             r_eff_v_bot = r_eff_v[..., -1] if _r_is_3d else r_eff_v
             diag_botdrag_u = diag_botdrag_u.at[..., -1].set(
@@ -4851,7 +4847,7 @@ def _bc_explicit_vertical_viscosity(du_dt, dv_dt, u_prime, v_prime, u, J, z_coor
     # K profile downstream and applied unconditionally-stable.  The
     # KPP / Richardson / Constant scheme branches above are already
     # ``apply_diffusion=False`` in that mode.
-    if (_estimated_or_positive(config.A_v)
+    if (is_active(config.A_v)
             and u.shape[-1] >= 2
             and not getattr(config, "implicit_vertical_mixing", False)):
         jac_v_u = jnp.maximum(interp_cell_to_uface(J)[..., jnp.newaxis], 1e-10)
@@ -7221,8 +7217,8 @@ def _outside_shared_core(z_coord, config, kwargs=None) -> str | None:
         return f"pgf_scheme={config.pgf_scheme!r}"
     bd = config.bottom_drag
     if validate_bottom_drag_scheme(str(bd.bottom_drag_scheme)) != "legacy" or (
-            bd.bottom_drag_r > 0 and (bd.bottom_drag_bbl_thickness > 0
-                                      or bd.bottom_drag_bg_velocity > 0)):
+            is_active(bd.bottom_drag_r) and (is_active(bd.bottom_drag_bbl_thickness)
+                                             or is_active(bd.bottom_drag_bg_velocity))):
         return "bottom drag other than linear bottom-level drag"
     eke = getattr(config.gm_redi, "eke", None) if config.gm_redi is not None else None
     if eke is not None and getattr(eke, "source_kdiss_h", False):

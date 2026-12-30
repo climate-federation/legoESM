@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import jax
 
-__all__ = ("apply_param_overrides",)
+__all__ = ("apply_param_overrides", "is_active")
 
 
 def apply_param_overrides(config_obj, field_values: dict[str, jax.Array]):
@@ -38,3 +38,13 @@ def apply_param_overrides(config_obj, field_values: dict[str, jax.Array]):
             f"{type(config_obj).__name__} has no field(s) {bad}; known: {list(fields)}"
         )
     return config_obj._replace(**field_values)
+
+
+def is_active(x) -> bool:
+    """Is the term with coefficient ``x`` built?  A plain number: ``x > 0``.
+
+    A traced (trained) coefficient has no truth value, so its term is always
+    built.  A term linear in the coefficient is then exactly 0 at 0; where the
+    coefficient is divided by, the trainer must keep it above 0.
+    """
+    return isinstance(x, jax.core.Tracer) or bool(x > 0)
