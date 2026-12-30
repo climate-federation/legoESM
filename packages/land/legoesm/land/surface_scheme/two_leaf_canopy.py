@@ -36,7 +36,8 @@ from legoesm.land.canopy.config import (
     VCMAX25_C3_DEFAULT,
     VCMAX25_C4_DEFAULT,
 )
-from legoesm.land.canopy.photosynthesis import co2_compensation_point
+from legoesm.land.canopy.photosynthesis import (
+    clm5_leaf_respiration_25, co2_compensation_point)
 from legoesm.land.canopy.radiative_transfer import (
     APAR_CONVERSION, CanopyLight, CanopySWOutput, TwoStreamLeafOptics,
     canopy_shortwave_rt, canopy_shortwave_two_stream, split_sw_components,
@@ -101,6 +102,7 @@ _RETRY_RH_CAP = 0.95
 # the state-carried ``TgC`` field; this module exposes the constant so
 # callers can stay consistent.
 TGC_EMA_TAU_S: float = 30.0 * 86400.0
+CLM5_TGC_EMA_TAU_S: float = 10.0 * 86400.0    # CLM5 T10: also a mean of this form (accumulMod)
 
 # Virtual-temperature coefficient (1−ε)/ε ≈ 0.608, derived from the repo epsilon
 # (never hardcoded per CLAUDE.md constants hygiene).
@@ -180,8 +182,9 @@ def advance_TgC_ema(
     TgC_old: jnp.ndarray,
     T_air_K: jnp.ndarray,
     dt: float,
+    tau_s: float = TGC_EMA_TAU_S,
 ) -> jnp.ndarray:
-    """One step of the 30-day exponential moving average on T_air [°C].
+    """One step of the exponential moving average on T_air [°C], 30 days by default.
 
     ``TgC_new = TgC_old + (dt / tau) * (T_air_C - TgC_old)``
 
@@ -192,7 +195,7 @@ def advance_TgC_ema(
     dt      : time step [s]
     """
     T_air_C = T_air_K - constants.T_freeze
-    alpha = dt / TGC_EMA_TAU_S
+    alpha = dt / tau_s
     return TgC_old + alpha * (T_air_C - TgC_old)
 
 
@@ -537,10 +540,15 @@ def compute_two_leaf_canopy_fluxes(
     # (SurfaceAlbedoMod vcmaxcintsun): there the stems shade the leaves but not the
     # capacity of the leaves, so sunlit leaves get more than the capacity at the
     # canopy top (19 % at leaf area 1, stem area 0.8 without nitrogen decay).
-    canopy_area, leaf_share = LAI, None
+    canopy_area, leaf_share, rd25 = LAI, None, (None, None)
     if _clm5_light:       # the capacity of leaves alone, sunlit and shaded
         _capacity = [v * a for v in (Vc3_leaf_stressed, Vc4_leaf_stressed)
                      for a in (canopy_light.leaf_sun, canopy_light.leaf_sha)]
+        if cc.plant_constants == "clm5":   # leaf nitrogen lies in the light as the capacity does
+            _both = canopy_light.leaf_sun + canopy_light.leaf_sha
+            _lit = canopy_light.leaf_sun / jnp.where(_both > 0.0, _both, 1.0)
+            _respired = fStress_vcmax * clm5_leaf_respiration_25(lp.pft_dom, TgC, LAI)
+            rd25 = (_respired * _lit, _respired * (1.0 - _lit))
     if cc.stems_in_canopy or _clm5_light:
         stems = _get(lp, "SAI_dom", None)
         if stems is None:
@@ -644,7 +652,7 @@ def compute_two_leaf_canopy_fluxes(
             Ts_bc=Ts_bc,
             Ca=_bcast(Ca), Ps=Ps, Ta=Ta,
             lam=_bcast(lam), Cp=_bcast(Cp), rhoa=rhoa, Tv_atm=Tv_atm, q_atm=q_atm,
-            m=m_mix, b0=b0_mix, alf=alf, TgC=TgC,
+            m=m_mix, b0=b0_mix, alf=alf, TgC=TgC, Rd25_Sun=rd25[0], Rd25_Sh=rd25[1],
             fC4=fC4, fStress_soil=fStress_soil,
             ur=wind_speed, CI=CI, z0m=z0m, displa=displa, z0=z_ref,
             cv=_bcast(cc.cv), d_leaf=d_leaf,

@@ -1949,7 +1949,7 @@ _LAND_ML_CACHE_FIELDS = ("canopy_x",)
 # smallest grains, as at a cold start.  A checkpoint CARRYING one into a run without the
 # feature still refuses (unexpected field).
 _SNOW_GRAIN_FIELDS = {"snow_radius_layers", "snow_soot_layers", "snow_dust_layers"}
-_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", *_SNOW_GRAIN_FIELDS)
+_LAND_ML_INIT_ON_RESTORE = ("T_snow", "W_canopy_snow", "TgC", *_SNOW_GRAIN_FIELDS)
 # Restart-exactness payload of the column loop (R-ex), beyond the land
 # cadence window below (which carries the land boundary outputs the loop
 # holds between land steps).  The held RADIATION slots are NOT persisted
@@ -3700,6 +3700,9 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
+        from legoesm.land.multilayer_land import growth_temperature_of_soil, has_clm5_plants
+        if _land_cfg is None or not has_clm5_plants(_land_cfg):
+            _init_missing.discard("TgC")
         if not _SNOW_GRAIN_FIELDS <= _init_missing:
             _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
@@ -3756,6 +3759,11 @@ class ModelDriver:
         if "snow_radius_layers" in _init_missing:
             logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
                         "starting with clean snow of the smallest grains")
+        if "TgC" in _init_missing:
+            self._land_ml_state = self._land_ml_state._replace(TgC=growth_temperature_of_soil(
+                self._land_ml_state.T_soil, _land_cfg).astype(template.TgC.dtype))
+            logger.info("  land_ml restore: checkpoint has no growth temperature of the "
+                        "plants; it starts at that of the restored soil 0.3 m deep")
         if "T_snow" in _init_missing:
             from legoesm.land.multilayer_land import init_snow_temperature
             self._land_ml_state = init_snow_temperature(self._land_ml_state)
@@ -6231,14 +6239,9 @@ class ModelDriver:
             # Graft the restart's prognostic columns onto the canonical template
             # (fixes the pytree structure), then cast the array leaves to the
             # run's storage precision (the restart deserialises float64).
-            _merged = merge_land_restart_into_template(_ic_state, _template)
-            # A land IC without snow layers (bulk spin-up) seeds the layered pack
-            # from its SWE — the template's layers were built from the
-            # cold-start SWE and would not match the grafted snow_depth.
-            if (cfg.snow_scheme == "layered"
-                    and getattr(_ic_state, "snow_T_layers", None) is None):
-                from legoesm.land.multilayer_land import seed_snow_layers
-                _merged = seed_snow_layers(_merged, cfg)
+            # What the file lacks (snow layers, growth temperature) starts from its own
+            # snow and soil, not from the template's cold start.
+            _merged = merge_land_restart_into_template(_ic_state, _template, cfg)
             # The spin-up's matric potential belongs to ITS hydraulics.  Water
             # content is the conserved quantity: keep it (moved into the band
             # the Richards step can hold, column water conserved) and re-derive

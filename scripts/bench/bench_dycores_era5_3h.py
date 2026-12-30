@@ -230,9 +230,13 @@ def main(argv=None):
                     help="mpas_h: subdivision level; latlon: n_lat; spectral_h: truncation")
     ap.add_argument("--dt", type=float, required=True, help="time step [s]")
     ap.add_argument("--hours", type=float, default=3.0)
+    ap.add_argument("--hybrid-implicit", action="store_true",
+                    help="experimental dry fp64 hybrid Rosenbrock step; enables energy return")
     ap.add_argument("--precision", choices=sorted(REAL), required=True)
     ap.add_argument("--out", required=True, help="npz to write; several dates: a directory")
     args = ap.parse_args(argv)
+    if args.hybrid_implicit and (args.core != "spectral_h" or args.precision != "fp64"):
+        ap.error("--hybrid-implicit requires --core spectral_h --precision fp64")
     many = len(args.date) > 1
     if len(args.date) != len(args.era5_zarr) or len(set(args.date)) != len(args.date):
         ap.error("give one --era5-zarr per --date, and every date once")
@@ -246,7 +250,7 @@ def main(argv=None):
     from legoesm.io.git_provenance import git_provenance
     from legoesm.training.era5_to_state import load_era5_ic, open_era5_zarr
 
-    config = make_config(args.core, args.resolution, args.dt, args.precision)
+    config = make_config(args.core, args.resolution, 60. if args.hybrid_implicit else args.dt, args.precision)
     grid = make_grid(config, "fp64")
     starts, read_s, start_s = [], [], []
     for date, store in zip(args.date, args.era5_zarr):
@@ -267,6 +271,9 @@ def main(argv=None):
         grid = make_grid(config, args.precision)
     sigma = levels(REAL[args.precision])
     model = create_atmosphere_dycore(config, grid, sigma)
+    if args.hybrid_implicit:
+        from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPrimitiveEquationModel
+        model = SpectralPrimitiveEquationModel(grid, sigma, model.config._replace(energy_fixer=True))
     if getattr(model, "effective_dt", args.dt) != args.dt:
         raise SystemExit(f"the core clamps --dt {args.dt} to {model.effective_dt} s on this grid")
     t3 = time.perf_counter()
@@ -299,6 +306,7 @@ def advance(args, model, grid, sigma, area, state, settings, n_steps, out, compi
     from legoesm import constants
     from scripts.bench.metadata import state_all_finite
 
+    step = model.step_hybrid_implicit if args.hybrid_implicit else model.step
     settings["dtypes_start"] = check_dtypes(state, args.precision, "at the start")
     first = cell_fields(args.core, state, grid, sigma)
     before = budgets(first, area)
@@ -312,13 +320,13 @@ def advance(args, model, grid, sigma, area, state, settings, n_steps, out, compi
     compile_s = None
     if compile_step:
         t0 = time.perf_counter()
-        check_dtypes(jax.block_until_ready(model.step(state, args.dt)), args.precision,
+        check_dtypes(jax.block_until_ready(step(state, args.dt)), args.precision,
                      "after 1 step")
         compile_s = time.perf_counter() - t0
     steps_s = []
     for _ in range(n_steps):
         t0 = time.perf_counter()
-        state = jax.block_until_ready(model.step(state, args.dt))
+        state = jax.block_until_ready(step(state, args.dt))
         steps_s.append(time.perf_counter() - t0)
     settings["dtypes_end"] = check_dtypes(state, args.precision, "at the end")
     if not state_all_finite(state):
