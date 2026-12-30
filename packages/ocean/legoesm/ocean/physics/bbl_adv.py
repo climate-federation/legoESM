@@ -34,8 +34,8 @@ This module implements the lat-lon C-grid family version (regular lat-lon +
 ORCA tripole, array layout ``(n_lat, n_lon, nlev)``) as pure JAX with STATIC
 unrolled level loops — jit/grad safe.  East-west periodicity: faces are built
 for column pairs ``(i, i+1)`` for ``i in 0..n_lon-2`` (interior faces only;
-on the tripole the cyclic halo columns are slaved by ``ew_cyclic_overlap``
-so the seam exchange is represented through the overlap, and on a regular
+after a step on the tripole the two copied columns of ``ew_cyclic_overlap``
+are filled, so the seam exchange is represented through them, and on a regular
 grid the wrap face is omitted — one face of ~360 at 1 deg, negligible and
 safe).  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
 Tellus; NEMO 5.0.2 ``TRA/trabbl.F90``.

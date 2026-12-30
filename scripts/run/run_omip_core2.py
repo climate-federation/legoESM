@@ -401,7 +401,7 @@ def _ew_overlap_fill(a: np.ndarray) -> np.ndarray:
 
     ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]`` along axis 1 (longitude).
     For ``(n_lat, n_lon)`` masks/bathy and ``(n_lat, n_lon, nlev)`` IC fields.
-    NumPy counterpart of the model's per-step ``_apply_ew_cyclic_overlap`` so
+    NumPy counterpart of ``cyclic_overlap.fill_copies``, so
     the static geometry/IC start consistent with the reconnected seam.
     """
     a = np.array(a, copy=True)
@@ -5339,7 +5339,7 @@ def _ice_apply_ew_overlap(ice_pytree):
     (same physical columns).
 
     The ocean model re-imposes this on ITS prognostic state at the end of
-    every step (``_apply_ew_cyclic_overlap``), but the ice state + response
+    every step (``cyclic_overlap.fill_copies``), but the ice state + response
     live in the HOST loop and were never projected (codex): the C-grid ice
     transport assumes regular period-``nx`` longitude wrap, off by one on an
     ORCA overlap grid, so the duplicated seam columns would drift apart step
@@ -7399,10 +7399,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(lon ~72.5E on eORCA1). The eORCA1 mesh marks the 2 cyclic "
                         "halo columns LAND, and the C-grid roll is period-nx (off by "
                         "one for an ORCA period-(nx-2) grid) -> a spurious wall + a "
-                        "drifting ~1 C SST/SSS seam stripe. Slaves the halo columns to "
-                        "their overlap partners each step (col0<-col[nx-2], "
-                        "col[nx-1]<-col1) + overlap-fills the mask/bathy/IC. "
-                        "ORCA-overlap-specific; do NOT use on a regular lat-lon grid. "
+                        "drifting ~1 C SST/SSS seam stripe. Steps the nx-2 real columns "
+                        "with their own period and fills the two copies afterwards "
+                        "(col0<-col[nx-2], col[nx-1]<-col1) + overlap-fills the "
+                        "mask/bathy/IC. Refused on a mesh without such copies "
+                        "(regular lat-lon, eORCA025 with the copies stripped). "
                         "Off = bit-exact legacy.")
     p.add_argument("--polar-filter", action=argparse.BooleanOptionalAction,
                    default=None,
@@ -11463,7 +11464,7 @@ def main() -> int:
                 # (codex: the C-grid ice advection wraps with period nx, off
                 # by one on the 2-point-overlap grid — without this the
                 # duplicated seam columns drift apart; the ocean does the same
-                # on its own state in _apply_ew_cyclic_overlap).  The RESPONSE
+                # on its own state at the end of its step).  The RESPONSE
                 # is slaved too (codex r2 #4): its halo-column stresses/fluxes
                 # feed the blended forcing at the physical seam next to the
                 # halo, so unslaved duplicates would diverge there as well.
