@@ -2,8 +2,8 @@
 
 Near the pole the cells of a lat-lon grid are so narrow that the explicit zonal part
 of the lateral tracer mixing breaks its limit ``nu dt / dx^2 <= 1/2`` (89.5 degrees at
-1 degree and 300 s: ``dx`` = 971 m).  With ``use_polar_filter`` the rows poleward of 45
-degrees in which that number can exceed 1/8
+1 degree and 300 s: ``dx`` = 971 m).  With ``use_polar_filter`` the rows in which
+that number can exceed 1/8
 
 * take no part in the explicit zonal mixing: the zonal faces are closed for ``K_h`` and
   ``K_bih``, and GM and Redi are off there, cross terms and ``K_33`` included, whole
@@ -43,9 +43,6 @@ from legoesm.ocean.physics.lateral_mixing.config import __param_spec__ as _SPEC
 # Explicit zonal mixing number a row may have; the limit is 1/2, the rest is left for
 # advection and the other explicit terms of the same step.
 _EXPLICIT_LIMIT = 0.125
-# Rows are looked at poleward of 45 degrees.  Nearer the equator the zonal number is less
-# than twice the meridional one, which stays explicit and sets the step there.
-NARROW_FROM_LAT = np.pi / 4
 
 
 def _top(cfg, scheme: str, name: str) -> float:
@@ -112,11 +109,18 @@ def largest_diffusivities(config) -> tuple[float, float]:
     return harmonic + max(skew) + along, biharmonic
 
 
+def may_be_narrow(grid, xp=np):
+    """Rows whose zonal mixing number is more than twice the meridional one: poleward of 45
+    degrees for square cells.  In the others the meridional mixing, which stays explicit,
+    sets the step.  Known from the grid alone."""
+    return 2.0 * (xp.asarray(grid.cos_lat) * grid.dlon) ** 2 < grid.dlat ** 2
+
+
 def _narrow(grid, dt, bounds, xp):
     """(rows that mix implicitly, dx^2 of every row); ``xp`` is numpy or jax.numpy."""
     dx2 = (xp.asarray(grid.cos_lat) * grid.radius * grid.dlon) ** 2
     number = (bounds[0] + 4.0 * bounds[1] / dx2) * dt / dx2
-    return (number > _EXPLICIT_LIMIT) & (xp.abs(xp.asarray(grid.lat)) >= NARROW_FROM_LAT), dx2
+    return (number > _EXPLICIT_LIMIT) & may_be_narrow(grid, xp), dx2
 
 
 def narrow_rows(config, grid, dt: float) -> np.ndarray:

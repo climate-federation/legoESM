@@ -372,6 +372,8 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     short = base._replace(polar_filter=base.polar_filter._replace(polar_filter_cutoff_lat_deg=85.0))
     np.testing.assert_array_equal(                      # the filter's cutoff has no say
         np.flatnonzero(narrow_rows(short, grid, _DT)), [0, 1, 2, 45, 46, 47])
+    fine = create_latlon_grid(48, 960)             # ten times finer along the rows only
+    assert narrow_rows(base, fine, _DT)[24 + 11]   # 43 degrees: 0.8 there, 0.03 to the north
     off = base._replace(polar_filter=base.polar_filter._replace(use_polar_filter=False))
     plain = LatLonCGridOceanModel(grid, model.z_coord, off)
     assert plain._mix_tracers_in_narrow_rows(state, _DT) is state
