@@ -457,6 +457,7 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
     accepted.  Non-vacuity: drop ``nc_from_aerosol`` from the deck's
     param_fixed and the gate reads False."""
     import copy
+    import importlib
     from types import SimpleNamespace
 
     import legoesm.atmosphere.physics.combined as combined
@@ -472,9 +473,17 @@ def test_the_cam6_tier3_deck_runs_aerosol_ccn_like_amip(monkeypatch):
         seen.append(combined.aerosol_ccn_active(cfg))
         return real(cfg, *a, **k)
     monkeypatch.setattr(combined, "make_physics", spy)
+    radiation = importlib.import_module("legoesm.atmosphere.physics.radiation")
+    rad_seen, build_radiation = [], radiation.make_radiation_physics
+
+    def rad_spy(*a, **k):
+        rad_seen.append(k.get("nc_from_aerosol", False))
+        return build_radiation(*a, **k)
+    monkeypatch.setattr(radiation, "make_radiation_physics", rad_spy)
     yml["spectral"] = dict(yml["spectral"], n_max=10)
     cfg = SimpleNamespace(mode="physics", training_core="spectral",
                           smoke=False, multi_step_hours=(6,), n_days=1)
     *_, params, mk, _loss, _dt = build_mode_components(cfg, yml)
     mk(params)
     assert seen and all(seen)
+    assert rad_seen and all(rad_seen)

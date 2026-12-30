@@ -283,3 +283,57 @@ def test_radiation_flags_aerosol_number_in_cloud(monkeypatch, nc_from_aerosol):
     assert seen["n_cloud_in_cloud"] is nc_from_aerosol
     if nc_from_aerosol:
         assert float(jnp.min(seen["n_cloud"])) > 1.0  # the CCN number, not the dead carry
+
+
+@pytest.mark.parametrize("nc_from_aerosol", [True, False])
+def test_spectral_radiation_reads_the_aerosol_number(monkeypatch, nc_from_aerosol):
+    """The spectral radiation hands the cloud optics the droplet number of the
+    microphysics' own fill.  It used to drop the switch without a word."""
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import isothermal_rest_state_spectral
+    from legoesm.atmosphere.physics.radiation import integration as rad_int
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    seen = {}
+
+    def _spy(**kw):
+        seen.update(kw)
+        raise _BackendReached
+
+    monkeypatch.setattr(rad_int, "_call_radiation_backend", _spy)
+    grid, sigma = create_gaussian_grid(8, dealiasing="quadratic"), create_sigma_coordinate(6)
+    shape = (grid.n_lat, grid.n_lon, 6)
+    state = isothermal_rest_state_spectral(
+        grid, sigma, T_init=280.0, p_s_init=1.0e5,
+        tracers={"q_v": jnp.full(shape, 5e-3), "q_c": jnp.full(shape, 1e-4)})
+    ncol = grid.n_lat * grid.n_lon
+    od = jnp.full((ncol, 6), 0.1 / 6)
+    ccn = jnp.linspace(0.05, 0.3, ncol)
+    fn = rad_int.make_radiation_physics(
+        RadiationConfig(scheme="rrtmgp", rrtmgp=RRTMGPConfig(include_clouds=True),
+                        diurnal_cycle=False),
+        model_type="spectral_pe", nc_from_aerosol=nc_from_aerosol)
+    # jax.checkpoint traces the call, so only shapes and flags are read here.
+    with pytest.raises(_BackendReached):
+        fn(state, grid, sigma, forcing={"aerosol_od": od, "aerosol_ccn_aod": ccn})
+    assert seen["n_cloud_in_cloud"] is nc_from_aerosol
+    assert (seen["n_cloud"] is not None) is nc_from_aerosol
+    if nc_from_aerosol:
+        assert seen["n_cloud"].shape == (ncol, 6)
+        with pytest.raises(ValueError, match="aerosol_od"):
+            fn(state, grid, sigma, forcing=None)
+        T = jnp.full((ncol, 6), 280.0)
+        got = rad_int._aerosol_droplet_number(
+            None, {"aerosol_od": od, "aerosol_ccn_aod": ccn}, T, 1e2 * T)
+        assert jnp.array_equal(got, specified_nc_field(od, (ncol, 6), ccn_aod=ccn))
+        assert float(got.max() / got.min()) > 1.5
+
+
+@pytest.mark.parametrize("model_type", ["nonhydrostatic", "plane", "mpas_nh"])
+def test_radiation_refuses_an_aerosol_number_it_cannot_read(model_type):
+    from legoesm.atmosphere.physics.radiation.integration import make_radiation_physics
+
+    with pytest.raises(ValueError, match="does not read the aerosol droplet number"):
+        make_radiation_physics(RadiationConfig(scheme="gray"), model_type=model_type,
+                               nc_from_aerosol=True)
