@@ -2236,6 +2236,21 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
 # Tracer tendency (single tracer)
 # =====================================================================
 
+def _for_the_vertical_solve(K33, z_coord):
+    """``K33`` such that the vertical solve moves the flux the explicit operator would.
+
+    Slopes and gradients of the operator use the distance of the reference levels, the
+    solve the true one, which is shorter above a partial bottom cell.  The same
+    diffusivity would move more there and break the balance with the off-diagonal part.
+    """
+    h = getattr(z_coord, "h_partial", None)
+    if h is None:
+        return K33
+    partial = z_coord.is_active[..., 1:] & (h[..., 1:] != z_coord.dz_ref[1:])
+    return K33 * jnp.where(
+        partial, 0.5 * (h[..., :-1] + h[..., 1:]) / z_coord.dz_half_ref, 1.0)
+
+
 def centred_redi_k33(S_x: jnp.ndarray, S_y: jnp.ndarray, kappa_Redi) -> jnp.ndarray:
     """Vertical diagonal ``kappa_Redi * S^2`` of the centred Redi tensor at the interfaces.
 
@@ -5668,7 +5683,8 @@ def compute_isoneutral_K33_latlon(
         S_x, S_y, _ = compute_isopycnal_slopes_latlon_cgrid(
             rho, mask, z_coord, jacobian, grid, cfg,
             T=T, S=S, eos_fn=eos_fn, rho_0=rho_0, g=g, eos=eos)
-        return centred_redi_k33(S_x, S_y, kappa_Redi) * mask[:, :, jnp.newaxis]
+        K_33 = centred_redi_k33(S_x, S_y, kappa_Redi)
+        return _for_the_vertical_solve(K_33, z_coord) * mask[:, :, jnp.newaxis]
     nlev = T.shape[-1]
     # K_33 is evaluated at the nlev-1 w-faces, so kappa_Redi is needed there.
     # The shared dispatch (``_kappa_center_uvw``) puts a 3-D interface kappa on
@@ -5695,7 +5711,7 @@ def compute_isoneutral_K33_latlon(
     K_33 = 0.25 * kappa_Redi_w * (
         tWx1 * S_Wx1 ** 2 + tWx2 * S_Wx2 ** 2 + tWx3 * S_Wx3 ** 2 + tWx4 * S_Wx4 ** 2
         + tWy1 * S_Wy1 ** 2 + tWy2 * S_Wy2 ** 2 + tWy3 * S_Wy3 ** 2 + tWy4 * S_Wy4 ** 2)
-    return K_33 * mask[:, :, jnp.newaxis]
+    return _for_the_vertical_solve(K_33, z_coord) * mask[:, :, jnp.newaxis]
 
 
 # =====================================================================

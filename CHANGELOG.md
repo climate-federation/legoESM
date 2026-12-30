@@ -101,9 +101,10 @@ All notable changes to legoESM. Format roughly follows
   its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
   explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and
   `slope_positions="nemo_native"` the solve took NEMO's slopes for a triad operator. Explicit operator and
-  implicit solve now share one definition per scheme. MPAS refuses the flag, which it ignored. The default
-  stays `False`. **Results change** only for the NEMO recipes `rest` and `eady` (triads); no committed run
-  card or production set-up combines the flag with `"centered"`.
+  implicit solve now share one definition per scheme, and the solve no longer mixes too much above partial
+  bottom cells, where it divided by a shorter distance than the operator. MPAS refuses the flag, which it ignored. The default
+  stays `False`. **Results change** for the NEMO recipes `rest` and `eady` and for triads with the flag
+  over partial bottom cells; no committed run card combines the flag with `"centered"`.
 
 - **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
   two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a

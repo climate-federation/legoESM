@@ -148,9 +148,7 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
 def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
     """Explicit and implicit form of ``K33 dT/dz`` agree in a short step of the model; a
-    form counted twice, or lost, would differ by the whole term.  The last two levels are
-    left out: above a partial bottom cell the explicit form divides by the distance of full
-    cells, the vertical solve by the true, shorter one, so it mixes more there."""
+    form counted twice, or lost, would differ by the whole term."""
     from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
         compute_isoneutral_K33_latlon)
     from legoesm.ocean.physics.vertical_mixing import (
@@ -184,11 +182,11 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
                                  min_water_column_m=conf.min_water_column_m)
     term = np.asarray(implicit_vertical_diffusion_ocean(
         s0.T.data, K33, dz, build_dz_half(dz), 1.0) - s0.T.data)
-    inner = active.copy()
-    inner[..., :-2] &= active[..., 2:]
-    inner[..., -2:] = False
-    assert np.abs(term[inner]).max() > 1e-9
-    assert np.abs((out[True] - out[False])[inner]).max() < 0.1 * np.abs(term[inner]).max()
+    deep = active & ~np.append(active[..., 1:], np.zeros((*active.shape[:2], 1), bool), -1)
+    for where in (active, deep):                # everywhere, and in the bottom cells
+        size = np.abs(term[where]).max()
+        assert size > 1e-9
+        assert np.abs((out[True] - out[False])[where]).max() < 0.02 * size
 
 
 @pytest.mark.parametrize("coef", [dict(K_h=1.0e3), dict(K_bih=1.0e13)])
