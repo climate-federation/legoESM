@@ -18,8 +18,13 @@ Recorded again since the first recording:
 * PR #2619, commit bd61a493dc: cloud ice is sedimented after the process rates, so
   ice formed in a step falls in that step, as CAM6 MG2 does (micro_mg2_0.F90
   2206-2209).  The two kk2000_cam6 configs, 12 arrays each, up to 188 times the
-  old array maximum.  One difference from CAM stays in the recorded frozen set:
-  homogeneously frozen droplets also sediment in that step (issue #3416).
+  old array maximum.
+* Issue #3416: without a snow number, droplets now freeze after sedimentation, as
+  CAM6 does (:2650-2672), so accretion and riming act on them first and none
+  freezes and falls in one step.  kk2000_cam6 configs, frozen set (precipitation
+  of one column 1.51e-3 -> 1.78e-3 kg m-2 s-1; droplet and ice numbers now follow
+  MG2's count); in the cold set only the freezing term of the qc budget, whose
+  smooth tail below 1e-200 became zero.
 * PR #2454 (q_sat cap without cancellation): round-off, up to 1.1e-11 of the maximum.
 * PR #2705: round-off, up to 7.5e-16, kk2000_cam6 configs.
 """
