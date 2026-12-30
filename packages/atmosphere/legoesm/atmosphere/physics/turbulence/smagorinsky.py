@@ -106,6 +106,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics._shared import (
     buoyancy_coefficient,
     exner_function,
+    ke_dissipation_heating,
     deardorff_stable_eddy_viscosity,
     lilly_buoyancy_factor,
     mixing_length,
@@ -124,7 +125,7 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (
     diagnostic_heat_flux_full,
     implicit_vertical_diffusion,
-    implicit_vertical_diffusion_theta,
+    implicit_vertical_diffusion_dse,
 )
 
 from legoesm.core.smooth import positive_part_c1, smooth_max, smooth_min, smoothstep_cubic
@@ -164,7 +165,7 @@ __physics_contract__ = {
         "boundary condition (a source/sink), so the resolved column budget is "
         "NOT closed. z increases upward; level index -1 is the surface."
     ),
-    "conserves": ["none"],
+    "conserves": ["moisture", "energy"],   # c_pd T + KE + L_v q against the surface fluxes
     # AD-safe (finite selected reverse-mode VJP via the double-where guard); NOT a
     # claim of a C1-smooth forward -- the Lilly-type cutoff is a non-C1 point at
     # Ri = Pr_t (the on-side sqrt ramp's slope diverges).
@@ -476,20 +477,21 @@ def smagorinsky_turbulence(
     # Heat BC carries the latent enthalpy correction (water at L(T) vs L_v).
     sflx_T = (shflx + latent_enthalpy_correction(lhflx, sflx_q, config.surface)) / constants.c_pd
 
-    # Apply implicit vertical diffusion.  Heat is mixed in θ-space so a
-    # dry adiabat stays neutral; momentum and moisture are conserved on
+    # Apply implicit vertical diffusion.  Heat is mixed as dry static
+    # energy: a dry adiabat stays neutral and mixing makes no energy; momentum and moisture are conserved on
     # adiabatic motion and use raw T-style diffusion.
     u_new = implicit_vertical_diffusion(u, K_half_m, rho, dz, dz_half, dt, sflx_u)
     v_new = implicit_vertical_diffusion(v, K_half_m, rho, dz, dz_half, dt, sflx_v)
-    T_new = implicit_vertical_diffusion_theta(
-        T, K_half_h, rho, dz, dz_half, p_full, dt, sflx_T,
+    T_new = implicit_vertical_diffusion_dse(
+        T, K_half_h, rho, dz, dz_half, z_full, dt, sflx_T,
     )
     q_new = implicit_vertical_diffusion(q_v, K_half_h, rho, dz, dz_half, dt, sflx_q)
 
     # Tendencies
     du_dt = (u_new - u) / dt
     dv_dt = (v_new - v) / dt
-    dT_dt = (T_new - T) / dt
+    # The kinetic energy the mixing and the surface stress take out returns as heat.
+    dT_dt = (T_new - T) / dt + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
     dq_v_dt = (q_new - q_v) / dt
 
     h_pbl = diagnose_pbl_height(T, q_v, u, v, p_full, z_full)

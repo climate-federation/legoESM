@@ -183,10 +183,9 @@ def implicit_vertical_diffusion_theta(
     the column enthalpy ``Σ ρ dz c_p T``, because the Exner function
     π = (p/p_ref)^κ relating T = π θ varies with height, so redistributing θ
     redistributes enthalpy unequally between layers.  This is an accepted
-    approximation here.  A strictly energy-conserving variant would instead
-    diffuse the dry static energy s = c_p T + g z (whose flux-form mixing
-    conserves ``Σ ρ dz s`` exactly); switching the diffused variable to DSE
-    is a validated follow-up, not done in this helper.
+    approximation here: its callers close the energy themselves, or should.
+    :func:`implicit_vertical_diffusion_dse` mixes dry static energy instead
+    and conserves ``Σ ρ dz c_p T``.
 
     This helper:
 
@@ -241,6 +240,34 @@ def implicit_vertical_diffusion_theta(
         theta, K_half, rho, dz, dz_half, dt, surface_flux_theta,
     )
     return theta_new * exner
+
+
+def implicit_vertical_diffusion_dse(
+    T: jax.Array,
+    K_half: jax.Array,
+    rho: jax.Array,
+    dz: jax.Array,
+    dz_half: jax.Array,
+    z_full: jax.Array,
+    dt: float,
+    surface_flux_T: jax.Array,
+) -> jax.Array:
+    """Implicit vertical diffusion of temperature via dry static energy.
+
+    Mixes ``s/c_p = T + g z/c_p``, which like potential temperature is uniform
+    on a dry adiabat.  The heights are fixed during the step, so the flux form
+    gives ``Σ ρ dz c_p (T_new - T) = dt * c_p * surface_flux_T`` to round-off:
+    mixing makes no energy (potential temperature does, the work against
+    buoyancy that no store pays for).  CAM's ``compute_vdiff`` and
+    ``holtslag_boville`` mix the same variable.
+
+    Arguments and return value as :func:`implicit_vertical_diffusion_theta`,
+    with the full-level heights ``z_full`` [m] in place of the pressure.
+    """
+    s_over_cp = T + constants.g * jnp.asarray(z_full, T.dtype) / constants.c_pd
+    s_new = implicit_vertical_diffusion(
+        s_over_cp, K_half, rho, dz, dz_half, dt, surface_flux_T)
+    return T + (s_new - s_over_cp)
 
 
 def diagnostic_heat_flux_full(
