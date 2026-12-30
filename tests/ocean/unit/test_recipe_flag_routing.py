@@ -65,7 +65,8 @@ def test_the_vertical_part_of_redi_is_implicit_where_the_model_can():
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
 
     assert nemo_match_tripole_model_config().gm_redi.implicit_K33
-    assert CoupledESMDriver._build_tripole_ocean_config(None).gm_redi.implicit_K33
+    coupled = CoupledESMDriver._build_tripole_ocean_config(None)
+    assert coupled.gm_redi.implicit_K33 and coupled.implicit_vertical_mixing
     assert not nemo_match_tripole_model_config(
         NEMOMatchTripoleRecipeConfig(implicit_vertical_mixing=False)).gm_redi.implicit_K33
     assert not nemo_match_mpas_model_config().gm_redi.implicit_K33

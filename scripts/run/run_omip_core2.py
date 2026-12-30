@@ -336,6 +336,11 @@ def _validate_omip_redi_selection(redi_coefficient, gm_slope_positions,
             raise ValueError("Redi/native slope selections require enabled tripole GM/Redi")
     if gm_slope_positions is not None and gm_slope_scheme != "nemo_iso_lap":
         raise ValueError("gm_slope_positions requires gm_slope_scheme='nemo_iso_lap'")
+    if gm_slope_scheme == "nemo_iso_lap" and gm_slope_positions != "nemo_native":
+        raise ValueError(
+            "gm_slope_scheme='nemo_iso_lap' needs gm_slope_positions='nemo_native': this "
+            "operator leaves the vertical part of Redi to the implicit vertical solve, which "
+            "has no term that matches the 'mode_b' slopes")
     if redi_aht0 is not None and redi_coefficient != "nemo21":
         raise ValueError("redi_aht0 requires redi_coefficient='nemo21'")
     if redi_coefficient == "nemo21":
@@ -1904,6 +1909,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
         # --prescribed-flow: GM bolus is parameterized advection the lever
         # cannot pin, and the model constructor rejects the combination.
         no_gm_redi=no_gm_redi,
+        implicit_vertical_mixing=True,      # see below; GM/Redi follows it
         dz_ref_override=dz_ref_override,
         # KPP boundary-layer-depth override (Ri_crit / Cv): None reproduces the
         # default KPPConfig byte-for-byte; a custom VerticalMixingConfig shoals

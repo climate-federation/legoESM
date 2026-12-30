@@ -361,3 +361,29 @@ class TestGMOperatorFlags:
             monkeypatch)
         with pytest.raises(SystemExit, match="tripole only"):
             main()
+
+
+def test_the_forced_latlon_ocean_asks_for_the_implicit_solve_at_set_up(monkeypatch):
+    """``_create_setup`` puts the vertical part of Redi where the vertical mixing is; this
+    driver used to switch the implicit solve on only afterwards, which left Redi explicit."""
+    from scripts.run import run_omip, run_omip_core2
+
+    class Seen(Exception):
+        pass
+
+    def spy(*args, **kw):
+        raise Seen(kw["implicit_vertical_mixing"])
+
+    monkeypatch.setattr(run_omip, "_create_setup", spy)
+    with pytest.raises(Seen, match="True"):
+        run_omip_core2.build_latlon_bathy(75, 5900.0, "unused.nc")
+
+
+def test_the_nemo_operator_needs_its_own_slopes():
+    from scripts.run.run_omip_core2 import _validate_omip_redi_selection as check
+    common = (None, "nemo_iso_lap", False, None, False, None)
+    with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
+        check(common[0], None, *common[1:])
+    with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
+        check(common[0], "mode_b", *common[1:])
+    check(common[0], "nemo_native", *common[1:])
