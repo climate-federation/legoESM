@@ -2014,17 +2014,18 @@ def _make_mpas_turbulence(
                 _w_bulk = 1.0 - _fl
                 _hb_sh = _hb_lh = _hb_ev = 0.0
                 _hb_ev_fr = None
-            _wh = forcing.get("water_heat_hb")
+            _wh, _rain_c = forcing.get("water_heat_hb"), forcing.get("rain_heat_capacity")
+            if scheme_name in ("icon_vdiff", "icon_tmx") and not (_wh is None and _rain_c is None):
+                raise ValueError(
+                    f"{scheme_name} cannot take forcing['water_heat_hb'] / ['rain_heat_capacity']: "
+                    "it heats the air by surface fluxes of its own or by the reported one, which "
+                    "holds neither, so this heat would be lost.")
             if _wh is not None:
                 # with the ice/lake handback, or from the driver over a prescribed sea
-                if icon_vdiff:
-                    raise ValueError("icon_vdiff cannot take forcing['water_heat_hb']: it solves "
-                                     "its surface fluxes from conductances")
                 _hb_wh = jnp.asarray(_wh, dtype=q_sfc.dtype).reshape(nCells)
             # c_w x rain [W/m2/K of the cell] of the rain whose heat the land's flux and
             # ``water_heat_hb`` charge: taken from the layers it falls through (after the
             # solve), so only the lowest layer's own share stays in the heat boundary.
-            _rain_c = forcing.get("rain_heat_capacity")
             if _rain_c is not None:
                 _rain_above, _rain_dT = falling_rain_heating(
                     T_col, p_half_col[:, 1:] - p_half_col[:, :-1],

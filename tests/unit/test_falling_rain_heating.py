@@ -126,3 +126,22 @@ def test_the_turbulence_takes_the_rains_heat_from_the_layers_once(scheme, monkey
                                    rtol=1e-10, atol=1e-10, err_msg=name)
     assert (np.asarray(b.dT_dt.data[:, -1] - a.dT_dt.data[:, -1]) > 0.0).all()     # spared
     assert (np.asarray(b.dT_dt.data[:, :-1] - a.dT_dt.data[:, :-1]).min(1) < 0.0).all()
+
+
+def test_only_rain_of_this_step_fell_through_the_air():
+    """The land tells the air the rain that entered the soil; water that drips off the leaves
+    enters it too, and the air pays its heat, but it did not fall through the layers."""
+    from legoesm.land.canopy.interception import InterceptionConfig
+    from tests.unit import test_rain_heat_from_air_to_river as land_case
+    cfg = land_case._CFG._replace(interception=InterceptionConfig())
+    s = land_case._ground(cfg, np.arange(2), 0.0)._replace(W_canopy=jnp.full(2, 2.0))
+    T, q = jnp.full(2, T0 + 22.0), jnp.full(2, 0.008)
+    c_w = cfg.thermal.C_water_vol / constants.rho_water
+    heat = {}
+    for rain in (0.0, 2.0e-3):
+        new, r, _, d = land_case._land(s, T, q, rain, cfg, None)
+        assert not np.asarray(d.held).any() and float(new.W_canopy.max()) < 0.5       # it dripped
+        assert np.asarray(new.theta_soil[:, 0] > s.theta_soil[:, 0]).all()
+        heat[rain] = np.asarray(d.rain_heat_capacity)
+    assert (heat[0.0] == 0.0).all()
+    assert (heat[2.0e-3] > 0.2 * c_w * 2.0e-3).all() and (heat[2.0e-3] <= c_w * 2.0e-3).all()

@@ -18118,12 +18118,13 @@ class ModelDriver:
         # it gets the land's fluxes.  Where the energy fixer takes the water's mass at 0 degC.
         # Beside it c_w x rain [W/m2/K]: the turbulence takes the rain's heat from the
         # layers it falls through.
+        _own_sfc_heat = cfg.turbulence in ("icon_vdiff", "icon_tmx")     # no such boundary
         _sea_water_heat = _sea_rain = _sea_heat_core = None
         _swh_ck, _srn_ck, _lrn_ck = (_lw_ck.pop(k, None) for k in _WATER_HEAT_KEYS)
         if _land_rain_cells is not None and _lrn_ck is not None:
             _land_rain_cells = jnp.asarray(_lrn_ck, _land_rain_cells.dtype).reshape(-1)
         if (_land_ml_on and _native_land_fluxes and _sst_forcing and _hb_fn is None
-                and self.sea_is_outside and not _icon_vdiff and cfg.dycore.energy_fixer):
+                and self.sea_is_outside and not _own_sfc_heat and cfg.dycore.energy_fixer):
             from legoesm.coupler import ocean_forcing
             _sea_dt = self.state.T.data.dtype
             _sea_water_heat, _sea_rain = (
@@ -18888,7 +18889,7 @@ class ModelDriver:
                     _forcing["evap_land_frozen"] = _land_evap_frozen_cells
                     if _sea_water_heat is not None:
                         _forcing["water_heat_hb"] = _sea_water_heat
-                    if _land_rain_cells is not None and not _icon_vdiff:
+                    if _land_rain_cells is not None and not _own_sfc_heat:
                         _forcing["rain_heat_capacity"] = _f_land_cells * _land_rain_cells + (
                             0.0 if _sea_rain is None else _sea_rain)
                     if _ice_sheet_bulk_w is not None:

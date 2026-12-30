@@ -2332,7 +2332,9 @@ def _step_multilayer_land_impl(
             snow_ground_heat_applied = snow_ground_heat_applied + _air_heat
             surface_out = surface_out._replace(rain_heat_capacity=(
                 config.thermal.C_water_vol / rho_w * jnp.maximum(_water_in, 0.0)
-                * jnp.maximum(infil_rain, 0.0) / jnp.maximum(_on_top, 1.0e-12)
+                * jnp.maximum(
+                    # not dew or old drip off the leaves: they did not fall through the air
+                    jnp.minimum(infil_rain, precip_rain), 0.0) / jnp.maximum(_on_top, 1.0e-12)
             ), runoff_heat=(
                 _drained + snow_drainage_heat
                 - constants.L_f * snow_drainage  # latent-ok: reference energy definition
