@@ -822,9 +822,9 @@ def exposure(shares):
 
 
 def evaluate(cfg, out, stop_at=np.inf):
-    """One free run over all years with the default and the fitted parameters side by side, scored against every stream of
-    ``COMPARED``, used by the fit or not. A tower sees far less than a model cell: compare the two arms, not the level.
-    It is hourly, after a daily fit as well."""
+    """One free run over all years with the default parameters (those of a run without the fit's file, not where the fit starts) and
+    the fitted ones side by side, scored against every stream of ``COMPARED``, used by the fit or not. A tower sees far less than
+    a model cell: compare the two arms, not the level. It is hourly, after a daily fit as well."""
     ex, fitted = Experiment(cfg), np.load(out / 'parameters.npz')
     require_same_plants(fitted, ex)
     years, places = range(cfg['first_year'], cfg['last_year'] + 1), fitted['place']

@@ -124,6 +124,11 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x, default))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
+    # Leaf life starts close to its lower limit in most plants; the network must still be able to move it, and nothing else with it.
+    life = jax.grad(lambda delta: jnp.sum(T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta, default)['parameters']['leaf_lifespan']))(jnp.zeros((9, len(T.PARAMETERS + T.INITIAL_POOLS))))
+    (lo, hi), v, column = T.__param_spec__['CarbonConfig']['params']['leaf_lifespan']['bounds'], values['parameters']['leaf_lifespan'], T.PARAMETERS.index('leaf_lifespan')
+    np.testing.assert_allclose(life[:, column], (v - lo) * (hi - v) / (hi - lo), rtol=1e-9)
+    assert life[:, column].min() > .04 and np.all(np.delete(life, column, axis=1) == 0)                             # [years] per unit of the network's output
 
 
 def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
