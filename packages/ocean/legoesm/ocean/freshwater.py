@@ -453,7 +453,7 @@ def normalize_freshwater_net(
     return F_fw - F_mean * mask
 
 
-def remove_global_water_mean(F_eta, fw, rho_0: float, normalize):
+def remove_global_water_mean(F_eta, fw, rho_0: float, normalize, closure: str):
     """``normalize_freshwater``: ``F_eta`` [m/s] minus the area mean of the water
     that ocean AND ice receive together.
 
@@ -472,12 +472,18 @@ def remove_global_water_mean(F_eta, fw, rho_0: float, normalize):
 
     Without ``fw.ice_mass_rate`` the ocean alone is balanced.  ``normalize``
     removes the area mean of its argument (the core's own reduction).
+
+    ``virtual_salt_flux`` keeps the mean of its own salt flux
+    (:func:`normalized_virtual_salt_flux`): ice water in, restoring out (#3434).
     """
-    growth = getattr(fw, "ice_mass_rate", None)
-    if growth is None:
+    if closure == "real_freshwater":
+        extra, sign = getattr(fw, "ice_mass_rate", None), 1.0
+    else:
+        extra, sign = getattr(fw, "restoring", None), -1.0
+    if extra is None:
         return normalize(F_eta)
-    growth = jnp.asarray(growth) / rho_0
-    return normalize(F_eta + growth) - growth
+    extra = sign * jnp.asarray(extra) / rho_0
+    return normalize(F_eta + extra) - extra
 
 
 _DEN_FLOOR = 1.0e-10   # empty-domain denominator floor [shared by both means]

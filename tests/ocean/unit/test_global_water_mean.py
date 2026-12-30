@@ -42,13 +42,13 @@ def _cgrid():
     return LatLonCGridOceanModel(g, z, cfg), rest_state_latlon_cgrid_ocean(g, z, land_lat_threshold=90.0), cfg, z, g.area_T
 
 
-def _mpas():
+def _mpas(closure="real_freshwater"):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
     from legoesm.ocean.init_mpas import rest_state_mpas_ocean
     from legoesm.ocean.mpas_config import MPASOceanConfig
     mesh, z = create_voronoi_mesh(2), create_ocean_z_star(4, H_max=400.0)
-    cfg = MPASOceanConfig(freshwater_closure="real_freshwater", normalize_freshwater=True,
+    cfg = MPASOceanConfig(freshwater_closure=closure, normalize_freshwater=True,
                           use_conservation_fixer=False, fix_volume=False)
     return MPASOceanModel(mesh, z, cfg), rest_state_mpas_ocean(mesh, z), cfg, z, mesh.areaCell
 
@@ -90,12 +90,25 @@ def test_ocean_and_ice_together_keep_their_water(core, term):
     assert abs(heat - mean((rivers - freeze - removed) * sst)) < 1e-5 * scale * np.abs(sst).max()
 
 
+def test_the_virtual_salt_option_keeps_its_own_mean():
+    """Its salt flux is normalised with the ice water and without the restoring."""
+    model, st, cfg, _, area = _mpas("virtual_salt_flux")
+    w = np.asarray(area * st.land_mask.data)
+    x = jnp.asarray(np.random.default_rng(0).random(w.shape))
+    freeze, rest = 3e-5 * x**2, 5e-5 * (x - 0.3)
+    s1 = model.step(st, DT, freshwater=FreshwaterForcing(
+        0 * x, 0 * x, 0 * x, -freeze, rest, ice_mass_rate=freeze))
+    gained = np.sum(w * np.asarray(s1.eta.data - st.eta.data)) * cfg.rho_0 / w.sum() / DT
+    np.testing.assert_allclose(gained, np.sum(w * np.asarray(rest)) / w.sum(), rtol=1e-6)
+
+
 def test_ice_mass_rate_is_the_change_of_ice_snow_and_ponds():
     cfg = SeaIceConfig()
     old = init_dynamic_ice_state((2, 3))
     new = old._replace(**{k: getattr(old, k).replace(data=jnp.full((2, 3), v)) for k, v in dict(
         h_ice=2.0, concentration=0.5, h_snow=0.3, pond_area=0.2, pond_depth=0.1).items()})
     sea = jnp.asarray([[1.0, 1.0, 0.0]] * 2)
+    new = new._replace(h_ice=new.h_ice.replace(data=jnp.where(sea > 0, 2.0, jnp.nan)))
     want = 0.5 * (2.0 * cfg.rho_ice + 0.3 * cfg.snow.rho_snow + 0.02 * constants.rho_water)
     np.testing.assert_allclose(ice_mass_rate(old, new, cfg, sea, 10.0), want / 10.0 * sea, rtol=1e-6)
 

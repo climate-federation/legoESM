@@ -8327,7 +8327,8 @@ class LatLonCGridOceanModel:
                 F_slow_eta = remove_global_water_mean(
                     F_slow_eta, freshwater, _cfg_b.rho_0,
                     lambda F: normalize_freshwater_net(
-                        F, _g_eta.area_T, state.land_mask.data))
+                        F, _g_eta.area_T, state.land_mask.data),
+                    _cfg_b.freshwater_closure)
             # barotropic_forcing_centred (#1226 item 3; NEMO ln_bt_fw=.FALSE.,
             # dynspg_ts.F90:415-421 ssh_frc = ((emp+emp_b) -
             # (rnf+rnf_b))/(2*rho0)): centre ONLY this eta/barotropic channel — NEMO's

@@ -343,9 +343,11 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
             pond = area.data * (ice.pond_depth.data + (0.0 if lid is None else lid.data))
         return ice_water_content(
             ice.h_ice.data, ice.concentration.data, ocean_mask,
-            h_snow=None if snow is None else snow.data, h_pond=pond, rho_ice=ice_config.rho_ice, rho_snow=ice_config.snow.rho_snow)
+            h_snow=None if snow is None else snow.data, h_pond=pond,
+            rho_ice=ice_config.rho_ice, rho_snow=ice_config.snow.rho_snow)
 
-    return (mass(new_ice) - mass(old_ice)) / dt
+    # where, not a product: a NaN on land must not reach the global mean
+    return jnp.where(ocean_mask > 0.0, (mass(new_ice) - mass(old_ice)) / dt, 0.0)
 
 
 def omip_sea_ice_surface_forcing(
