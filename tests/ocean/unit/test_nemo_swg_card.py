@@ -245,10 +245,12 @@ def test_parameterisation_keeps_shipped_card_digest_byte_identical(card):
     # this card: 20 wind-driven steps give the same bits as at that commit, and
     # the digest without the configuration is unchanged.  That pin,
     # fe1af39bae2bbbc0, is the old digest with gamma = 6.32751549451471.
+    # 2026-12-30: frictional_heating=False joined the printed configuration
+    # (before: 5a8f24014abca03f); no other field moved.
     cfg = card.recipe.model_config
     assert cfg.nemo_qsr_stage3_kmm_source_association is True
     assert cfg.vmix_eos_use_config_rho0 is True
-    assert _card_digest(card) == "5a8f24014abca03f"
+    assert _card_digest(card) == "e6f5df671d47acdc"
 
     def digest_with_gamma(gamma):
         mixing = cfg.physics.vertical_mixing
