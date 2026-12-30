@@ -158,7 +158,7 @@ def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     um = state.u_mask.data.at[j, i + 1].set(0.0)      # wall to the eastern neighbour
     h = jnp.broadcast_to(jnp.asarray(z.dz_ref), T.shape)
     dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
-                                  z, h, (um, state.v_mask.data))
+                                  z, h, (um, state.v_mask.data), DT)
     assert float(jnp.abs(dT[j, i - 1]).min()) > 0.0
     for closed in (i + 1, int(grid.fold.perm_T[i])):
         assert float(jnp.abs(dT[j, closed]).max()) == 0.0

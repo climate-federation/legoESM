@@ -97,6 +97,7 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+<<<<<<< HEAD
 - **The lat-lon ocean keeps heat and salt over topography; results change.** Two
   repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
   form with the layer thickness and the masks of each level, on the lat-lon and
@@ -113,6 +114,16 @@ All notable changes to legoESM. Format roughly follows
   MPAS OMIP cards and the coupled model (`K_h` = `K_bih` = 0, no polar filter).
   `use_polar_filter` now refuses a prognostic eddy energy, the Veros triad weights and
   `slope_scheme="nemo_iso_lap"`.
+=======
+- **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
+  two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
+  top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.
+  `solve_richards` now takes the ground's evaporation at the humidity of the end of the step, together
+  with the water (`evap_slope`, `T_top`, from the canopy's own `E_bare_slope`); the difference in latent
+  heat goes to the sensible heat like any demand the soil does not meet. Water and energy close as
+  before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
+  dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
+>>>>>>> origin/main
 
 - **Turbulence schemes `louis`, `clubb_lite` and `smagorinsky` keep the energy of the column (#3384).** They
   took kinetic energy from the wind and returned no heat, and mixed potential temperature, which makes or

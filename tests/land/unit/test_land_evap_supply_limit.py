@@ -292,8 +292,10 @@ def test_moist_subsoil_keeps_capillary_supply():
     # 1.1902491546432858: midpoint weights gave the dry top layer too many roots,
     # and putting them back gives 1.0037625236539696 again.  Leaf capacity that falls
     # with the leaf area above (#3179; its parent gives 1.1902491546432858): less
-    # transpiration, 1.1824479806085142.
-    assert abs(et - 1.1824479806085142) < 1e-6 * et, et
+    # transpiration, 1.1824479806085142.  The ground's evaporation at the pore humidity of
+    # the end of the step (#3349; its parent gives 1.1824479806085142), 1.1743680505606255:
+    # steps of 300 s and 100 s give 1.1748 and 1.1750 with it, 1.1745 and 1.1749 without.
+    assert abs(et - 1.1743680505606255) < 1e-6 * et, et
     assert np.abs(res).max() < 1e-10
 
 
