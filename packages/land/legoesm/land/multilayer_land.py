@@ -2153,15 +2153,16 @@ def _step_multilayer_land_impl(
                 # T_freeze reference
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
-            # Water counts from 0 degC, as for the air and the ocean.  Rain enters at the
-            # air's temperature, melt water and the pond at 0 degC; the ground's evaporation
+            # Water counts from 0 degC, as for the air and the ocean.  Rain and the pond enter
+            # at the air's temperature (the pond holds no heat of its own: the air pays when
+            # the water goes into the soil), melt water at 0 degC; the ground's evaporation
             # and the roots take water at the temperature of its layer, drainage at that of
             # the lowest.  Water the dry floor supplied (refill) went through no surface.
             # Only what crosses the surface on balance counts: water that evaporates from a
             # pond or from this step's rain was never in the soil and takes no heat from it.
-            _rain_in = jnp.maximum(infil_rain, 0.0) * dt
-            _on_top = _rain_in + melt_rate * dt + state.surface_water * rho_w
-            _rain_heat = _rain_in * (
+            _as_air = jnp.maximum(infil_rain, 0.0) * dt + state.surface_water * rho_w
+            _on_top = _as_air + melt_rate * dt
+            _top_heat = _as_air * (
                 jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)
             _drawn = rho_w * (dt * sink * dz - richards_out.refill_roots)           # kg/m2
             T_soil_new, _moved_sensible, _drained = add_moved_water_heat(
@@ -2170,7 +2171,7 @@ def _step_multilayer_land_impl(
                                      - jnp.sum(richards_out.refill_roots, axis=-1)),
                 _drawn,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt,
-                offered=(_on_top, _rain_heat))
+                offered=(_on_top, _top_heat))
             # What came with the rain and left with the vapour the air pays or gets, in this
             # step; what drained goes to the river, with the pack's share of the runoff.
             # Sign: + = into the soil, SH + = up.

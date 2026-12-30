@@ -22,6 +22,7 @@ from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, add_moved_water_heat, soil_layer_enthalpy)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+from legoesm.thermo import saturation_specific_humidity
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"),
@@ -55,11 +56,11 @@ def _weather(rain, T_air=290.0):
         cos_zenith=0.6 * o, co2_ppmv=400 * o, has_radiation=o, has_precipitation=o)
 
 
-def _step(s, rain):
+def _step(s, rain, **air):
     """New state, and what the land gains less what air and river say [J/m2]."""
     dz = jnp.asarray(make_soil_grid(_GRID).dz)
     n, r, _, d = step_multilayer_land_with_diagnostics(
-        s, _weather(rain), _CFG, 1.0, _DT, lat=jnp.full(_N, 0.4))
+        s, _weather(rain)._replace(**air), _CFG, 1.0, _DT, lat=jnp.full(_N, 0.4))
 
     def energy(s):          # liquid water at 0 degC = 0
         soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, _CFG.hydraulics, _CFG.thermal)
@@ -101,14 +102,30 @@ def test_the_air_pays_the_heat_of_the_rain():
     c_w = _CFG.thermal.C_water_vol / _RHO
     warm, gained, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.full(2, 34.0)))
     cold, nothing, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.zeros(2)))
-    np.testing.assert_allclose(gained, c_w * 2.0 * 17.0, rtol=1e-4)
-    np.testing.assert_allclose(nothing, 0.0, atol=1.0)
+    # 1e-4 kg/m2 of the inflow count at the top layer's temperature (smoothed onset)
+    np.testing.assert_allclose(gained, c_w * 2.0 * 17.0, rtol=0, atol=c_w * 1e-4 * 40.0)
+    np.testing.assert_allclose(nothing, 0.0, atol=c_w * 1e-4 * 40.0)
     assert (warm[:, 0] > cold[:, 0]).all() and warm[0, 0] < 310.0 and warm[1, 0] > 280.0
     # a pond that evaporates while nothing crosses the soil's surface leaves the soil alone
     same, nothing, drained = add_moved_water_heat(
         T, theta, theta, jnp.zeros(2), *args[4:], offered=(jnp.full(2, 5.0), jnp.zeros(2)))
     np.testing.assert_allclose(same, T, rtol=0, atol=1e-12)
     np.testing.assert_allclose(jnp.stack([nothing, drained]), 0.0, atol=1e-9)
+
+
+def test_a_pond_enters_the_soil_at_the_airs_temperature():
+    """A calm night with soil, sky and saturated air at 17 degC and 5 kg/m2 on top: the pond
+    soaks in without cooling the soil, as water of 0 degC would, and the budget closes."""
+    o = jnp.ones(_N)
+    night = dict(sw_down=0 * o, cos_zenith=0 * o, lw_down=constants.sigma_sb * 290.0**4 * o,
+                 q_lowest=saturation_specific_humidity(290.0 * o, 1e5 * o))
+    s = init_multilayer_land_state(_N, _CFG, T_init=290.0, theta_init=0.25)
+    pond = seed_snow_layers(s._replace(surface_water=jnp.full(_N, 5e-3)), _CFG)
+    (dry, _), (wet, (left, *_)) = (
+        _step(x, 0.0, **night) for x in (seed_snow_layers(s, _CFG), pond))
+    assert (wet.surface_water < 4e-3).all()                                 # it soaks in
+    np.testing.assert_allclose(left, 0.0, atol=1e-3)
+    assert float(jnp.abs(wet.T_soil - dry.T_soil).max()) < 0.3
 
 
 def test_sensible_heat_is_differentiable_in_the_rain():
