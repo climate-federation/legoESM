@@ -718,8 +718,11 @@ def resort_precipitation(forcing, config):
 
     The sum stays.  ``heat`` [W/m2, positive up] is the heat of fusion of what changed: rain
     that becomes snow gives it to the air, snow that becomes rain takes it, so that air and
-    land together keep their energy.  KNOWN DIFFERENCE: the corners of the ramp are rounded
-    (``rain_snow_split_width`` w of the ramp: at most w/8 of the precipitation, there)."""
+    land together keep their energy.  The heat that snow colder or rain warmer than 0 degC
+    carries is booked as for precipitation the air delivers in that form (the change: up to
+    0.017 W/m2 in any latitude belt over 1979).  KNOWN DIFFERENCE: the corners of the ramp
+    are rounded (``rain_snow_split_width`` w of the ramp: at most w/8 of the precipitation,
+    there)."""
     if config.rain_snow_split == "air":
         return forcing, None
     if config.rain_snow_split != "clm5":

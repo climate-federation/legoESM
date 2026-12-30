@@ -72,11 +72,15 @@ def test_as_delivered_by_default_and_unknown_refused():
         resort_precipitation(f, cfg._replace(rain_snow_split="clm4"))
 
 
-def test_the_step_takes_the_sorted_snow_and_gives_the_fusion_heat_to_the_air():
+@pytest.mark.parametrize("max_iters", [60, 1])
+def test_the_step_takes_the_sorted_snow_and_gives_the_fusion_heat_to_the_air(max_iters):
     """Spruce at 0.5 K with little snow in its rain, bare ground at 1.5 K, and a column whose
     wind is broken (held).  The step is that with the sorted snow as forcing, and the air gets
-    the heat of fusion of the change on top, held or not: nothing else differs."""
+    the heat of fusion of the change on top: nothing else differs.  So the budgets of the step
+    (test_plant_types.py: solved, fallback) hold here too.  With one iteration the canopies are
+    not solved and take the fallback."""
     on = _snowy(2)._replace(rain_snow_split="clm5")
+    on = on._replace(surface_scheme=on.surface_scheme._replace(max_iters=max_iters))
     lp = _lp(2, _surface(({_SPRUCE: 1.0}, {_BARE: 1.0}, {_BARE: 1.0})))
     s = seed_snow_layers(_start(on, 272.0, snow=20.0), on)
     f = _COLD._replace(T_lowest=constants.T_freeze + jnp.array([0.5, 1.5, 0.5]), precip_total=jnp.full(3, 4e-4),
@@ -87,6 +91,7 @@ def test_the_step_takes_the_sorted_snow_and_gives_the_fusion_heat_to_the_air():
     np.testing.assert_allclose(heat, constants.L_f * np.array([2e-4, -2e-4, 3e-4]), rtol=1e-9)
     (s1, r1, _, d1), (s0, r0, _, _) = step(f, on), step(by_hand, on._replace(rain_snow_split="air"))
     assert np.asarray(d1.held).tolist() == [False, False, True]
+    assert bool(d1.fallback[0]) == (max_iters == 1)
     np.testing.assert_allclose(r1.shflx - r0.shflx, heat, rtol=1e-9)
     for a, b in ((s1, s0), (r1._replace(shflx=0.0), r0._replace(shflx=0.0))):
         jax.tree.map(np.testing.assert_array_equal, a, b)
