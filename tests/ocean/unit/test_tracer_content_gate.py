@@ -208,20 +208,23 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor, slot):
         T = (15.0 * np.exp(-depth / 900.0) + 1.0 + 1.5 * np.sin(np.arange(shape[1]))[:, None]
              * np.exp(-depth / 900.0) + 0.4 * np.arange(shape[0])[:, None, None])
         s0 = state._replace(T=state.T.replace(data=jnp.asarray(np.where(active, T, 0.0))),
-                            S=state.S.replace(data=jnp.full(shape, 35.0)))
-        out[implicit] = np.asarray(model(zc).step(s0, 1.0).T.data)
+                            S=state.S.replace(data=jnp.asarray(np.where(active, 38.0 - 0.2 * T, 0.0))))
+        s1 = model(zc).step(s0, 1.0)
+        out[implicit] = {x: np.asarray(getattr(s1, x).data) for x in "TS"}
     K33 = compute_isoneutral_K33_latlon(
         s0.T.data, s0.S.data, s0.eta.data, s0.H_bathy.data, model(zc).grid, zc,
         conf.gm_redi, eos=conf.eos, eos_linear=conf.eos_linear, mask=s0.land_mask.data)
     dz = compute_layer_thickness(s0.eta.data, s0.H_bathy.data, zc,
                                  min_water_column_m=conf.min_water_column_m)
-    term = np.asarray(implicit_vertical_diffusion_ocean(
-        s0.T.data, K33, dz, build_dz_half(dz), 1.0) - s0.T.data)
     deep = active & ~np.append(active[..., 1:], np.zeros((*active.shape[:2], 1), bool), -1)
-    for where in (active, deep) if floor else (active,):        # and in the bottom cells
-        size = np.abs(term[where]).max()
-        assert size > 1e-9
-        assert np.abs((out[True] - out[False])[where]).max() < 0.02 * size
+    for x in "TS":
+        q = getattr(s0, x).data
+        term = np.asarray(implicit_vertical_diffusion_ocean(
+            q, K33, dz, build_dz_half(dz), 1.0) - q)
+        for where in (active, deep) if floor else (active,):    # and in the bottom cells
+            size = np.abs(term[where]).max()
+            assert size > 1e-9
+            assert np.abs((out[True][x] - out[False][x])[where]).max() < 0.02 * size
 
 
 @pytest.mark.parametrize("coef", [dict(K_h=1.0e3), dict(K_bih=1.0e13)])
