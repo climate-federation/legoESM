@@ -211,7 +211,7 @@
     "mass_rel_max": 2.161469361178946e-15,
     "energy_rel_max": 4.408856183269109e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=f8848e3752",
+    "variant": "C12L8 cfg=4c96cad159",
     "energy_component_rel_max": [
      1.6794210840767198e-12,
      4.408856183269109e-08,
@@ -246,7 +246,7 @@
     "mass_rel_max": 1.5288089774272975e-15,
     "energy_rel_max": 4.4301831100295395e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=9e32d55a2d",
+    "variant": "36x72L8 cfg=d9da4efcb8",
     "energy_component_rel_max": [
      2.172650706051793e-12,
      4.4301831100295395e-08,
@@ -310,7 +310,7 @@
     "mass_rel_max": 3.881401877914853e-15,
     "energy_rel_max": 3.6202825106233635e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-    "variant": "T21L20 cfg=6b18c03811"
+    "variant": "T21L20 cfg=7e87343ea5"
    },
    "note": "exact dry total energy, closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -331,7 +331,7 @@
     "mass_rel_max": 5.822102816872272e-16,
     "energy_rel_max": 3.810823997915005e-16,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=5f0601280b"
+    "variant": "ico4L20 cfg=7d96a693e8"
    },
    "note": "exact dry total energy (K + c_v T + g z), closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -385,7 +385,7 @@
     "mass_rel_max": 2.046007817962294e-15,
     "energy_rel_max": 3.034494967008945e-15,
     "solver": "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-    "variant": "20x4x20 cfg=21169f873e"
+    "variant": "20x4x20 cfg=b5cc94a0d4"
    },
    "note": "exact dry total energy; warm bubble at rest; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },

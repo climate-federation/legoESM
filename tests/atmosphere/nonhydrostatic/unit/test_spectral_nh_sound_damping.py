@@ -35,7 +35,7 @@ def _rest(semi_implicit=False, **cfg):
 def _substep(core, config, fields, dt_s, slow=None):
     """One sound substep from grid fields ``(div_hat, w, theta', rho')``."""
     div, w, theta, rho = fields
-    (vor, div, w, theta), flux = nh._acoustic_substeps_full_split(
+    (vor, div, w, theta), (*flux, _) = nh._acoustic_substeps_full_split(
         jnp.zeros_like(div), div, w, theta, rho, dt_s, 1, core.grid, core.hc,
         core.tm, config, slow=slow)
     return vor, div, w, theta, flux
