@@ -18,8 +18,8 @@ Which rows: grid, step and the largest diffusivities the configuration can give,
 the model state.
 
 KNOWN DIFFERENCE: in these rows there is no eddy-induced transport and no mixing along
-sloping surfaces; a prognostic eddy energy still books the conversion there.  ``K_bih``
-acts there as the harmonic diffusivity with the same rate for the shortest wave.
+sloping surfaces (a steep-slope floor ``K_iso_steep`` stays, meridionally).  ``K_bih`` acts
+there as the harmonic diffusivity with the same rate for the shortest wave.
 """
 
 from __future__ import annotations
@@ -30,13 +30,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.ocean.physics.lateral_mixing.config import __param_spec__ as _MIXING_SPEC
-from legoesm.ocean.physics.lateral_mixing.eke import __param_spec__ as _EKE_SPEC
+from legoesm.ocean.physics.lateral_mixing.config import __param_spec__ as _SPEC
 
 # Explicit zonal mixing number a row may have; the limit is 1/2, the rest is left for
 # advection and the other explicit terms of the same step.
 _EXPLICIT_LIMIT = 0.125
-_SPEC = {**_EKE_SPEC, **_MIXING_SPEC}
 
 
 def _top(cfg, scheme: str, name: str) -> float:
@@ -62,18 +60,17 @@ def largest_diffusivities(config, grid) -> tuple[float, float]:
     gm = config.gm_redi
     if gm is None:
         return harmonic, biharmonic
+    if gm.eke is not None or gm.veros_triad_weights:
+        raise ValueError(
+            "use_polar_filter does not support gm_redi.eke (the eddy energy would still book "
+            "the conversion in the rows without GM) nor gm_redi.veros_triad_weights (its "
+            "weights exceed 1 over uneven layers, so the coefficients do not bound the mixing)")
     skew = [_top(gm, "GMRediConfig", "kappa_GM")]
     redi = [_top(gm, "GMRediConfig", "kappa_Redi")]
     if gm.visbeck.enabled:
         skew.append(_top(gm.visbeck, "VisbeckConfig", "kappa_max"))
     if gm.treguier.enabled:
         skew.append(_top(gm.treguier, "TreguierConfig", "aei0"))
-    if gm.eke is not None:
-        skew.append(_top(gm.eke, "EKEConfig", "kappa_gm_max"))
-        if gm.eke.geometric is not None:
-            skew.append(_top(gm.eke.geometric, "GeometricConfig", "kappa_gm_max"))
-            redi.append(_top(gm.eke.geometric, "GeometricConfig", "kappa_n_max"))
-        redi += skew                              # Redi may follow the GM coefficient
     if gm.redi_coefficient != "constant":
         redi.append(_top(gm, "GMRediConfig", "redi_aht0"))
     if gm.kappa_redi_diffusive_velocity is not None:       # 1/2 U max(e1, e2)

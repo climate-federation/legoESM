@@ -38,7 +38,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 from legoesm.ocean.init_latlon_cgrid import replace_land_mask, rest_state_latlon_cgrid_ocean
-from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
+from legoesm.ocean.physics.lateral_mixing.config import EKEConfig, GMRediConfig, VisbeckConfig
 from legoesm.ocean.state import LatLonCGridOceanConfig
 from legoesm.ocean.vertical import (
     compute_layer_thickness, create_ocean_z_star, create_partial_cell_coordinate)
@@ -178,8 +178,8 @@ def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
         **cfg, implicit_vertical_mixing=True, A_h=0.0, fix_eta_drift=False,
         bottom_drag_r=0.0, barotropic_solver="implicit_cn")
     rng = np.random.default_rng(1)                              # small, so weak currents
-    T, S = (np.where(active, m + 1.0e-3 * rng.uniform(-1.0, 9.0, active.shape), -999.0)
-            for m in (5.0, 35.0))
+    T, S = (np.where(active, m + 1.0e-3 * rng.uniform(-1.0, 9.0, active.shape), fill)
+            for m, fill in ((5.0, 20.0), (35.0, 5.0)))
     state = _with(_with(_with(state, "T", T), "S", S), "eta", np.zeros(active.shape[:2]))
     area = np.asarray(model.grid.area)[..., None] if np.ndim(model.grid.area) == 2 \
         else np.asarray(model.grid.area)[:, None, None]
@@ -239,6 +239,24 @@ def test_gradient_through_the_implicit_mixing():
     check_grads(loss, (T, state.eta.data), order=1, modes=("rev",), rtol=1e-5)
 
 
+@pytest.mark.parametrize("scheme", ["triads", "centered", "nemo_iso_lap"])
+def test_gm_redi_with_rows_switched_off_keeps_heat(scheme):
+    """Each face has one flux whatever the rows weigh: weights per row, random here, cannot
+    make or lose heat."""
+    from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+        gm_redi_tracer_tendency_latlon)
+    model, state, active, h = _stepped()
+    w = jnp.asarray(np.random.default_rng(3).integers(0, 2, 48).astype(float))
+    args = (state.T.data, state.S.data, state.eta.data, state.H_bathy.data, model.grid,
+            model.z_coord, GM._replace(slope_scheme=scheme))
+    masks = dict(mask=state.land_mask.data, u_mask=state.u_mask.data, v_mask=state.v_mask.data)
+    dT, dT_all = (np.asarray(gm_redi_tracer_tendency_latlon(*args, **masks, row_weight=x)[0])
+                  for x in (w, None))
+    part = np.asarray(model.grid.area).reshape(48, -1)[:, :1, None] * h * np.where(active, dT, 0.0)
+    assert np.abs(part).max() > 0.0 and np.abs(dT - dT_all).max() > 0.0
+    assert abs(part.sum()) < 1e-12 * np.abs(part).sum()
+
+
 def test_redi_dissipates_at_the_edge_of_the_narrow_rows():
     """Two layers, a slope to the south, tracer equal along rows: with a coefficient that
     just falls to 0 between two rows the horizontal and vertical part of a triad no longer
@@ -288,6 +306,9 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     assert largest_diffusivities(steep, grid) == (4600.0, 0.0)
     centred = both._replace(gm_redi=gm._replace(slope_scheme="centered"))
     assert largest_diffusivities(centred, grid) == (4400.0, 0.0)
+    for bad in (dict(eke=EKEConfig()), dict(veros_triad_weights=True)):
+        with pytest.raises(ValueError, match="use_polar_filter does not support"):
+            largest_diffusivities(both._replace(gm_redi=gm._replace(**bad)), grid)
     assert not narrow_rows(base, grid, 1.0).any()
     out = model._mix_tracers_in_narrow_rows(state, 1.0)
     np.testing.assert_array_equal(out.T.data, state.T.data)
