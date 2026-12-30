@@ -14,6 +14,11 @@ Why: water fresher than about 32.8 PSU was cooled below its own freezing point d
 -1.8 C, and mixing carried it down (44,831 tripole cells after one January day; 233 with the
 new default).
 
+`run_omip.py` (JRA55 lane: ice tile, freeze cap, `--frazil`) and the coupled driver over a
+dynamic ocean (`CoupledConfig.ice_freeze_scheme`, `run_coupled.py`) use the same function and
+the same default, with `--ice-freeze-scheme constant` as the way back. A slab ocean has no
+salinity and keeps the fixed value.
+
 Restart: the archive names the scheme. A resume under another one, or from an archive without
 a name, prints a warning; the configuration check then refuses it as before. An archive from
 before this change is continued with `--ice-freeze-scheme constant` (same digest).

@@ -583,6 +583,11 @@ class CoupledESMDriver:
         T_sfc_mean = float(jnp.mean(sst_init))
 
         from legoesm.grids.voronoi import VoronoiMesh
+        from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
+        if cfg.ice_freeze_scheme not in VALID_FREEZE_SCHEMES:
+            raise ValueError(
+                f"unknown ice_freeze_scheme {cfg.ice_freeze_scheme!r}; must be one "
+                f"of {sorted(VALID_FREEZE_SCHEMES)}.")
         if cfg.ocean_vertical_mixing is not None and not (
                 cfg.ocean_mode == "dynamic"
                 and isinstance(self._ocean_grid, VoronoiMesh)):
@@ -2649,6 +2654,37 @@ class CoupledESMDriver:
             tau_S_s=tau_S_days * _SECONDS_PER_DAY,
         )
 
+    def _ice_freeze_scheme(self) -> str:
+        """The freezing point the sea ice uses; fixed over an ocean without salinity."""
+        return (self.coupled_cfg.ice_freeze_scheme
+                if getattr(self, "_is_dynamic_ocean", False) else "constant")
+
+    def _ocean_freezing_point_K(self):
+        """Freezing point [K] of the ocean's surface water at its own salinity, on the
+        ATMOSPHERE grid where the ice lives; ``None``: the ice model's fixed value.
+
+        Computed on the ocean grid and carried over by the map of the SST, as the mean over
+        the WET cells (not every map leaves out the dry ones); a cell without any water
+        keeps the fixed value.
+        """
+        from legoesm.coupler.grid_remap import remap_field
+        from legoesm.ocean.eos import ice_freezing_temperature_K
+        scheme = self._ice_freeze_scheme()
+        if scheme == "constant":
+            return None
+        S = self._ocean_state.S.data[..., 0]
+        if self._ocean_spmd_mesh is not None:
+            from jax.sharding import NamedSharding, PartitionSpec as P
+            from legoesm.parallel.latlon_spmd import replicate_leaf
+            S = replicate_leaf(S, NamedSharding(self._ocean_spmd_mesh, P()),
+                               multiprocess=jax.process_count() > 1)
+        above = ice_freezing_temperature_K(S, scheme) - constants.T_freeze_ocean
+        sea = self._ocean_land_mask > 0.5
+        above, share = (remap_field(jnp.where(sea, x, 0.0), self._grid_remapper.o2a)
+                        for x in (above, jnp.ones_like(above)))
+        return constants.T_freeze_ocean + jnp.where(
+            share > 0.0, above / jnp.where(share > 0.0, share, 1.0), 0.0)
+
     def _ocean_surface_KuvC(self):
         """Ocean surface (SST [K], u_sfc, v_sfc [m/s]) at cell centres on the
         ocean grid.  Slab: ``T_sfc`` [K] + zero currents.  Dynamic 3D: top-level
@@ -3297,7 +3333,8 @@ class CoupledESMDriver:
             ocean_sst=remap_field(sst_o, o2a),
             ocean_u_sfc=remap_field(u_o, o2a),
             ocean_v_sfc=remap_field(v_o, o2a),
-            dt=dt_segment, doy=float(doy), owned_forcing=owned)
+            dt=dt_segment, doy=float(doy), owned_forcing=owned,
+            ocean_freezing_temperature_K=self._ocean_freezing_point_K())
         if getattr(self, "_atm_water_heat", None) is not None:
             self._surface_handback = self._surface_handback._replace(
                 water_heat=self._atm_water_heat)
@@ -3398,6 +3435,7 @@ class CoupledESMDriver:
                 dt=sub_dt,
                 doy=float(doy),
                 year=cover_year,
+                ocean_freezing_temperature_K=self._ocean_freezing_point_K(),
             )
             self._last_sfc_response = sfc_response
             if _handback:
@@ -3797,6 +3835,7 @@ class CoupledESMDriver:
         # checkpoint from a different ocean_grid / config is caught, not silently
         # restored into a mismatched state — see load_coupled_checkpoint).
         arrays["_ckpt_version"] = np.asarray(self._CKPT_VERSION, dtype=np.int64)
+        arrays["_ckpt_freezing_scheme"] = np.asarray(self._ice_freeze_scheme())
         if self._ocean_state is not None:
             if getattr(self, "_is_dynamic_ocean", False):
                 # Dynamic 3D ocean (ckpt v2): flatten the full
@@ -3917,6 +3956,12 @@ class CoupledESMDriver:
                 f"Coupled checkpoint {coupled_path.name}: format version "
                 f"{saved_ver} != current {self._CKPT_VERSION}; restore may be "
                 f"unreliable.")
+        from legoesm.ocean.restart import freezing_scheme_note
+        note = freezing_scheme_note(     # before the key: always the fixed value
+            str(data["_ckpt_freezing_scheme"]) if "_ckpt_freezing_scheme" in data.files
+            else "constant", self._ice_freeze_scheme())
+        if note:
+            logger.warning(f"Coupled checkpoint {coupled_path.name}: {note}")
         # Refuse BEFORE any state is restored, so a refused load mutates nothing.
         if "co2_field" in data:
             raise ValueError(

@@ -85,6 +85,8 @@ import numpy as np
 # fp64/mixed accumulate+control roles stay exact regardless of mode;
 # apply_precision installs the per-module mixed overrides when requested.
 from legoesm.core.bulk_flux import VALID_UNSTABLE_SCHEMES  # noqa: E402
+from legoesm.ocean.eos import (  # noqa: E402
+    DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES, ice_freezing_temperature_K)
 from legoesm.ocean.physics.lateral_mixing.config import (
     GMRediConfig,
     VisbeckConfig,
@@ -1211,6 +1213,12 @@ def parse_args(argv: list[str] | None = None):
                    help="Disable global SSS restoring.")
     p.add_argument("--jra55-no-freeze-cap", action="store_true",
                    help="Disable the T_freeze cap inside the sponge zone.")
+    p.add_argument("--ice-freeze-scheme", default=DRIVER_FREEZE_SCHEME,
+                   choices=sorted(VALID_FREEZE_SCHEMES),
+                   help="Freezing point of the sea for the JRA55 lane's ice tile, "
+                        "freeze cap and frazil: unesco (default) or linear_S from "
+                        "the surface salinity; constant = fixed -1.8 C, the default "
+                        "until #3483, to reproduce older runs.")
     p.add_argument("--jra55-zero-surface-fluxes", action="store_true",
                    help="PROBE: zero the surface forcing handed to the dynamics "
                         "step (stress, heat, freshwater) after the bulk fluxes / "
@@ -2896,11 +2904,8 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
     freeze_cap_enabled = not args.jra55_no_freeze_cap
     state["enable_freeze_cap"] = freeze_cap_enabled
     from legoesm import constants as _consts
-    # State temperature is stored in °C per the lat-lon C-grid ocean
-    # convention (init_latlon_cgrid + init_woa both use °C). The cap
-    # threshold therefore lives in °C: T_freeze_ocean (271.35 K) minus
-    # T_freeze (273.15 K) = -1.8 °C, the seawater freezing point.
-    state["T_freeze_ocean_C"] = float(_consts.T_freeze_ocean - _consts.T_freeze)
+    # One freezing point for the ice tile, the cap and the frazil closure (#3483).
+    state["ice_freeze_scheme"] = str(args.ice_freeze_scheme)
 
     # Prognostic slab sea ice (opt-in --jra55-sea-ice): build the slab config +
     # a zero initial ice state on the forcing grid, and force the freeze-cap
@@ -3020,9 +3025,9 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         # The single-category slab exchanges FRESH water with the ocean
         # (sea_ice.py: ``salt_flux=zeros`` on the slab path; melt returns
         # freshwater), so the frazil ice must be fresh too or the salt budget
-        # would not close on melt.  ``constant`` = the slab's own T_freeze_ocean.
+        # would not close on melt.  Same freezing point as the slab's own.
         state["frazil_config"] = FrazilConfig(
-            enabled=True, freezing_scheme="constant",
+            enabled=True, freezing_scheme=state["ice_freeze_scheme"],
             ice_salinity_psu=0.0, L_f_j_kg=float(_ice.L_f))
         state["frazil_z_coord"] = z_coord
 
@@ -3072,11 +3077,18 @@ def _apply_sss_restoring(state, jra55_state, dt):
     return state._replace(S=state.S.replace(data=S_new))
 
 
+def _freeze_cap_C(S_top, scheme):
+    """Freezing point [degC] of the surface water (the state's T is in degC)."""
+    from legoesm import constants as _consts
+    T_f = ice_freezing_temperature_K(S_top, scheme)
+    return (_consts.T_freeze_ocean if T_f is None else T_f) - _consts.T_freeze
+
+
 def _apply_freeze_cap(state, jra55_state):
-    """Cap surface T from below at ``T_freeze_ocean`` globally.
+    """Cap surface T from below at the freezing point of its salinity, globally.
 
     Stand-in for the missing sea-ice model: prevent the surface layer
-    from cooling below seawater's freezing point (-1.8°C). Without
+    from cooling below seawater's freezing point. Without
     this, JRA55-do bulk-flux heat loss over polar regions (where the
     atmosphere is very cold) drives SST below freezing and produces
     unphysical densities.
@@ -3094,7 +3106,8 @@ def _apply_freeze_cap(state, jra55_state):
         freeze_mask = state.land_mask.data > 0.5
     T = state.T.data
     T_top = T[..., 0]
-    T_freeze_C = jnp.asarray(jra55_state["T_freeze_ocean_C"], dtype=T.dtype)
+    T_freeze_C = jnp.asarray(_freeze_cap_C(
+        state.S.data[..., 0], jra55_state.get("ice_freeze_scheme", DRIVER_FREEZE_SCHEME)), dtype=T.dtype)
     T_top_capped = jnp.where(
         freeze_mask,
         jnp.maximum(T_top, T_freeze_C),
@@ -3806,6 +3819,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     sss_remove_mean = bool(jra55_state.get("sss_remove_mean", False))
     zero_fluxes = bool(jra55_state.get("zero_surface_fluxes", False))
     enable_freeze = bool(jra55_state.get("enable_freeze_cap", False))
+    freeze_scheme = jra55_state.get("ice_freeze_scheme", DRIVER_FREEZE_SCHEME)
     # Prognostic slab sea ice (opt-in --jra55-sea-ice): replaces the freeze-cap
     # SST stand-in.  Static gate ⇒ ice-off blocks are bit-identical.  Setup
     # forces enable_freeze_cap=False when ice is on (no double-capping).
@@ -3830,10 +3844,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
             raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
                              f"(got {model.config.freshwater_closure!r}).")
-        # Reference hydrostatic sea pressure of each level centre [Pa]: under
-        # the "constant" liquidus pressure only enters the potential/in-situ
-        # conversion, and the z-star compression (eta/H ~ 1e-4) and the
-        # partial bottom cell (never supercooled) shift that by < 1e-3 K.
+        # Reference hydrostatic sea pressure of each level centre [Pa].  The z-star
+        # compression (eta/H ~ 1e-4) shifts the freezing point by < 1e-3 K; in a
+        # partial bottom cell "unesco" is off by 7.5e-4 K per metre of centre offset.
         _dz_ref = np.asarray(frazil_zc.dz_ref, dtype=np.float64)
         frazil_p_pa = jnp.asarray(_const.rho_ocean * _const.g
                                   * (np.cumsum(_dz_ref) - 0.5 * _dz_ref))
@@ -3888,10 +3901,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             # No sponge: cap globally over all ocean cells.
             # Use the land_mask from the initial state (captured below).
             freeze_mask_static = jra55_state.get("_ocean_mask_2d", None)
-        T_freeze_C_static = float(jra55_state["T_freeze_ocean_C"])
     else:
         freeze_mask_static = None
-        T_freeze_C_static = -1.8
 
     # 3D velocity clip — caps ALL velocity components (barotropic +
     # baroclinic) after each step.  The barotropic-only MAXVEL inside
@@ -4026,6 +4037,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                     ocean_sst_K=sst_K, open_ocean_sf=sf, open_ocean_fw=fw,
                     dt=dt, grid=ice_grid,
                     ocean_mask=state_in.land_mask.data,
+                    ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                        state_in.S.data[..., 0], freeze_scheme),
                 )
             else:
                 # Ice off: fill the vertical-mixing buoyancy channel the blend
@@ -4065,7 +4078,8 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             # T_freeze cap inside sponge.
             if enable_freeze:
                 T = new_state.T.data
-                T_freeze_C = jnp.asarray(T_freeze_C_static, dtype=T.dtype)
+                T_freeze_C = jnp.asarray(_freeze_cap_C(
+                    new_state.S.data[..., 0], freeze_scheme), dtype=T.dtype)
                 T_top = T[..., 0]
                 T_top_capped = jnp.where(
                     _freeze_mask,
@@ -4136,6 +4150,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     sss_remove_mean = bool(jra55_state.get("sss_remove_mean", False))
     zero_fluxes = bool(jra55_state.get("zero_surface_fluxes", False))
     enable_freeze = bool(jra55_state.get("enable_freeze_cap", False))
+    freeze_scheme = jra55_state.get("ice_freeze_scheme", DRIVER_FREEZE_SCHEME)
 
     sponge = _build_sponge_forcing(jra55_state) if enable_sponge else None
 
@@ -4158,10 +4173,8 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
             freeze_from_gamma = True
         else:
             freeze_mask_static = jra55_state.get("_ocean_mask_2d", None)
-        T_freeze_C_static = float(jra55_state["T_freeze_ocean_C"])
     else:
         freeze_mask_static = None
-        T_freeze_C_static = -1.8
 
     # Prognostic slab sea ice (opt-in) — see _build_jra55_block_fn.
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
@@ -4185,10 +4198,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
             raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
                              f"(got {model.config.freshwater_closure!r}).")
-        # Reference hydrostatic sea pressure of each level centre [Pa]: under
-        # the "constant" liquidus pressure only enters the potential/in-situ
-        # conversion, and the z-star compression (eta/H ~ 1e-4) and the
-        # partial bottom cell (never supercooled) shift that by < 1e-3 K.
+        # Reference hydrostatic sea pressure of each level centre [Pa].  The z-star
+        # compression (eta/H ~ 1e-4) shifts the freezing point by < 1e-3 K; in a
+        # partial bottom cell "unesco" is off by 7.5e-4 K per metre of centre offset.
         _dz_ref = np.asarray(frazil_zc.dz_ref, dtype=np.float64)
         frazil_p_pa = jnp.asarray(_const.rho_ocean * _const.g
                                   * (np.cumsum(_dz_ref) - 0.5 * _dz_ref))
@@ -4412,6 +4424,8 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                         ocean_sst_K=sst_K, open_ocean_sf=sf, open_ocean_fw=fw,
                         dt=dt, grid=ice_grid,
                         ocean_mask=state_in.land_mask.data,
+                        ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                            state_in.S.data[..., 0], freeze_scheme),
                     )
                 else:
                     # Ice off: same buoyancy-channel fill as the block path
@@ -4446,7 +4460,8 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     T = new_state.T.data
                     T_top = jnp.where(
                         _freeze_mask,
-                        jnp.maximum(T[..., 0], T_freeze_C_static),
+                        jnp.maximum(T[..., 0], jnp.asarray(_freeze_cap_C(
+                            new_state.S.data[..., 0], freeze_scheme), dtype=T.dtype)),
                         T[..., 0],
                     )
                     new_state = new_state._replace(
@@ -5030,6 +5045,9 @@ _MPAS_SPMD_N_DEVICES = [0]
 # Edge layout of the MPAS SPMD reorder (recorded in restarts and checked on
 # load, so a restart from another layout is refused, never scrambled).
 MPAS_SPMD_EDGE_ORDER = "block"
+# Freezing point the run's ice tile / freeze cap uses (module slot, as above);
+# None = neither is on, nothing to record.
+_FREEZING_SCHEME = [None]
 
 
 def _save_restart(state, day, step, output_dir, ice_state=None,
@@ -5095,6 +5113,8 @@ def _save_restart(state, day, step, output_dir, ice_state=None,
         # Edge layout of that order (reorder_voronoi_for_sharding edge_order).
         "mpas_spmd_edge_order": MPAS_SPMD_EDGE_ORDER,
     }
+    if _FREEZING_SCHEME[0] is not None:
+        payload["freezing_scheme"] = _FREEZING_SCHEME[0]
     for f in state._fields:
         if f in _RESTART_DIAGNOSTIC_SLOTS:
             continue
@@ -7117,6 +7137,17 @@ def run_omip_single(grid_type: str, args) -> dict:
             if _ice_restored is not None:
                 jra55_state["ice_state_init"] = _ice_restored
                 print("  Restart: restored prognostic sea-ice state.")
+        if (jra55_state.get("enable_sea_ice", False)
+                or jra55_state.get("enable_freeze_cap", False)):
+            _FREEZING_SCHEME[0] = jra55_state["ice_freeze_scheme"]
+            if args.restart is not None:
+                from legoesm.ocean.restart import freezing_scheme_note
+                with np.load(args.restart) as _rz:
+                    _note = freezing_scheme_note(    # before the key: always fixed
+                        str(_rz["freezing_scheme"]) if "freezing_scheme" in _rz
+                        else "constant", _FREEZING_SCHEME[0])
+                if _note:
+                    print(f"  Restart: {_note}")
         flags = []
         if jra55_state.get("enable_sponge"):
             flags.append("sponge")
@@ -7555,7 +7586,7 @@ def run_omip_single(grid_type: str, args) -> dict:
             state = spmd_gather(state)
             _gather_final_ice(jra55_state, spmd_gather_ice)
     finally:
-        _RESTART_EXTRA_PAYLOAD[0] = None
+        _RESTART_EXTRA_PAYLOAD[0] = _FREEZING_SCHEME[0] = None
         if _monthly is not None:
             _monthly.close()
         if run_config.enable_mpas_spmd and spmd_step is not None:
