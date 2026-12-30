@@ -43,6 +43,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     interp_cell_to_vface,
     interp_wface_to_center,
     laplacian_cgrid,
+    min_cell_to_uface,
 )
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import neumann_fill_cgrid
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -2914,8 +2915,8 @@ def nemo_iso_lap_tracer_tendency_latlon_cgrid(
     - Flat-bottom / z-coordinate: horizontal walls come from the 2-D
       ``u_mask``/``v_mask``; the vertical (bottom) extent comes from
       ``active_3d`` (built by the dispatcher from ``H_bathy``+``z_coord``).
-      Uniform-depth columns assumed (cell-i active ⟺ cell-(i±1) active) —
-      no interior partial-cell steps.
+      Over partial bottom cells content is kept only with the live
+      ``face_thickness_*`` and ``divisor_thickness`` the dispatcher passes.
     - Single interface slope field placed at all four NEMO slope positions
       (mode-(b) approximation; corr 0.96, amplitude ~1.35).  The documented
       follow-up is native four-position slopes to tighten amplitude toward 1.
@@ -5226,6 +5227,21 @@ def gm_redi_tracer_tendency_latlon(
                 else redi_flux_eta if redi_flux_eta is not None else eta)
             _divisor_e3t = nemo_qco_live_t_thickness(
                 _divisor_eta, _ht0, z_coord, T.dtype, e3t_0=_e3t0)
+        if (getattr(z_coord, "is_active", None) is not None
+                and _flux_face_mode == "tpoint_jacobian"
+                and _divisor_mode == "reference_jacobian"
+                and _divisor_e3t is None
+                and redi_face_thickness_override is None):
+            # A partial bottom cell is thinner than dz_ref * J.  Dividing by the
+            # thickness the tracer update stores content with keeps heat and salt;
+            # the face takes the thinner of its two cells, as NEMO's e3u and e3v.
+            _divisor_e3t = _tracer_storage_geometry(
+                z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)[0]
+            _h_wet = _divisor_e3t * _active_3d
+            _flux_e3u = min_cell_to_uface(_h_wet)[:, 1:]
+            _flux_e3v = jnp.minimum(
+                _h_wet, north_neighbor_T(_h_wet, grid)
+                if cfg.nemo_slope_north_fold else jnp.roll(_h_wet, -1, axis=0))
         _closed_bottom_wmask = (
             True if redi_closed_bottom_wmask_override is None
             else redi_closed_bottom_wmask_override)

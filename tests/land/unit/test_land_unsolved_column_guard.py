@@ -197,7 +197,8 @@ def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     """Its state goes back to the start of the step, so rain and snowfall leave as
     runoff, and the radiation it absorbed (with the albedo of the step, 0.25) leaves
     as sensible heat, with the geothermal heat and less the heat that melted the
-    snowfall.  The layered pack also counts the cold content of that snow."""
+    snowfall.  The snow arrives at 0 degC for the layered pack too: only a pack that
+    keeps it takes its cold, and the air pays that."""
     rain, snow = 3e-4, 1e-4
     f = _forcing()._replace(precip_total=jnp.full(_NCOL, rain + snow),
                             precip_snow=jnp.full(_NCOL, snow), T_lowest=jnp.full(_NCOL, 263.15))
@@ -211,9 +212,8 @@ def test_a_held_column_returns_the_water_and_the_energy_it_received(layered):
     assert float(resp.freshwater_flux[1]) == rain + snow
     assert float(resp.surface_mass_flux[1]) == 0.0
     assert float(held.runoff_surface[1] + held.runoff_subsurface[1]) == rain + snow
-    melt = constants.L_f + (constants.c_pi * (constants.T_freeze - 263.15) if layered else 0.0)
     left = (_heat_received(resp, f, 1) - float(resp.shflx[1]) - float(resp.lhflx[1])
-            - melt * snow)
+            - constants.L_f * snow)
     assert abs(left) < 1e-10, left
     g = jax.grad(lambda a: _run(new, _response(albedo=a), forcing=f)[1][1].shflx.sum())(
         jnp.full(_NCOL, 0.25))

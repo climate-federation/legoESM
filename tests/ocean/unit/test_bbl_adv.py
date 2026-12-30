@@ -345,7 +345,7 @@ def test_host_wrapper_step_and_gating():
     geom = bbl_static_geometry(h, mask)
     st = _S(T=Field(T, name="T"), S=Field(S, name="S"))
     out = apply_bbl_adv_step(
-        st, geom, dt=600.0, gamma_s=GAMMA, rho_0=RHO0,
+        st, geom, dt=600.0, h_k=h, gamma_s=GAMMA, rho_0=RHO0,
         area_2d=jnp.full((1, 2), 1.0e9),
         dy_u_faces=jnp.full((1, 1), 5.0e4),
         dx_v_faces=jnp.zeros((0, 2)), nlev=6)
@@ -373,7 +373,7 @@ def _host_step_pieces(area_value):
     return h, mask, T, S, geom, dy_u, dx_v, area, utr, vtr
 
 
-def _run_host_step(T, S, geom, dy_u, dx_v, area, dt):
+def _run_host_step(T, S, geom, dy_u, dx_v, area, dt, h_k=None, nlev=6):
     from typing import NamedTuple
 
     from legoesm.core.field import Field
@@ -385,8 +385,9 @@ def _run_host_step(T, S, geom, dy_u, dx_v, area, dt):
 
     st = _S(T=Field(T, name="T"), S=Field(S, name="S"))
     out = apply_bbl_adv_step(
-        st, geom, dt=dt, gamma_s=GAMMA, rho_0=RHO0,
-        area_2d=area, dy_u_faces=dy_u, dx_v_faces=dx_v, nlev=6)
+        st, geom, dt=dt, h_k=geom.h_ref if h_k is None else h_k,
+        gamma_s=GAMMA, rho_0=RHO0,
+        area_2d=area, dy_u_faces=dy_u, dx_v_faces=dx_v, nlev=nlev)
     return np.asarray(out.T.data), np.asarray(out.S.data)
 
 
@@ -419,9 +420,9 @@ def test_host_step_adds_no_arithmetic_of_its_own():
 
     What this does NOT show, stated so the name cannot be over-read: the
     in-stage site is not bit-identical to the host step in a RUN, because it
-    feeds the operator LIVE stage thickness and LIVE bottom depth
+    feeds the operator the LIVE bottom depth
     (``ocean_model_latlon_cgrid.py:1290-1298``) where the host wrapper feeds
-    the REFERENCE ladder ``geom.h_ref`` and ``geom.dep_bot``.  That is the
+    the depth at rest ``geom.dep_bot``.  That is the
     placement difference S-42 still carries; it is not a second
     transcription, and it is not what this test is about.
     """
@@ -453,6 +454,32 @@ def test_host_step_adds_no_arithmetic_of_its_own():
     T2_host, S2_host = _run_host_step(T2, S2, geom2, dy_u2, dx_v2, area2, dt)
     assert np.array_equal(T2_host, np.asarray(T2) + dt * np.asarray(dT2))
     assert np.array_equal(S2_host, np.asarray(S2) + dt * np.asarray(dS2))
+
+
+def test_host_step_keeps_heat_and_salt_under_a_moving_sea_surface():
+    """The volumes are the live ones: with the thickness at rest an exchange
+    between columns of different stretch makes heat and salt."""
+    rng = np.random.default_rng(3)
+    ny, nx, nlev = 5, 7, 6
+    h_ref = np.where(np.arange(nlev) < rng.integers(2, nlev + 1, (ny, nx, 1)),
+                     rng.uniform(5.0, 20.0, (ny, nx, nlev)), 0.0)
+    H = h_ref.sum(-1, keepdims=True)
+    live = h_ref * (H + rng.uniform(-1.0, 1.0, (ny, nx, 1))) / H
+    T = jnp.asarray(8.0 + rng.standard_normal(h_ref.shape))
+    S = jnp.asarray(35.0 + 0.3 * rng.standard_normal(h_ref.shape))
+    area = rng.uniform(1.0e9, 2.0e9, (ny, nx))
+    geom = bbl_static_geometry(jnp.asarray(h_ref), jnp.ones((ny, nx)))
+    dy_u, dx_v = jnp.full((ny, nx - 1), 4.0e4), jnp.full((ny - 1, nx), 4.0e4)
+
+    def drift(h):
+        out = _run_host_step(T, S, geom, dy_u, dx_v, jnp.asarray(area), 900.0,
+                             h_k=jnp.asarray(h), nlev=nlev)
+        w = area[..., None] * live
+        return [abs((w * (a - np.asarray(b))).sum() / (w * np.asarray(b)).sum())
+                for a, b in zip(out, (T, S))]
+
+    assert max(drift(live)) < 1e-15
+    assert min(drift(h_ref)) > 1e-10            # what the step did before
 
 
 def test_survivor_matches_trabbl_three_leg_formula():

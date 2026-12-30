@@ -73,7 +73,7 @@ physics:
   bulk_scheme: most               # stability-dependent surface exchange (land)
   stomatal_model: ball_berry
   snow_albedo_feedback: true
-  snow_scheme: single             # bulk SWE budget — the stable production scheme
+  snow_scheme: single             # bulk SWE budget; production AMIP starts its five snow layers from this snow water
   enable_freeze_thaw: true        # REQUIRED globally: without it boreal columns NaN
   soil_ice_impedance_exponent: 6.0  # frozen soil impedes water flow, CLM5 e_ice (user 2026-09-28)
   # The 2026-07 calibrated parameter values (see biophysics/lmip_biophys_2deg

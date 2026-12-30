@@ -173,3 +173,50 @@ def test_latlon_ocean_spmd_tripole_matches_single_device(
         b = np.asarray(getattr(ss, nm).data)
         np.testing.assert_allclose(b, a, atol=_ATOL, rtol=_RTOL,
                                    err_msg=f"SPMD tripole {nm} mismatch")
+
+
+@pytest.mark.skipif(jax.device_count() < 4,
+                    reason="needs >=4 devices (XLA_FLAGS host device count)")
+def test_spmd_tripole_with_stored_copies_steps_the_real_columns():
+    """``ew_cyclic_overlap``: the grid stored with its two duplicated columns
+    gives, in latitude bands, what the bands of the real columns give."""
+    from legoesm.ocean.dynamics.cyclic_overlap import (
+        drop_geometry_copies, fill_copies)
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
+    from legoesm.parallel.mesh import create_latlon_mesh
+
+    n_lat, n_lon, nlev = 48, 96, 10
+    real = create_synthetic_tripole(n_lat, n_lon)
+    fold = real.fold
+    grid = fill_copies(real._replace(fold=None), n_lat, n_lon + 2)._replace(
+        n_lon=n_lon + 2,
+        lon=jnp.concatenate([real.lon[-1:], real.lon, real.lon[:1]]),
+        fold=fold._replace(perm_T=jnp.arange(n_lon + 1, -1, -1),
+                           perm_v=jnp.arange(n_lon + 1, -1, -1)))
+    back = drop_geometry_copies(grid)
+    np.testing.assert_array_equal(np.asarray(back.fold.perm_T),
+                                  np.asarray(fold.perm_T))
+    z_coord = create_ocean_z_star(n_levels=nlev, H_max=4000.0)
+    cfg = LatLonCGridOceanConfig.from_flat(
+        A_h=1000.0, K_h=500.0, A_v=1e-3, K_v=1e-5, n_barotropic_substeps=10)
+    state = _perturbed_state(real, z_coord)
+    state = state._replace(u=state.u.replace(
+        data=state.u.data.at[:, -1].set(state.u.data[:, 0])))
+    mesh = create_latlon_mesh(n_devices=4).mesh
+    out = {}
+    for name, g, s, on in (
+            ("real", real, state, False),
+            ("stored", grid, fill_copies(state, n_lat, n_lon + 2), True)):
+        model = LatLonCGridOceanModel(
+            g, z_coord, cfg._replace(ew_cyclic_overlap=on))
+        model.prime_step_caches(s)
+        step, s = make_sharded_ocean_step(model, mesh), shard_state_latlon(s, mesh)
+        for _ in range(3):
+            s = step(s, 600.0)
+        out[name] = gather_state_latlon(s, mesh)
+    want = fill_copies(out["real"], n_lat, n_lon + 2)
+    for nm in ("u", "v", "eta", "T", "S"):
+        np.testing.assert_array_equal(
+            np.asarray(getattr(out["stored"], nm).data),
+            np.asarray(getattr(want, nm).data), err_msg=nm)
