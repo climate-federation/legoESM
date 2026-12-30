@@ -2429,10 +2429,13 @@ def _cos_lat_uv(grid: LatLonGrid) -> tuple[jnp.ndarray, jnp.ndarray]:
 def _at_physical_poles(faces: jnp.ndarray, pole_value: jnp.ndarray) -> jnp.ndarray:
     """``pole_value`` on the v-face rows that are physical poles, ``faces`` elsewhere.
 
-    Backend-aware like :func:`zero_polar_lat_ends`: serial = both end rows; a
-    latitude-band split leaves its interior cut rows on ``faces``.
+    Backend-aware like :func:`zero_polar_lat_ends`: serial = both end rows, also
+    on a meridionally periodic domain; a latitude-band split leaves its interior
+    cut rows on ``faces``.
     """
-    from legoesm.grids.halo_latlon import zero_polar_lat_ends
+    from legoesm.grids.halo_latlon import get_meridionally_periodic, zero_polar_lat_ends
+    if get_meridionally_periodic():
+        return pole_value
     is_pole = zero_polar_lat_ends(jnp.ones_like(faces)) == 0
     return jnp.where(is_pole, pole_value, faces)
 
