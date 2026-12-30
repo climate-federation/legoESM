@@ -22,6 +22,7 @@ References
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple, Callable
 
 import jax
@@ -139,6 +140,16 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
         with ``True`` (27.4 m of it one pattern common to all dates, ringing
         over mountains), 10.5 m with ``False``; T850, u850, q700 change by
         less than 1 %. ``True`` is for weights trained with it.
+    change_scale : tuple of float or None
+        ``None``: the network's output is the whole next state (de-normalised
+        with ``norm_stats``). A tuple, one size per output channel in the
+        units of the packed state: the output is the CHANGE over one step in
+        these units, ``next = state + change_scale * output``, so a network
+        that outputs zero leaves the state as it is. ``mode="state_update"``
+        and ``sfno_config.residual_prediction=False`` only.
+        Measured at T63, both forms fitted to the same 6 h pairs with 4,600
+        updates (one run each), z500 error on 8 start dates of 2020, state |
+        change: 25.2 | 18.3 m after a day, 114 | 76.7 m after five days.
     use_normalization : bool
         Whether to apply Z-score normalization.
 
@@ -183,6 +194,7 @@ class SFNOPrimitiveEquationConfig(NamedTuple):
     clip_q_width_kg_kg: float = 1.0e-7
     conserve_water_clip: bool = True
     filter_lnps: bool | None = None
+    change_scale: tuple | None = None
 
 
 def check_state_update_dt(dt: float, dt_sfno: float) -> None:
@@ -295,6 +307,19 @@ class SFNOPrimitiveEquationModel:
         if _n_out != _n_full and self.config.mode != "state_update":
             raise ValueError("an output without the phis channel is only "
                              "supported in mode='state_update'.")
+
+        _change = self.config.change_scale
+        if _change is not None:
+            if (self.config.mode != "state_update"
+                    or self.config.sfno_config.residual_prediction):
+                raise ValueError(
+                    "change_scale adds the state to the output itself: it needs "
+                    "mode='state_update' and residual_prediction=False.")
+            if len(_change) != _n_out or not all(
+                    math.isfinite(c) and c > 0.0 for c in _change):
+                raise ValueError(
+                    f"change_scale must hold {_n_out} positive finite sizes, one "
+                    f"per output channel; got {_change!r}.")
 
         if not 0.0 <= self.config.spectral_filter_strength < 1.0:
             raise ValueError(
@@ -730,7 +755,7 @@ class SFNOPrimitiveEquationModel:
                 f"history_steps={self.config.history_steps} requires that many "
                 f"prev_states (oldest first), got {len(prev_states)}."
             )
-        x = pack_pe_state(state, self.grid, self.sigma_coord)
+        x = now = pack_pe_state(state, self.grid, self.sigma_coord)
         if prev_states:
             # CURRENT STATE FIRST, history after — the order is load-bearing,
             # not cosmetic. SFNO's ACE-style residual skip adds
@@ -779,7 +804,10 @@ class SFNOPrimitiveEquationModel:
 
         y = self.sfno(x, self.grid, key=key)
 
-        if self.config.use_normalization:
+        if self.config.change_scale is not None:
+            y = now[..., :y.shape[-1]] + y * jnp.asarray(
+                self.config.change_scale, now.dtype)
+        elif self.config.use_normalization:
             # The output may omit the last (phis) channel: its stats are the
             # first out_channels of the packed-state stats.
             n_out = y.shape[-1]

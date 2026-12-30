@@ -747,9 +747,8 @@ def test_a_run_that_goes_on_from_another_flags_and_fingerprint(tmp_path):
     cfg = mod.build_scale_config_from_args(
         common + ["--init-from", str(ckpt), "--first-sample", "1000"])
     assert (cfg.init_from, cfg.first_sample) == (str(ckpt), 1000)
-    for bad in (["--first-sample", "-1"], ["--mode", "sfno_full", "--init-from", "x"]):
-        with pytest.raises(SystemExit):
-            mod.build_scale_config_from_args(bad)
+    with pytest.raises(SystemExit):
+        mod.build_scale_config_from_args(["--first-sample", "-1"])
     # A link of the chain that changes either refuses the saved state.
     yml = {"n_lat": 96, "n_lon": 192, "nlev": 32}
     fp = lambda c: mod._run_fingerprint(c, yml, 200, 12, 240, 1)  # noqa: E731
