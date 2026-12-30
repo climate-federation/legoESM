@@ -1067,6 +1067,10 @@ class MPASOceanModel(IntegrationMixin):
         # Freshwater mass flux for barotropic continuity equation
         F_slow_eta = None
         if freshwater is not None and config.freshwater_closure != "none":
+            if getattr(z_coord, "linear_free_surface", False):
+                raise NotImplementedError(
+                    "MPASOceanModel takes fresh water through the layer "
+                    "thickness, which a linear_free_surface coordinate holds fixed.")
             F_slow_eta = freshwater_eta_tendency(freshwater, config.rho_0) * mask
 
             # Global freshwater normalization: subtract the area-weighted

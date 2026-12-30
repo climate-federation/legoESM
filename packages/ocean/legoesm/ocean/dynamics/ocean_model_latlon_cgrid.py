@@ -3918,7 +3918,8 @@ class LatLonCGridOceanModel:
             _config_input._replace(eos_depth="insitu")
             if _oracle_endpoint_diagnostic_eos_bypass else _config_input
         )
-        self.config = self._validate_config(_config_for_validation)
+        self.config = self._validate_config(
+            _config_for_validation, z_coord)
         if _oracle_endpoint_diagnostic_eos_bypass:
             self.config = self.config._replace(eos_depth="geometric")
         if _budget_hook and (
@@ -4428,7 +4429,7 @@ class LatLonCGridOceanModel:
 
     @staticmethod
     def _validate_config(
-        config: LatLonCGridOceanConfig,
+        config: LatLonCGridOceanConfig, z_coord=None,
     ) -> LatLonCGridOceanConfig:
         """Resolve conditional defaults, then validate configuration ranges."""
         validate_smoothing_width("open_boundary_smooth_width",
@@ -4745,7 +4746,7 @@ class LatLonCGridOceanModel:
             )
         _valid_fw = {"none", "virtual_salt_flux", "real_freshwater"}
         _takes_water = (config.freshwater_closure != "none"
-                        and not volume_is_fixed(config))
+                        and not volume_is_fixed(config, z_coord))
         if config.freshwater_closure == "real_freshwater" or _takes_water:
             if (bool(getattr(config, "normalize_freshwater", False))
                     and bool(getattr(config, "barotropic_forcing_centred",
