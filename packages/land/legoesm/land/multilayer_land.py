@@ -562,17 +562,30 @@ def _canopy_exposed_vai(lp, lai, swe, config, by_type=False, depth=None):
     return elai + esai if by_type else jnp.sum(share * (elai + esai), axis=1)
 
 
+def _depth_over_cover(swe, config, thickness=None):
+    """Depth [m] of the snow ``swe`` over the ground it covers (CLM5 ``snow_depth``);
+    ``thickness``: the layered pack's, spread over the whole ground, None = the bulk
+    density's.  The burial sees the PHYSICAL cover: the calibrated per-PFT
+    ``snow_cover_scale`` is a brightness correction (user 2026-10-03)."""
+    cover = snow_cover_fraction(swe, config.land_albedo)
+    thickness = swe / constants.rho_snow_land if thickness is None else thickness
+    onset = config.land_albedo.burial_onset_cover
+    if onset == 0.0:
+        return jnp.where(cover > 0.0, thickness / jnp.where(cover > 0.0, cover, 1.0), 0.0)
+    return thickness / smooth_max_c1(cover, onset, onset)
+
+
 def _plants_above_snow(lp, lai, swe, config, depth=None):
     """The canopy's plant types as they stand above the snow ``swe`` (CLM5 burial):
     ``(share, elai, esai, kind)``, ``(ncol, n)`` each; without ``lp.tiles`` the one
-    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`."""
-    cover = snow_cover_fraction(swe, config.land_albedo)[:, None]
-    depth = (swe / constants.rho_snow_land if depth is None else depth)[:, None]
-    share, p = ((jnp.ones_like(cover), lp._replace(LAI=lai)) if lp.tiles is None
+    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`,
+    spread over the whole ground."""
+    depth = _depth_over_cover(swe, config, depth)[:, None]
+    share, p = ((jnp.ones_like(depth), lp._replace(LAI=lai)) if lp.tiles is None
                 else lp.tiles)
     each = lambda x: x if jnp.ndim(x) == 2 else jnp.broadcast_to(x, swe.shape)[:, None]
     leaves, stems, top, bottom, kind = map(each, (p.LAI, p.SAI_dom, p.hc, p.hbot_dom, p.pft_dom))
-    return (share, *clm5_exposed_area(leaves, stems, top, bottom, kind, cover, depth), kind)
+    return (share, *clm5_exposed_area(leaves, stems, top, bottom, kind, depth), kind)
 
 
 def _diffuse_share(forcing, band):
@@ -660,9 +673,7 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
     """``a -> column albedo`` of one band with the canopy hiding the snow
     (``config.canopy_snow_masking``): wraps the unmasked ``snowy_fn`` (:func:`_snowy_ground`)
     in :func:`canopy_masked_snow_albedo`, with the LAI the
-    canopy fluxes use.  The burial uses the PHYSICAL snow cover (CTSM frac_sno):
-    the calibrated per-PFT ``snow_cover_scale`` is a brightness correction and
-    stays in ``snowy_fn`` only (user 2026-10-03).  ``f_dif``: the diffuse share of
+    canopy fluxes use, buried by :func:`_depth_over_cover`.  ``f_dif``: the diffuse share of
     the light, instead of this step's.  With ``albedo_by_band`` ice sheets take
     their own snow albedo, from ``T_soil`` (ncol, layer) at depth."""
     if lp.SAI_dom is None or lp.hbot_dom is None or lp.pft_dom is None:
@@ -670,14 +681,11 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
             "canopy_snow_masking needs per-column SAI_dom, hbot_dom and pft_dom in the "
             "canopy parameters (build_canopy_params / the per-step updater set "
             "them); these parameters carry none")
-    f_snow = snow_cover_fraction(swe, config.land_albedo)
     lai = lp.LAI if LAI_override is None else LAI_override
-    # Snow depth [m] for the CLM5 burial of short plants: the layered pack's own,
-    # else SWE over a bulk density.
-    depth = swe / constants.rho_snow_land if depth is None else depth
     f_dif = (_diffuse_share(forcing, band) if f_dif is None
              else jnp.full_like(forcing.sw_down, f_dif))
     fcansno = _snowy_canopy_share(snocan, lp, lai, swe, config, depth)
+    depth = _depth_over_cover(swe, config, depth)
     if config.canopy_two_stream_albedo:
         if lp.plant_types is None or LAI_override is not None:
             raise ValueError(
@@ -694,13 +702,12 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
             ground = _ground_albedo(a, band, snowy_fn, lp, config, forcing, f_dif,
                                     T_soil, z_interface)
             return ground + jnp.sum(share * (canopy_column_albedo(
-                col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(f_snow),
-                col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
+                col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
                 - col(ground)), axis=1)
         return mixed
     return lambda a: canopy_masked_snow_albedo(
         a, snowy_fn(a, band, f_dif), band, jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc,
-        lp.hbot_dom, lp.pft_dom, f_snow, depth, forcing.cos_zenith, f_dif,
+        lp.hbot_dom, lp.pft_dom, depth, forcing.cos_zenith, f_dif,
         fcansno=fcansno)
 
 

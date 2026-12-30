@@ -1,5 +1,8 @@
 # SIM1 pressure-floor work (#2769): voted global-fixer design
 
+2026-12-29: the model no longer has the floor (`FV3DuoConfig.p_fac = 0`), so there is no
+floor work to return. What follows describes a run at FV3's 0.05.
+
 2026-12-18, round 2. G won 2–1 (Codex R; Claude G; GLM G).
 No new prognostic state, second correction, or production-default change.
 
