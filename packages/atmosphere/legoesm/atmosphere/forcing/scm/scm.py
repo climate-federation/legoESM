@@ -1108,6 +1108,12 @@ class SingleColumnModel:
                 "microphysics_substeps > 1 is currently supported only with "
                 "time_integrator='forward_euler'."
             )
+        if microphysics_substeps > 1 and physics_config.turbulence.scheme == "mynn25":
+            raise ValueError(
+                "turbulence='mynn25' needs microphysics on the post-MYNN state; "
+                f"microphysics_substeps={microphysics_substeps} would add the frozen "
+                "MYNN tendency inside each microphysics sub-step, so both could "
+                "remove the same cloud water. Use microphysics_substeps=1")
         cls._validate_prescribed_fluxes_no_double_count(
             physics_config, forcing,
         )

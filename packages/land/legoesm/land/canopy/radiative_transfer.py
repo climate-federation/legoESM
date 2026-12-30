@@ -906,6 +906,7 @@ class CanopyLight(NamedTuple):
     sw_sun: jax.Array     # all sunlight absorbed by sunlit leaves and stems [W m-2 ground]
     sw_sha: jax.Array     # ... by shaded ones
     sw_ground: jax.Array  # ... by the ground
+    par_ground: jax.Array  # visible light absorbed by the ground
     leaf_sun: jax.Array   # sunlit leaf area times its capacity over the plant type's [m2 m-2]
     leaf_sha: jax.Array   # shaded leaf area, likewise
 
@@ -959,14 +960,13 @@ def clm5_canopy_light(sw_down, cos_zenith, alb_vis, alb_nir, ground, share, elai
     return CanopyLight(
         fSun=jnp.where(vai > 0.0, f_sun, 0.0),
         par_sun=visible[0], par_sha=visible[1], sw_sun=sun, sw_sha=sha, sw_ground=soil,
+        par_ground=visible[2],
         leaf_sun=per_leaf * top_sun, leaf_sha=per_leaf * (decay_mean(decay) - top_sun))
 
 
-# --- CLM5 snow burial of short vegetation (SatellitePhenologyMod.F90 173-188) ---
+# --- CLM5 snow burial of plants (CESM 2.1, CNVegStructUpdateMod.F90 280-292) ---
 _CLM_TALL_PFT_MAX = 11       # nbrdlf_dcd_brl_shrub: PFTs 1..11 use the hbot..htop rule
-_CLM_SHORT_BEND = 0.8        # grass/crop burial height = 0.8 htop (20% bending)
-_CLM_SHORT_HMIN = 0.05       # floor on that burial height [m]
-_CLM_VAI_CUT = 0.05          # elai, esai < 0.05 -> 0
+_CLM_SHORT_BURIED_M = 0.2    # snow that buries grasses and crops completely [m]
 _N_CLM_PFT = 17              # natural PFTs 0..16 (surfdata npft, CLM5 order)
 
 
@@ -1000,30 +1000,23 @@ def _clm5_pft_optics_cached():
             two(pc.taus))
 
 
-def clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow, snow_depth):
-    """CLM5 leaf and stem area left exposed above the snow, ``(elai, esai)``
-    (SatellitePhenologyMod.F90 173-188): trees and shrubs (PFT 1..11) are
-    buried from ``hbot`` up to ``htop``; grasses and crops up to 0.8 ``htop``
-    (20% bending, floor 0.05 m); the burial applies on the snow-covered
-    fraction ``f_snow``; exposed areas below 0.05 are set to zero."""
+def clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, snow_depth):
+    """CLM5 leaf and stem area left exposed above the snow, ``(elai, esai)`` (CESM 2.1 with
+    plants that grow, CNVegStructUpdateMod.F90 280-292): trees and shrubs (PFT 1..11) are
+    buried from ``hbot`` up to ``htop``, grasses and crops completely at 0.2 m.
+    ``snow_depth`` [m] is the snow's depth over the ground it COVERS and buries every plant
+    of the column, whatever that cover (CLM5 with prescribed plants, SatellitePhenologyMod,
+    leaves the plants of the uncovered part standing)."""
     ip = jnp.clip(jnp.round(pft_index).astype(jnp.int32), 0, _N_CLM_PFT - 1)
     tall = (ip > 0) & (ip <= _CLM_TALL_PFT_MAX)
-    ol = jnp.clip(snow_depth - hbot, 0.0, htop - hbot)
-    fb_tall = 1.0 - ol / jnp.maximum(htop - hbot, 1e-6)
-    hb = jnp.maximum(_CLM_SHORT_HMIN, _CLM_SHORT_BEND * htop)
-    fb_short = 1.0 - jnp.clip(snow_depth, 0.0, hb) / hb
-    fb = jnp.where(tall, fb_tall, fb_short)
-
-    def _exposed(x):
-        e = jnp.maximum(x * (1.0 - f_snow) + x * fb * f_snow, 0.0)
-        return jnp.where(e < _CLM_VAI_CUT, 0.0, e)
-
-    return _exposed(LAI), _exposed(SAI)
+    exposed = 1.0 - jnp.where(
+        tall, jnp.clip(snow_depth - hbot, 0.0, htop - hbot) / jnp.maximum(htop - hbot, 1e-6),
+        jnp.clip(snow_depth, 0.0, _CLM_SHORT_BURIED_M) / _CLM_SHORT_BURIED_M)
+    return LAI * exposed, SAI * exposed
 
 
 def canopy_masked_snow_albedo(alb_snowfree, alb_snowy, band, LAI, SAI, htop,
-                              hbot, pft_index, f_snow, snow_depth, cosz,
-                              f_diffuse, fcansno=0.0):
+                              hbot, pft_index, snow_depth, cosz, f_diffuse, fcansno=0.0):
     """Column albedo of one band with the canopy hiding the snow (CLM5).
 
     DELTA form: the snow-free column albedo is left exactly as supplied and only
@@ -1044,19 +1037,16 @@ def canopy_masked_snow_albedo(alb_snowfree, alb_snowy, band, LAI, SAI, htop,
     fraction of CLM5's intercepted canopy snow (snowveg_flag ON_RAD,
     SurfaceAlbedoMod.F90 1327-1331), applied to the snowy term only (the
     snow-free reference has no canopy snow by construction); 0 = bare
-    branches."""
+    branches.  ``snow_depth`` as in :func:`clm5_exposed_area`."""
     column = canopy_column_albedo(alb_snowy, band, LAI, SAI, htop, hbot, pft_index,
-                                  f_snow, snow_depth, cosz, f_diffuse, fcansno)
-    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
-                                   snow_depth)
-    tlai = jnp.where(LAI < _CLM_VAI_CUT, 0.0, LAI)
-    tsai = jnp.where(SAI < _CLM_VAI_CUT, 0.0, SAI)
+                                  snow_depth, cosz, f_diffuse, fcansno)
+    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, snow_depth)
     # Parenthesised so a zero increment returns alb_snowfree bit-exactly.  No
     # EXPOSED plant area (none at all, or all buried) returns alb_snowy
     # bit-exactly, the unmasked model value: CTSM puts elai + esai = 0 in its
     # non-vegetated albedo filter (SurfaceAlbedoMod 805-814).
     masked = alb_snowfree + (column - _light_mean_two_stream(
-        tlai, tsai, alb_snowfree, band, pft_index, cosz, f_diffuse))
+        LAI, SAI, alb_snowfree, band, pft_index, cosz, f_diffuse))
     return jnp.where(elai + esai > 0.0, masked, alb_snowy)
 
 
@@ -1079,16 +1069,15 @@ def _leaf_optics(kinds, band):
     return xl[kinds], tuple(o[kinds, band] for o in optics)
 
 
-def canopy_column_albedo(ground, band, LAI, SAI, htop, hbot, pft_index, f_snow,
-                         snow_depth, cosz, f_diffuse, fcansno=0.0):
+def canopy_column_albedo(ground, band, LAI, SAI, htop, hbot, pft_index, snow_depth, cosz,
+                         f_diffuse, fcansno=0.0):
     """CLM5's column albedo of one band: the two-stream of the leaves and stems
     that show above the snow over ``ground`` (soil and snow); ``ground`` itself,
     bit for bit, where none does.  Arguments as in
     :func:`canopy_masked_snow_albedo`.  Known difference: ``cosz`` and
     ``f_diffuse`` are those of the step that exports the albedo, CLM's those of
     the coming radiation call."""
-    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, f_snow,
-                                   snow_depth)
+    elai, esai = clm5_exposed_area(LAI, SAI, htop, hbot, pft_index, snow_depth)
     return jnp.where(elai + esai > 0.0, _light_mean_two_stream(
         elai, esai, ground, band, pft_index, cosz, f_diffuse, fcansno), ground)
 

@@ -46,6 +46,18 @@ def test_yearly_plant_cover_takes_the_values_of_the_type_of_every_year(tmp_path)
             by_year(**changes)
 
 
+def test_shares_that_do_nothing_are_refused(tmp_path):
+    for allocation, idle, active in (("fixed", "half_share_lai", "f_fol"), ("by_leaf_area", "f_fol", "half_share_lai")):
+        config = CarbonConfig(scheme="differland", leaf_allocation=allocation)
+        for name in (active, idle):
+            np.savez(tmp_path / "fit.npz", place=PLACE, lat=LAT[PLACE], lon=LON[PLACE], **{name: np.array([0.1, 0.2, 0.3])})
+            if name == active:
+                assert np.asarray(getattr(with_fitted_parameters(config, tmp_path / "fit.npz", LAT, LON)[0], name))[PLACE].tolist() == [0.1, 0.2, 0.3]
+            else:
+                with pytest.raises(ValueError, match="do nothing with leaf_allocation"):
+                    with_fitted_parameters(config, tmp_path / "fit.npz", LAT, LON)
+
+
 @pytest.mark.parametrize("changes, message", [
     ({"lat": LAT[PLACE] + 1.0}, "grid"), ({"lon": LON[PLACE] + 1.0}, "grid"), ({"place": np.array([1, 6, 8])}, "grid"),
     ({"lat": np.array([-45.0, np.nan, -45.0])}, "grid"), ({"lon": np.array([90.0, np.nan, 270.0])}, "grid"),

@@ -104,6 +104,13 @@ class LandAlbedoConfig(NamedTuple):
     # None = 1 everywhere (legacy, byte-identical).  Typically a PFT-weighted
     # per-cell array from a calibrated per-PFT masking table.
     snow_cover_scale: object = None
+    # Snow cover [1] above which the snow buries plants by its full depth over the covered
+    # ground (exact from 1.5 times this cover on); below, the depth fades to 0 with the snow.
+    # 0 = CLM5: any trace of snow buries plants as deep as it lies (a jump at the first flake).
+    # KNOWN DIFFERENCE at the default, on the snow of the reference run (CESM 2.1, 1979, north
+    # of 33 N): leaf + stem area above the snow +16 % on 1 November, +5 % on 1 December, +1 to
+    # +3 % from January to April, nearly all of it under covers below 0.03.
+    burial_onset_cover: float = 0.05
 
 
 class IceAlbedoConfig(NamedTuple):

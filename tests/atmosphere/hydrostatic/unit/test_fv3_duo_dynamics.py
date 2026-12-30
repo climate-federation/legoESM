@@ -1487,7 +1487,11 @@ def test_wall_default_surface_is_frozen():
 # And 1 ADDED, land_soil_water_scheme ("reference", as before), refused on this lane when set.
 # Without it the surface gives the digest before (3a118455...).
 # 2026-12-30: + land_plant_water_stress (land switch, default "soil" = as before).
-_WALL_SURFACE_SHA256 = "a9488055c7fd6f5b1b723d20219d4b3af9d375f6f5c848ca8e88cbf60e5a3449"
+# 2026-12-30: + land_rain_snow_split (land switch, default "air" = as before); without it the
+# digest before (a9488055...).
+# 2026-12-30: + land_snow_ground_heat (land switch, default "shared" = as before); without it
+# the digest before (c60546d4...).
+_WALL_SURFACE_SHA256 = "2357d4789790336713e574290c01c3eb78656811ebaaa70c1ac7307719b8f654"
 
 
 def test_wall_leaf_types_are_scalar():
