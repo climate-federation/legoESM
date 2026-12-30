@@ -97,6 +97,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
+  nothing there: the rain physics ran on `Nc_0`, the radiation on
+  `Nc_default`. Both now read one number from the aerosol, as on the
+  hydrostatic and MPAS lanes; lanes that cannot read it refuse the switch.
+  The classical WeatherBench decks now say `false`, which is what their runs did.
+
 - **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
   its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
   explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and

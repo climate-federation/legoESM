@@ -1853,6 +1853,14 @@ def spectral_rollout(
     _ps_entry = getattr(physics_fn, "with_phys_state", None)
     _ps_init = getattr(physics_fn, "init_phys_state", None)
     _thread_phys = _ps_entry is not None and _ps_init is not None
+
+    def _non_rad_forcing(step_idx):
+        """``forcing=`` for a non-radiative physics that asks for it (the
+        droplet number from the aerosol); nothing for every other one."""
+        if forcing_base is None or not getattr(physics_fn, "_wants_forcing", False):
+            return {}
+        return {"forcing": _forcing_at(step_idx)}
+
     if _flux_frames is not None and not _thread_phys:
         raise ValueError("spectral_rollout: sfc_flux_frames need a physics "
                          "state to anchor them on (the CAM6 arm).")
@@ -1939,7 +1947,9 @@ def spectral_rollout(
         # in-integrator physics evaluation has identical inputs, so XLA
         # may CSE the pair; if not, this costs one extra non-rad physics
         # evaluation per step — correctness over compute here.
-        phys_tend, phys_state_new = _ps_entry(state, grid, sigma_coord, phys_state)
+        _fwd = _non_rad_forcing(step_idx)
+        phys_tend, phys_state_new = _ps_entry(
+            state, grid, sigma_coord, phys_state, **_fwd)
 
         if _speedy:
             combined_phys = _add_phys_tendencies(phys_tend, new_rad_tendency)
@@ -1955,7 +1965,8 @@ def spectral_rollout(
             return (new_history, new_rad_tendency, phys_state_new), None
 
         def tendency_fn(s):
-            non_rad_phys = _ps_entry(s, grid, sigma_coord, phys_state)[0]
+            non_rad_phys = _ps_entry(
+                s, grid, sigma_coord, phys_state, **_fwd)[0]
             combined_phys = _add_phys_tendencies(non_rad_phys, new_rad_tendency)
             return spectral_pe_tendencies(
                 s, grid, sigma_coord, pe_config, combined_phys,
@@ -2064,7 +2075,9 @@ def spectral_rollout(
         if phys_state_in is None and getattr(
                 rad_physics_fn, "_wants_phys_state_ro", False):
             _warm = jax.checkpoint(
-                lambda ps: _ps_entry(initial_state, grid, sigma_coord, ps)[1],
+                lambda ps: _ps_entry(
+                    initial_state, grid, sigma_coord, ps,
+                    **_non_rad_forcing(jnp.asarray(0.0)))[1],
                 prevent_cse=True,
                 policy=jax.checkpoint_policies.nothing_saveable,
             )
