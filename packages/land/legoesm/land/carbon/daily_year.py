@@ -31,10 +31,11 @@ of every step closes there, and the returned CO2 flux is positive upward.
 KNOWN DIFFERENCES from the hourly model: with the parameters that gave the potential .3 % of the variance of the
 leaf area in the fourth free year at 111 places of the 2 degree grid, .1 % for photosynthesis.  With others the
 potential changes, by 5 to 20 % where the leaf area falls by half: hence the next hourly run.  Evaporation and storage:
-of the squared difference between two free hourly runs with the parameters of two fits (all places, 2001 to 2003) the
-response explains .55 and .40; what it misses is .1 % of the variance of evaporation at flux towers and .7 % of that of
-GRACE's storage.  Leaf capacity is left out there (evaporation goes with its power .12).  The two are estimates for a
-comparison with observations: they need not close a water budget together, and the model's own water is not touched.
+of the squared difference between two free hourly runs with the parameters of two fits (all places, 2001 to 2006) the
+response explains .5 and .3, where GRACE is used .2; what it misses is .15 % of the variance of evaporation at flux towers
+and .9 % of GRACE's.  Leaf capacity (evaporation goes with its power .12) and the memory of storage from one year to the
+next are left out.  The two are estimates for a comparison with observations: they need not close a water budget
+together, and the model's own water is not touched.
 """
 
 from __future__ import annotations

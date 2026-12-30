@@ -741,7 +741,7 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc',
-             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc')
+             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc', 'wide/lmip_biophys.monthly.2001.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -752,7 +752,7 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
                harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002,
-               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')])
+               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')], stomata_run=str(tmp_path / 'wide'))
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')
@@ -853,7 +853,7 @@ def test_evaporation_and_water_storage_answer_leaves_and_stomata_as_in_the_hourl
             assert np.all(np.isfinite(a))
     path = tmp_path / 'wide/lmip_biophys.monthly.2002.nc'
     whole = xr.load_dataset(path)
-    for other in (whole.assign_attrs(burned_area='none'), whole.assign(T_air=whole.T_air + 1.)):
+    for other in (whole.assign_attrs(burned_area='none'), whole.assign(T_air=whole.T_air + 1.), whole.assign(LAI=1.1 * whole.LAI)):
         other.to_netcdf(path)
         with pytest.raises(ValueError, match='larger stomatal slope alone in 2002'):
             ex.water(2002, place)
@@ -867,6 +867,12 @@ def test_evaporation_and_water_storage_answer_leaves_and_stomata_as_in_the_hourl
         monthly_file(tmp_path / 'wide', 2002, tmp_path / 'wide/other.npz', **{k: np.asarray(whole[k]).reshape(12, 8) for k in ('LAI', 'ET', 'water_storage')})
         with pytest.raises(ValueError, match='larger stomatal slope alone in 2002'):
             ex.water(2002, place)
+    path = tmp_path / 'lmip_biophys.monthly.2002.nc'
+    ex.cfg['restart_dir'] = str(tmp_path)
+    run = xr.load_dataset(path)
+    run.assign(precip=1.1 * run.precip).to_netcdf(path)
+    with pytest.raises(ValueError, match='restart_dir: its run had other weather in 2002'):
+        ex.water(2002, place)
 
 
 def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(tmp_path):

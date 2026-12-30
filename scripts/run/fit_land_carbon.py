@@ -345,6 +345,7 @@ MOST_RAIN = 1500.                        # [mm/year]
 MOST_ICE = .01                           # share of glaciers in the column or in one next to it
 LEAST_WARMTH = 5.                        # mean temperature of the year, and of a month that counts as warm [deg C]
 LEAST_RAIN = .05                         # [mm/day], so that a month without any has a logarithm
+SAME_LEAVES = .01                        # leaf area that two hourly runs which were given the same may differ by (5e-4 found: it is set once a day)
 MOST_NEEDLES = .3                        # share of evergreen conifers in the column above which leaf area counts only
 NEEDLE_WARMTH = 10.                      # in months warmer than this [deg C]
 
@@ -650,7 +651,7 @@ class DailyExperiment(Experiment):
     def water(self, year, places):
         """Evaporation and water storage of ``year`` in the run that gives the potential, and what more leaves (``leaf_area_runs``)
         and another stomatal slope (``stomata_run``) did to them."""
-        runs, weather, settings, traits = [], [], [], []
+        runs, weather, settings, others, foliage = [], [], [], [], []
         for folder in (None, *self.cfg['leaf_area_runs'], self.cfg['stomata_run']):
             (evaporation, storage, lai, *air), source = self.run_means('monthly', year, 'ET', 'water_storage', 'LAI', 'T_air', 'precip', folder=folder)
             used = self.parameters_of(source, year)
@@ -658,10 +659,13 @@ class DailyExperiment(Experiment):
             runs.append((evaporation[:, places], storage[:, places], self.leaves(lai)[:, places], slope[places]))
             weather.append(air)
             settings.append({k: v for k, v in source.items() if k != 'carbon_parameters'})
-            traits.append([getattr(used, k) for k in PER_COLUMN_FIELDS if k != 'stomatal_slope_scale'])
+            others.append(air + [getattr(used, k) for k in PER_COLUMN_FIELDS if k != 'stomatal_slope_scale'])
+            foliage.append(lai[:, places])
         run, once, dense, wide = runs
-        if (settings[3] != settings[1] or not all(np.array_equal(a, b, equal_nan=True) for a, b in zip(weather[3] + traits[3], weather[1] + traits[1], strict=True))
-                or not np.all(wide[3] > once[3])):
+        if not all(np.allclose(a, b, rtol=1e-5, atol=0., equal_nan=True) for a, b in zip(weather[0], weather[1], strict=True)):
+            raise ValueError(f'restart_dir: its run had other weather in {year} than those of leaf_area_runs')
+        if (settings[3] != settings[1] or not all(np.array_equal(a, b, equal_nan=True) for a, b in zip(others[3], others[1], strict=True))
+                or not np.allclose(foliage[3], foliage[1], rtol=0., atol=SAME_LEAVES) or not np.all(wide[3] > once[3])):
             raise ValueError(f'stomata_run: it must differ from the first of leaf_area_runs in a larger stomatal slope alone in {year}')
         if not all(np.isfinite(a).all() for r in runs for a in r):
             raise ValueError(f'evaporation, water storage and leaf area of every place in {year} are needed from each hourly run')
