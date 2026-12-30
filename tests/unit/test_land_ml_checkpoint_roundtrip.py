@@ -239,6 +239,34 @@ def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
         ModelDriver._restore_land_ml_from_carry_aux(dst2)
 
 
+def test_growth_temperature_starts_at_the_soils_when_checkpoint_lacks_it():
+    """CLM5's plants restarting from a checkpoint without the growth temperature: it is that
+    of the restored soil 0.3 m deep; with other plants the restore refuses as before."""
+    from legoesm.land.config import MultiLayerLandConfig
+    from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    other = MultiLayerLandConfig(soil_grid=SoilGridConfig(n_layers=6))
+    cfg = other._replace(surface_scheme=TwoLeafCanopyConfig(plant_constants="clm5"))
+    saved = _state(1.0)._replace(T_soil=280.0 + np.arange(24, dtype=np.float32).reshape(4, 6), TgC=None)
+    src = SimpleNamespace(state=SimpleNamespace(), _carry_aux={}, _land_ml_state=saved,
+                          _double_moment_step_inputs=lambda: {},
+                          _land_soil_dz=lambda: np.zeros(6, dtype=np.float64),
+                          config=SimpleNamespace(convection="none"))
+    aux = ModelDriver._checkpoint_carry_aux(src)
+    assert "land_ml_TgC" not in aux
+    new = lambda **k: SimpleNamespace(  # noqa: E731
+        config=DEEP_ICE, _check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux),
+        _land_ml_state=_state(99.0)._replace(TgC=np.zeros(4, np.float32)), **k)
+    dst = new(physics=SimpleNamespace(land_ml_cfg=cfg))
+    ModelDriver._restore_land_ml_from_carry_aux(dst)
+    layer = int(np.argmin(np.abs(np.asarray(make_soil_grid(cfg.soil_grid).z_node) - 0.3)))
+    np.testing.assert_allclose(np.asarray(dst._land_ml_state.TgC),
+                               saved.T_soil[:, layer] - constants.T_freeze, rtol=1e-5)
+    for refused in (new(), new(physics=SimpleNamespace(land_ml_cfg=other))):
+        with pytest.raises(ValueError, match="TgC"):
+            ModelDriver._restore_land_ml_from_carry_aux(refused)
+
+
 def test_canopy_snow_store_starts_empty_when_checkpoint_lacks_it(tmp_path):
     """Canopy snow on, restarting from a checkpoint written without the store:
     the restore keeps the template's empty store (no mass, vote 2026-11-22);

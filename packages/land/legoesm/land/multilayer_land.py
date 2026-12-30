@@ -150,6 +150,8 @@ from legoesm.land.surface_scheme import (
 from legoesm.land.surface_scheme.patch_mosaic import (
     compute_plant_type_fluxes, flat_plant_types)
 from legoesm.land.surface_scheme.two_leaf_canopy import (
+    CLM5_TGC_EMA_TAU_S,
+    TGC_EMA_TAU_S,
     advance_TgC_ema,
     canopy_band_albedo,
     compute_prognostic_lai,
@@ -2250,9 +2252,10 @@ def _step_multilayer_land_impl(
     if not _snow_node:
         T_snow_new = None
 
-    # --- Advance the 30-day TgC EMA (only when state carries it) ---
+    # --- Advance the growth temperature (only when state carries it) ---
     if state.TgC is not None:
-        TgC_new = advance_TgC_ema(state.TgC, forcing.T_lowest, dt)
+        TgC_new = advance_TgC_ema(state.TgC, forcing.T_lowest, dt, (
+            CLM5_TGC_EMA_TAU_S if has_clm5_plants(config) else TGC_EMA_TAU_S))
     else:
         TgC_new = None
 
@@ -3003,8 +3006,9 @@ def init_multilayer_land_state(
         ``dry_floor(config.hydraulics)[1]``; smaller values raise an error
         rather than silently adding water on the first Richards step.
     TgC_init : float or None
-        Initial value of the 30-day air-temperature EMA in [°C].  Only
-        consumed by the two-leaf canopy surface scheme.  When ``None``,
+        Initial value of the air-temperature EMA in [°C].  Only
+        consumed by the two-leaf canopy surface scheme.  When ``None``, with
+        ``plant_constants="clm5"`` that of the soil 0.3 m deep; otherwise
         the state's ``TgC`` field is left as ``None`` and the canopy
         falls back to per-column ``CanopyLandParams.TgC`` (or to the
         instantaneous ``forcing.T_lowest - 273.15``).  Pass a numerical
@@ -3094,6 +3098,8 @@ def init_multilayer_land_state(
 
     if TgC_init is not None:
         TgC = jnp.full(ncol, TgC_init, dtype=_state_dtype)
+    elif has_clm5_plants(config):
+        TgC = growth_temperature_of_soil(T_soil, config).astype(_state_dtype)
     else:
         TgC = None
 
@@ -3173,6 +3179,21 @@ def land_skin_temperature(state: MultiLayerLandState,
     return _node_skin(state.T_snow, state.T_soil[:, 0],
                       snow_cover_fraction(jnp.maximum(state.snow_depth, 0.0),
                                           config.land_albedo), config.thermal)
+
+
+_GROWTH_T_DEPTH_M = 0.3
+
+
+def has_clm5_plants(config) -> bool:
+    """Do the plants follow CLM5, whose growth temperature the state carries?"""
+    return getattr(config.surface_scheme, "plant_constants", None) == "clm5"
+
+
+def growth_temperature_of_soil(T_soil, config):
+    """First guess of the plants' growth temperature [degC], the ten-day mean of the air: the
+    soil at the depth a ten-day wave reaches."""
+    z = make_soil_grid(config.soil_grid).z_node
+    return T_soil[:, jnp.argmin(jnp.abs(z - _GROWTH_T_DEPTH_M))] - constants.T_freeze
 
 
 def init_snow_temperature(state: MultiLayerLandState) -> MultiLayerLandState:
