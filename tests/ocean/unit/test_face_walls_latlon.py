@@ -413,6 +413,7 @@ def test_smagorinsky_friction_does_not_cross_walls():
 
 
 @pytest.mark.parametrize("flat", [dict(C_smag=0.06), dict(C_leith=1.0), dict(lateral_side_bc="no_slip"),
+                                  dict(A_h_merid=1.0e3), dict(A_h=1.0e4, lateral_viscosity_mask_levels="surface"),
                                   dict(lateral_viscosity_operator="flux_divergence",
                                        lateral_viscosity_mask_levels="surface")])
 def test_walls_refuse_friction_that_ignores_them(flat):

@@ -1957,7 +1957,7 @@ def main(argv=None):
                "ema_decay": a.ema_decay, "dates": [str(d) for d in dates], "names": list(kn),
                "model_setup": setup}
     energy_start = {n: float(v) for n, v in params.as_dict().items()}
-    excluded = {"out", "dz_file", "resume_history", "resume_checkpoint"}
+    excluded = {"out", "dz_file", "resume_history", "resume_checkpoint", "continue_checkpoint"}   # where from, not what
     ck_meta["command"] = {k: v for k, v in saved_args(a).items() if k not in excluded}
     if a.energy_stage2:
         ck_meta.update(energy_source=energy_source, normalizers=std,

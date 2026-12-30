@@ -4176,14 +4176,17 @@ class LatLonCGridOceanModel:
         _lv_walls = self.config.lateral_viscosity
         if (getattr(self.grid, "face_nlev_u", None) is not None
                 and (is_active(_lv_walls.C_smag) or is_active(_lv_walls.C_leith)
+                     or is_active(_lv_walls.A_h_merid)
+                     or self.config.lateral_viscosity_mask_levels != "per_level"
                      or getattr(self.config, "backscatter", None) is not None
                      or self.config.lateral_friction_scheme != "none"
                      or self.config.lateral_side_bc != "free_slip"
                      or self.config.lateral_viscosity_operator != "vector_laplacian")):
             raise ValueError(
                 "depth-limited face walls: of the lateral friction only A_h, B_h and "
-                "C_smag_lap with the free-slip 'vector_laplacian' operator honour them; "
-                "C_smag, C_leith, backscatter, another lateral_friction_scheme, "
+                "C_smag_lap with the free-slip 'vector_laplacian' operator and "
+                "lateral_viscosity_mask_levels='per_level' honour them; C_smag, C_leith, "
+                "A_h_merid, backscatter, surface masks, another lateral_friction_scheme, "
                 "lateral_side_bc or lateral_viscosity_operator would carry momentum "
                 "through them.")
         _vm_walls = getattr(self.config.physics, "vertical_mixing", None)
