@@ -421,7 +421,7 @@ def shared_out(values, rows, start):
     """(:func:`misfit_gradient`, ``rows``) for a fit in daily steps with its places shared out over the devices of this machine; the total is left out.
 
     Places are independent: every device takes its own and runs the days by itself.  As many devices take part as divide the places.
-    On processors XLA_FLAGS=--xla_force_host_platform_device_count=114 makes a device of every core for 4,218 places.
+    How a processor node gets a device for every core: config/lmip/gcb2026_leaf_area_fit_daily.yaml.
     """
     n = len(values['parameters'][PARAMETERS[0]])
     mesh = create_column_mesh(max(k for k in range(1, len(jax.local_devices()) + 1) if n % k == 0))
