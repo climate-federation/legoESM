@@ -12816,8 +12816,7 @@ class LatLonCGridOceanModel:
                 _aux = _aux + (_fixer_columns,)
             return state_new, _aux
         if _tb is not None:
-            _tb["T1"] = state_new.T.data
-            state_new = state_new._replace(tbudget=_tb)
+            _tb["T_pre_polar"] = state_new.T.data
         if (self.config.polar_filter.use_polar_filter
                 and self.config.outer_integrator == "forward_euler"):
             # Here, not in ``step``: the scan drivers and the coupled model call this
@@ -12825,6 +12824,9 @@ class LatLonCGridOceanModel:
             # increments are stored.
             state_new = self._mix_tracers_in_narrow_rows(
                 state_new, dt, grid=grid, z_coord=z_coord)
+        if _tb is not None:
+            _tb["T1"] = state_new.T.data
+            state_new = state_new._replace(tbudget=_tb)
         return state_new
 
     def _fixed_depth_means(self, st, z_coord=None, config=None, grid=None):

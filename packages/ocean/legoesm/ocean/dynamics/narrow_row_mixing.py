@@ -61,6 +61,11 @@ def largest_diffusivities(config, grid) -> tuple[float, float]:
 
     Sum of what can act at once: ``K_h``, GM and Redi, each eddy closure with its cap.
     """
+    if config.outer_integrator not in ("forward_euler", "ab2"):
+        raise ValueError(
+            "use_polar_filter supports outer_integrator 'forward_euler' and 'ab2': the "
+            f"implicit rows are built for one step dt, {config.outer_integrator!r} advances "
+            "tracers over another")
     harmonic = _top(config, "HarmonicConfig", "K_h")
     biharmonic = _top(config, "BiharmonicConfig", "K_bih")
     gm = config.gm_redi

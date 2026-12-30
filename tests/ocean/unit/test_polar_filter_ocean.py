@@ -310,6 +310,9 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
                 dict(slope_scheme="nemo_iso_lap")):
         with pytest.raises(ValueError, match="use_polar_filter does not support"):
             largest_diffusivities(both._replace(gm_redi=gm._replace(**bad)), grid)
+    for scheme in ("leapfrog", "nemo_mlf", "swe_rk3"):
+        with pytest.raises(ValueError, match="outer_integrator"):
+            largest_diffusivities(both._replace(outer_integrator=scheme), grid)
     assert not narrow_rows(base, grid, 1.0).any()
     out = model._mix_tracers_in_narrow_rows(state, 1.0)
     np.testing.assert_array_equal(out.T.data, state.T.data)
