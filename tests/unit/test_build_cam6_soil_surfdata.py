@@ -16,7 +16,7 @@ def _inputs():
         "LATIXY": (g, lat), "LONGXY": (g, lon), "SOIL_COLOR": (g, rng.integers(1, 20, (2, 3))),
         "PCT_NATVEG": (g, [[60.0, 80.0, 0.0], [100.0, 50.0, 30.0]]), "PCT_CROP": (g, [[20.0, 0.0, 0.0], [0.0, 50.0, 60.0]]),
         "PCT_GLACIER": (g, [[15.0, 20.0, 100.0], [0.0, 0.0, 0.0]]), "PCT_LAKE": (g, [[5.0, 0.0, 0.0], [0.0, 0.0, 10.0]]),
-        "STD_ELEV": (g, rng.uniform(0, 100, (2, 3))),
+        "STD_ELEV": (g, rng.uniform(0, 100, (2, 3))), "zbedrock": (g, rng.uniform(0, 50, (2, 3))),
         **{k: (("nlevsoi", *g), rng.uniform(0, 45, (10, 2, 3))) for k in ("PCT_SAND", "PCT_CLAY", "ORGANIC")},
         "PCT_CFT": (("cft64", *g), np.ones((64, 2, 3)))})
     cover = rng.uniform(0, 5, (1, 17, 2, 3))
@@ -31,7 +31,7 @@ def _inputs():
 def test_soil_is_kept_and_cover_fills_the_soil_part():
     surf, plants = _inputs()
     out = with_plants(surf, plants)
-    for name in ("PCT_SAND", "PCT_CLAY", "ORGANIC", "SOIL_COLOR", "PCT_GLACIER", "STD_ELEV"):
+    for name in ("PCT_SAND", "PCT_CLAY", "ORGANIC", "SOIL_COLOR", "PCT_GLACIER", "STD_ELEV", "zbedrock"):
         np.testing.assert_array_equal(out[name], surf[name])
     np.testing.assert_allclose(out["PCT_NATVEG"] + out["PCT_CROP"], surf["PCT_NATVEG"] + surf["PCT_CROP"], rtol=1e-12)
     np.testing.assert_allclose(out["PCT_NAT_PFT"].sum("natpft"), 100.0, rtol=1e-12)

@@ -141,6 +141,22 @@ def test_conform_conserves_each_column_and_lands_in_the_band():
     assert rep["wet_columns"] == 3
 
 
+def test_conform_puts_no_water_into_rock():
+    """A full layer above dry rock gives its excess to the soil and then to the pond; rock without
+    any water is only lifted to the solver's dry floor, from the soil's water."""
+    h, rock = _vg(), np.arange(_NLAY) >= _NLAY - 2
+    h = h._replace(theta_sat=jnp.where(rock, 0.02, h.theta_sat), theta_r=jnp.where(rock, 0.0, h.theta_r))
+    lo, hi = _bands(h)
+    theta = np.where(rock, lo, 0.25)
+    theta[0, 0] = 0.47                          # fits in the soil's room
+    theta[1, ~rock] = 0.46                      # the soil is over capacity
+    theta[2, rock] = 0.0
+    new, pond, _ = conform_soil_water(theta, _DZ, h, rock=np.broadcast_to(rock, theta.shape))
+    np.testing.assert_allclose(new[:, rock], lo[:, rock], rtol=1e-12)
+    np.testing.assert_allclose((new * _DZ).sum(1) + pond, (theta * _DZ).sum(1), rtol=0, atol=1e-15)
+    assert pond[0] == 0.0 and pond[1] > 0.0 and (new[:2, ~rock] <= hi[:2, ~rock] + 1e-15).all()
+
+
 def test_conform_accepts_a_column_on_the_floor_to_float32_rounding():
     """A column resting on the dry floor, stored in float32, reads a hair below
     it; that is rounding, not a column to refuse."""
