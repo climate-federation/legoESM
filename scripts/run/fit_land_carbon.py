@@ -368,8 +368,27 @@ def misfit(values, batch, start, observed, weight, light):
     return sum(jnp.sum(e) for e in each.values()), (each, monthly, shares, end)
 
 
+def misfit_in_a_row(values, rows, start, january):
+    """:func:`misfit` summed over years in a row, each from the end of the one before: (total, (misfit of every stream, shares of failed
+    hours, both (year, column), and the end states)).
+
+    A gradient through one year alone does not see that leaves of several years carry its changes on: with it the fit gave conifers
+    needles that are shed every year.  ``rows``: for every year which columns begin the first year of the fit in it (they start from
+    ``january`` with the fitted pools), and the inputs of :func:`misfit`.
+    """
+    parts = []
+    for k, (begins, batch, observed, weight, light) in enumerate(rows):
+        if k > 0:
+            start = jax.tree.map(lambda a, b: jnp.where(begins.reshape((-1,) + (1,) * (a.ndim - 1)), b, a), start, january)
+        own = {**values, 'initial': {name: jnp.where(begins, v, 0.) for name, v in values['initial'].items()}}
+        total, (each, _, shares, start) = misfit(own, batch, start, observed, weight, light)
+        parts.append((total, each, shares, start))
+    total, each, shares, ends = zip(*parts, strict=True)
+    return sum(total), (*(jax.tree.map(lambda *a: jnp.stack(a), *x) for x in (each, shares)), ends)
+
+
 run_year = eqx.filter_jit(forward_year)
-misfit_gradient = eqx.filter_jit(eqx.filter_value_and_grad(misfit, has_aux=True))
+misfit_gradient = eqx.filter_jit(eqx.filter_value_and_grad(misfit_in_a_row, has_aux=True))
 
 
 # --- data ------------------------------------------------------------------------------------
@@ -598,6 +617,7 @@ class DailyExperiment(Experiment):
 
     def __init__(self, cfg):
         super().__init__(cfg)
+        self.batches = {}
         self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
 
     def forcing(self, year, places):
@@ -622,9 +642,13 @@ class DailyExperiment(Experiment):
         return (None, carbon), None
 
     def batch(self, years, forcings, places, frozen_fraction):
-        index = np.tile(places, len(years))
-        return DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), select_places(self.model.carbon, index, self.n),
-                          self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
+        """Kept on the device: a fit asks for the same years side by side again and again, and putting them together takes longer than an update."""
+        index, key = np.tile(places, len(years)), (tuple(years), places.tobytes())
+        if key not in self.batches:
+            batch = DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), select_places(self.model.carbon, index, self.n),
+                               self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
+            self.batches[key] = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, batch)
+        return self.batches[key]
 
 
 STEPS = {'hourly': Experiment, 'daily': DailyExperiment}
@@ -689,11 +713,22 @@ def series_years(update, series, n_years):
     return [(update + j * n_years // series) % n_years for j in range(series)]
 
 
+def years_in_a_row(update, series, window, n_years):
+    """(window, series) year indices of one update, years in a row below each other; -1: none.
+
+    A window of one year: :func:`series_years`.  A longer one: all years, cut into pieces of ``window``; the cuts move on by one year.
+    """
+    if window == 1:
+        return np.array([series_years(update, series, n_years)])
+    ys = np.arange(window)[:, None] + window * np.arange(series) - update % window
+    return np.where((ys >= 0) & (ys < n_years), ys, -1)
+
+
 def hand_on(starts, years, end, bad):
     """The end of a year is the next year's start; a place-year that was left out keeps the old one."""
     n = bad.shape[1]
     for j, y in enumerate(years):
-        if y + 1 < len(starts):
+        if 0 <= y < len(starts) - 1:
             cut = jax.tree.map(lambda a: np.asarray(a[j * n:(j + 1) * n]), end)
             keep = lambda old, new: np.where(bad[j].reshape((-1,) + (1,) * (new.ndim - 1)), old, new)
             starts[y + 1] = jax.tree.map(keep, starts[y + 1], cut)
@@ -728,11 +763,13 @@ def train(cfg, out, stop_at=np.inf):
     ex, stamp = STEPS[cfg['steps']](cfg), identity(cfg)
     years = range(cfg['first_year'], cfg['held_out_from'])
     places = training_places(cfg, ex)
-    n, series = len(places), cfg['series']
+    n, series, window = len(places), cfg['series'], cfg['window']
+    layout = lambda update: years_in_a_row(update, series, window, len(years))
+    counted = int((layout(0) >= 0).sum())                                 # years in one update
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
-    weight = {name: w * stream_weight(name, observed[name], ex.area[places], series) for name, w in cfg['streams'].items()}
+    weight = {name: w * stream_weight(name, observed[name], ex.area[places], counted) for name, w in cfg['streams'].items()}
 
     january = [ex.january(y, places) for y in years]
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
@@ -759,34 +796,41 @@ def train(cfg, out, stop_at=np.inf):
         if begin + 1.1 * slowest > stop_at:
             print(f'stopping before update {update}: not enough time left', flush=True)
             return
-        ys = series_years(update, series, len(years))
-        is_first = np.repeat(np.asarray(ys) == 0, n)
+        ys = layout(update)
+        begins = np.repeat(ys == 0, n, axis=1)
+        is_first = begins.any(0)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
-        beside = lambda a: np.concatenate([a[y] for y in ys], axis=-1)
-        (_, (each, _, shares, end)), g = misfit_gradient(
-            values, ex.batch([years[y] for y in ys], [forcing[y] for y in ys], places, frozen_fraction),
-            jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys)),
-            *jax.tree.map(beside, (observed, weight, light)))
+        def row(first, one):                                   # a column without a year (-1) runs through the last one and has no weight
+            beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
+            seen, weigh, glow = jax.tree.map(beside, (observed, weight, light))
+            return (first, ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction),
+                    seen, {name: w * np.repeat(one >= 0, n) for name, w in weigh.items()}, glow)
+        side = lambda chosen: jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in chosen))
+        (_, (each, shares, ends)), g = misfit_gradient(values, [row(*r) for r in zip(begins, ys, strict=True)], side(ys[0]),
+                                                       side([0] * series) if window > 1 else None)
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        bad, total = broken(shares), sum(each.values())
+        real = np.repeat(ys >= 0, n, axis=1)
+        bad, total = (broken(shares) & real).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
         steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
         bad |= steep > STEEPNESS_CAP                           # a finite slope can explode as well
-        left_out = [(years[ys[k // n]], int(places[k % n])) for k in np.flatnonzero(bad)]
-        unsolved = float(shares['unsolved'][~bad].mean()) if not bad.all() else 1.
+        left_out = [(years[ys[:, k // n].max()], int(places[k % n])) for k in np.flatnonzero(bad)]
+        unsolved = float(shares['unsolved'][:, ~bad].mean()) if not bad.all() else 1.
         if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
         p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known, default), default))(network)
         gradient = jax.tree.map(lambda a, b: a + cfg['prior_weight'] * b, chain(g)[0], slope)
-        assert_no_inert({**g['parameters'], **({k: v[is_first] for k, v in g['initial'].items()} if 0 in ys else {}),
+        assert_no_inert({**g['parameters'], **({k: v[is_first] for k, v in g['initial'].items()} if is_first.any() else {}),
                          **{jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(gradient)}})
         step, opt = adam.update(gradient, opt, network)
         network = eqx.apply_updates(network, step)
-        hand_on(starts, ys, end, bad.reshape(series, n))
+        for one, end in zip(ys, ends, strict=True):
+            hand_on(starts, one, end, bad.reshape(series, n))
         by_stream = {name: float(e.sum()) for name, e in each.items()}
-        by_year = sum(each.values()).reshape(series, n).sum(1) * series
-        line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream, misfit_by_year={years[y]: float(v) for y, v in zip(ys, by_year)},
+        by_year = sum(each.values()).reshape(*ys.shape, n).sum(2) * counted
+        line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream,
+                    misfit_by_year={years[y]: float(v) for y, v in zip(ys.ravel(), by_year.ravel(), strict=True) if y >= 0},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
                     undone=float(shares['undone'].mean()), steepness=float(steep[~bad].max()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
@@ -879,7 +923,7 @@ def evaluate(cfg, out, stop_at=np.inf):
 
 
 KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
-        'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
+        'series', 'window', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 
 def load_fit_config(path):
@@ -893,8 +937,11 @@ def load_fit_config(path):
         raise ValueError(f'steps must be one of {sorted(STEPS)}')
     if cfg['steps'] == 'daily' and not {COMPARED[k] for k in cfg['streams']} <= DAILY:
         raise ValueError(f'daily steps give only {sorted(DAILY)}: evaporation and water storage need the hourly model')
-    if not 1 <= cfg['series'] <= cfg['held_out_from'] - cfg['first_year']:
+    training_years = cfg['held_out_from'] - cfg['first_year']
+    if cfg['window'] == 1 and not 1 <= cfg['series'] <= training_years:
         raise ValueError('series must be between 1 and the number of training years')
+    if cfg['window'] != 1 and not training_years + cfg['window'] - 1 <= cfg['series'] * cfg['window'] < training_years + 2 * cfg['window'] - 1:
+        raise ValueError('window years in a row need as many series as hold all training years wherever the first piece begins')
     if not cfg['first_year'] < cfg['held_out_from'] <= cfg['last_year']:
         raise ValueError('need first_year < held_out_from <= last_year')
     return cfg

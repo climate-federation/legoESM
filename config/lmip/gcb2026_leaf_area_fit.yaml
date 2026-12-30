@@ -25,6 +25,7 @@ last_year: 2023
 held_out_places: 0.1           # share of every plant type
 seed: 42
 series: 5                      # years side by side in one update
+window: 1                      # years in a row that the gradient runs through
 updates: 40
 learning_rate: 0.005
 adam_b1: 0.5                   # short memory: states lag the parameters by a year, 0.9 overshoots
