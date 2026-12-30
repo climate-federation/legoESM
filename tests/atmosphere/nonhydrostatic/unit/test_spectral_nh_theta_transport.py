@@ -148,6 +148,32 @@ def test_stretched_levels_are_refused():
     nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, core.model.config)
 
 
+@pytest.mark.parametrize("bad", [dict(theta_coef_3rd_order=-0.25),
+                                 dict(theta_coef_3rd_order=float("nan")),
+                                 dict(theta_upwind_width_flux=-1.0)])
+def test_upwind_parameters_out_of_range_are_refused(bad):
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
+    config = core.model.config._replace(theta_vertical_transport="upwind3", **bad)
+    with pytest.raises(ValueError, match="theta_coef_3rd_order"):
+        nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, config)
+
+
+def test_the_level_check_survives_an_outer_jit():
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
+    config = core.model.config._replace(theta_vertical_transport="upwind3",
+                                        dealiasing_fraction=0.0)
+
+    @jax.jit
+    def build(x):
+        nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, config)
+        return x
+
+    with pytest.warns(UserWarning):
+        build(1.0)
+
+
 def test_unknown_transport_is_refused():
     core = probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
