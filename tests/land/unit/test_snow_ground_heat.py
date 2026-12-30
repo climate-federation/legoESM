@@ -1,5 +1,5 @@
 """Snow and the bare soil beside it with their own sunlight and heat (``snow_ground_heat = "own"``).
-The solve itself: ``tests/land/test_layered_snowpack.py``; budgets: ``test_plant_types.py``."""
+The solve itself: ``tests/land/test_layered_snowpack.py``; budgets and slopes: ``test_plant_types.py``."""
 from __future__ import annotations
 
 import functools
@@ -77,17 +77,6 @@ def test_patchy_snow_in_the_sun_lasts_longer():
     assert (own.T_soil[:, 0] > shared.T_soil[:, 0]).all()
     deep = [_run(h, 900.0) for h in ("own", "shared")]
     np.testing.assert_allclose(deep[0].snow_T_layers, deep[1].snow_T_layers, atol=1e-5)
-
-
-def test_slopes_through_the_step():
-    """Against finite differences: in the sunlight, and in the snow, which sets the cover."""
-    def left(sun, snow=8.0):
-        cfg, step = _compiled("own")
-        s = step(seed_snow_layers(_start(cfg, 268.0, snow=snow), cfg), _SUNNY._replace(sw_down=jnp.full(3, sun)))[0]
-        return jnp.sum(s.snow_T_layers[:, 0]) + jnp.sum(s.T_soil[:, 0])
-    sun, snow = (float(g) for g in jax.grad(left, argnums=(0, 1))(200.0, 8.0))
-    assert sun > 1e-3 and sun == pytest.approx(float(left(200.5) - left(199.5)), rel=2e-2)
-    assert abs(snow) > 1e-3 and snow == pytest.approx(float(left(200.0, 8.01) - left(200.0, 7.99)) / 0.02, rel=2e-2)
 
 
 def test_refused_where_it_would_not_act():
