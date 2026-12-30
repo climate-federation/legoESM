@@ -659,7 +659,8 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *, h_k,
 
     Stability -- the criterion, not one example.  ``e3_bbl`` cancels between
     transport and volume (``tr`` ~ ``width*e3_bbl``, ``V`` ~ ``area*e3_bot``,
-    and ``e3_bbl`` is the min of the two bottom thicknesses), so the per-step
+    and ``e3_bbl`` is the min of the two bottom thicknesses; both at rest, the
+    stretch of the sea surface changes ``V`` by eta/H), so the per-step
     exchange fraction reduces to
 
         |tr|*dt/V  =  g * gamma_s * (drho/rho_0) * dt / e1t

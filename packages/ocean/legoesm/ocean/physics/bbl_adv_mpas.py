@@ -199,7 +199,7 @@ def apply_bbl_adv_step_mpas(state, geom: BBLGeometryMPAS, dt: float, *, h_k,
     # 2026-09-01 MAJOR). Inactive at production scales.
     area_ = jnp.asarray(area, dtype=jnp.float64)
     e3_bot = jnp.take_along_axis(h_k, geom.bot_k[:, None], axis=-1)[:, 0]
-    V_bot = area_ * jnp.maximum(e3_bot, 1.0e-3)  # coeff-ok: thickness floor [m]
+    V_bot = area_ * e3_bot
     n_inc = jnp.zeros(area_.shape[0], dtype=jnp.float64)
     n_inc = n_inc.at[geom.c1].add(geom.active).at[geom.c2].add(geom.active)
     div = jnp.maximum(jnp.maximum(n_inc[geom.c1], n_inc[geom.c2]), 1.0)
