@@ -43,16 +43,17 @@ def _column(z, nwet, dT_dz, dry_T):
     return jnp.asarray(T[None]), jnp.full((1, NLEV), 35.0), jnp.asarray(1.0e4 * z[None])
 
 
-def _kpp(coord, T, S, p, n, structure, B_f):
+def _kpp(coord, T, S, p, n, structure, B_f, u=None):
     T, S, p = T[:, :n], S[:, :n], p[:, :n]
+    u = jnp.zeros_like(T) if u is None else u[:, :n]
     cfg = KPPConfig(bld_structure=structure)
     rest = jnp.zeros_like(T)
     rho = wright_eos(T, S, p)
     u_star, B = jnp.array([7e-3]), jnp.array([B_f])
     h = kpp._boundary_layer_depth(
-        rho, T, S, rest, rest, coord, jnp.ones(1), u_star, B, cfg, eos_fn=wright_eos)
+        rho, T, S, u, rest, coord, jnp.ones(1), u_star, B, cfg, eos_fn=wright_eos)
     out = kpp.kpp_vertical_mixing(
-        rest, rest, T, S, rho, jnp.zeros(1), coord, jnp.ones(1), cfg,
+        u, rest, T, S, rho, jnp.zeros(1), coord, jnp.ones(1), cfg,
         tau_x=jnp.array([0.05]), tau_y=jnp.zeros(1), B_f=B, Q_sfc_T=jnp.array([-1e-5]),
         Q_sfc_S=jnp.zeros(1), apply_diffusion=False, eos_fn=wright_eos, p_cell=p)
     return float(h[0]), np.asarray(out.K_v[0]), np.asarray(out.A_v[0])
@@ -67,6 +68,25 @@ def test_shallow_column_equals_a_grid_that_ends_at_the_sea_floor(structure, nwet
     for dry_T in (15.0, 0.0, 30.0):     # what is stored below the sea floor must not matter
         h, K_v, A_v = _kpp(shallow, *_column(z, nwet, dT_dz, dry_T), NLEV, structure, B_f)
         assert h <= z[nwet - 1] + 1e-9
+        np.testing.assert_allclose(h, reference[0], rtol=1e-10)
+        np.testing.assert_allclose(K_v[:nwet - 1], reference[1], rtol=1e-10)
+        np.testing.assert_allclose(A_v[:nwet - 1], reference[2], rtol=1e-10)
+
+
+@pytest.mark.parametrize("structure", ["legacy", "cvmix"])
+@pytest.mark.parametrize("dT_dz", [1e-3, 3e-3, 1e-2])
+@pytest.mark.parametrize("shear", [0.1, 0.3, 1.0])
+def test_sheared_column_does_not_see_the_water_stored_below_the_sea_floor(
+        structure, dT_dz, shear):
+    """With shear the depth can fall into the deepest cells, whose stratification
+    must not be taken across the sea floor."""
+    nwet = 6
+    shallow, ends_there, z = _grids(nwet)
+    u = jnp.asarray((shear * (1.0 - z / z[nwet - 1]) * (np.arange(NLEV) < nwet))[None])
+    reference = _kpp(ends_there, *_column(z, nwet, dT_dz, 0.0), nwet, structure, -1e-9, u)
+    for dry_T in (15.0, -1.0, 30.0):
+        h, K_v, A_v = _kpp(
+            shallow, *_column(z, nwet, dT_dz, dry_T), NLEV, structure, -1e-9, u)
         np.testing.assert_allclose(h, reference[0], rtol=1e-10)
         np.testing.assert_allclose(K_v[:nwet - 1], reference[1], rtol=1e-10)
         np.testing.assert_allclose(A_v[:nwet - 1], reference[2], rtol=1e-10)

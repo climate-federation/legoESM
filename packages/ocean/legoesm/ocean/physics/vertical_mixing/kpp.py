@@ -582,6 +582,8 @@ def _boundary_layer_depth(
     Only levels above the sea floor (``z_coord.is_active``, if the coordinate has
     it) take part: a column gives the depth it would give on a grid that ends at
     its own deepest cell.  Static geometry, so an exact mask (RULE 5 scope).
+    KNOWN LIMIT: depths are reference depths, so a partial bottom cell counts
+    with its full thickness and its centre lies up to half a cell too deep.
 
     ``N2`` is the interface N^2 from ``_kpp_interface_n2``; if None (direct
     callers) it is computed here with ``cfg.n2_mode`` and eta = 0.
@@ -659,7 +661,9 @@ def _boundary_layer_depth(
         # trial depth as the OBL depth, not at d / h_est.
         _, w_s_vt = _kpp_velocity_scales(u_star, B_f, z_depth, z_depth, cfg, eps,
                                          ice_frac=ice_frac)
-        N_cell = _mom6_cell_n(T, S, dz_actual, eos_fn, g)
+        # N of a cell is taken across its lower interface: 0 at the sea floor.
+        N_cell = _mom6_cell_n(
+            T, S, dz_actual if wet is None else jnp.where(wet, dz_actual, 0.0), eos_fn, g)
         V_t2 = _kpp_unresolved_shear_variance(N_cell, z_depth, w_s_vt, cfg, eps)
         V_t2 = _cvmix_min_vt2(V_t2, cfg)
         Ri_b = _cvmix_bulk_richardson(delta_rho, delta_V2, V_t2, z_depth, cfg, g)
