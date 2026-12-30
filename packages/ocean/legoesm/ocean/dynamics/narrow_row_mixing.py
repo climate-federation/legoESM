@@ -111,6 +111,14 @@ def largest_diffusivities(config) -> tuple[float, float]:
     return harmonic + max(skew) + along, biharmonic
 
 
+def refuse_polar_filter(config, what: str) -> None:
+    """For diagnostics that evaluate the explicit operators on their own."""
+    if config.polar_filter.use_polar_filter:
+        raise NotImplementedError(
+            f"{what} does not know the implicit zonal mixing of the narrow polar rows and would "
+            "report explicit mixing there; run it without use_polar_filter.")
+
+
 def may_be_narrow(grid, xp=np):
     """Rows whose zonal mixing number is more than twice the meridional one: poleward of 45
     degrees for square cells.  In the others the meridional mixing, which stays explicit,

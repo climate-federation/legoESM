@@ -361,6 +361,17 @@ def test_currents_still_carry_tracer_through_the_narrow_rows():
     assert carried[-1].max() > 1e-2
 
 
+def test_diagnostics_of_the_explicit_operators_refuse_the_narrow_rows():
+    from legoesm.ocean.fidelity.box_heat_budget import compute_box_heat_dT_terms
+    from legoesm.ocean.fidelity.tendency_probe import probe_latlon_cgrid
+    model, state, *_ = _stepped()
+    args = (state, model.grid, model.z_coord, model.config)
+    with pytest.raises(NotImplementedError, match="narrow polar rows"):
+        probe_latlon_cgrid(*args)
+    with pytest.raises(NotImplementedError, match="narrow polar rows"):
+        compute_box_heat_dT_terms(*args, None, None, _DT, 0.0)
+
+
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
 def test_gm_redi_with_rows_switched_off_keeps_heat(scheme):
     """Each face has one flux whatever the rows weigh: weights per row, random here, cannot
