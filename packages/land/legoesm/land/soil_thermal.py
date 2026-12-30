@@ -139,6 +139,8 @@ _JORDAN_QUAD_M6_KG2 = 1.105e-6
 K_ORGANIC_SOLID = 0.25       # [W/m/K] conductivity of the organic solids
 K_ORGANIC_DRY = 0.05         # [W/m/K] conductivity of dry organic soil
 C_ORGANIC_SOLID = 2.5e6      # [J/m3/K] heat capacity of the organic solids
+K_BEDROCK_W_M_K = 3.0        # CLM5 thk_bedrock, saturated granite
+C_BEDROCK_J_M3_K = 2.0e6     # CLM5 csol_bedrock
 
 
 class SoilThermalConfig(NamedTuple):
@@ -203,6 +205,9 @@ class SoilThermalConfig(NamedTuple):
     # what can freeze at T_freeze itself), CLM5's all below it; -> 0 recovers CLM5.
     supercooled: SoilHydraulicsConfig | None = None
     supercooled_min_rel_width: float = 0.1  # [-] 0 = CLM5's hard min
+    # (ncol, n_layers) True for rock below the soil (``water_table.bedrock_layers``): it conducts
+    # and stores heat as CLM5's bedrock, whatever little water its layers hold.
+    bedrock: jnp.ndarray | None = None
 
 
 def compute_heat_capacity(
@@ -558,7 +563,8 @@ def _clm5_thermal_conductivity(T_soil, theta, hydro_config, thermal_config):
     width = thermal_config.kersten_smoothing_width
     thawed = jnp.log10(share) + 1.0
     thawed = jnp.maximum(thawed, 0.0) if width == 0 else positive_part_c1(thawed, 1.0 / width)
-    return k_dry + (k_sat - k_dry) * (thaw * thawed + (1.0 - thaw) * share)
+    k = k_dry + (k_sat - k_dry) * (thaw * thawed + (1.0 - thaw) * share)
+    return k if thermal_config.bedrock is None else jnp.where(thermal_config.bedrock, K_BEDROCK_W_M_K, k)
 
 
 def _hold_delivered_heat(T_old, T_lin, theta, grid, hydro_config, thermal_config):
