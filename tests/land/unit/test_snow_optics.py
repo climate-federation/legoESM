@@ -73,7 +73,7 @@ def test_what_each_layer_and_the_soil_absorb_is_the_originals():
         assert got.min() > -1e-14
     got = np.asarray(_absorbed("nearest")[1])
     np.testing.assert_allclose(got[:, :, 1], want[:, :, 1], rtol=0, atol=1e-8)
-    np.testing.assert_allclose(got[:, :, 0], want[:, :, 0], rtol=0, atol=2e-4)      # its sign, as above
+    np.testing.assert_allclose(got[:, :, 0], want[:, :, 0], rtol=0, atol=2e-6)      # its sign, as above
     assert np.median(want[..., 1:].sum(-1) / want.sum(-1)) > 0.2                    # much passes the top layer
 
 
@@ -86,6 +86,18 @@ def test_thin_snow_leaves_much_of_the_light_to_the_soil():
     assert soil[0] > 0.4 and 0.05 < soil[1] < 0.4 and soil[2] < 0.05, soil
     f = lambda w, r: so.snow_layer_albedo(w, r, jnp.full(3, 0.5), jnp.full((3, 2), 0.2), layers=True)[1]     # noqa: E731
     check_grads(f, (water[:3], jnp.full((3, 2), 100.4)), order=1, modes=("rev",), eps=1e-5, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize("mu", [0.5, 1e-3, 0.0, -0.2])
+def test_slopes_of_the_absorbed_light_where_snow_begins_and_the_sun_sets(mu):
+    """No snow, a top layer alone, any sun: finite, and in the mass of snow the one-sided difference."""
+    base = jnp.asarray([[0.0, 0.0], [5.0, 0.0]])
+    under = lambda w, m: jnp.sum(so.snow_layer_albedo(w, jnp.full((2, 2), 100.0), jnp.full(2, m), jnp.full((2, 2), 0.2),   # noqa: E731
+                                                      layers=True)[1][..., -1])
+    by_mass, by_sun = jax.grad(under, (0, 1))(base, mu)
+    assert np.isfinite(by_mass).all() and np.isfinite(by_sun)
+    h, up = 1e-8, jnp.asarray([[1.0, 0.0], [0.0, 0.0]])
+    np.testing.assert_allclose(by_mass[0, 0], (under(base + h * up, mu) - under(base, mu)) / h, rtol=1e-3, atol=1e-5)
 
 
 def test_growth_is_the_originals():

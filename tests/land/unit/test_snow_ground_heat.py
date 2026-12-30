@@ -13,7 +13,7 @@ from legoesm.land import multilayer_land
 from legoesm.land.multilayer_land import seed_snow_layers, step_multilayer_land_with_diagnostics
 from legoesm.land.snow_column import SnowColumnConfig
 from legoesm.surface_albedo import snow_cover_fraction
-from tests.land.unit.test_plant_types import _BARE, _COLD, _CROP, _lp, _snowy, _start, _surface
+from tests.land.unit.test_plant_types import _BARE, _COLD, _CROP, _SPRUCE, _lp, _snowy, _start, _surface
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"), reason="float64 budgets; JAX_ENABLE_X64=1")
@@ -44,12 +44,14 @@ def _run(heat, snow, steps=1, weather=_SUNNY):
     return s
 
 
-def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
-    """What the solve gets on bare ground, from the parts themselves: the light of each band, what
+@pytest.mark.parametrize("plants", [False, True])
+def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch, plants):
+    """What the solve gets, from the parts themselves: the light of each band (on bare ground the
+    sun's, under plants what they let the ground absorb, over what it absorbs of a unit), what
     each snow layer and the soil beneath absorb of it (SNICAR's, for the step's beam and diffuse
     light), the brightness of the soil beside, and the cover.  In every solve; it adds up to zero."""
     seen, own, real = [], {}, {k: getattr(multilayer_land, k) for k in (
-        "solve_snow_soil_thermal", "_pack_albedo", "_ground_albedo")}
+        "solve_snow_soil_thermal", "_pack_albedo", "_ground_albedo", "clm5_canopy_light")}
     monkeypatch.setattr(multilayer_land, "solve_snow_soil_thermal",
                         lambda *a, **k: seen.append(k["own_light"]) or real["solve_snow_soil_thermal"](*a, **k))
     monkeypatch.setattr(multilayer_land, "_pack_albedo",
@@ -57,16 +59,22 @@ def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
                         else real["_pack_albedo"](*a))
     monkeypatch.setattr(multilayer_land, "_ground_albedo",
                         lambda a, band, *k: own.setdefault(band, a) * 0.0 + real["_ground_albedo"](a, band, *k))
+    monkeypatch.setattr(multilayer_land, "clm5_canopy_light",
+                        lambda *a, **k: own.setdefault("light", real["clm5_canopy_light"](*a, **k)))
     cfg = _snowy(2)._replace(snow_ground_heat="own")
-    _step(seed_snow_layers(_start(cfg, 271.0, snow=8.0), cfg), _SUNNY, cfg)
+    lp = _LP() if not plants else _lp(2, _surface(({_SPRUCE: 0.8, _BARE: 0.2}, {_CROP: 1.0}, {_CROP: 1.0})))
+    _step(seed_snow_layers(_start(cfg, 271.0, snow=8.0), cfg), _SUNNY, cfg, lp)
+    par, both = (np.asarray(jnp.sum(lp.tiles.share * getattr(own["light"], k), 1))[:, None] for k in ("par_ground", "sw_ground"))
+    absorbed = (par, both - par)
     f = np.asarray(snow_cover_fraction(jnp.full(3, 8.0), cfg.land_albedo))[:, None]
     bright, takes = map(np.asarray, own["snow"])
     want = np.zeros((3, takes.shape[-1]))
     for band in (0, 1):                                    # half of the light each, ultraviolet in the first
         dif = np.asarray(multilayer_land._diffuse_share(_SUNNY, band))[:, None]
         mixed = lambda x: (1.0 - dif) * x[:, band, 0] + dif * x[:, band, 1]                    # noqa: E731
-        light, soil = 0.5 * np.asarray(_SUNNY.sw_down)[:, None], np.asarray(own[band])[:, None]
+        soil = np.asarray(own[band])[:, None]
         mean = 1.0 - f * mixed(bright[..., None]) - (1.0 - f) * soil                           # of the ground
+        light = absorbed[band] / mean if plants else 0.5 * np.asarray(_SUNNY.sw_down)[:, None]
         want = want + light * f * mixed(takes)
         want[:, :1] -= light * f * mean
         want[:, -1:] += light * (1.0 - f) * (1.0 - soil - mean)
@@ -75,7 +83,8 @@ def test_each_part_takes_the_light_of_its_own_brightness(monkeypatch):
         np.testing.assert_allclose(got[:2], want[:2], rtol=1e-6, atol=1e-6)
         np.testing.assert_allclose(jnp.sum(got, 1), 0.0, atol=1e-11)
     under = 0.5 * 500.0 * f[:2, 0] * (takes[:2, 0, 1, -1] + takes[:2, 1, 1, -1])
-    assert (want[:2, 0] < -10.0).all() and (under > 2.0).all(), (want, under)    # snow is bright; light passes it
+    least = 1.0 if plants else 10.0
+    assert (want[:2, 0] < -least).all() and (under > 2.0).all(), (want, under)   # snow is bright; light passes it
 
 
 def test_patchy_snow_in_the_sun_lasts_longer():
@@ -97,6 +106,7 @@ def test_refused_where_it_would_not_act():
                      (bulk, "snow_ground_heat='own' needs"), (explicit, "snow_ground_heat='own' needs"),
                      (ryu, "snow_ground_heat='own' needs"),
                      (own._replace(albedo_by_band=False), "snow_ground_heat='own' needs"),
+                     (own._replace(snow_albedo_feedback=False), "canopy_snow_masking is implemented only"),
                      (own._replace(snow_column=own.snow_column._replace(albedo="age")), "snow_ground_heat='own' needs")):
         s = _start(cfg, 271.0, snow=8.0)
         with pytest.raises(ValueError, match=why):
