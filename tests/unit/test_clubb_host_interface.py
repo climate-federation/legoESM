@@ -66,6 +66,94 @@ def test_friction_heat_over_the_column_needs_the_fixer():
             kw["T_sfc"], kw["q_sfc"], dt, 1, _bare(friction_heating="column"))
 
 
+# --- surface_stress --------------------------------------------------------------
+def _calm_column():
+    """A cloud-free column with one wind at every height over ground 12 K colder than the air
+    (the inversion under which January stopped), and the stress coefficient [kg/m3] at which
+    |tau| = c U^2, held over 1800 s, would stop its lowest layer three times over."""
+    from legoesm.atmosphere.physics._shared import compute_heights_from_sigma, compute_rho
+    kw = dict(budget_t._column(nlev=60))
+    T, q = kw["T"].at[:, -1].add(-12.0).at[:, -2].add(-4.0), 0.05 * kw["q_v"]
+    kw["z_full"], kw["z_half"] = compute_heights_from_sigma(T, kw["p_half"], q_v=q)
+    kw.update(T=T, q_v=q, q_c=0.0 * T, rho=compute_rho(T, kw["p_full"], q_v=q), T_sfc=T[:, -1],
+              q_sfc=q[:, -1], u=8.0 + 0.0 * T, v=3.0 + 0.0 * T)
+    mass = (kw["p_half"][:, 1:] - kw["p_half"][:, :-1]) / constants.g
+    return kw, mass, 3.0 * mass[:, -1] / (1800.0 * np.hypot(8.0, 3.0))
+
+
+def _under_stress(kw, form, dt, tau_x, tau_y):
+    ncol, nlev = kw["T"].shape
+    cfg, none = _cfg(surface_stress=form), jnp.zeros((ncol,))
+    ustar = (jnp.hypot(tau_x, tau_y) / kw["rho"][:, -1]) ** 0.5
+    return clubb_mod.clubb_turbulence_prognostic(
+        kw["u"], kw["v"], kw["T"], kw["q_v"],
+        clubb_mod.pack_clubb_moments(clubb_mod.init_clubb_moments(ncol, nlev, cfg)),
+        kw["p_full"], kw["p_half"], kw["z_full"], kw["z_half"], kw["T_sfc"], kw["q_sfc"], kw["rho"],
+        dt, cfg, q_c=kw["q_c"], lat=kw["lat"], surface_flux=(tau_x, tau_y, none, none, ustar))[0]
+
+
+def test_a_stress_held_over_a_land_step_cannot_turn_the_wind():
+    """A stress computed from the wind and held for 1800 s, as the land hands it over: the
+    explicit form turns the lowest wind round and it grows; CLUBB's own form only slows it."""
+    kw0, _, c = _calm_column()
+    speed = {}
+    for form in ("vector", "implicit"):
+        kw, speed[form], along = dict(kw0), [], []
+        step = jax.jit(lambda u, v, tx, ty: _under_stress({**kw0, "u": u, "v": v}, form, 1800.0, tx, ty)[:2])
+        for _ in range(4):
+            u, v = kw["u"][:, -1], kw["v"][:, -1]
+            du, dv = step(kw["u"], kw["v"], -c * jnp.hypot(u, v) * u, -c * jnp.hypot(u, v) * v)
+            kw["u"], kw["v"] = kw["u"] + 1800.0 * du, kw["v"] + 1800.0 * dv
+            speed[form].append(float(jnp.hypot(kw["u"][:, -1], kw["v"][:, -1]).max()))
+            along.append(float((kw["u"][:, -1] * 8.0 + kw["v"][:, -1] * 3.0).min()))
+        if form == "implicit":
+            assert min(along) > 0.0 and max(speed[form]) < np.hypot(8.0, 3.0), (along, speed[form])
+    assert max(speed["vector"]) > 5.0 * np.hypot(8.0, 3.0), speed["vector"]
+
+
+@pytest.mark.parametrize("strength", [1e-3, 1.0])
+def test_momentum_the_air_loses_to_the_surface(strength):
+    """One sub-step: "vector" takes exactly the stress handed in, "implicit" that stress times
+    u(t+1)/|u(t)| of the lowest layer (the KNOWN DIFFERENCE); mixing itself conserves momentum."""
+    kw, mass, c = _calm_column()
+    speed, dt = np.hypot(8.0, 3.0), budget_t.CLUBB_DT
+    tau = strength * np.asarray(c) * speed ** 2
+    for form in ("vector", "implicit"):
+        out = _under_stress(kw, form, dt, -tau * 8.0 / speed, -tau * 3.0 / speed)
+        for d, w in ((out.du_dt, kw["u"]), (out.dv_dt, kw["v"])):
+            new = np.asarray(w[:, -1] + dt * d[:, -1])
+            share = new / speed if form == "implicit" else np.asarray(w[:, -1]) / speed
+            np.testing.assert_allclose(np.asarray((mass * d).sum(1)), -tau * share, rtol=1e-5, err_msg=form)
+            if strength < 0.01:
+                np.testing.assert_allclose(new, np.asarray(w[:, -1]), rtol=1e-2)
+        # the heat is that of the wind energy the column really lost
+        assert np.all(np.abs(budget_t._energy_residual(kw, out, dt)) < 1e-7), form
+
+
+def test_implicit_stress_has_a_gradient():
+    kw, _, c = _calm_column()
+
+    def low_wind(x):
+        u = kw["u"].at[:, -1].multiply(x)
+        s = jnp.hypot(u[:, -1], kw["v"][:, -1])
+        out = _under_stress({**kw, "u": u}, "implicit", budget_t.CLUBB_DT,
+                            -c * s * u[:, -1], -c * s * kw["v"][:, -1])
+        return (u + budget_t.CLUBB_DT * out.du_dt)[:, -1].sum()
+
+    g, h = float(jax.grad(low_wind)(1.0)), 1e-5
+    assert np.isfinite(g) and abs(g) > 1e-3
+    np.testing.assert_allclose(g, float((low_wind(1.0 + h) - low_wind(1.0 - h)) / (2 * h)), rtol=1e-4)
+
+
+def test_unknown_surface_stress_is_refused():
+    with pytest.raises(ValueError, match="surface_stress must be one of"):
+        clubb_mod.surface_stress_form(CLUBBConfig(surface_stress="nonsense"))
+    cfg = _cfg(surface_stress="implicit")
+    with pytest.raises(ValueError, match="is applied whole: 'vector'"):
+        budget_t._run(budget_t._column(), cfg=cfg._replace(
+            surface=cfg.surface._replace(prescribed_tau_x_pa=0.1)))
+
+
 # --- mixing_length_thvm --------------------------------------------------------
 def test_mixing_length_default_is_host_and_unchanged():
     assert clubb_mod.MIXING_LENGTH_THVM == ("host", "clubb")
@@ -490,6 +578,7 @@ def _errors(cfg, name):
     ("--clubb-hydrometeor-mixing", "clubb_hydrometeor_mixing", "hydrometeor_mixing", "cam6", "off"),
     ("--clubb-levels", "clubb_levels", "levels", "cesm", "release"),
     ("--clubb-friction-heating", "clubb_friction_heating", "friction_heating", "column", "local"),
+    ("--clubb-surface-stress", "clubb_surface_stress", "surface_stress", "implicit", "vector"),
 ])
 def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
     from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
@@ -513,7 +602,8 @@ def test_cli_reaches_clubb_or_is_refused(flag, field, leaf, value, default):
             turbulence_config_for(bad)
     # all but the mixing of the host's own tracers act on the closure's cloud liquid
     assert (field in CLUBB_LIQUID_CHOICES) == (field not in (
-        "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"))
+        "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating",
+        "clubb_surface_stress"))
     bare = cfg._replace(clubb_liquid_partition=False)
     if field in CLUBB_LIQUID_CHOICES:
         assert _errors(bare, field)

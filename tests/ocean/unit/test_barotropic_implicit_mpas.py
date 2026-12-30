@@ -552,11 +552,11 @@ def test_mpas_implicit_cn_refuses_mpi_without_layout(
     fail-fast (the stock-CG fallback would silently run rank-local).
     With a layout armed the distributed PCG path is supported instead —
     see tests/ocean/distributed/test_barotropic_pcg_mpas_mpi.py.
-    Patches ``reductions.is_multi_process`` the dispatch guard imports.
+    Patches ``is_multi_process`` where the dispatch guard reads it.
     """
-    import legoesm.parallel.reductions as _red
+    import legoesm.ocean.dynamics.ocean_model_mpas as _model
 
-    monkeypatch.setattr(_red, "is_multi_process", lambda: True)
+    monkeypatch.setattr(_model, "is_multi_process", lambda: True)
     cfg = MPASOceanConfig(barotropic_solver="implicit_cn")
     model = MPASOceanModel(mesh, z_coord, cfg)
     with pytest.raises(NotImplementedError,

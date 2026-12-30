@@ -35,6 +35,7 @@ Run with:
 
 from __future__ import annotations
 
+import math
 import os
 
 import jax
@@ -455,14 +456,15 @@ class TestLatLonSolverMassAndResidual:
         # sum(eta_new*area) == sum(rhs*area).  Here we check the looser
         # but physical statement that the post-solve volume tracks the
         # pre-solve volume to round-off (no freshwater forcing => closed).
-        area = grid.area
-        mask = state.land_mask.data
-        m_old = float(jnp.sum(state.eta.data * area * mask))
-        m_new = float(jnp.sum(state_new.eta.data * area * mask))
-        # The wave has zero mean: scale by the volume it moves, not by m_old.
-        moved = float(jnp.sum(jnp.abs(state.eta.data) * area * mask))
-        rel_mass = abs(m_new - m_old) / moved
-        assert rel_mass <= 1.0e-14, (
+        # The perturbation is a sine in longitude, so the net volume is zero
+        # and round-off is measured against the volume moved, sum(|eta|*area)
+        # = 8.6e12 m3: the two sums differ by 5.7e-4 m3, 7e-17 of it.
+        cell = grid.area * state.land_mask.data
+        m_old = math.fsum(np.ravel(state.eta.data * cell))
+        m_new = math.fsum(np.ravel(state_new.eta.data * cell))
+        rel_mass = abs(m_new - m_old) / math.fsum(
+            np.ravel(jnp.abs(state_new.eta.data) * cell))
+        assert rel_mass <= 1.0e-15, (
             f"global eta mass drifted {rel_mass:.3e} over one implicit step"
         )
 

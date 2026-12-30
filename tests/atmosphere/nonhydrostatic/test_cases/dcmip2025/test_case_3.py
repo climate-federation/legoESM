@@ -36,7 +36,7 @@ from legoesm.grids.vertical import (
 from .common import (
     apply_small_earth_scaling,
 )
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import squall_line_qv
 from legoesm import constants
 
 
@@ -128,12 +128,7 @@ def dcmip25_tc3_init(
     w_data = jnp.zeros(shape_w)
 
     # Moisture: relative humidity profile
-    RH_profile = p["RH_low"] * jnp.exp(-z_full / p["RH_transition_z"])
-    RH_profile = jnp.clip(RH_profile, p["RH_high"], p["RH_low"])
-
-    # Saturation mixing ratio at each level
-    q_sat_profile = saturation_mixing_ratio(T_sounding, p_sounding)
-    q_v_profile = RH_profile * q_sat_profile
+    q_v_profile = squall_line_qv(z_full, p)
 
     # 3D moisture fields
     q_v_data = jnp.ones(shape_3d) * q_v_profile[None, None, None, :]
@@ -186,7 +181,7 @@ def dcmip25_tc3_init(
         )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(
             small_grid.lat.reshape(-1), height_coord, u_profile,
-            q_v_profile, "dry")
+            params=p, density="dry")
         theta_bal_p = theta_bal_p.reshape(shape_3d)
         rho_bal_p = rho_bal_p.reshape(shape_3d)
     else:

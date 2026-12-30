@@ -209,7 +209,7 @@ def test_terminator_land_shortwave_budget(tmp_path, record_property, terminator,
     net = down * (1.0 - albedo)
     grid = jnp.zeros_like(drv._atm.state.p_s.data)
     drv._last_sfc_response = SimpleNamespace(albedo=grid + albedo, T_sfc=grid + 285.0,
-                                             lw_up=grid)
+                                             lw_up=grid, albedo_land=grid + albedo)
     drv._atm._carry_aux["seg_sw_net_sfc"] = grid.at[cell].set(net)
     forcing = drv._build_atm_forcing(end_day, segment_seconds=dt)
     handed, mu = forcing.sw_down[cell], forcing.cos_zenith[cell]

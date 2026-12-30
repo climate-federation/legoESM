@@ -13,6 +13,7 @@ from legoesm.core.field import Field
 from legoesm import constants
 import legoesm.ocean.physics.vertical_mixing.tke as tke_mod
 import legoesm.ocean.physics.vertical_mixing._shared as shared_mod
+from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as model_mod
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 import legoesm.ocean.experiments.dino as dino_mod
 from legoesm.ocean.experiments.dino import DINO_RECIPES, dino_config_for_recipe
@@ -1955,7 +1956,7 @@ def test_bn2_source_rounded_flag_reaches_the_step_entry_bundle(flag, monkeypatch
         seen.append(kwargs.get("source_rounded", False))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(eos_mod, "compute_buoyancy_frequency_nemo_bn2", spy)
+    monkeypatch.setattr(model_mod, "compute_buoyancy_frequency_nemo_bn2", spy)
     tke_cfg = dino_mod._dino_vertical_mixing_config(
         dino_config_for_recipe("nemo_dino_kamm_mlf")).tke._replace(
             n2_eos_form="eos80", nemo_bn2_source_rounded=flag)

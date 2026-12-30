@@ -883,12 +883,14 @@ CLUBB_HOST_CHOICES = {
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
     "clubb_levels": ("levels", ("release", "cesm")),
     "clubb_friction_heating": ("friction_heating", ("local", "column")),
+    "clubb_surface_stress": ("surface_stress", ("vector", "implicit")),
 }
 # Of these, the ones that act only through the closure's cloud liquid and so need
 # clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
 # also rule the fluxes of heat and water.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
-    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
+    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating",
+    "clubb_surface_stress"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -3071,6 +3073,19 @@ class ExperimentConfig(NamedTuple):
     # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
     # from the surface file; MultiLayerLandConfig.surface_water_scheme.
     land_surface_water_scheme: str = "pond"
+    # Schedule of the two-leaf canopy's Newton solve: this many iterations over all columns,
+    # then the unsolved ones in batches of this size up to land_canopy_max_iters.  Same
+    # answers; cheaper where few columns are slow, as one batch runs to its slowest column.
+    # None = the land CanopyConfig value (0 = one batch); needs land_canopy_solve_group 0.
+    land_canopy_compact_initial_passes: int | None = None
+    land_canopy_compact_batch_size: int | None = None
+    # A canopy left without a root gets a second attempt, started from the best of this
+    # many steps taken as CLM5's leaf iteration takes them (its own limit is 40).
+    # None = the land CanopyConfig value (0 = off); needs a batch size above.
+    land_canopy_retry_steps: int | None = None
+    # CLUBBConfig.surface_stress: "vector" | "implicit" (the coupled surface stress as an
+    # explicit source, or as CLUBB's own drag on the new wind).  None = the scheme default.
+    clubb_surface_stress: str | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -6506,12 +6521,16 @@ class ExperimentConfig(NamedTuple):
         _sg = self.land_canopy_solve_group
         _igf = self.land_canopy_implicit_ground_flux
         _fbl = self.land_canopy_fallback_from_last_iterate
+        _schedule = {k: v for k, v in (
+            ("compact_initial_passes", self.land_canopy_compact_initial_passes),
+            ("compact_batch_size", self.land_canopy_compact_batch_size),
+            ("retry_steps", self.land_canopy_retry_steps)) if v is not None}
         if (_rhw is not None or _zw is not None or _mi is not None
-                or _sg is not None or _igf is not None or _fbl is not None):
+                or _sg is not None or _igf is not None or _fbl is not None or _schedule):
             if self.land_surface_scheme != "two_leaf" or not self.use_multilayer_land:
                 errors.append(
                     "land_canopy_* (smoothing widths / most_n_iters / solve_group / "
-                    "implicit_ground_flux / fallback_from_last_iterate) set but "
+                    "implicit_ground_flux / fallback_from_last_iterate / compact_* / retry_steps) set but "
                     f"land_surface_scheme={self.land_surface_scheme!r}, use_multilayer_land="
                     f"{self.use_multilayer_land!r}: only the two-leaf canopy of the "
                     "multilayer land reads them, so the value would be inert")
@@ -6528,8 +6547,8 @@ class ExperimentConfig(NamedTuple):
                                  **({} if _igf is None
                                     else {"implicit_ground_flux": _igf}),
                                  **({} if _fbl is None
-                                    else {"fallback_from_last_iterate": _fbl})
-                                 ).validate()
+                                    else {"fallback_from_last_iterate": _fbl}),
+                                 **_schedule).validate()
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",

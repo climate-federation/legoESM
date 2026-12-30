@@ -58,8 +58,8 @@ from legoesm.driver.physics_pipeline import (
     validate_microphysics_tracer_slots,
 )
 from legoesm.driver.diagnostics import (
-    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
-    convective_step_weights,
+    ConvectiveDiagnosticWindow, DiagnosticCollector, all_condensate,
+    convective_accumulator_path, convective_step_weights,
 )
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
@@ -2599,7 +2599,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     _sg = getattr(config, "land_canopy_solve_group", None)
     if _sg is not None:
         _w_over["solve_group"] = int(_sg)
-    for _k in ("implicit_ground_flux", "fallback_from_last_iterate"):
+    for _k in ("implicit_ground_flux", "fallback_from_last_iterate",
+               "compact_initial_passes", "compact_batch_size", "retry_steps"):
         _v = getattr(config, f"land_canopy_{_k}", None)
         if _v is not None:
             _w_over[_k] = _v
@@ -2613,12 +2614,16 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             surface_scheme=cfg.surface_scheme._replace(**_w_over).validate())
     if isinstance(cfg.surface_scheme, TwoLeafCanopyConfig):
         logger.info("  land canopy smoothing widths: RH cap %.3g, zeta cap %.3g; "
-                    "MOST iterations %d; solve group %d (0 = one batch); "
+                    "MOST iterations %d; solve group %d (0 = one batch); at most %d "
+                    "iterations, %d over all, then batches of %d (0 = all to the end), "
+                    "second attempt after %d CLM5-like steps (0 = none); "
                     "implicit ground flux %s; unconverged fallback %s",
                     cfg.surface_scheme.rh_cap_smoothing_width,
                     cfg.surface_scheme.zeta_cap_smoothing_width,
                     cfg.surface_scheme.most_n_iters,
-                    cfg.surface_scheme.solve_group,
+                    cfg.surface_scheme.solve_group, cfg.surface_scheme.max_iters,
+                    cfg.surface_scheme.compact_initial_passes, cfg.surface_scheme.compact_batch_size,
+                    cfg.surface_scheme.retry_steps,
                     "ON" if cfg.surface_scheme.implicit_ground_flux else "off",
                     "last iterate" if cfg.surface_scheme.fallback_from_last_iterate
                     else "cold state")
@@ -7467,7 +7472,7 @@ class ModelDriver:
                     ps_g = _g(state.p_s.data)
                     phis_g = _g(state.phis.data)
                     for _tname in (
-                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g',
+                        'q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h',
                         'sst', 'sic', 'precip_total',
                         'sw_up_toa', 'lw_up_toa', 'sw_net_sfc', 'lw_net_sfc',
                         'sw_down_toa', 'shflx', 'lhflx', 'evspsbl', 'lat_deg_grid',
@@ -7495,7 +7500,7 @@ class ModelDriver:
                     # Only rank 0 needs the full state for diagnostics,
                     # so use root_only=True to save 50% MPI bandwidth
                     # (MPI.Gather instead of MPI.Allgather).
-                    _ofi = list(self._owned_face_ids)
+                    _ofi = jnp.asarray(self._owned_face_ids)
                     fields_local = {
                         'u': state.u.data[_ofi], 'v': state.v.data[_ofi],
                         'T': state.T.data[_ofi], 'p_s': state.p_s.data[_ofi],
@@ -7507,7 +7512,7 @@ class ModelDriver:
                         fields_global[name] = gather(arr, self._layout, root_only=True)
 
                     # Gather tracers (all ranks participate)
-                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g'):
+                    for tname in ('q_v', 'q_c', 'q_r', 'q_i', 'q_s', 'q_g', 'q_h'):
                         arr = kwargs.get(tname)
                         if arr is not None:
                             kwargs[tname] = gather(arr[_ofi], self._layout, root_only=True)
@@ -12544,7 +12549,8 @@ class ModelDriver:
         mean would be rank-local and count halo cells twice, so it is fed ONLY
         on rank 0 from the owned-cell gather of the CMOR feed
         (``global_fields=True``: ``kw`` then holds GLOBAL ``q_v`` / ``p_s`` /
-        ``precip`` / ``evspsbl`` and the weights are the global ``areaCell``).
+        ``precip`` / ``evspsbl`` / ``condensate`` and the weights are the global
+        ``areaCell``).
         A rank-local call under the partition still returns without recording.
         """
         if _is_mpas_cell_partitioned(self) and not global_fields:
@@ -12559,13 +12565,14 @@ class ModelDriver:
         precip = kw.get("precip")
         evspsbl = kw.get("evspsbl")
         if global_fields:
-            q_v, _p_s = kw.get("q_v"), kw.get("p_s")
+            q_v, _p_s, condensate = kw.get("q_v"), kw.get("p_s"), kw.get("condensate")
             area = getattr(self._grid_global, "areaCell", None)
         else:
             tracers = self.state.tracers
             q_v = (tracers["q_v"].data
                    if tracers is not None and "q_v" in tracers else None)
             _p_s = self.state.p_s.data
+            condensate = all_condensate(self.state, diag.condensate_mass)
             area = getattr(self.grid, "areaCell", None)
         if precip is None or q_v is None or _p_s is None:
             return          # dry run, or a window whose fluxes were withheld
@@ -12591,6 +12598,7 @@ class ModelDriver:
             # tracer over terrain; the half-level difference is right for either
             # coordinate.
             dp=_p_half[..., 1:] - _p_half[..., :-1],
+            condensate=None if condensate is None else jnp.asarray(condensate),
         )
 
     def _mpas_surface_temperatures(self, day, diag, u_east, v_north):
@@ -13143,6 +13151,7 @@ class ModelDriver:
                     day, diag, u_override=u_ex, state_only=True)
             else:
                 kw = self._mpas_cmip_native_kwargs(day, diag, u_override=u_ex)
+                kw["condensate"] = all_condensate(self.state, diag.condensate_mass)
             flux_days = kw.pop("flux_interval_days", None)
             for name, val in kw.items():
                 if val is None:
@@ -13225,12 +13234,13 @@ class ModelDriver:
                 diag.feed_cmip_accumulators_native(sample_bin, **gathered)
                 diag.feed_daily_extremes_native(sample_bin, tas=gathered["tas"])
             else:
+                condensate = gathered.pop("condensate", None)      # the budget's, not an output field
                 diag.feed_cmip_accumulators_native(
                     day, flux_interval_days=flux_days,
                     include_state=not flux_only, **gathered)
                 # Root-only, strictly after the last collective.
                 self._feed_mpas_moisture_budget(
-                    day, diag, gathered, global_fields=True)
+                    day, diag, {**gathered, "condensate": condensate}, global_fields=True)
 
     def _finalize_mpas_cmip(self, final_day: float) -> None:
         """Write the CMOR NetCDF (``Amon`` / ``day`` / ``fx``) from the fed
@@ -21567,7 +21577,17 @@ class ModelDriver:
         ``couple_surface_fluxes``) on a run loop that never reads it: the
         atmosphere would keep its own bulk fluxes while the run claims the
         shared-flux coupling (F38, vote 2026-10-10).  Only ``_run_compiled``
-        and the operator-split lanes it dispatches pack the override."""
+        and the operator-split lanes it dispatches pack the override.  The same
+        for the coupler's albedo and skin temperature (``get_sfc_override``, set
+        by ``couple_surface_radiation``), with which the coupled driver also
+        turns the net radiation back into the downward one."""
+        if getattr(self, "get_sfc_override", None) is not None:
+            raise NotImplementedError(
+                f"couple_surface_radiation is set but {lane} never reads the "
+                "coupler's surface albedo and skin temperature, so the coupler "
+                "would invert the net sunlight with an albedo the radiation never "
+                "had. Run the coupled case on the compiled lat-lon lane, or turn "
+                "couple_surface_radiation off.")
         if self.get_sfc_flux_override is None:
             return
         raise NotImplementedError(
@@ -23969,6 +23989,7 @@ class ModelDriver:
                     t_low_mean=seg_t_low_mean,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 _seg_max_cfl = self._diagnostic_max_cfl(DT)
@@ -24243,12 +24264,10 @@ class ModelDriver:
         FIX_DRY_MASS = cfg.dycore.fix_mass
         _dyn_model = (dycore_without_inner_mass_fixer(self.model)
                       if FIX_DRY_MASS else self.model)
-        from legoesm.grids.vertical import HybridSigmaPressureCoordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import facewind_to_cgrid
 
         _host_omega = None
-        if (self.physics.needs_host_omega and self._persistent_cgrid_active()
-                and isinstance(self.sigma, HybridSigmaPressureCoordinate)):
+        if self.physics.needs_host_omega and self._persistent_cgrid_active():
             @jax.jit
             def _host_omega(state):
                 return _dyn_model.host_pressure_velocity(facewind_to_cgrid(state), DT)
@@ -24706,6 +24725,7 @@ class ModelDriver:
                     lat_deg_grid=lat_deg_grid,
                     q_s=self.tracers.get("q_s") if isinstance(self.tracers, dict) else None,
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
+                    q_h=self.tracers.get("q_h") if isinstance(self.tracers, dict) else None,
                 )
 
                 logger.info(f"  Day {elapsed_day:6.0f}: T={diag_info['mean_T']:.1f}K, "

@@ -20,7 +20,11 @@ from legoesm.grids.vertical import (
     create_height_coordinate,
     compute_terrain_metric,
 )
-from legoesm.thermo import saturation_mixing_ratio
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_qv,
+    squall_line_sounding as _squall_line_sounding,
+    squall_line_theta_fn as _squall_line_theta_fn,
+)
 from legoesm import constants
 
 
@@ -52,45 +56,6 @@ TC3_PARAMS = {
     "sponge_width": 5000.0,
     "sponge_coeff": 0.05,
 }
-
-
-def _squall_line_sounding(z, params):
-    """Compute thermodynamic sounding for the squall line."""
-    T_s = params["T_s"]
-    T_tr = params["T_tropopause"]
-    z_tr = params["z_tropopause"]
-    p_s = params["p_s"]
-    g = constants.g
-    R_d = constants.R_d
-    kappa = constants.kappa
-    p_0 = constants.p_ref
-
-    gamma = (T_s - T_tr) / z_tr
-    T_tropo = T_s - gamma * jnp.minimum(z, z_tr)
-    T = jnp.where(z <= z_tr, T_tropo, T_tr)
-
-    T_ratio = jnp.clip(T_tropo, 100.0, None) / T_s
-    exponent = g / (R_d * gamma)
-    p_tropo = p_s * T_ratio ** exponent
-
-    T_at_tr = T_s - gamma * z_tr
-    p_at_tr = p_s * (jnp.clip(T_at_tr, 100.0, None) / T_s) ** exponent
-
-    dz_above = jnp.maximum(z - z_tr, 0.0)
-    p_strato = p_at_tr * jnp.exp(-g * dz_above / (R_d * T_tr))
-
-    p = jnp.where(z <= z_tr, p_tropo, p_strato)
-    theta = T * (p_0 / p) ** kappa
-
-    return T, theta, p
-
-
-def _squall_line_theta_fn(params):
-    """Return theta_0(z) function for the squall line sounding."""
-    def theta_fn(z):
-        _, theta, _ = _squall_line_sounding(z, params)
-        return theta
-    return theta_fn
 
 
 def dcmip25_tc3_init_mpas(
@@ -170,10 +135,7 @@ def dcmip25_tc3_init_mpas(
     w_data = jnp.zeros((nCells, n_levels + 1))
 
     # Moisture: relative humidity profile
-    RH_profile = p["RH_low"] * jnp.exp(-z_full / p["RH_transition_z"])
-    RH_profile = jnp.clip(RH_profile, p["RH_high"], p["RH_low"])
-    q_sat_profile = saturation_mixing_ratio(T_sounding, p_sounding)
-    q_v_profile = RH_profile * q_sat_profile
+    q_v_profile = squall_line_qv(z_full, p)
 
     # 3D moisture fields (uniform horizontally)
     q_v_data = jnp.ones((nCells, n_levels)) * q_v_profile[None, :]
@@ -220,7 +182,8 @@ def dcmip25_tc3_init_mpas(
             tc3_balanced_perturbations,
         )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(
-            small_mesh.latCell, height_coord, u_profile, q_v_profile, "dry")
+            small_mesh.latCell, height_coord, u_profile,
+            params=p, density="dry")
     else:
         theta_bal_p = jnp.zeros((nCells, n_levels))
         rho_bal_p = jnp.zeros((nCells, n_levels))

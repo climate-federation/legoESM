@@ -84,6 +84,7 @@ from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
     tc3_balanced_perturbations,
 )
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_qv as _squall_line_qv,
     squall_line_sounding as _squall_line_sounding,
 )
 from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
@@ -2653,7 +2654,7 @@ def dcmip25_tc3_init_spectral(
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
     if balanced:
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(   # (n_lat, nlev)
-            small_grid.lat, height_coord, u_profile, q_v_profile, "total")
+            small_grid.lat, height_coord, u_profile, params=p, density="total")
         ones = jnp.ones((1, n_lon, 1))
         theta_bal_p = theta_bal_p[:, None, :] * ones     # (n_lat, n_lon, nlev)
         rho_bal_p = rho_bal_p[:, None, :] * ones
@@ -2663,6 +2664,8 @@ def dcmip25_tc3_init_spectral(
     # Prognostic is J*rho' (flat here, J = 1).
     rho_p_hat = sh_analysis_3d(
         small_grid, terrain_metric.jacobian[..., None] * rho_bal_p)
+
+    q_v_profile = _squall_line_qv(z_full, p)
 
     q_v_grid = jnp.ones((n_lat, n_lon, nlev), dtype=jnp.float64) * q_v_profile[None, None, :]
     q_c_grid = jnp.zeros((n_lat, n_lon, nlev), dtype=jnp.float64)

@@ -33,6 +33,13 @@ def test_defaults_are_off_and_orca2_card_selects_bottom_only():
     assert [getattr(cfg, n) for n in SELECTORS] == [False, True]
 
 
+def _spy_on(monkeypatch, name, spy):
+    """Replace ``name`` where it is read: the barotropic loop imports it from
+    the tendency module at call time, the model step holds its own name."""
+    from legoesm.ocean.dynamics import ocean_model_latlon_cgrid, ocean_pe_latlon_cgrid
+    for module in (ocean_pe_latlon_cgrid, ocean_model_latlon_cgrid):
+        monkeypatch.setattr(module, name, spy)
+
 
 @pytest.fixture(scope="module")
 def vortex():
@@ -99,7 +106,7 @@ def test_quadratic_top_plus_bottom_substeps_receive_nonlinear_tfield(vortex, mon
             jax.debug.callback(lambda v: firsts.append(np.asarray(v)), args[0])
         return real(*args, rCdU_bot=rCdU_bot, **kw)
 
-    monkeypatch.setattr(pe, "nemo_ice_ocean_top_drag_coeff_faces", spy)
+    _spy_on(monkeypatch, "nemo_ice_ocean_top_drag_coeff_faces", spy)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)
     cfg = cfg._replace(implicit_ice_ocean_top_drag=True, bottom_drag=cfg.bottom_drag._replace(
         bottom_drag_scheme="nemo_quadratic"))
@@ -139,7 +146,7 @@ def test_substeps_receive_nemos_bottom_tfield(vortex, monkeypatch):
             jax.debug.callback(lambda v: seen.append(np.asarray(v)), rCdU_bot)
         return real(*args, rCdU_bot=rCdU_bot, **kw)
 
-    monkeypatch.setattr(pe, "nemo_ice_ocean_top_drag_coeff_faces", spy)
+    _spy_on(monkeypatch, "nemo_ice_ocean_top_drag_coeff_faces", spy)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)._replace(
         implicit_ice_ocean_top_drag=True)
     model = LatLonCGridOceanModel(vortex.recipe.grid, vortex.recipe.z_coord, cfg)
@@ -194,7 +201,7 @@ def test_bottom_residual_reads_the_stored_reciprocal_depth(vortex, monkeypatch):
                            r1_h, cdu)
         return real(r1_h, cdu, u_k, u_b)
 
-    monkeypatch.setattr(pe, "nemo_drg_residual_increment", spy)
+    _spy_on(monkeypatch, "nemo_drg_residual_increment", spy)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)._replace(
         implicit_ice_ocean_top_drag=True, barotropic_wind_nemo_stored_depth=True)
     model = LatLonCGridOceanModel(vortex.recipe.grid, vortex.recipe.z_coord, cfg)
@@ -226,7 +233,7 @@ def test_bottom_residual_reads_carried_barotropic_velocity(vortex, monkeypatch):
                            cdu, u_b)
         return real(r1_h, cdu, u_k, u_b)
 
-    monkeypatch.setattr(pe, "nemo_drg_residual_increment", spy)
+    _spy_on(monkeypatch, "nemo_drg_residual_increment", spy)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)._replace(
         implicit_ice_ocean_top_drag=True)
     model = LatLonCGridOceanModel(vortex.recipe.grid, vortex.recipe.z_coord, cfg)
@@ -268,7 +275,7 @@ def test_dynzdf_bottom_rhs_runs_nemos_statement(vortex, monkeypatch):
         jax.debug.callback(lambda p: seen.append(np.asarray(p)), pair_sum)
         return real(zdt_2, pair_sum, u_b, e3)
 
-    monkeypatch.setattr(pe, "nemo_dynzdf_drag_rhs", spy)
+    _spy_on(monkeypatch, "nemo_dynzdf_drag_rhs", spy)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)._replace(
         implicit_ice_ocean_top_drag=True)
     model = LatLonCGridOceanModel(vortex.recipe.grid, vortex.recipe.z_coord, cfg)
@@ -324,8 +331,8 @@ def test_bottom_only_selector_runs_both_g7_statements_without_ice(
         jax.debug.callback(lambda p: zdf.append(np.asarray(p)), pair_sum)
         return real_z(zdt_2, pair_sum, u_b, e3)
 
-    monkeypatch.setattr(pe, "nemo_drg_residual_increment", spy_r)
-    monkeypatch.setattr(pe, "nemo_dynzdf_drag_rhs", spy_z)
+    _spy_on(monkeypatch, "nemo_drg_residual_increment", spy_r)
+    _spy_on(monkeypatch, "nemo_dynzdf_drag_rhs", spy_z)
     cfg = recipe._nemo_linear_bottom_drag(vortex.recipe.model_config)._replace(
         nemo_bottom_drag_written_statements=bottom_only)
     model = LatLonCGridOceanModel(vortex.recipe.grid, vortex.recipe.z_coord, cfg)

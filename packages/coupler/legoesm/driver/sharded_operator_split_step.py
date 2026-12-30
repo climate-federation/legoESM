@@ -54,7 +54,6 @@ from legoesm.parallel.latlon_spmd import (
     latlon_band_perms, reconstruct_vface_lower, to_vface_lower)
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.core.time_utils import day_to_calendar
-from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
     build_band_grids_atm, atm_grid_array_field_names, lat_spec)
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -69,7 +68,7 @@ from legoesm.driver.compiled_segments import (
 
 def _band_host_omega(model, band_grid, state, dt, T, p_s, moist, needed):
     """Diagnose the native omega on the post-fixer band that enters physics."""
-    if not needed or not isinstance(model.sigma_coord, HybridSigmaPressureCoordinate):
+    if not needed:
         return None
     physics_state = state._replace(
         T=T, p_s=p_s, tracers={k: v for k, v in moist.items() if v is not None})

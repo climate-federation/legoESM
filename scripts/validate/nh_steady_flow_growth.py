@@ -146,7 +146,7 @@ class MPAS:
         import jax.numpy as jnp
         from legoesm.atmosphere.dynamics.gcm import compressible_euler_mpas as nh
         from legoesm.grids.voronoi import create_voronoi_mesh
-        from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
+        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
             dcmip25_tc1_init_mpas)
         self.mesh = m = create_voronoi_mesh(
             a.size or 5, **({"omega": 0.0} if a.ic == "rest" else {}))

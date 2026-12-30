@@ -599,9 +599,9 @@ class MPASOceanConfig(NamedTuple):
     # and the mesh spacing it was tuned at.  ``1e14`` is the OMIP NEMO-match
     # MPAS recipe's coefficient, tuned on the ico6 mesh (SST RMSE 0.84 vs
     # NEMO).  The spacing is that mesh's mean ``dcEdge`` at the DEFAULT 50
-    # Lloyd iterations, to full float precision, so an ico6 run reproduces
-    # ``K_zeta_bih_ref`` EXACTLY rather than to 0.1 % (measured: the ico6 mesh
-    # built by ``create_voronoi_mesh(6)`` derives 1.0e14 bit-identically).
+    # Lloyd iterations, so an ico6 run reproduces ``K_zeta_bih_ref`` to 3e-9
+    # (another machine builds the mesh 1e-9 wider in the mean) rather than to
+    # 0.1 %.
     # The same mesh at Lloyd 0 measures 120324.32 m, which the cubed law turns
     # into 0.3 % on the coefficient.
     K_zeta_bih_ref: float = 1.0e14                 # [m⁴/s] at the reference spacing

@@ -81,3 +81,23 @@ def test_balanced_init_no_ssh_option():
     np.testing.assert_array_equal(np.asarray(out.eta.data),
                                   np.asarray(st.eta.data))
     assert np.isfinite(np.asarray(out.u.data)).all()
+
+
+def test_balanced_init_keeps_the_types_of_the_state(float32_policy):
+    """Under x64 with 32-bit storage the start winds and sea level stay 32 bit
+    and the state goes through a scanned ocean step (the coupled run, #3423)."""
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    jax.config.update("jax_enable_x64", True)
+    grid = create_latlon_grid(n_lat=24, n_lon=48)
+    z_coord = create_ocean_z_star(10, H_max=5500.0)
+    cfg = LatLonCGridOceanConfig.from_flat()
+    st = _baroclinic_state(grid, z_coord)
+    st = st._replace(T=st.T.replace(data=st.T.data.astype(st.u.data.dtype)),
+                     S=st.S.replace(data=st.S.data.astype(st.u.data.dtype)))
+    assert st.u.data.dtype == jnp.float32
+    out = apply_balanced_init(st, grid, z_coord, cfg)
+    for name in ("u", "v", "eta"):
+        assert getattr(out, name).data.dtype == getattr(st, name).data.dtype, name
+    model = LatLonCGridOceanModel(grid, z_coord, cfg)
+    end, _ = jax.lax.scan(lambda s, _: (model.step(s, 60.0), None), out, None, length=1)
+    assert np.isfinite(np.asarray(end.u.data)).all()

@@ -118,7 +118,8 @@ def test_fv3duoconfig_beta_resolution():
     assert resolve_pgrad_beta(FV3DuoConfig()) == 0.4
     assert resolve_pgrad_beta(FV3DuoConfig(hydrostatic=False)) == 0.0
     assert resolve_pgrad_beta(FV3DuoConfig(**ORACLE_DAMPING)) == 0.0
-    # Field order is positional API: later fields are appended after these.
+    # Appended after the existing fields (positional construction of the
+    # older fields unchanged); later fields only ever follow it.
     i = FV3DuoConfig._fields.index("hydrostatic_logp")
     assert FV3DuoConfig._fields[i:i + 4] == ("hydrostatic_logp", "beta",
                                              "omega_diag", "d_con")
