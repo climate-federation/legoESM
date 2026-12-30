@@ -1420,6 +1420,9 @@ def with_fitted_parameters(config, path, lat_deg, lon_deg, main_type=None):
         raise ValueError(f"{path}: the fitted places are not columns of this run's grid")
     if not entries or set(entries) - set(PER_COLUMN_FIELDS):
         raise ValueError(f"{path}: expected fields of PER_COLUMN_FIELDS, got {sorted(entries)}")
+    idle = {"fixed": {"leaf_share_lai", "reserve_share"}, "by_leaf_area": {"f_fol", "f_lab"}}[config.leaf_allocation] & set(entries)
+    if idle:
+        raise ValueError(f"{path}: {sorted(idle)} do nothing with leaf_allocation={config.leaf_allocation!r}")
     kind = None
     if main_type is not None:
         if set(table) != {"place", *entries}:

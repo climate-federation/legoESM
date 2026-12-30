@@ -109,7 +109,8 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     x = T.static_predictors(jnp.linspace(-1.5, 1.5, 9), jnp.linspace(0., 6., 9), kind, 17)
     net, default = T.init_network(x.shape[1], 16, key=jax.random.PRNGKey(4)), T.plant_defaults(kind)
     values = T.place_values(net, net, x, default)
-    leaves = dict(leaf_lifespan=[3.3092, 1.4025, 1.1, 1.3233, 1.1, 1.1, 1.1, 1.1, 1.1], LCMA=1 / np.array([.01, .019, .0308, .01798, .04024, .03846, .035, .05, .02018]))      # leaf_long and slatop of clm5_params.c171117
+    leaves = dict(leaf_lifespan=[3.3092, 1.4025, 1.1, 1.3233, 1.1, 1.1, 1.1, 1.1, 1.1], LCMA=1 / np.array([.01, .019, .0308, .01798, .04024, .03846, .035, .05, .02018]),      # leaf_long and slatop of clm5_params.c171117
+                  leaf_share_lai=np.array([2.4, 4.6, 2.3, 1., .75, 1.7, 1.4, 1.3, 1.7]) * .235 / .765)                 # .235: what f_fol and f_lab take together
     for name, v in values['parameters'].items():
         np.testing.assert_allclose(v, leaves.get(name, getattr(T.CarbonConfig(), name)), rtol=1e-13)
     assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values, default)) < 1e-25
@@ -133,7 +134,7 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
 
 
 def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
-    world, default = World(None), T.CarbonConfig()
+    world, default = World(None), T.CarbonConfig(leaf_allocation='by_leaf_area')
     x = T.predictors(world, world.climate(), np.arange(N), world.pft)
     start = T.init_network(x.shape[1], 32, key=jax.random.PRNGKey(4))
     fitted = jax.tree.map(lambda a: 1.5 * a, start)
@@ -776,7 +777,7 @@ def daily_world(tmp_path):
     ex.vegetated, ex.cover = np.isin(np.arange(n), place), np.where(np.arange(n) == 5, 0., 1.)
     ex.cfg = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003)
     fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
-    ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', fire=fire)), np.full(n, .02), {y: np.where(np.arange(12)[:, None] == y - 1995, .1, 0.) * np.ones(n) for y in (2001, 2002)}
+    ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', leaf_allocation='by_leaf_area', fire=fire)), np.full(n, .02), {y: np.where(np.arange(12)[:, None] == y - 1995, .1, 0.) * np.ones(n) for y in (2001, 2002)}
     np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5))
     shape, factor = (365, 2, 4), lambda kelvin: np.exp(CarbonConfig().Q10_exp * (kelvin - CarbonConfig().T_ref_ra))
     light = np.full(shape, .6)
@@ -891,7 +892,7 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     assert all(e.shape == (2, 10) for e in each.values())
     second = T.run_year({**values, 'initial': {k: jnp.zeros(10) for k in T.INITIAL_POOLS}}, rows[1][0], (state, end))[2]
     np.testing.assert_allclose(ends[1][1].C_wood, second[1].C_wood, rtol=1e-12)
-    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
+    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_share_lai'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
         moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023
         error = lambda h: float(misfit(moved(h), rows, start)[0])  # noqa: B023
         slope = T.misfit_gradient(values, rows, start)[1][group][name]

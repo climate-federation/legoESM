@@ -101,9 +101,11 @@ WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants) 
 
 # Parameters the observations respond to. Litter and soil-carbon rates have no feedback on them:
 # they stay at their defaults until a soil-carbon observation is assimilated.
-PARAMETERS = ('f_fol', 'f_root', 'f_lab', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
+PARAMETERS = ('leaf_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
+# MODIS leaf area 2001-2019, mean over the places of every main plant type (CLM5's 17; bare ground and crops without a place: 1).
+SEEN_LEAF_AREA = np.array([1., 2.9, 2.4, 1.7, 4.6, 3.3, 2.2, 2.3, 2.4, 1., .5, .7, .75, 1.2, 1.7, 1.4, 1.3])
 SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
 
 # A place-year that fails or breaks one of the first three is left out of the update and logged;
@@ -142,13 +144,16 @@ def init_network(n_input, width, *, key):
 
 
 def plant_defaults(pft):
-    """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig, and
-    CLM5's table for the leaves.
+    """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig,
+    CLM5's table for the leaves, and as much growth for leaves and reserve as the fixed shares give at the leaf area seen.
 
     What a leaf area costs in a year is its carbon over its life, and the satellites see little more than this ratio: from one
     default for all plants the fit gave conifers needles of a quarter of their weight and shed them every year.
     """
-    return {name: getattr(CarbonConfig(), name) for name in PARAMETERS} | dict(
+    default = CarbonConfig()
+    fixed = default.f_fol + (1. - default.f_fol) * default.f_lab
+    return {name: getattr(default, name) for name in PARAMETERS} | dict(
+        leaf_share_lai=SEEN_LEAF_AREA[pft] * fixed / (1. - fixed),
         leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
 
 
@@ -190,7 +195,7 @@ def prior(values, default):
     total = jnp.asarray(0.)
     for name, value in values['parameters'].items():
         base = default[name]
-        if name in ('f_fol', 'f_root', 'f_lab'):
+        if name in ('f_root', 'reserve_share'):
             d = jnp.log(value / (1 - value)) - jnp.log(base / (1 - base))
         elif name in ('Bday', 'Fday'):
             d = 2 * jnp.sin(jnp.pi * (value - base) / DAYS_PER_YEAR)
@@ -516,6 +521,8 @@ class Experiment:
         self.model, _, self.gsd, glacier, roots = build_land_model(self.args, grid)
         if not self.model.surface_scheme.use_prognostic_lai:
             raise ValueError('the fit needs leaf area from the leaf-carbon pool (use_prognostic_lai)')
+        if self.model.carbon.leaf_allocation != 'by_leaf_area':
+            raise ValueError('the fit needs a share of the leaves that follows their area (physics.leaf_allocation: by_leaf_area)')
         if any(getattr(self.model.carbon, p) != getattr(CarbonConfig(), p) for p in PARAMETERS):
             raise ValueError('the network starts from the default carbon parameters; the set-up has others')
         self.canopy = precompute_canopy_updater(self.gsd, glacier_alb=glacier, pft_root_params=roots,
