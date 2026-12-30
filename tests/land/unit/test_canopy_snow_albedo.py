@@ -657,7 +657,7 @@ def test_the_same_snow_on_less_ground_buries_deeper(pft, top, bot):
     np.testing.assert_allclose(leaves(2.0 * thick, 1.0), 2.0 * (1.0 - buried), rtol=1e-12)
     assert np.all(np.isfinite(jax.grad(leaves, argnums=(0, 1))(0.0, 0.0)))
     g = jax.grad(leaves, argnums=(0, 1))(thick, 0.45)
-    assert abs(g[0]) > 0.1 and abs(g[1]) > 0.01
+    assert abs(g[0]) > 0.1 and (abs(g[1]) > 0.01) == (pft != 13)     # grass: from the ground up
     for k, h in ((0, 1e-7), (1, 1e-7)):
         up, dn = ([thick, 0.45] for _ in "ab"); up[k] += h; dn[k] -= h
         np.testing.assert_allclose(g[k], (leaves(*up) - leaves(*dn)) / (2 * h), rtol=1e-6, atol=1e-9)
@@ -754,12 +754,11 @@ def test_masking_uses_clm5_optics_of_the_band():
 
 def test_burial_takes_the_depth_of_the_snow_layers():
     """40 kg/m2 on short grass (CLM5 buries it at 0.2 m): layers at the bulk density bury
-    as the bulk pack does, at 400 kg/m3 (0.1 m) half of the covered grass stays above the
-    snow, and the step exports a darker cell."""
+    as the bulk pack does, at 400 kg/m3 (0.1 m over the cell) half of the grass stays above
+    the snow, and the step exports a darker cell."""
     from legoesm import constants
     from legoesm.land.multilayer_land import (
         _canopy_exposed_vai, _pack_depth, seed_snow_layers)
-    from legoesm.surface_albedo import snow_cover_fraction
     bulk = MultiLayerLandConfig(snow_albedo_feedback=True, surface_scheme=TwoLeafCanopyConfig(),
                                 canopy_snow_masking=True)
     cfg = bulk._replace(snow_scheme="layered")
@@ -774,8 +773,7 @@ def test_burial_takes_the_depth_of_the_snow_layers():
         np.testing.assert_allclose(_pack_depth(s, cfg), 40.0 / rho, rtol=1e-12)
         got = _canopy_exposed_vai(lp, lp.LAI, swe, cfg, depth=_pack_depth(s, cfg))
         if rho == 400.0:
-            f = snow_cover_fraction(swe, cfg.land_albedo)
-            np.testing.assert_allclose(got, 2.0 * (1.0 - f + 0.5 * f), rtol=1e-12)
+            np.testing.assert_allclose(got, 2.0 * 0.5, rtol=1e-12)      # 0.1 / f of 0.2 m on the share f
         else:
             np.testing.assert_allclose(got, _canopy_exposed_vai(lp, lp.LAI, swe, bulk), rtol=1e-12)
         albedo[rho] = np.asarray(step_multilayer_land_with_diagnostics(
