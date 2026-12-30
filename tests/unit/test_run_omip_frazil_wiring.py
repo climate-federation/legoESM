@@ -33,11 +33,12 @@ run_omip = _scan.run_omip
 jax.config.update("jax_enable_x64", True)
 
 
-def _setup(tmp_path, *, frazil: bool, sea_ice: bool = True, scheme: str = "unesco"):
+def _setup(tmp_path, *, frazil: bool, sea_ice: bool = True, scheme: str = "unesco", H: float = 1000.0):
     cache = _scan._make_synthetic_cache(tmp_path, n_lat=8, n_lon=16, n_records=64)
     grid, z_coord, _, model, _ = _scan._make_tiny_latlon_setup(n_lat=8, n_lon=16)
     T_woa, S_woa = _scan._make_woa_like_targets(grid, nlev=4)
     state = run_omip._init_rest_state("latlon", grid, z_coord, H_max=1000.0)
+    state = state._replace(H_bathy=state.H_bathy.replace(data=jnp.full_like(state.H_bathy.data, H)))
     args = _scan._argparse_namespace(jra55_cache=str(cache))
     args.jra55_sea_ice = sea_ice
     args.frazil = frazil
@@ -54,25 +55,28 @@ def _freezing_C(S, p_dbar, scheme):
     return np.asarray(freezing_point(jnp.asarray(S), jnp.asarray(p_dbar) * 1e4, scheme=scheme)) - constants.T_freeze
 
 
-def _p_dbar(js):
+def _p_dbar(state, js):
     from legoesm import constants
-    dz = np.asarray(js["frazil_z_coord"].dz_ref, dtype=np.float64)
+    from legoesm.ocean.vertical import compute_layer_thickness
+    dz = np.asarray(compute_layer_thickness(state.eta.data, state.H_bathy.data, js["frazil_z_coord"]),
+                    dtype=np.float64)[3, 5]
     return constants.rho_ocean * constants.g * (np.cumsum(dz) - 0.5 * dz)[:2] * 1e-4
 
 
 def _supercool(state, js, scheme, j=3, i=5, depth_K=0.5):
-    tf_C = _freezing_C(np.asarray(state.S.data)[j, i, :2], _p_dbar(js), scheme)
+    tf_C = _freezing_C(np.asarray(state.S.data)[j, i, :2], _p_dbar(state, js), scheme)
     T = np.asarray(state.T.data).copy()
     T[j, i, :2] = tf_C - depth_K
     return state._replace(T=state.T.replace(data=jnp.asarray(T))), tf_C
 
 
-@pytest.mark.parametrize("scheme", ["unesco", "constant"])
-@pytest.mark.parametrize("frazil", [False, True])
-def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme):
+@pytest.mark.parametrize("frazil, scheme, H", [
+    (False, "unesco", 1000.0), (False, "constant", 1000.0), (True, "unesco", 1000.0), (True, "constant", 1000.0),
+    (True, "unesco", 500.0)])     # half the reference thickness: the cells' own pressure counts (0.14 K)
+def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme, H):
     from legoesm import constants
     from legoesm.ocean.vertical import compute_layer_thickness
-    model, state, js = _setup(tmp_path, frazil=frazil, scheme=scheme)
+    model, state, js = _setup(tmp_path, frazil=frazil, scheme=scheme, H=H)
     assert js["enable_frazil"] is frazil
     # This wiring test asserts exact equilibrium. The smooth production
     # default's remelt gap is covered separately by test_frazil_rule5.
@@ -97,7 +101,9 @@ def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme)
     # temperature at the freezing point, so the tracer
     # sits below it by the adiabatic offset.  Invert exactly as the driver does.
     from legoesm.ocean.eos import in_situ_temperature
-    p_dbar = _p_dbar(js)
+    # the pressure of the closure: before its ice (metres here) left through sea level
+    eta = s1.eta.data + dV * js["ice_config"].rho_ice / model.config.rho_0
+    p_dbar = _p_dbar(s1._replace(eta=s1.eta.replace(data=eta)), js)
     tf_C = _freezing_C(np.asarray(s1.S.data)[3, 5, :2], p_dbar, scheme)      # saltier after freezing
     T_insitu = np.asarray(in_situ_temperature(
         jnp.asarray(np.asarray(s1.S.data)[3, 5, :2]), jnp.asarray(T_col), jnp.asarray(p_dbar)))
@@ -105,7 +111,7 @@ def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme)
     assert dV > 0.0, dV
     # Enthalpy closure at the column, against the frazil-off trajectory so the
     # forced step's own heating cancels: rho*cp*sum(dT*h) == Lf * ice mass.
-    model0, state0, js0 = _setup(tmp_path / "off", frazil=False, scheme=scheme)
+    model0, state0, js0 = _setup(tmp_path / "off", frazil=False, scheme=scheme, H=H)
     state0, _ = _supercool(state0, js0, scheme)
     s0, _ = run_omip._build_jra55_block_fn(model0, js0, dt)(
         state0, atm_stack, runoff_stack, jnp.int32(0), js0["ice_state_init"])

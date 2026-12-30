@@ -2910,8 +2910,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
     # Prognostic slab sea ice (opt-in --jra55-sea-ice): build the slab config +
     # a zero initial ice state on the forcing grid, and force the freeze-cap
     # stand-in OFF so SST is not double-capped (the ice tile now provides the
-    # freezing-point physics).  Off (default) ⇒ the freeze cap above is kept and
-    # the block scan is byte-identical.
+    # freezing-point physics).  Off (default) ⇒ the freeze cap above is kept.
     if getattr(args, "jra55_sea_ice", False):
         from legoesm.core.field import Field
         from legoesm.ice.config import SeaIceConfig
@@ -3844,20 +3843,16 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
             raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
                              f"(got {model.config.freshwater_closure!r}).")
-        # Reference hydrostatic sea pressure of each level centre [Pa].  The z-star
-        # compression (eta/H ~ 1e-4) shifts the freezing point by < 1e-3 K; in a
-        # partial bottom cell "unesco" is off by 7.5e-4 K per metre of centre offset.
-        _dz_ref = np.asarray(frazil_zc.dz_ref, dtype=np.float64)
-        frazil_p_pa = jnp.asarray(_const.rho_ocean * _const.g
-                                  * (np.cumsum(_dz_ref) - 0.5 * _dz_ref))
 
         def _frazil(new_state, new_ice):
             T, S = new_state.T.data, new_state.S.data
             h = compute_layer_thickness(new_state.eta.data, new_state.H_bathy.data, frazil_zc)
+            # Sea pressure at the cells' own centres, partial bottom cells included.
+            p_pa = _const.rho_ocean * _const.g * (jnp.cumsum(h, axis=-1) - 0.5 * h)
             active = (h > 0.0) & (new_state.land_mask.data > 0.5)[..., None]
             # The closure promotes to its widest input; keep the scan carry dtype.
             res = apply_frazil(T, S, h.astype(T.dtype), active,
-                               frazil_p_pa.astype(T.dtype), frazil_cfg)
+                               p_pa.astype(T.dtype), frazil_cfg)
             ice_mass = res.ice_mass_per_area_kg_m2
             # The frozen liquid leaves the column the way the lane's freshwater
             # fluxes do (freshwater_eta_tendency moves eta under the virtual-
@@ -4198,20 +4193,16 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
             raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
                              f"(got {model.config.freshwater_closure!r}).")
-        # Reference hydrostatic sea pressure of each level centre [Pa].  The z-star
-        # compression (eta/H ~ 1e-4) shifts the freezing point by < 1e-3 K; in a
-        # partial bottom cell "unesco" is off by 7.5e-4 K per metre of centre offset.
-        _dz_ref = np.asarray(frazil_zc.dz_ref, dtype=np.float64)
-        frazil_p_pa = jnp.asarray(_const.rho_ocean * _const.g
-                                  * (np.cumsum(_dz_ref) - 0.5 * _dz_ref))
 
         def _frazil(new_state, new_ice):
             T, S = new_state.T.data, new_state.S.data
             h = compute_layer_thickness(new_state.eta.data, new_state.H_bathy.data, frazil_zc)
+            # Sea pressure at the cells' own centres, partial bottom cells included.
+            p_pa = _const.rho_ocean * _const.g * (jnp.cumsum(h, axis=-1) - 0.5 * h)
             active = (h > 0.0) & (new_state.land_mask.data > 0.5)[..., None]
             # The closure promotes to its widest input; keep the scan carry dtype.
             res = apply_frazil(T, S, h.astype(T.dtype), active,
-                               frazil_p_pa.astype(T.dtype), frazil_cfg)
+                               p_pa.astype(T.dtype), frazil_cfg)
             ice_mass = res.ice_mass_per_area_kg_m2
             # The frozen liquid leaves the column the way the lane's freshwater
             # fluxes do (freshwater_eta_tendency moves eta under the virtual-
