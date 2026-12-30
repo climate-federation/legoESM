@@ -90,6 +90,7 @@ def _have_sharded_step():
         return False
 
 
+@pytest.mark.skipif(jax.device_count() < 4, reason="needs 4 devices")
 @pytest.mark.skipif(not _have_sharded_step(), reason="sharded ocean step not available")
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
 def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme):
