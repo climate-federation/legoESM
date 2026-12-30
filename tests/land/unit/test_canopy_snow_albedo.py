@@ -216,7 +216,7 @@ def _masked(alb_sf, alb_sn, **kw):
     a = dict(band=0, LAI=np.array([1.51]), SAI=np.array([0.44]),
              htop=np.array([16.4]), hbot=np.array([8.2]),
              pft_index=np.array([2.0]), f_snow=np.array([1.0]),
-             snow_depth=np.array([0.3]), cosz=np.array([0.3]),
+             snow_thickness=np.array([0.3]), cosz=np.array([0.3]),
              f_diffuse=np.array([1.0]))
     a.update(kw)
     return float(canopy_masked_snow_albedo(np.array([alb_sf]), np.array([alb_sn]), **a)[0])
@@ -228,16 +228,16 @@ def test_delta_form_limits_are_exact():
     # no plant area (bare / glacier / fully buried): the unmasked snowy value
     assert _masked(0.11, 0.74, LAI=np.array([0.0]), SAI=np.array([0.0])) == 0.74
     # grass (PFT 13, 0.5 m) under 0.5 m of snow is buried -> unmasked
-    # (CLM5: burial height 0.8 htop = 0.4 m < 0.5 m of snow): no exposed area
+    # (CLM5: 0.2 m of snow bury grasses): no exposed area
     # left, so the column is the plain snowy ground (CTSM non-vegetated filter)
     v = _masked(0.11, 0.74, pft_index=np.array([13.0]), htop=np.array([0.5]),
                 hbot=np.array([0.0]), LAI=np.array([0.3]), SAI=np.array([0.4]),
-                snow_depth=np.array([0.5]))
+                snow_thickness=np.array([0.5]))
     assert v == 0.74
-    # half-buried grass (0.2 m of snow): masked, darker than the bare snow
+    # half-buried grass (0.1 m of snow): masked, darker than the bare snow
     h = _masked(0.11, 0.74, pft_index=np.array([13.0]), htop=np.array([0.5]),
                 hbot=np.array([0.0]), LAI=np.array([0.3]), SAI=np.array([0.4]),
-                snow_depth=np.array([0.2]))
+                snow_thickness=np.array([0.1]))
     assert 0.3 < h < 0.74, h
 
 
@@ -620,18 +620,18 @@ def test_switch_without_land_params_raises():
 
 
 
-# Reference values from EXECUTING the verbatim CTSM 5.1 SatellitePhenologyMod.F90
-# burial lines 173-178 and 185-188 (gfortran; scripts/validate/ctsm_burial_oracle.F90
+# Reference values from EXECUTING the verbatim SatellitePhenologyMod.F90 of CESM 2.1
+# (release-clm5.0), burial lines 408-420 (gfortran; scripts/validate/ctsm_burial_oracle.F90
 # + ..._cases.txt).  (pft, htop, hbot, snow_depth, frac_sno, tlai, tsai) -> (elai, esai)
 BURIAL = [
     ((2, 16.4, 8.2, 0.30, 1.0, 1.51, 0.44), (1.5100000000000000E+00, 4.4000000000000000E-01)),
     ((2, 16.4, 8.2, 9.00, 0.8, 1.51, 0.44), (1.3921463414634143E+00, 4.0565853658536583E-01)),
     ((11, 0.5, 0.1, 0.30, 0.9, 0.00, 0.31), (0.0000000000000000E+00, 1.7050000000000001E-01)),
     ((11, 0.5, 0.1, 0.60, 1.0, 0.20, 0.31), (0.0000000000000000E+00, 0.0000000000000000E+00)),
-    ((12, 0.5, 0.0, 0.20, 1.0, 0.02, 0.30), (0.0000000000000000E+00, 1.4999999999999999E-01)),
+    ((12, 0.5, 0.0, 0.20, 1.0, 0.02, 0.30), (0.0000000000000000E+00, 0.0000000000000000E+00)),
     ((13, 0.5, 0.0, 0.50, 1.0, 0.30, 0.40), (0.0000000000000000E+00, 0.0000000000000000E+00)),
-    ((15, 0.1, 0.0, 0.0908, 0.6, 0.40, 0.10), (1.6000000000000003E-01, 0.0000000000000000E+00)),
-    ((13, 0.5, 0.0, 0.10, 0.3, 0.30, 0.40), (2.7749999999999997E-01, 3.7000000000000000E-01)),
+    ((15, 0.1, 0.0, 0.0908, 0.6, 0.40, 0.10), (2.9104000000000008E-01, 7.2760000000000019E-02)),
+    ((13, 0.5, 0.0, 0.10, 0.3, 0.30, 0.40), (2.5500000000000000E-01, 3.3999999999999997E-01)),
     ((0, 0.0, 0.0, 0.30, 1.0, 0.00, 0.00), (0.0000000000000000E+00, 0.0000000000000000E+00)),
 ]
 
@@ -641,8 +641,22 @@ def test_burial_matches_executed_ctsm_fortran(inp, ref):
     from legoesm.land.canopy.radiative_transfer import clm5_exposed_area
     pft, ht, hb, sd, fs, tl, ts = inp
     a = lambda v: np.array([float(v)])
-    elai, esai = clm5_exposed_area(a(tl), a(ts), a(ht), a(hb), a(pft), a(fs), a(sd))
+    elai, esai = clm5_exposed_area(a(tl), a(ts), a(ht), a(hb), a(pft), a(fs), a(sd * fs))
     np.testing.assert_allclose([float(elai[0]), float(esai[0])], ref, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("pft, top, bot", [(2, 1.5, 0.2), (11, 0.5, 0.1), (13, 0.5, 0.0)])
+def test_the_same_snow_on_less_ground_buries_deeper(pft, top, bot):
+    """0.06 m of snow over the whole ground are 0.12 m on a half that is covered: the plants
+    there stand in 0.12 m, the others in none; finite slopes, also without snow."""
+    from legoesm.land.canopy.radiative_transfer import clm5_exposed_area
+    leaves = lambda thick, f: clm5_exposed_area(2.0, 1.0, top, bot, pft, f, thick)[0]
+    np.testing.assert_allclose(leaves(0.06, 0.5), 0.5 * 2.0 + 0.5 * leaves(0.12, 1.0), rtol=1e-12)
+    assert np.all(np.isfinite(jax.grad(leaves, argnums=(0, 1))(0.0, 0.0)))
+    g = jax.grad(leaves, argnums=(0, 1))(0.07, 0.5)
+    for k, h in ((0, 1e-7), (1, 1e-7)):
+        up, dn = ([0.07, 0.5] for _ in "ab"); up[k] += h; dn[k] -= h
+        np.testing.assert_allclose(g[k], (leaves(*up) - leaves(*dn)) / (2 * h), rtol=1e-6, atol=1e-9)
 
 
 def test_tower_override_refused_even_after_cache_fill(monkeypatch):

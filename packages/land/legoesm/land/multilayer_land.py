@@ -565,7 +565,8 @@ def _canopy_exposed_vai(lp, lai, swe, config, by_type=False, depth=None):
 def _plants_above_snow(lp, lai, swe, config, depth=None):
     """The canopy's plant types as they stand above the snow ``swe`` (CLM5 burial):
     ``(share, elai, esai, kind)``, ``(ncol, n)`` each; without ``lp.tiles`` the one
-    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`."""
+    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`,
+    spread over the whole ground."""
     cover = snow_cover_fraction(swe, config.land_albedo)[:, None]
     depth = (swe / constants.rho_snow_land if depth is None else depth)[:, None]
     share, p = ((jnp.ones_like(cover), lp._replace(LAI=lai)) if lp.tiles is None

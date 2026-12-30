@@ -1,7 +1,7 @@
 program burial_oracle
   ! Build: gfortran -ffree-line-length-none ctsm_burial_oracle.F90 -o b && ./b < ctsm_burial_oracle_cases.txt
   ! Feeds tests/land/unit/test_canopy_snow_albedo.py::BURIAL.
-  ! Executes VERBATIM CTSM 5.1 SatellitePhenologyMod.F90 lines 173-178 and 185-188
+  ! Executes VERBATIM SatellitePhenologyMod.F90 of CESM 2.1 (release-clm5.0) lines 408-420
   ! (snow burial of leaf/stem area) on one patch.  Only edit: patch%itype(p) -> ityp.
   ! noveg = 0, nbrdlf_dcd_brl_shrub = 11 (CTSM pftconMod, 16-PFT order).
   ! Input row: ityp htop hbot snow_depth frac_sno tlai tsai ; output row: elai esai
@@ -18,7 +18,7 @@ program burial_oracle
             ol = min( max(snow_depth(c)-hbot(p), 0._r8), htop(p)-hbot(p))
             fb = 1._r8 - ol / max(1.e-06_r8, htop(p)-hbot(p))
          else
-            fb = 1._r8 - (max(min(snow_depth(c),max(0.05,htop(p)*0.8_r8)),0._r8)/(max(0.05,htop(p)*0.8_r8)))
+            fb = 1._r8 - max(min(snow_depth(c),0.2_r8),0._r8)/0.2_r8   ! 0.2m is assumed
          endif
            elai(p) = max(tlai(p)*(1.0_r8 - frac_sno(c)) + tlai(p)*fb*frac_sno(c), 0.0_r8)
            esai(p) = max(tsai(p)*(1.0_r8 - frac_sno(c)) + tsai(p)*fb*frac_sno(c), 0.0_r8)
