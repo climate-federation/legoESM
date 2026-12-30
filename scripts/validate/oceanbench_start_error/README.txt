@@ -684,3 +684,6 @@ Hand set against trained: energy score 0.94950 against 0.96058, -1.15 % [-1.20, 
 Terms: mean -0.04 %, variance -2.44 %, spectrum -0.92 %. By lead day the single-run error is higher on days 1-3 and slightly lower on day 6 (0.1575 against 0.1578).
 Hand set against the start of training: score -4.35 %, 6-day error -4.90 %. THE TRAINED SET STAYS THE RECOMMENDED SET.
 Codex and GLM on the next step: no training now; one longer training after the repairs on main and refreshed baselines. The owner's answer on holding the training is open.
+
+2026-12-30 21:55 FREEZING POINT DEFAULT (issue 3483, message of [levante-PRs]): main will take the freezing point from the surface salinity instead of a fixed -1.8 C. NO EFFECT ON OUR RUNS, by reading the resolved settings and the trainer, nothing run: sea ice, frazil and freeze floor are off, the surface forcing scheme that has the ice mask is "none", and the trainer steps the model itself, without run_omip's freezing cap. Ice cover is the ORAS5 climatology and only blends the fluxes.
+AT THE MOVE TO MAIN: name the freezing scheme in the trainer's run_omip arguments (the default matters as soon as ice or a floor is switched on) and compare the resolved settings before and after. PR 3477: code clean with both reviewers by their word, waits for one confirming run.
