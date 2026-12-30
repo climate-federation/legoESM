@@ -1355,7 +1355,7 @@ def _compute_smagorinsky_K_m_plane(
         n2_pos = jnp.maximum(n2_sgs, 1.0e-10)
         smix_stable = jnp.minimum(delta, jnp.maximum(
             0.1 * delta,
-            jnp.sqrt(0.76 * tk_grd / (Ck * jnp.sqrt(n2_pos)))))
+            safe_sqrt_strain(0.76 * tk_grd / (Ck * jnp.sqrt(n2_pos)))))
         smix = jnp.where(n2_sgs > 0.0, smix_stable, delta)
         ratio = smix / jnp.clip(delta, 1.0e-12, None)
         Cee = Ce / 0.7 * (0.19 + 0.51 * ratio)
