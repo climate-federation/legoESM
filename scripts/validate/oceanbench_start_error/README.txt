@@ -672,3 +672,15 @@ HAND SET ON 32 UNSEEN DATES: RULE HOLDS (hand_prereg.txt, logs/ob28_handplot_303
 ICE SPLIT: MIXED (ice_prereg.txt, logs/ob28_ice_30350737.out). Ice (ORAS5 cover > 15 %) is 5.1 % of the area and holds 45 % of the squared surface-T error added by training; open water 55 % (RMS +6.5 % [5.0, 8.0]). Holding the model at freezing in the scoring removes 31 %. Of the hand set's gain 66 % lies in open water, the floor removes 21 %: it does not merely hide the missing ice.
 OFFICIAL SCORE OF THE HAND SET submitted: job 30351087, rule dec28/handscore_prereg.txt, output abd92b3274/handset/final. No training started.
 GLM: no training now, one longer training after the move to main; mask surface T under observed ice in that loss, narrowly.
+
+2026-12-30 20:24 POLAR FILTER REPAIR = PR 3477 (draft, 44137d4095, owner [levante-PRs]); STAY OFF MAIN UNTIL THEY SAY IT IS MERGED.
+Their warning (filtering only the currents after the step is unstable at 1800 s) does not apply to us: our ocean ends at 80 N (north cap), narrowest wet row 79.5 deg, dx 20.3 km, growth only for wave speeds above 8.0 m/s. Arithmetic with their formula, no run.
+None of the options the PR refuses is in our resolved settings (forward Euler, triads, eke None, veros_triad_weights False, constant Redi, K_bih 0).
+Found by reading and reported to them: the PR's implicit mixing in narrow rows reads self.config, the explicit part the passed config, so coefficients trained through _step_impl(config=...) have no effect or gradient there. Our narrow rows are all land, so our scores would not change. Check that it is fixed before the move.
+2026-12-30 20:24 [levante-PRs] confirms the settings mismatch in PR 3477 and says it is repaired there, with tests through _step_impl(config=...) (their word; look at the merged code before the move). They send the merge commit. May follow later and change lat-lon results once more: heat of rain and rivers, #3434, 0.2-0.3 W/m2 (by vote). Before new baselines: ask whether #3434 is in, so they are redone once.
+
+2026-12-30 21:42 OFFICIAL HELD-OUT SCORE OF THE HAND SET: RULE FAILS, NOT PROPOSED (score job 30351087, rule dec28/handscore_prereg.txt, comparison dec28/snap/handscore.py, logs/ob28_handscore_30355321.out; same protocol, 32 dates, paired).
+Hand set against trained: energy score 0.94950 against 0.96058, -1.15 % [-1.20, -1.10], lower on 32 of 32; but 6-day error 0.13316 against 0.13286, +0.22 % [+0.21, +0.23], higher on 32 of 32. No blow-up. Condition 2 (6-day error not higher on average) is not met.
+Terms: mean -0.04 %, variance -2.44 %, spectrum -0.92 %. By lead day the single-run error is higher on days 1-3 and slightly lower on day 6 (0.1575 against 0.1578).
+Hand set against the start of training: score -4.35 %, 6-day error -4.90 %. THE TRAINED SET STAYS THE RECOMMENDED SET.
+Codex and GLM on the next step: no training now; one longer training after the repairs on main and refreshed baselines. The owner's answer on holding the training is open.
