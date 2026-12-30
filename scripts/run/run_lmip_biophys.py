@@ -152,6 +152,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
     ns = argparse.Namespace(
         output=cli_args.output_dir,
         n_devices=int(getattr(cli_args, "n_devices", 1)),
+        multicontroller=bool(getattr(cli_args, "multicontroller", False)),
         grid_type=cfg.grid["type"],
         resolution=int(cfg.grid["resolution"]),
         land_mode=cfg.physics["land_mode"],
@@ -858,7 +859,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
 
 
 def run(args) -> int:
-    if getattr(args, "multicontroller", False) and not jax.distributed.is_initialized():
+    if args.multicontroller and not jax.distributed.is_initialized():
         raise SystemExit("--multicontroller is for this script started by srun; other code that calls main() has to start jax.distributed itself")
     out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
     grid = make_grid(args.grid_type, args.resolution)
@@ -1199,14 +1200,16 @@ def run(args) -> int:
             return whole
         return jax.tree.map(put, tree, start)
 
-    # Columns are the first axis of the soil, the last of the covers, and the last but one of the fields by plant type or by soot and dust.
+    # Columns are the first axis of the soil, the last of the covers and of the wet ground, and the last but one of the fields
+    # by plant type or by soot and dust.
     first = ("sand_frac", "clay_frac", "organic", "bulk_density", "soil_color", "cell_area")
     by_type = ("pft_frac", "lai_monthly", "sai_monthly", "htop_monthly", "hbot_monthly", "soot_dust_monthly")
 
     def land_cover_of(columns):
         return gsd._replace(
             **{k: pick(getattr(gsd, k), 0, columns) for k in first},
-            **{k: pick(getattr(gsd, k), np.ndim(getattr(gsd, k)) - 1, columns) for k in ("f_land", "f_lake", "f_glacier")},
+            **{k: pick(getattr(gsd, k), np.ndim(getattr(gsd, k)) - 1, columns)
+               for k in ("f_land", "f_lake", "f_glacier", "saturated_area_monthly", "slope_deg")},
             **{k: pick(getattr(gsd, k), np.ndim(getattr(gsd, k)) - 2, columns) for k in by_type})
 
     gsd_step = land_cover_of(stepped)

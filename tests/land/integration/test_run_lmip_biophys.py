@@ -91,6 +91,14 @@ def _run_in_processes(cfg_path, out_dir, processes, devices):
     return logs
 
 
+def test_several_processes_need_a_start_as_a_script(tmp_path):
+    """Called through main(), each process would step the whole globe and write the same files."""
+    cfg = _write_smoke_config(tmp_path, tmp_path / "none.nc")
+    with pytest.raises(SystemExit, match="started by srun"):
+        _load_driver().main(["--config", str(cfg), "--output-dir", str(tmp_path / "out"), "--multicontroller"])
+    assert not (tmp_path / "out").exists()
+
+
 def test_declared_reconstruction_on_static_surfdata_fails_fast(tmp_path):
     """LULCC guard through the driver: declaring a transient reconstruction on a
     single-year surfdata must raise BEFORE the run (silent no-LULCC is forbidden)."""
@@ -1216,6 +1224,8 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd), types=(4, 14), first_year=1902)
     with netCDF4.Dataset(sd, "a") as ds:
         ds["f_land"][:, :, 4:12] = 0.0
+        for name, dims, unit in (("saturated_area", ("month", "lat", "lon"), "1"), ("topographic_slope", ("lat", "lon"), "degree")):
+            v = ds.createVariable(name, "f8", dims); v.units = unit; v[:] = np.random.default_rng(2).uniform(0.0, 0.5, v.shape)
     _write_weather(tmp_path / "weather", (1902, 1903))
     burned, wood = np.linspace(0.0, 0.5, 12 * 32).reshape(12, 4, 8), np.linspace(0.0, 80.0, 32).reshape(4, 8)
     _write_burned_area(tmp_path / "ba.nc", 4, {1902: burned, 1903: burned[::-1]})
