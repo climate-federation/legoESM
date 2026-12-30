@@ -248,7 +248,7 @@ def clm5_leaf_respiration_25(kind, growth_T_C, leaf_area):
     """Dark respiration at 25 degC of all leaves of a canopy [umol m-2 ground s-1] (CLM5, Atkin et al. 2015).
 
     ``kind``: plant type ``(n,)``; ``growth_T_C``: ten-day mean air temperature [degC].  Not
-    below 0, which CLM5 does not guard; its trees would get there at a mean of 41 degC."""
+    below 0, which CLM5 does not guard; these leaves would get there at a mean of 45 degC."""
     of = lambda table: jnp.asarray(table, leaf_area.dtype)[jnp.asarray(kind).astype(jnp.int32)]  # noqa: E731
     top = of(_RD_INTERCEPT) + _RD_PER_NITROGEN * of(_LEAF_NITROGEN) - _RD_PER_GROWTH_K * growth_T_C
     return (jnp.maximum(top, 0.0) * leaf_area * decay_mean(_RD_LEAF_DECAY * leaf_area)
