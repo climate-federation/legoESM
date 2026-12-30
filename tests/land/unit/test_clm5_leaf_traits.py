@@ -53,8 +53,19 @@ def test_land_restart_without_it_takes_the_soils():
                                rtol=1e-12)
 
 
-def test_the_leaves_read_it():
+def test_sensitivity_to_the_growth_temperature():
+    """Reverse mode against differences for the column's evaporation, through respiration and capacity of
+    every type, bare ground (no leaves) included."""
     cfg, step = tpt._step(3)
-    s = tpt._start(cfg, 290.0)
-    cool, warm = (step(s._replace(TgC=jnp.full(3, t)), tpt._DAY, tpt._lp(3))[3] for t in (12.0, 28.0))
-    assert np.all(np.abs(np.asarray(warm.LE_canopy - cool.LE_canopy)) > 1.0)
+    s, lp = tpt._start(cfg, 290.0), tpt._lp(3)
+    assert float(jnp.min(lp.tiles.params.LAI)) == 0.0
+
+    def evaporation(t):
+        return jnp.sum(step(s._replace(TgC=t), tpt._DAY, lp)[3].lhflx)
+    t = jnp.asarray([14.0, 21.0, 17.0])
+    grad = np.asarray(jax.grad(evaporation)(t))
+    for c in range(3):
+        d = jnp.zeros(3).at[c].set(0.5)
+        by_hand = float(evaporation(t + d) - evaporation(t - d))
+        assert abs(by_hand) > 1e-2
+        np.testing.assert_allclose(grad[c], by_hand, rtol=2e-2)

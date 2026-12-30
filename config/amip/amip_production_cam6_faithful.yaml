@@ -330,6 +330,9 @@ land_snow_insulation: false            # the one-layer alternative; refused with
 # 8.8 W/m2, mean latent heat 2.5 and 3.0 W/m2 too low.  Whole model: 4 % more time.
 # KNOWN DIFFERENCE: the original irrigates its crops (up to 30 W/m2 of evaporation over
 # northwest India in May 1979, 1 W/m2 over all land), this land does not.
+# Leaves respire by their nitrogen and the ten-day mean air temperature (the land state carries
+# it; a start file without it starts from the soil 0.3 m deep).  KNOWN DIFFERENCE: CLM5
+# predicts capacity and nitrogen of its leaves, here they are its July means by plant type.
 land_ground_exchange: clm5
 land_canopy_plant_types: 5             # 99 % of the plant area
 land_canopy_plant_constants: clm5
