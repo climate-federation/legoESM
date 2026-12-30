@@ -82,6 +82,31 @@ def test_a_decompressed_copy_is_reused_until_its_source_is_newer(tmp_path):
     assert cru_jra._gunzip_cached(src, cache).read_bytes() == b"second"
 
 
+def test_kept_columns_give_the_same_weather(tmp_path, monkeypatch):
+    """The file of a year's 6-hourly weather on all columns: the same numbers without reading the globe, another name after any change."""
+    from legoesm.grids.latlon import create_latlon_grid
+    year = _write_v4(tmp_path / "f", lat=np.arange(-85.0, 90.0, 10.0), lon=np.arange(-175.0, 180.0, 10.0))
+    g = create_latlon_grid(6)
+    lat, lon = np.asarray(g.lat2d).ravel(), np.asarray(g.lon2d).ravel()
+    how = dict(year=year, data_dir=tmp_path / "f", cache_dir=tmp_path / "c", k_neighbors=4)
+    stage = lambda hours, columns: cru_jra.stage_forcing(lat, lon, np.arange(*hours) * 3600.0, columns=columns, source="crujra_v4_trendy", **how)
+    wanted = [((0, 30), np.array([7, 3, 3])), ((8730, 8760), np.array([0, 71])), ((100, 103), None)]
+    plain = [stage(*w) for w in wanted]
+    kept = cru_jra.keep_forcing_columns(lat, lon, **how)
+    before = kept.stat().st_mtime_ns
+
+    def refuse(*a, **k):
+        raise AssertionError("the globe was read again")
+    monkeypatch.setattr(cru_jra, "read_crujra_v4_year", refuse)
+    for a, b in zip(plain, [stage(*w) for w in wanted], strict=True):
+        jax.tree.map(np.testing.assert_array_equal, a, b)
+    assert cru_jra.keep_forcing_columns(lat, lon, **how) == kept and kept.stat().st_mtime_ns == before
+    assert [f.name for f in (tmp_path / "c").glob("columns_*")] == [kept.name]           # no unfinished file
+    source = next((tmp_path / "f" / "crujra3").glob("*.tmp.*"))
+    os.utime(source, (1, 1))
+    assert cru_jra._kept_columns_file(lat, lon, **how) != kept
+
+
 def test_unknown_source_and_missing_cache_raise(tmp_path):
     with pytest.raises(ValueError, match="unknown CRU-JRA source"):
         cru_jra.load_cru_jra(1901, data_dir=tmp_path, source="crujra_v9")

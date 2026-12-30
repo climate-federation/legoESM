@@ -43,6 +43,9 @@ carried here.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import socket
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
@@ -54,6 +57,7 @@ from legoesm import constants
 from legoesm.thermo import (
     moist_air_density, saturation_specific_humidity, saturation_specific_humidity_ice)
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.grids import regridding
 from legoesm.grids.regridding import (
     RegridWeights,
     compute_latlon_to_voronoi_weights,
@@ -822,6 +826,34 @@ def disaggregate_forcing(
     )
 
 
+def _kept_columns_file(lat_rad, lon_rad, *, year, data_dir, cache_dir, k_neighbors) -> Path:
+    """Name of the file of :func:`keep_forcing_columns`: it changes with the grid, the source files and this code."""
+    sources = [Path(data_dir) / _V4_MET_PATTERN.format(var=v, year=year)
+               for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")] + [Path(data_dir) / _V4_SW_PATTERN.format(year=year)]
+    key = hashlib.sha256(b"".join(np.asarray(a, np.float64).tobytes() for a in (lat_rad, lon_rad)) + str(k_neighbors).encode())
+    for f in sources:
+        key.update(f"{f} {f.stat().st_size} {f.stat().st_mtime_ns}".encode())
+    for module in (__file__, regridding.__file__):
+        key.update(Path(module).read_bytes())
+    return Path(cache_dir) / f"columns_{year}_{key.hexdigest()[:16]}.npz"
+
+
+def keep_forcing_columns(lat_rad, lon_rad, *, year: int, data_dir, cache_dir, k_neighbors: int = 4) -> Path:
+    """Write the year's CRU-JRA v4.10 weather on all columns of the grid, 6-hourly, unless it is there already.
+
+    :func:`stage_forcing` then reads this file: 1.3 GB instead of regridding the globe with 25 GB
+    of memory, which the many processes of a run on processors cannot do at the same time.
+    """
+    kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
+    if not kept.exists():
+        forcing = read_crujra_v4_year(data_dir, year, cache_dir=cache_dir)
+        cols = regrid_forcing(forcing, build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors, conservative=True))
+        part = kept.with_suffix(f".{os.getpid()}.{socket.gethostname()}.npz")
+        np.savez(part, **cols._asdict())
+        part.replace(kept)
+    return kept
+
+
 def stage_forcing(
     lat_rad,
     lon_rad,
@@ -860,6 +892,15 @@ def stage_forcing(
     i_lo = max(0, int(np.floor(tq.min() / step_s)) - 1)
     i_hi = min(_CRUJRA_STEPS_PER_YEAR - 1, int(np.floor(tq.max() / step_s)) + 2)
     idx = np.arange(i_lo, i_hi + 1)
+    if source == CRUJRA_V4_SOURCE and data_dir is not None and cache_dir is not None:
+        kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
+        if kept.exists():
+            where = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
+            with np.load(kept) as f:
+                cols = LandForcingColumns(**{k: a[np.ix_(idx, where)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
+                                             for k in f.files for a in [f[k]]})
+            return disaggregate_forcing(cols, np.asarray(lat_rad)[where], np.asarray(lon_rad)[where], tq, co2_ppmv=co2_ppmv,
+                                        snow_ramp_k=snow_ramp_k, freq_hours=freq_hours, dtype=dtype)
     forcing = load_cru_jra(
         year, data_dir=data_dir, prefix=prefix, suffix=suffix,
         time_indices=idx, allow_synthetic=allow_synthetic,
@@ -990,6 +1031,7 @@ __all__ = [
     "regrid_forcing",
     "forcing_to_atm_surface",
     "disaggregate_forcing",
+    "keep_forcing_columns",
     "stage_forcing",
     "stage_forcing_years",
     "load_annual_co2",
