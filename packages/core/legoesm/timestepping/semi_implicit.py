@@ -685,3 +685,30 @@ from legoesm.timestepping.pytree_ops import (
     pytree_axpy as _pytree_axpy,
     pytree_linear_combination as _pytree_linear_combination,
 )
+
+
+ROSENBROCK3_GAMMA = 1.0 - 2.0**-0.5
+
+
+def rosenbrock3_step(state, tendency_fn, dt, linear_fn, solve_fn):
+    """Three evaluations, second order, with a fixed approximate Jacobian.
+
+    ``linear_fn(v) = L v`` and ``solve_fn(v) = (I-gamma*dt*L)^-1 v``
+    must be consistent. L need not equal the full Jacobian for order two.
+    For L=0 this is SSP-RK3; for F(x)=Lx its stability function is
+    (1+(1-2*gamma)z)/(1-gamma*z)^2, which is L-stable. Nonlinear stability
+    and accuracy with a partial gravity-wave L still require measurement.
+    The fixed reference is not subtracted from the physical tendency.
+    Consequently every zero of tendency_fn remains an equilibrium.
+    """
+    gamma = ROSENBROCK3_GAMMA
+    k1 = solve_fn(tendency_fn(state))
+    k2 = solve_fn(_pytree_axpy(
+        tendency_fn(_pytree_axpy(state, k1, dt)), linear_fn(k1),
+        -2.0 * gamma * dt))
+    midpoint = _pytree_axpy(state, _pytree_linear_combination(k1, k2, .25, .25), dt)
+    correction = _pytree_linear_combination(k1, k2, .25 - gamma, -.25)
+    k3 = solve_fn(_pytree_axpy(tendency_fn(midpoint), linear_fn(correction), dt))
+    increment = _pytree_linear_combination(
+        _pytree_linear_combination(k1, k2, 1./6., 1./6.), k3, 1., 2./3.)
+    return _pytree_axpy(state, increment, dt)
