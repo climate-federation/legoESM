@@ -34,7 +34,8 @@ from legoesm.core.precision import cast as _cast
 from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
-from legoesm.grids.halo_latlon import meridional_periodicity, set_meridionally_flat, refuse_split_latitude
+from legoesm.grids.halo_latlon import (meridional_periodicity, refuse_split_latitude,
+                                       refuse_split_longitude, set_meridionally_flat)
 from legoesm.grids.latlon import (
     LatLonGrid,
     compute_v_face_coords,
@@ -78,12 +79,20 @@ from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
 from legoesm.ocean.dynamics.eta_floor import (
     clamp_and_redistribute as _clamp_redistribute,
 )
+from legoesm.ocean.dynamics.narrow_row_mixing import (
+    explicit_row_weight,
+    implicit_row_number,
+    largest_diffusivities,
+    may_be_narrow,
+    narrow_rows,
+)
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     N_CORIOLIS_PASSES,
     biharmonic_scaling_factor,
     compute_face_masks,
     compute_face_masks_3d,
     divergence_cgrid,
+    implicit_zonal_mixing,
     interp_cell_to_uface,
     interp_cell_to_vface,
     coriolis_pair_coefficients,
@@ -202,6 +211,7 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_eke_step_kappa,
     compute_geometric_step_kappa,
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
     compute_realized_gm_skew_conversion,
     compute_realized_signed_conversions,
     eke_3d_horizontal_transport,
@@ -6319,6 +6329,13 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 f"momentum_time_integrator must be one of {_valid_mom_int}, "
                 f"got {_mom_ti!r}")
+        # NEMO's iso-neutral operator has no such part to leave out, with or without the flag.
+        if (config.gm_redi is not None and config.gm_redi.implicit_K33
+                and config.gm_redi.slope_scheme != "nemo_iso_lap"
+                and not config.implicit_vertical_mixing):
+            raise ValueError(
+                "gm_redi.implicit_K33 requires implicit_vertical_mixing=True: the vertical "
+                "solve applies the part of Redi that the explicit operator leaves out.")
         # Implicit surface-forcing placement (Veros) requires the implicit
         # vertical-mixing solve — that is where the surface TRACER source is
         # added (the backward-Euler RHS).  With explicit vertical mixing there
@@ -6367,6 +6384,14 @@ class LatLonCGridOceanModel:
                 "delta = dt·kappaH/dzw). With explicit vertical mixing there is "
                 "no implicit solve to host it. Set implicit_vertical_mixing=True, "
                 "or implicit_vmix_dzw_slot=False to keep the midpoint slot.")
+
+        if (config.implicit_vmix_dzw_slot and config.gm_redi is not None
+                and config.gm_redi.implicit_K33
+                and config.gm_redi.slope_scheme == "nemo_iso_lap"):
+            raise ValueError(
+                "implicit_vmix_dzw_slot=True does not go with slope_scheme='nemo_iso_lap': "
+                "NEMO's vertical isoneutral part is made for the actual distance of the cell "
+                "centres, this solve divides by the reference distance.")
 
         # The NEMO e3w(Kmm) divisor is no longer a flag: it belongs to the
         # NEMO identity (zdf_implicit_solver_evaluation="nemo_literal"), which
@@ -6727,7 +6752,8 @@ class LatLonCGridOceanModel:
                    nemo_stage_zad_eta_after_override=None,
                    nemo_vorticity_q_override=None,
                    nemo_vorticity_transport_override=None,
-                   nemo_literal_hpg_vmask=None, nemo_stage_r3f=None, nemo_stage_r3t_stretch=None):
+                   nemo_literal_hpg_vmask=None, nemo_stage_r3f=None, nemo_stage_r3t_stretch=None,
+                   tracer_row_weight=None):
         """Compute baroclinic tendencies.
 
         ``momentum_only=True`` skips the (T/S-frozen) tracer-diffusion
@@ -6797,6 +6823,7 @@ class LatLonCGridOceanModel:
             nemo_vorticity_transport_override=(
                 nemo_vorticity_transport_override),
             nemo_literal_hpg_vmask=nemo_literal_hpg_vmask, nemo_stage_r3f=nemo_stage_r3f, nemo_stage_r3t_stretch=nemo_stage_r3t_stretch,  # noqa: E501
+            tracer_row_weight=tracer_row_weight,
             diagnose_momentum=return_nemo_operator_components,
             return_nemo_operator_components=return_nemo_operator_components,
         )
@@ -6895,6 +6922,7 @@ class LatLonCGridOceanModel:
                    _diss_thickness=None,
                    _return_raw_kaa_qco: bool = False,
                    _return_fixer_columns: bool = False,
+                   _tracer_row_weight=None,
                    z_coord=None, config=None, iwm_fields=None):
         """Core step logic — no JIT wrapper.
 
@@ -7260,13 +7288,16 @@ class LatLonCGridOceanModel:
             or callable(_rhs_term_observer)
             or bool(self._nemo_ws_test_hooks
                     .expose_stage1_momentum_rhs_split))
+        # Which rows mix tracer explicitly: one choice for the whole step.
+        if _tracer_row_weight is None:
+            _tracer_row_weight = explicit_row_weight(_cfg_b, _grid, dt)
         _tend_result = self.tendencies(
                                state, surface_forcing, sponge=sponge, dt=dt,
                                precomputed_geom_density=_geom_density,
                                grid=_grid, vertex_mask=_vmask,
                                ab2_scope_override=_ab2_scope_override,
                                ldf_state=_ldf_state, z_coord=z_coord, config=config,
-                               zad_continuity_dt=dt,
+                               zad_continuity_dt=dt, tracer_row_weight=_tracer_row_weight,
                                up3_upwind_selector=_up3_selector_override,
                                momentum_flux_face_thickness=_ws_face_thickness_kbb,
                                ldf_thickness_operands=_ws_ldf_thickness_kbb,
@@ -7342,6 +7373,7 @@ class LatLonCGridOceanModel:
         if _shortwave_tendency_test_delta is not None:
             tend = tend._replace(dT_dt=tend.dT_dt.replace(
                 data=tend.dT_dt.data + _shortwave_tendency_test_delta))
+        tend = self._filter_polar_tendency(tend, state, dt, _grid, _cfg_b)
         # AB2 "advective" scope (Veros-faithful): the DISSIPATIVE tendencies are
         # WITHHELD from tend.{du,dv,dT,dS}_dt and exposed on tend.{...}_diss so
         # they can be applied at WEIGHT 1.0 (forward-Euler) rather than being
@@ -8026,6 +8058,7 @@ class LatLonCGridOceanModel:
                                      momentum_only=True,
                                      precomputed_geom_density=_geom_density,
                                      grid=_grid, vertex_mask=_vmask, z_coord=z_coord, config=config)
+                td = self._filter_polar_tendency(td, state, dt, _grid, _cfg_b)
                 _du = td.du_dt.data
                 _dv = td.dv_dt.data
                 if _heats:
@@ -11188,6 +11221,7 @@ class LatLonCGridOceanModel:
                 kappa_gm_override=kappa_gm_override,
                 kappa_redi_override=kappa_redi_override,
                 kappa_redi_v_override=kappa_redi_v_override,
+                row_weight=_tracer_row_weight,
                 density_jacobian=_gm_dens_jac,
                 native_prd_jacobian=_gm_native_prd_J,
                 native_prd_TS=_gm_native_prd_TS,
@@ -11344,6 +11378,7 @@ class LatLonCGridOceanModel:
                     omega=_cfg_b.omega,
                     kappa_redi_override=kappa_redi_override,
                     kappa_redi_v_override=kappa_redi_v_override,
+                    row_weight=_tracer_row_weight,
                     density_jacobian=_gm_dens_jac,
                     native_prd_jacobian=_gm_native_prd_J,
                     native_prd_TS=_gm_native_prd_TS,
@@ -12922,6 +12957,12 @@ class LatLonCGridOceanModel:
             if _return_fixer_columns:
                 _aux = _aux + (_fixer_columns,)
             return state_new, _aux
+        if _tb is not None:
+            _tb["T_pre_polar"] = state_new.T.data
+        # Here, not in ``step``: the scan drivers and the coupled model call this method.
+        # AB2 takes the return above and mixes after its increments are stored.
+        state_new = self._mix_tracers_in_narrow_rows(
+            state_new, dt, _tracer_row_weight, grid=grid, z_coord=z_coord, config=_cfg_b)
         if _tb is not None:
             _tb["T1"] = state_new.T.data
             state_new = state_new._replace(tbudget=_tb)
@@ -14917,6 +14958,8 @@ class LatLonCGridOceanModel:
                     _zc, e3t_now, _tracer_stretch_now).astype(dz_cell.dtype)
         else:
             dz_half_cell = build_dz_half(dz_cell)
+        if K33_iso is not None and not _dzw_slot:
+            K33_iso = redi_k33_for_solve(K33_iso, dz_half_cell, J_cell, _zc, _cfg_b.gm_redi)
 
         mask_3d = state.land_mask.data[..., jnp.newaxis]
 
@@ -16358,6 +16401,8 @@ class LatLonCGridOceanModel:
             return swe_rk3_step(
                 state, dt, surface_forcing, self.grid, self.z_coord,
                 self.config, stage_runner=self.replay_swe_rk3_stage)
+        if self.config.polar_filter.use_polar_filter and not isinstance(dt, jax.core.Tracer):
+            narrow_rows(self.config, self.grid, dt)       # says once which rows
         return self._step_jitted(
             state, dt, freshwater, surface_forcing, sponge,
             grid=grid, vertex_mask=vertex_mask, t_seconds=t_seconds,
@@ -16624,9 +16669,67 @@ class LatLonCGridOceanModel:
             eta_rk3_after=new_state.eta.replace(
                 data=2.0 * new_state.eta.data - entry_state.eta.data))
 
+    def _mix_tracers_in_narrow_rows(self, state, dt, row_weight=None, *, grid=None,
+                                    z_coord=None, config=None):
+        """The implicit zonal tracer mixing of the narrow polar rows (``narrow_row_mixing``).
+
+        ``row_weight`` and ``config`` are those the explicit operators of the step used.
+        Inside ``jit`` the step is an argument, so all rows that could be narrow are
+        solved; those that mix explicitly get their values back.
+
+        A state with ``T_lo``, ``S_lo`` (fp32 storage) mixes ``T + T_lo`` in 64 bits.
+        The water each column lifts by this mixing is paid from its heat
+        (``frictional_heating``)."""
+        cfg = self.config if config is None else config
+        if not cfg.polar_filter.use_polar_filter or largest_diffusivities(cfg) == (0.0, 0.0):
+            return state
+        if not isinstance(dt, jax.core.Tracer):         # scan drivers do not pass ``step``
+            narrow_rows(cfg, self.grid, dt)
+        zc = self.z_coord if z_coord is None else z_coord
+        if grid is None or grid is self.grid:
+            grid = self.grid
+            rows = np.flatnonzero(may_be_narrow(grid))
+            if rows.size == 0:
+                return state
+        else:                       # a latitude band inside shard_map: its rows are data
+            rows = np.arange(state.T.data.shape[0])
+        refuse_split_longitude("the implicit tracer mixing in the narrow polar rows")
+        if row_weight is None:
+            row_weight = explicit_row_weight(cfg, grid, dt)
+        r, narrow = implicit_row_number(cfg, grid, dt)[rows], row_weight[rows] == 0.0
+        T_lo, S_lo = tracer_remainder.remainders(state)
+        eta, bathy, T, S = (q.data for q in (state.eta, state.H_bathy, state.T, state.S))
+        if T_lo is not None:
+            f64 = jnp.result_type(float)
+            eta, bathy, T, S = (q.astype(f64) for q in (eta, bathy, T, S))
+            if f64 == jnp.float64:
+                T, S = T + T_lo, S + S_lo
+        wet = state.land_mask.data[..., None] * getattr(zc, "is_active", 1.0)
+        h = wet * compute_layer_thickness(
+            eta, bathy, zc, min_water_column_m=cfg.min_water_column_m)
+        h_u = min_cell_to_uface(h) * state.u_mask.data[..., None]
+        T_new, S_new = (q.at[rows].set(implicit_zonal_mixing(q[rows], h[rows], h_u[rows], r, narrow))
+                        for q in (T, S))
+        if T_lo is None:
+            out = state._replace(T=state.T.replace(data=T_new), S=state.S.replace(data=S_new))
+        else:
+            out = tracer_remainder.step(state, T_new - T, S_new - S)
+        if not resolve_frictional_heating(cfg):
+            return out
+        depth = layer_depth(h, eta)
+        eos = _make_eos_fn(eos=cfg.eos, eos_linear=cfg.eos_linear,
+                           eos_nemo_seos=cfg.eos_nemo_seos, rho0=cfg.rho_0)
+        heat = -potential_energy_of_mixing(
+            T, S, h * (T_new - T), h * (S_new - S), h, depth, eos, cfg.rho_0, cfg.g
+        ) / column_heat_capacity(T_new, S_new, h, depth, eos, cfg.rho_0, cfg.g, cfg.constants.c_sw)
+        return add_heat_to_column(out, heat, zc, cfg, state.T.data.dtype)
+
     def _apply_polar_filter(self, state: LatLonCGridOceanState, dt: float,
-                            *, grid=None, z_coord=None) -> LatLonCGridOceanState:
-        """Apply the mask-aware Fourier polar filter to the prognostic fields.
+                            *, grid=None, z_coord=None, config=None) -> LatLonCGridOceanState:
+        """Keep the pole stable: filter the currents.  (The step mixes tracer there.)
+
+        Currents: a mask-aware Fourier filter, here and on their change within the step
+        (:meth:`_filter_polar_tendency`).
 
         A global lat-lon ocean has ``dx = R*dlon*cos(lat) -> 0`` at the poles, so
         explicit advection/metric terms violate CFL poleward and the cold-start
@@ -16636,56 +16739,97 @@ class LatLonCGridOceanModel:
         Fourier wavenumbers above the CFL cap ``k_max = sf*sqrt(3)*R*cos(lat)/
         (c_max*dt)``.
 
+        TEMPERATURE, SALINITY AND SEA LEVEL ARE NOT FILTERED.  A Fourier filter
+        along a row of an ocean mixes through land, islands and sills, and with the
+        2-D land mask also what is stored below the sea floor: +2.5e5 W/m2 in the
+        global mean at the first step from a real ocean state.  Smoothing the sea
+        level moves water between columns without its heat and salt.  The filtered
+        currents carry all three in flux form, which conserves them.
+
+        Tracers: in the rows too narrow for the explicit lateral mixing, the zonal
+        mixing is implicit (module ``narrow_row_mixing``); it keeps the heat and salt of
+        each row and level and passes no wall and no sill.
+
         MASK-AWARE: a naive zonal FFT over a basin with continents would smear
-        land zeros into adjacent ocean and couple basins across land.  So for each
-        field, land cells are first filled with the per-latitude (per-level) OCEAN
-        zonal mean, the filter is applied, and land cells are then restored to
-        their original value.
+        land zeros into adjacent ocean.  So land faces are first filled with the
+        per-latitude (per-level) zonal mean of the wet faces, the filter is applied,
+        and land is restored to its original value.  The mean over the wet faces of
+        the row is kept (no spurious net zonal current).  The kinetic energy the filter
+        takes is heat of the same row (``frictional_heating``).
 
-        CONSERVATION (every latitude row by itself, so also on latitude bands):
+        The 2-D face masks are used at every level, as ``momentum_face_mask="2d"``
+        does: velocities below the shallower sea floor are read as water.
 
-        * volume: ``eta`` keeps its row sum over the wet cells, and no column is
-          pushed below ``min_water_column_m``, where its layers would no longer
-          follow ``eta``: the other columns of the row give that water;
-        * heat, salt and the transport ``h u``, ``h v``: a row keeps its content.
-          The filter exchanges it within a level; what the change of the layers
-          would add or take goes evenly to all water of the row.  Water of one
-          temperature stays so, and the row its angular momentum.  Until 2026-12-29
-          a row kept the plain mean of its wet cells instead: over an uneven floor
-          that made 3.8 W/m2 of heat in the first 8 hours of a coarse ocean
-          (``.physics-validator/ocean_polar_filter/budget.py``);
-        * energy: what the filter takes from the flow and the surface, and what
-          moving water of unlike density raises, is heat of the same row
-          (``frictional_heating``).
-
-        Rows whose passband holds every wave keep their bits, unless the filter
-        changed the layers beside them (the v faces next to the first filtered
-        row).  A layer below the floor holds no water: it is neither filtered nor
-        seen by the filter.
-
-        With ``prescribed_flow`` only ``T`` and ``S`` are filtered, and the energy of
-        lifting water is not returned (2.4e-3 W/m2 in the probe above): a flow held by
-        hand has no energy budget.
-
-        Dynamical caveat: filtering prognostic ``u``/``v``/``eta`` every step is a
-        standard polar-filter practice but the latitude-dependent zonal filter does
-        not commute with meridional differencing, so it can perturb discrete
-        geostrophic balance poleward of the cutoff.  This is validated by the
-        cold-start run + a visual/noise check, not asserted a priori.
+        Dynamical caveat: the latitude-dependent zonal filter does not commute with
+        meridional differencing, so it can perturb discrete geostrophic balance
+        poleward of the cutoff.
 
         Staggering:
-          * ``T``, ``S`` cell-centered (n_lat, n_lon, nlev) -> cell mask, land_mask
-          * ``v`` v-face       (n_lat+1, n_lon, nlev)        -> v-face mask, v_mask
-          * ``u`` u-face       (n_lat, n_lon+1, nlev)        -> cell mask on the
-            periodic interior ``u[:, :-1]`` (last col == first), then re-wrapped
-          * ``eta`` 2D cell-centered (n_lat, n_lon)          -> cell mask, land_mask
+          * ``v`` v-face (n_lat+1, n_lon, nlev) -> v-face mask, v_mask
+          * ``u`` u-face (n_lat, n_lon+1, nlev) -> cell mask on the periodic
+            interior ``u[:, :-1]`` (last col == first), then re-wrapped
 
         LIMITATION: even mask-aware, a lat-lon grid cannot be fully faithful in
         the land-locked Arctic (residual cross-pole basin coupling); the faithful
         OMIP path uses the ORCA tripole.  This keeps the lat-lon grid STABLE and
         good for a tropics/mid-lat/SH comparison.
         """
-        cfg = self.config
+        cfg = self.config if config is None else config
+        grid = self.grid if grid is None else grid
+        zc = self.z_coord if z_coord is None else z_coord
+        u, v = self._filter_polar_currents(state.u.data, state.v.data, state, dt, grid, cfg)
+        out = state._replace(
+            u=state.u.replace(data=u), v=state.v.replace(data=v))
+        if not resolve_frictional_heating(cfg):
+            return out
+        f64 = jnp.result_type(float)
+        eta, wet = state.eta.data.astype(f64), state.land_mask.data.astype(f64)
+        h = wet[..., None] * getattr(zc, "is_active", 1.0) * compute_layer_thickness(
+            eta, state.H_bathy.data.astype(f64), zc, min_water_column_m=cfg.min_water_column_m)
+        loss = (0.5 * jnp.sum(h_f * (a.astype(f64) - b) * (a.astype(f64) + b), axis=-1)
+                for h_f, a, b in (
+                    (min_cell_to_uface(h) * state.u_mask.data[..., None], state.u.data, u),
+                    (min_cell_to_vface(h, grid) * state.v_mask.data[..., None], state.v.data, v)))
+        taken = wet * friction_heat_on_cells(
+            lambda a, b: face_kinetic_energy_on_cells(a, b, grid), *loss, c_sw=1.0)
+        eos = _make_eos_fn(eos=cfg.eos, eos_linear=cfg.eos_linear,
+                           eos_nemo_seos=cfg.eos_nemo_seos, rho0=cfg.rho_0)
+        column = jnp.sum(h, axis=-1)
+        holds = jnp.sum(column * column_heat_capacity(
+            state.T.data, state.S.data, h, layer_depth(h, eta), eos, cfg.rho_0, cfg.g,
+            cfg.constants.c_sw), axis=1, keepdims=True)
+        heat = column * jnp.sum(taken, axis=1, keepdims=True) / jnp.where(holds > 0.0, holds, 1.0)
+        return add_heat_to_column(out, heat, zc, cfg, state.T.data.dtype)
+
+    def _filter_polar_tendency(self, tend, state, dt, grid=None, config=None):
+        """The filter on the change of the currents, before they carry any tracer.
+
+        Filtering the currents after the step is not enough: a tracer wave of the grid
+        scale makes a pressure gradient, and the currents it drives move the tracer in the
+        same step.  For an internal wave of speed c that multiplies the wave by
+        ``1 - (2 c dt / dx)^2`` a step, which grows beyond ``c dt / dx = 0.7``: at 89.5
+        degrees and 1800 s from 0.4 m/s on.
+
+        What the filter changes counts as friction, so the step returns its work as heat.
+        """
+        if not (config or self.config).polar_filter.use_polar_filter:
+            return tend
+        out = {}
+        for u, v in (("du_dt", "dv_dt"), ("du_diss", "dv_diss")):
+            fu, fv = getattr(tend, u), getattr(tend, v)
+            if fu is not None:
+                du, dv = self._filter_polar_currents(
+                    fu.data, fv.data, state, dt, grid, config)
+                out.update({u: fu.replace(data=du), v: fv.replace(data=dv)})
+                if u == "du_dt" and tend.du_friction is not None:
+                    out.update({n: q.replace(data=q.data + (new - old.data)) for n, q, new, old in (
+                        ("du_friction", tend.du_friction, du, fu),
+                        ("dv_friction", tend.dv_friction, dv, fv))})
+        return tend._replace(**out)
+
+    def _filter_polar_currents(self, u, v, state, dt, grid=None, config=None):
+        """The mask-aware Fourier filter of :meth:`_apply_polar_filter` for one pair."""
+        cfg = self.config if config is None else config
         # SPMD: default ``grid=None`` → ``self.grid`` (bit-identical
         # single-device path); a band-local grid is injected by a future
         # ``shard_map`` wrapper.
@@ -16717,96 +16861,26 @@ class LatLonCGridOceanModel:
         mask_c = compute_polar_filter_mask(pf_grid, is_v_face=False, **kw)
         mask_v = compute_polar_filter_mask(pf_grid, is_v_face=True, **kw)
 
-        zc = self.z_coord if z_coord is None else z_coord
-        f64 = jnp.result_type(float)
-        land = state.land_mask.data[..., None]    # (n_lat, n_lon, 1) 1=ocean
+        def _masked_filter_3d(data, wet2d, fmask):
+            # wet2d: (n_lat_f, n_lon_f) wet=1/land=0 on the field's stagger.
+            wet = wet2d[:, :, None]
+            ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
+            zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
+            filled = jnp.where(wet > 0.0, data, zmean)
+            filt = fourier_filter_3d(filled, _grid, fmask)
+            # restore exact per-latitude ocean zonal mean (conservation)
+            filt_mean = jnp.sum(filt * wet, axis=1, keepdims=True) / ocean_cnt
+            filt = filt + (zmean - filt_mean)
+            return jnp.where(wet > 0.0, filt, data)
 
-        def row(x):
-            return jnp.sum(x, axis=1, keepdims=True)
+        u_mask = state.u_mask.data     # (n_lat, n_lon+1)
+        v_mask = state.v_mask.data     # (n_lat+1, n_lon)
 
-        def per(x, weight):
-            return x / jnp.where(weight > 0.0, weight, 1.0)
-
-        def filtered(q, fmask, h0, h1):
-            """``q`` (n, n_lon, nlev) without the waves ``fmask`` cuts; its row
-            content goes from layers ``h0`` to ``h1`` unchanged."""
-            q64 = jnp.asarray(q, f64)
-            water = row(h1)
-            filled = jnp.where(h1 > 0.0, q64, per(row(h1 * q64), water))
-            new = jnp.asarray(fourier_filter_3d(filled.astype(q.dtype), _grid, fmask), f64)
-            new = new + per(row(h1 * (q64 - new)), water)
-            new = jnp.where(jnp.any(fmask < 1.0, axis=1)[:, None, None], new, q64)
-            new = new + per(jnp.sum(row((h0 - h1) * q64), axis=-1, keepdims=True),
-                            jnp.sum(water, axis=-1, keepdims=True))
-            return jnp.where(h1 > 0.0, new, q64)
-
-        def thickness(eta):
-            return land * compute_layer_thickness(
-                jnp.asarray(eta, f64), jnp.asarray(state.H_bathy.data, f64), zc,
-                min_water_column_m=cfg.min_water_column_m)
-
-        # Prescribed-flow lever (STATIC config gate): filter TRACERS only.
-        # Filtering the pinned u/v/eta would UNPIN the prescribed circulation
-        # (repeated zonal Fourier truncation walks a "frozen" flow away from
-        # the held values step after step); the pinned flow needs no polar
-        # CFL filter because it never evolves.  T/S keep the stability filter
-        # — their advection under "frozen" still crosses converging meridians.
-        pinned = getattr(cfg, "prescribed_flow", None) is not None
-        eta = eta0 = state.eta.data
-        if not pinned:
-            eta = filtered(eta0[..., None], mask_c, land, land)
-            depth = jnp.asarray(state.H_bathy.data, f64)      # floor: above it once stored too
-            low = jnp.minimum(eta0, cfg.min_water_column_m - depth + jnp.finfo(eta0.dtype).eps
-                              * (depth + cfg.min_water_column_m))[..., None]
-            short, spare = (land * jnp.maximum(d, 0.0) for d in (low - eta, eta - low))
-            eta = (eta + short - spare * per(row(short), row(spare)))[..., 0].astype(eta0.dtype)
-        h0, h1 = thickness(eta0), thickness(eta)
-        T, S = (jnp.asarray(q.data, f64) for q in (state.T, state.S))
-        dT, dS = (filtered(q.data, mask_c, h0, h1) - q64
-                  for q, q64 in ((state.T, T), (state.S, S)))
-        out = tracer_remainder.step(state, dT, dS, h=(
-            jnp.where(h1 > 0.0, h0, 1.0), jnp.where(h1 > 0.0, h1, 1.0)))
-        if pinned:
-            return out
-
-        hu0, hu1 = (min_cell_to_uface(h) * state.u_mask.data[..., None] for h in (h0, h1))
-        hv0, hv1 = (min_cell_to_vface(h, _grid) * state.v_mask.data[..., None] for h in (h0, h1))
+        v = _masked_filter_3d(v, v_mask, mask_v)
         # u-face is periodic with a duplicated wrap column (u[:, n_lon] == u[:, 0]);
         # filter the n_lon-wide interior with the cell mask, then re-append col 0.
-        u = filtered(state.u.data[:, :-1], mask_c, hu0[:, :-1], hu1[:, :-1])
-        u = jnp.concatenate([u, u[:, 0:1]], axis=1).astype(state.u.data.dtype)
-        v = filtered(state.v.data, mask_v, hv0, hv1).astype(state.v.data.dtype)
-        out = out._replace(eta=state.eta.replace(data=eta), u=state.u.replace(data=u),
-                           v=state.v.replace(data=v))
-        if not resolve_frictional_heating(cfg):
-            return out
-
-        # Energy the filter took [m^3/s^2 per rho_0], positive = lost to the flow
-        eos = _make_eos_fn(eos=cfg.eos, eos_linear=cfg.eos_linear,
-                           eos_nemo_seos=cfg.eos_nemo_seos, rho0=cfg.rho_0)
-        # heights of the layer centres before and after, and their mean depth
-        z0, z1 = (jnp.asarray(e, f64)[..., None] - jnp.cumsum(h, axis=-1) + 0.5 * h
-                  for e, h in ((eta0, h0), (eta, h1)))
-        depth = -0.5 * (z0 + z1)
-        loss = [0.5 * jnp.sum(a * jnp.asarray(p, f64) ** 2 - b * jnp.asarray(q, f64) ** 2, axis=-1)
-                for a, p, b, q in ((hu0, state.u.data, hu1, u), (hv0, state.v.data, hv1, v))]
-        taken = friction_heat_on_cells(
-            lambda a, b: face_kinetic_energy_on_cells(a, b, _grid), *loss, c_sw=1.0)
-        taken = taken + 0.5 * cfg.g * (jnp.asarray(eta0, f64) ** 2 - jnp.asarray(eta, f64) ** 2)
-        taken = taken - potential_energy_of_mixing(
-            T, S, h1 * dT, h1 * dS, h1, depth, eos, cfg.rho_0, cfg.g)
-        # layers that thicken where they are, and that move up or down
-        # (the energy of water at height z has the slope g (rho(p(z)) - rho_0))
-        thicker, higher = (
-            eos(T + 0.5 * dT, S + 0.5 * dS, part * cfg.rho_0 * cfg.g * depth) - cfg.rho_0
-            for part in (0.5, 1.0))
-        taken = taken + cfg.g / cfg.rho_0 * jnp.sum(
-            depth * thicker * (h1 - h0) - 0.5 * (h0 + h1) * higher * (z1 - z0), axis=-1)
-        column = jnp.sum(h1, axis=-1)
-        capacity = column_heat_capacity(T + dT, S + dS, h1, depth, eos, cfg.rho_0, cfg.g,
-                                        cfg.constants.c_sw)
-        heat = column * per(row(taken * land[..., 0]), row(column * capacity))
-        return add_heat_to_column(out, heat, zc, cfg, state.T.data.dtype)
+        u_int = _masked_filter_3d(u[:, :-1], u_mask[:, :-1], mask_c)
+        return jnp.concatenate([u_int, u_int[:, 0:1]], axis=1), v
 
     def _apply_freeze_floor(self, state: LatLonCGridOceanState
                             ) -> LatLonCGridOceanState:
@@ -16956,6 +17030,7 @@ class LatLonCGridOceanModel:
         _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
+        _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
         # Explicit-only forward-Euler step (skips implicit vertical mixing AND the
         # conservation fixer) + the implicit-mixing diffusivity profiles from the
         # tendencies (pre-step state u^n where the vmix scheme surfaces them; else
@@ -16966,7 +17041,7 @@ class LatLonCGridOceanModel:
             state, dt, freshwater=freshwater,
             surface_forcing=surface_forcing, sponge=sponge,
             _apply_implicit_vmix=False, grid=_grid, vertex_mask=vertex_mask,
-            _return_fixer_columns=True,
+            _return_fixer_columns=True, _tracer_row_weight=_row_weight,
             t_seconds=t_seconds, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
         _tke_prog = self._tke_prognostic_active()
         _tke_old = (state.tke.data if (_tke_prog and state.tke is not None)
@@ -17264,7 +17339,7 @@ class LatLonCGridOceanModel:
         # tendencies were withheld from state_expl, so dT_n / du_n are the
         # ADVECTIVE-only increment ⇒ the carry holds ONLY the advective part
         # (Veros carries ``dtemp`` = advection only; diffusion is never lagged).
-        return state_ab2._replace(
+        state_ab2 = state_ab2._replace(
             T_incr_prev=Field(data=dT_n * mask3, name="T_incr_prev",
                               dims=state.T.dims, units=state.T.units),
             S_incr_prev=Field(data=dS_n * mask3, name="S_incr_prev",
@@ -17274,6 +17349,8 @@ class LatLonCGridOceanModel:
             v_incr_prev=Field(data=dv_n * v_mask3, name="v_incr_prev",
                               dims=state.v.dims, units=state.v.units),
         )
+        return self._mix_tracers_in_narrow_rows(
+            state_ab2, dt, _row_weight, grid=grid, z_coord=z_coord, config=_cfg_b)
 
     # HISTORICAL NOTE, kept because the gap it named was real for months.
     # A ``_warn_euler_start_skips_after_reconcile`` method used to live here
@@ -18482,8 +18559,11 @@ class LatLonCGridOceanModel:
             mask3 = mask3 * _zc.is_active.astype(mask3.dtype)
 
         # 1. Explicit baroclinic tendency (NO surface PGF, NO implicit vmix).
+        _row_weight = explicit_row_weight(_cfg_b, _grid, dt)       # one choice for the step
         tend = self.tendencies(state, surface_forcing, sponge=sponge, dt=dt,
-                               grid=_grid, vertex_mask=vertex_mask, z_coord=z_coord, config=config)
+                               grid=_grid, vertex_mask=vertex_mask, z_coord=z_coord, config=config,
+                               tracer_row_weight=_row_weight)
+        tend = self._filter_polar_tendency(tend, state, dt, _grid, _cfg_b)
         du_n = dt * tend.du_dt.data
         dv_n = dt * tend.dv_dt.data
         dT_n = dt * tend.dT_dt.data    # noqa: N806 (T = temperature, domain convention)
@@ -18521,6 +18601,7 @@ class LatLonCGridOceanModel:
                 omega=_cfg_b.omega,  # see the sibling call's comment above
                 kappa_redi_override=_kri_static,
                 kappa_redi_v_override=_kri_v_static,
+                row_weight=_row_weight,
                 density_jacobian=_gm_dj,
                 native_slope_eta=_eta_gm,
                 redi_flux_eta=_eta_gm,
@@ -18537,6 +18618,7 @@ class LatLonCGridOceanModel:
                     omega=_cfg_b.omega,
                     kappa_redi_override=_kri_static,
                     kappa_redi_v_override=_kri_v_static,
+                    row_weight=_row_weight,
                     density_jacobian=_gm_dj,
                     native_slope_eta=state.eta.data,
                     # #1226: same wall masks as the tendency call above.
@@ -18588,7 +18670,7 @@ class LatLonCGridOceanModel:
             u_now=state.u.data, v_now=state.v.data, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
 
         # 5. Carry the explicit increments for the next AB2 step.
-        return state_new._replace(
+        state_new = state_new._replace(
             T_incr_prev=Field(data=dT_n * mask3, name="T_incr_prev",
                               dims=state.T.dims, units=state.T.units),
             S_incr_prev=Field(data=dS_n * mask3, name="S_incr_prev",
@@ -18598,6 +18680,8 @@ class LatLonCGridOceanModel:
             v_incr_prev=Field(data=dv_n * v_mask3, name="v_incr_prev",
                               dims=state.v.dims, units=state.v.units),
         )
+        return self._mix_tracers_in_narrow_rows(
+            state_new, dt, _row_weight, grid=grid, z_coord=z_coord, config=_cfg_b)
 
     def step_checked(
         self,

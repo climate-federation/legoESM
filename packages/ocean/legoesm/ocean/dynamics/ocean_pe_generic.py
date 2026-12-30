@@ -106,6 +106,9 @@ class OceanPEOperators(NamedTuple):
     sources: Callable[..., tuple] | None = None
     # Mid-operator halo refresh of the biharmonic's inner field (MPAS MPI).
     refresh_cells: Callable[[jax.Array], jax.Array] | None = None
+    # Lat-lon polar rows whose zonal tracer mixing is implicit: weight 0 of their zonal
+    # faces here, shape (n_lat,).
+    tracer_row_weight: jax.Array | None = None
 
 
 class OceanPETendencies(NamedTuple):
@@ -226,6 +229,8 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
             return a if a.shape[-1] == 1 else jnp.repeat(a, 2, axis=-1)
 
         hf_rep = tuple(rep(a) for a in h_face)
+        if ops.tracer_row_weight is not None:
+            hf_rep = (hf_rep[0] * ops.tracer_row_weight[:, None, None], *hf_rep[1:])
         fm_rep = tuple(rep(m) for m in ops.face_masks)
         h_rep = rep(h_k)
 

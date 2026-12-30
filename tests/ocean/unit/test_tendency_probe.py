@@ -615,3 +615,29 @@ def test_gm_redi_tracer_state_default_none_is_backward_compatible(
         np.asarray(default.dT_gm_redi), np.asarray(explicit.dT_gm_redi))
     np.testing.assert_array_equal(
         np.asarray(default.dS_gm_redi), np.asarray(explicit.dS_gm_redi))
+
+
+def test_probe_mixes_on_the_thickness_of_the_water(state, grid, z_coord):
+    """Vertical mixing and the implicit part of Redi keep the heat of every column over
+    partial bottom cells: the solve weighs a cell with its own thickness."""
+    from legoesm.ocean.physics.combined import OceanPhysicsConfig
+    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
+    from legoesm.ocean.physics.vertical_mixing.config import (
+        ConstantVerticalMixingConfig, VerticalMixingConfig,
+    )
+    from legoesm.ocean.vertical import compute_layer_thickness, create_partial_cell_coordinate
+    rng = np.random.default_rng(3)
+    H = jnp.asarray(rng.uniform(1500.0, 3900.0, state.H_bathy.data.shape))
+    state = state._replace(H_bathy=state.H_bathy.replace(data=H))
+    zc = create_partial_cell_coordinate(z_coord, H)
+    h = compute_layer_thickness(state.eta.data, H, zc) * state.land_mask.data[..., None]
+    config = LatLonCGridOceanConfig.from_flat(
+        K_h=0.0, implicit_vertical_mixing=True,
+        gm_redi=GMRediConfig(kappa_GM=0.0, kappa_Redi=1.0e3, implicit_K33=True),
+        physics=OceanPhysicsConfig(vertical_mixing=VerticalMixingConfig(
+            scheme="constant", constant=ConstantVerticalMixingConfig(K_v=1.0e-2, A_v=1.0e-2))))
+    out = probe_latlon_cgrid(state, grid, zc, config, dt=3600.0)
+    area = jnp.asarray(grid.area)[..., None]
+    for dT, axes in ((out.dT_zdf, -1), (out.dT_gm_redi, None)):
+        gain, size = (float(jnp.abs((area * h * x).sum(axes)).max()) for x in (dT, jnp.abs(dT)))
+        assert size > 0.0 and gain < 1e-9 * size

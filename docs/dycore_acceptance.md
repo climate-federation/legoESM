@@ -1161,19 +1161,21 @@ diagnostics; see "Known debt"):
   9 W/m2 of heat and 8e-2 W/m2 of mechanical energy
   (`.physics-validator/ocean_polar_filter/nemo_gyre_budget.py`).  These steppers
   exist to match the other model step by step and are not for climate runs.  With
-  `prescribed_flow` the flow is held by hand and has no energy budget; what the polar
-  filter then spends on lifting water, 2.4e-3 W/m2 in the ocean of the next item, is
-  not paid for either (`budget.py 24 held`).
+  `prescribed_flow` the flow is held by hand and has no energy budget.
 - The polar filter of the lat-lon ocean made heat, FIXED 2026-12-29.  `run_omip.py`
   switches it on for the global lat-lon ocean.  It restored the plain mean of each
   row's wet cells, but over an uneven floor or surface the cells of a row hold
   different amounts of water: 3.8 W/m2 of heat made and 1.5e-4 of the salt lost per
   year in the first 8 hours of a 48x96 ocean that starts out of balance (20 minute
-  steps).  Each row now keeps its water, heat, salt and transport to round-off, and the energy
-  the filter takes from the motion is heat of the row: heat plus mechanical energy
-  change by 7e-6 W/m2 in the same run
-  (`.physics-validator/ocean_polar_filter/budget.py`,
-  `tests/ocean/unit/test_polar_filter_ocean.py`).  The lat-lon atmosphere's filter
+  steps).  Since main's #3477 it filters the currents only, so water, heat and salt are
+  not touched; in rows too narrow for the explicit lateral mixing the tracers mix along
+  the row implicitly, in flux form.  The kinetic energy the filter takes is heat of
+  the row, and the implicit mixing pays for the water it lifts: heat plus mechanical
+  energy change by 5e-10 W/m2 in the same run.  What it changes within the step counts as
+  friction, 4e-6 W/m2 there (`.physics-validator/ocean_polar_filter/budget.py`,
+  `tests/ocean/unit/test_polar_filter_ocean.py`).  Over an uneven floor the filter keeps
+  the mean velocity of a row, not its transport, as a drag of the floor would.
+  The lat-lon atmosphere's filter
   was conservative already (mass 3e-15, energy 1.5e-13 with waves cut at 120 s).
 - The free-surface solvers damp the waves they carry (time filter, off-centring):
   7 % a day of a global wave at 1200 s substepped, 4.5 % implicit, half that at

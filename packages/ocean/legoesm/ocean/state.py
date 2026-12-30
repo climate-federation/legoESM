@@ -2031,14 +2031,17 @@ class PolarFilterConfig(NamedTuple):
     # A global lat-lon ocean has converging meridians: dx = R*dlon*cos(lat) -> 0
     # at the poles, so explicit advection/metric terms violate CFL near the pole
     # and the cold-start blows up (~day 0.25) regardless of integrator.  When
-    # enabled, ``LatLonCGridOceanModel`` truncates the zonal Fourier modes that
-    # exceed the per-latitude CFL limit poleward of the cutoff (the existing
-    # ``grids.polar_filter``, already used by the atmosphere C-grid).  The filter
-    # is MASK-AWARE: land cells are filled with the per-latitude ocean zonal mean
-    # before the FFT and restored afterward, so continental zeros are not smeared
-    # into adjacent ocean (a naive zonal FFT would couple basins across land).
-    # Each latitude row keeps its volume, heat, salt and transport, and the energy
-    # the filter takes from the motion is heat of that row (``frictional_heating``).
+    # enabled, ``LatLonCGridOceanModel`` truncates the zonal Fourier modes of the
+    # CURRENTS that exceed the per-latitude CFL limit poleward of the cutoff (the
+    # existing ``grids.polar_filter``, already used by the atmosphere C-grid).
+    # Temperature, salinity and sea level are not filtered: a Fourier filter mixes
+    # them through land and sills and does not keep heat, salt or water.
+    # Rows too narrow for the explicit lateral tracer mixing get an implicit zonal
+    # one instead, in flux form (``_mix_tracers_in_narrow_rows``).
+    # Land faces are filled with the zonal mean of the row's wet faces before the
+    # FFT and restored afterward, and that mean is kept.
+    # The energy the filter takes from the currents is heat of the row
+    # (``frictional_heating``).
     # Off by default (bit-exact for tripole/regression configs).  NOTE: even
     # mask-aware, a lat-lon grid cannot be fully faithful in the land-locked
     # Arctic (basins still couple weakly across the pole) — that is why the

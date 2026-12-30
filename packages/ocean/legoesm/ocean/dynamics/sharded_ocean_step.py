@@ -167,9 +167,9 @@ def _step_body(model, state, dt, *, grid, vertex_mask,
             surface_forcing=surface_forcing, sponge=sponge,
             grid=grid, vertex_mask=vertex_mask, t_seconds=t_seconds,
             z_coord=z_coord, iwm_fields=iwm_fields, config=config)
-    if model.config.polar_filter.use_polar_filter:
+    if (config or model.config).polar_filter.use_polar_filter:
         new_state = model._apply_polar_filter(
-            new_state, dt, grid=grid, z_coord=z_coord)
+            new_state, dt, grid=grid, z_coord=z_coord, config=config)
     if model.config.freeze_floor:
         new_state = model._apply_freeze_floor(new_state)
     return new_state

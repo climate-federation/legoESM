@@ -288,7 +288,11 @@ def build_iwm_config_from_args(args) -> "IWMConfig":
 
 def build_config_from_args(args) -> OMIPRunConfig:
     """Build the CLI-resolved OMIP config fragments used by the driver."""
+    k33 = getattr(args, "gm_implicit_k33", None)
+    if k33 is None:         # the vertical part of Redi goes where the vertical mixing is
+        k33 = bool(getattr(args, "implicit_vertical_mixing", False))
     return OMIPRunConfig(
+        gm_redi=_DEFAULT_BATHY_GM_REDI._replace(implicit_K33=k33),
         max_wallclock_seconds=args.max_wallclock_seconds,
         restart_buffer_seconds=args.restart_buffer_seconds,
         seed=args.seed,
@@ -1250,6 +1254,12 @@ def parse_args(argv: list[str] | None = None):
                    help="Disable GPU-side forcing interpolation (use CPU path).")
     p.add_argument("--no-gm-redi", action="store_true",
                    help="Disable GM/Redi isopycnal mixing (for diagnostic experiments).")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="Vertical part of Redi mixing in the implicit vertical "
+                        "solve (default where the vertical mixing is implicit); "
+                        "--no-gm-implicit-k33 names the explicit form of runs "
+                        "before #3468, which is unstable in thin top layers.")
     p.add_argument("--implicit-vertical-mixing", action="store_true",
                    dest="implicit_vertical_mixing",
                    help=("Use backward-Euler implicit vertical viscosity and "
@@ -1834,6 +1844,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   no_lat_scaling: bool = False,
                   no_gm_redi: bool = False,
                   gm_redi: GMRediConfig | None = None,
+                  gm_implicit_k33: bool | None = None,
                   implicit_vertical_mixing: bool = False,
                   vertical_mixing: VerticalMixingConfig | None = None,
                   forcing_mode: str = "restoring",
@@ -2048,9 +2059,15 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             # Hoisted to _DEFAULT_BATHY_GM_REDI (module level) so the --params
             # calibration layer can override its tunables via OMIPRunConfig
             # (#691/#724); values unchanged.
+            # Explicit, the vertical part of Redi is unstable in the metre-thin top
+            # layers: by default the implicit vertical solve takes it, as in NEMO.
+            # A block or an option that a caller hands in is kept.
             bathy_gm_redi = (
-                gm_redi if gm_redi is not None else _DEFAULT_BATHY_GM_REDI
+                gm_redi if gm_redi is not None else
+                _DEFAULT_BATHY_GM_REDI._replace(implicit_K33=implicit_vertical_mixing)
             )
+            if gm_implicit_k33 is not None:
+                bathy_gm_redi = bathy_gm_redi._replace(implicit_K33=gm_implicit_k33)
             _A_h = A_h_override if A_h_override is not None else 2.0e5
             _B_h = B_h_override if B_h_override is not None else 5.0e9
             _K_h = K_h_override if K_h_override is not None else 1e3
@@ -2384,6 +2401,8 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             _recipe_over["C_leith"] = C_leith
         if no_gm_redi:
             _recipe_over["gm_redi"] = False
+        if gm_implicit_k33 is not None:
+            _recipe_over["gm_implicit_K33"] = gm_implicit_k33
         # --B-h / --C-smag / --C-leith > 0 are refused by the recipe factory
         # itself (the operators are not tripole-safe); nothing to guard here.
         _recipe_cfg = (NEMOMatchTripoleRecipeConfig(**_recipe_over)
@@ -6337,6 +6356,13 @@ def run_omip_single(grid_type: str, args) -> dict:
     # run so an earlier SPMD run in the same interpreter cannot leak its count.
     _MPAS_SPMD_N_DEVICES[0] = int(_mpas_spmd_nd) if _mpas_spmd_nd > 1 else 0
     check_shortwave_options(args, grid_type)
+    if getattr(args, "gm_implicit_k33", None) is not None and (
+            getattr(args, "no_gm_redi", False) or not (
+                grid_type == "tripole"
+                or (grid_type == "latlon" and args.bathymetry is not None))):
+        raise SystemExit(
+            "--gm-implicit-k33 needs GM/Redi on --grid tripole or --grid latlon "
+            f"with --bathymetry; on this run ({grid_type}) it would be silently inert.")
     if getattr(args, "B_h_gamma0", None) is not None and grid_type != "tripole":
         raise SystemExit(
             f"--B-h-gamma0 is wired for --grid tripole only (2-D face metrics); "
@@ -6370,6 +6396,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         no_lat_scaling=args.no_lat_scaling,
         no_gm_redi=getattr(args, "no_gm_redi", False),
         gm_redi=run_config.gm_redi,
+        gm_implicit_k33=getattr(args, "gm_implicit_k33", None),
         implicit_vertical_mixing=getattr(
             args, "implicit_vertical_mixing", False),
         vertical_mixing=run_config.vertical_mixing,

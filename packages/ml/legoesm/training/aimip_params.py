@@ -1344,6 +1344,13 @@ def resolved_inactive_fields(physics_config, *,
     the size distribution) ``r_eff_ice``, which then only weights the floor's
     mass.
 
+    Droplet number from the aerosol (Morrison ``nc_from_aerosol``): under
+    ``cam6_clubb`` the radius is MG2's and ``martin_pgam_slope``/
+    ``martin_pgam_intercept``/``pgam_max`` are not read.  With the ``"proxy"``
+    activation the number is above the 1 per m3 fallback everywhere
+    (``CCNFromAODConfig.n_ccn_min_cm3``; ``"arg"`` can give zero), so ``Nc_0``
+    and ``Nc_default`` are not either.
+
     ``mf_cldfrac_fac``: read only with ``clubb_mf_cloud`` (the CAM7 CLUBB-MF
     deep cloud, cloud_fraction.py), any cloud scheme.
 
@@ -1357,10 +1364,16 @@ def resolved_inactive_fields(physics_config, *,
     CLUBB (``turbulence.clubb``): ``pdf_variance_scale`` only by the
     diagnostic closure, never with ``prognostic``.
     """
+    from legoesm.atmosphere.physics.combined import aerosol_ccn_active
     from legoesm.atmosphere.physics.microphysics.config import (
         resolve_warm_rain_scheme)
 
     out = set()
+    aerosol_number = aerosol_ccn_active(physics_config)
+    no_fallback = (aerosol_number and
+                   physics_config.microphysics.morrison.activation.scheme == "proxy")
+    if no_fallback:
+        out.add("atm.micro.MorrisonConfig.Nc_0")
     micro = getattr(physics_config, "microphysics", None)
     if getattr(micro, "scheme", None) == "morrison":
         out |= {f"atm.micro.MorrisonConfig.{f}"
@@ -1419,6 +1432,11 @@ def resolved_inactive_fields(physics_config, *,
             out |= {cl + "T_ice_only", cl + "adiabatic_lwc_rate"}
             if getattr(micro, "scheme", None) == "morrison":
                 out.add(cl + "r_eff_ice")
+        if no_fallback:
+            out.add(cl + "Nc_default")
+        if aerosol_number and cloud.scheme == "cam6_clubb":
+            out |= {cl + f for f in ("martin_pgam_slope",
+                                     "martin_pgam_intercept", "pgam_max")}
         if not cloud.clubb_mf_cloud:
             out.add(cl + "mf_cldfrac_fac")
         if not (cloud.convective_cloud
@@ -1672,7 +1690,8 @@ def make_aimip_classical_spectral_physics(
             merged.setdefault(key, {}).update(fields)
         param_overrides = merged
 
-    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.combined import (
+        PhysicsConfig, aerosol_activation_config, aerosol_ccn_active, make_physics)
     from legoesm.core.solar import earth_orbit
     from legoesm.atmosphere.physics.radiation.config import (
         GrayRadiationConfig, RadiationConfig,
@@ -2159,6 +2178,10 @@ def make_aimip_classical_spectral_physics(
         column_mesh=column_mesh,
         # cam6_clubb: CLUBB's top cuts aist (clubb_intr.F90:2535).
         clubb_config=resolved_clubb_config(turb_cfg),
+        # the droplet number of the microphysics, as in combined.make_physics
+        nc_from_aerosol=aerosol_ccn_active(physics_config),
+        activation_config=aerosol_activation_config(physics_config),
+        micro_leaf_config=getattr(micro_cfg, micro_cfg.scheme, None),
     )
 
     def non_rad_fn(state, grid_, sigma_coord, phys_state=None, forcing=None):
@@ -2224,6 +2247,7 @@ def make_aimip_classical_spectral_physics(
     # Markers consumed by ``spectral_rollout``: their ABSENCE selects the
     # legacy stateless path (learned arms, older callers) byte-identically.
     non_rad_fn.with_phys_state = non_rad_fn_with_phys_state
+    non_rad_fn._wants_forcing = getattr(non_rad_raw, "_wants_forcing", False)
     non_rad_fn.init_phys_state = _init_phys_state
     non_rad_fn.seed_phys_state = _seed_phys_state
     # What each callable ACTUALLY runs, so a caller can assert that the deck's

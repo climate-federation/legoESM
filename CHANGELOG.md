@@ -97,6 +97,47 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
+  (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
+  Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
+  when the vertical mixing is implicit, the coupled tripole ocean, `run_tripole_20yr.py` and
+  `run_comparison_latlon.py`. `GMRediConfig.implicit_K33` itself stays `False`; MPAS keeps the explicit
+  form. `--no-gm-implicit-k33` (coupled: the same) names the explicit form and gives the old results
+  bit for bit. **Results change.**
+
+- **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
+  nothing there: the rain physics ran on `Nc_0`, the radiation on
+  `Nc_default`. Both now read one number from the aerosol, as on the
+  hydrostatic and MPAS lanes; lanes that cannot read it refuse the switch.
+  The classical WeatherBench decks now say `false`, which is what their runs did.
+
+- **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
+  its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
+  explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and
+  `slope_positions="nemo_native"` the solve took NEMO's slopes for a triad operator. Explicit operator and
+  implicit solve now share one definition per scheme, and the solve no longer mixes too much above partial
+  bottom cells, where it divided by a shorter distance than the operator. MPAS refuses the flag, which it ignored. The default
+  stays `False`. **Results change** for the NEMO recipes `rest` and `eady` and for triads with the flag
+  over partial bottom cells; no committed run card combines the flag with `"centered"`.
+
+- **The lat-lon ocean keeps heat and salt over topography; results change.** Two
+  repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
+  form with the layer thickness and the masks of each level, on the lat-lon and
+  the MPAS grid (#3470). (2) The polar filter acts on the currents only; it no
+  longer mixes water with the values stored in the rock. Polar rows too narrow for
+  the explicit lateral tracer mixing mix implicitly along the row instead; the
+  model prints which. Neither has a switch back.
+  Changed results: `run_omip.py --grid latlon`
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`); the lat-lon cards of
+  `run_omip_core2.py` (`rerun_ll3_ri015`, `run_core2_llsmoke`,
+  `run_faithful_ll2_base_ab`, `run_faithful_ll2_noiwm_ab`, `run_faithful_ll2_p45`,
+  `run_ll8_kppeice`, `run_ll_ship1`, `run_ll_ship2`); MPAS runs over topography with
+  `K_h` or `K_bih` above 0 (`run_mpas_etopo_spinup.py`). Not changed: the tripole and
+  MPAS OMIP cards and the coupled model (`K_h` = `K_bih` = 0, no polar filter).
+  `use_polar_filter` now refuses, with an error that names it, what the implicit rows
+  cannot replace: prognostic eddy energy, the Veros triad weights,
+  `slope_scheme="nemo_iso_lap"`, a Redi coefficient that varies in space,
+  `prescribed_flow`, and leapfrog-type time steps.
 - **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
   two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
   top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.
