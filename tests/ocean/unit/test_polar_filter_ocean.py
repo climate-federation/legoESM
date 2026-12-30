@@ -176,7 +176,7 @@ def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
     stays within the first range, and the global content of heat and salt stays."""
     model, state, active, _ = _stepped(
         **cfg, implicit_vertical_mixing=True, A_h=0.0, fix_eta_drift=False,
-        bottom_drag_r=0.0, n_barotropic_substeps=60)
+        bottom_drag_r=0.0, barotropic_solver="implicit_cn")
     rng = np.random.default_rng(1)                              # small, so weak currents
     T, S = (np.where(active, m + 1.0e-3 * rng.uniform(-1.0, 9.0, active.shape), -999.0)
             for m in (5.0, 35.0))
