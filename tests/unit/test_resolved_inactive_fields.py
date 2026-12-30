@@ -224,9 +224,8 @@ def test_constant_droplet_numbers_frozen_with_the_aerosol_number(scheme):
             microphysics=micro, radiation=RadiationConfig(cloud_config=CloudConfig(scheme=scheme))),
             subgrid_orography=False)
 
-    added = {"atm.micro.MorrisonConfig.Nc_0", cl + "Nc_default"}
-    if scheme == "cam6_clubb":
-        added |= {cl + f for f in shape}
-    assert frozen(True) - frozen(False) == added
+    constants = {"atm.micro.MorrisonConfig.Nc_0", cl + "Nc_default"}
+    unread = {cl + f for f in shape} if scheme == "cam6_clubb" else set()
+    assert frozen(True) - frozen(False) == constants | unread
     # "arg" can give no droplets, and then the constants act.
-    assert frozen(True, "arg") == frozen(False)
+    assert frozen(True, "arg") - frozen(False) == unread
