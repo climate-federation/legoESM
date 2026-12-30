@@ -292,6 +292,23 @@ def test_redi_dissipates_at_the_edge_of_the_narrow_rows():
     assert worst["triads"] < 1e-20
 
 
+def test_gradient_to_the_diffusivity_also_at_zero():
+    """A trained K_h that starts at 0 must feel the implicit rows."""
+    from jax.test_util import check_grads
+    model, state, active, _ = _stepped()
+    base = model.config
+
+    def loss(k):
+        m = LatLonCGridOceanModel.__new__(LatLonCGridOceanModel)
+        m.__dict__.update(model.__dict__, config=base.replace_flat(K_h=k))
+        T = m._mix_tracers_in_narrow_rows(state, 20.0 * _DT).T.data[-1]
+        return jnp.sum(jnp.where(jnp.asarray(active[-1]), T, 0.0) ** 2)
+
+    assert float(jax.grad(loss)(0.0)) < 0.0
+    # large enough that the plain value selects the row too
+    check_grads(loss, (5.0e4,), order=1, modes=("rev",), eps=10.0, rtol=1e-3)
+
+
 def test_rows_are_chosen_from_grid_step_and_configuration():
     """Sum of what can act at once, closures with their caps; no row at a short step; a
     trained coefficient counts with the end of its range, so nothing depends on its value."""

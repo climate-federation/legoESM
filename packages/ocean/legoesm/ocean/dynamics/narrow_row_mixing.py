@@ -143,11 +143,11 @@ def explicit_row_weight(config, grid, dt, bounds=None) -> jax.Array | None:
     return jnp.where(rows, 0.0, 1.0)
 
 
-def implicit_row_number(config, grid, dt, bounds=None) -> jax.Array:
-    """``nu dt / dx^2`` of the implicit solve per row, 0 where the row mixes explicitly."""
+def implicit_row_number(config, grid, dt, bounds=None) -> tuple[jax.Array, jax.Array]:
+    """``nu dt / dx^2`` of the implicit solve per row, and which rows it is for."""
     rows, dx2 = _narrow(config, grid, dt, bounds or largest_diffusivities(config), jnp)
     nu = config.K_h + 4.0 * config.K_bih / dx2
     gm = config.gm_redi
     if gm is not None:
         nu = nu + gm.kappa_Redi
-    return jnp.where(rows, nu * dt / dx2, 0.0)
+    return jnp.where(rows, nu * dt / dx2, 0.0), rows

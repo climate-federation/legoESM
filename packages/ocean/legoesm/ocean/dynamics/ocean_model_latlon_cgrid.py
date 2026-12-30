@@ -16502,7 +16502,7 @@ class LatLonCGridOceanModel:
         """The implicit zonal tracer mixing of the narrow polar rows (``narrow_row_mixing``).
 
         Inside ``jit`` the step is an argument, so all rows poleward of the cutoff are
-        solved; those that mix explicitly have the number 0 and get their values back."""
+        solved; those that mix explicitly get their values back."""
         bounds = largest_diffusivities(self.config)
         if bounds == (0.0, 0.0):
             return state
@@ -16516,7 +16516,7 @@ class LatLonCGridOceanModel:
         else:                       # a latitude band inside shard_map: its rows are data
             rows = np.arange(state.T.data.shape[0])
         refuse_split_longitude("the implicit tracer mixing in the narrow polar rows")
-        r = implicit_row_number(self.config, grid, dt, bounds)[rows]
+        r, narrow = (x[rows] for x in implicit_row_number(self.config, grid, dt, bounds))
         wet = state.land_mask.data[..., None] * getattr(zc, "is_active", 1.0)
         h = wet * compute_layer_thickness(
             state.eta.data, state.H_bathy.data, zc,
@@ -16524,7 +16524,8 @@ class LatLonCGridOceanModel:
         h_u = min_cell_to_uface(h) * state.u_mask.data[..., None]
         return state._replace(**{
             n: getattr(state, n).replace(data=getattr(state, n).data.at[rows].set(
-                implicit_zonal_mixing(getattr(state, n).data[rows], h[rows], h_u[rows], r)))
+                implicit_zonal_mixing(
+                    getattr(state, n).data[rows], h[rows], h_u[rows], r, narrow)))
             for n in ("T", "S")})
 
     def _apply_polar_filter(self, state: LatLonCGridOceanState, dt: float,

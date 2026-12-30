@@ -355,7 +355,7 @@ def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:
 
 
 def implicit_zonal_mixing(q: jnp.ndarray, h: jnp.ndarray, h_u: jnp.ndarray,
-                          r: jnp.ndarray) -> jnp.ndarray:
+                          r: jnp.ndarray, rows: jnp.ndarray) -> jnp.ndarray:
     """Backward-Euler zonal diffusion of a tracer along whole latitude rows.
 
     Solves ``h q' - r d(h_u dq')= h q`` with ``d`` the difference over a cell and
@@ -366,8 +366,8 @@ def implicit_zonal_mixing(q: jnp.ndarray, h: jnp.ndarray, h_u: jnp.ndarray,
     appears and a constant stays constant.
 
     Parameters: ``q``, ``h`` (n_lat, n_lon, nlev), ``h`` = 0 in rock; ``h_u``
-    (n_lat, n_lon+1, nlev) open face thickness, last = first; ``r`` (n_lat,).
-    Rows with ``r = 0`` and cells of rock come back bit for bit.
+    (n_lat, n_lon+1, nlev) open face thickness, last = first; ``r`` (n_lat,); ``rows``
+    (n_lat,) bool.  Other rows and cells of rock come back bit for bit.
     """
     from legoesm.timestepping.tridiagonal import cyclic_thomas_batched
 
@@ -377,7 +377,7 @@ def implicit_zonal_mixing(q: jnp.ndarray, h: jnp.ndarray, h_u: jnp.ndarray,
     wet = hh > 0.0
     hh = jnp.where(wet, hh, 1.0)
     out = cyclic_thomas_batched(-west, hh + west + east, -east, hh * qq)
-    return jnp.moveaxis(jnp.where(wet & (r[:, None, None] > 0.0), out, qq), -1, 1)
+    return jnp.moveaxis(jnp.where(wet & rows[:, None, None], out, qq), -1, 1)
 
 
 # =============================================================================
