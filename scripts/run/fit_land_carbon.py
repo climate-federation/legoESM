@@ -516,9 +516,10 @@ def load_observed(cfg, ex, years, places):
     """{stream: (year, month or 1, place)}, whether a place's towers may be used, because no held-out one touches it, and the
     fluorescence per photosynthesis (year, month, place), 0 where TROPOMI saw nothing.
 
-    Biomass is the mean of the training years, NaN where one is missing.  Leaf area before BOTH_SENSORS does not count: with
-    one satellite MODIS gives 9 to 15 % less than in the same months of 2003 to 2019, and rises to their level between May and
-    August 2002, while the leaf area of Copernicus in the same file stays level.  A step of the record, not of the plants.
+    Biomass is the mean of the training years, NaN where one is missing.  Leaf area before BOTH_SENSORS does not count: until May
+    2002 it is 9 to 15 % less than in the same months of 2003 to 2019, and by August it is at their level, while the leaf area
+    of Copernicus in the same file stays level.  So the record steps, not the plants, most likely with the second satellite: the
+    file does not name its product, NASA's from both satellites (MCD15) begins on 4 July 2002.
     """
     read, towers_ok = driver_months(cfg, ex)
     months = [read(f'{y}-{m:02d}') for y in years for m in range(1, 13)]
