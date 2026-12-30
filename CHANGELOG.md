@@ -102,7 +102,8 @@ All notable changes to legoESM. Format roughly follows
   Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
   when the vertical mixing is implicit, the coupled tripole ocean, `run_tripole_20yr.py` and
   `run_comparison_latlon.py`. `GMRediConfig.implicit_K33` itself stays `False`; MPAS keeps the explicit
-  form. **Results change.**
+  form. `--no-gm-implicit-k33` (coupled: the same) names the explicit form and gives the old results
+  bit for bit. **Results change.**
 - **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
   its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
   explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and
