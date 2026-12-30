@@ -149,6 +149,19 @@ def test_implicit_mixing_keeps_heat_and_salt_of_each_row_and_level():
     np.testing.assert_array_equal(out.eta.data, state.eta.data)
 
 
+@pytest.mark.parametrize("option", [dict(K_h=2.0e5), dict(K_h=0.0, K_bih=1.0e15)])
+def test_the_shortest_wave_decays_as_the_configured_mixing_says(option):
+    """Backward Euler of K_h k^2 or K_bih k^4 with the k^2 of the scheme, 4 / dx^2."""
+    model, state, *_ = _stepped(floor=False, **option)
+    flat = _with(_with(state, "eta", np.zeros((48, 96))), "H_bathy", np.full((48, 96), 4000.0))
+    T = np.broadcast_to(5.0 + (-1.0) ** np.arange(96)[:, None], state.T.data.shape)
+    out = np.asarray(model._mix_tracers_in_narrow_rows(_with(flat, "T", T), _DT).T.data)
+    j = 44                                                             # narrow, no land
+    k2 = 4.0 / float(model.grid.radius * model.grid.cos_lat[j] * model.grid.dlon) ** 2
+    rate = option["K_h"] * k2 + option.get("K_bih", 0.0) * k2 ** 2
+    np.testing.assert_allclose(out[j] - 5.0, (T[j] - 5.0) / (1.0 + rate * _DT), rtol=1e-10)
+
+
 def test_implicit_mixing_keeps_a_constant_and_passes_no_land_and_no_sill():
     model, state, active, h = _stepped()
     state = _with(state, "S", np.where(active, 35.0, -1.0))
@@ -331,6 +344,16 @@ def test_narrow_rows_close_the_zonal_mixing_and_only_that(floor):
                     for m in (model, full))
             assert np.abs(b[-2:]).max() > 0.0
             np.testing.assert_array_equal(a[-2:], b[-2:] if inside is None else 0.0)
+        # with currents: the rows still carry tracer along the row, as without any mixing
+        u = rng.uniform(-0.1, 0.1, state.u.data.shape)
+        u[:, -1] = u[:, 0]
+        moving = _with(_with(_with(state, "T", zonal), "S", np.full(zonal.shape, 35.0)), "u", u)
+        plain = LatLonCGridOceanModel(model.grid, model.z_coord, model.config.replace_flat(
+            K_h=0.0, K_bih=0.0))
+        a, b = (np.where(active, np.asarray(m.tendencies(moving, dt=_DT).dT_dt.data), 0.0)
+                for m in (model, plain))
+        assert np.abs(b[-2:]).max() > 0.0
+        np.testing.assert_array_equal(a[-2:], b[-2:])
     w = jnp.ones(48).at[-3:].set(0.0)
     dT = gm_redi_tracer_tendency_latlon(
         jnp.asarray(zonal), jnp.full(zonal.shape, 35.0), state.eta.data, state.H_bathy.data,
