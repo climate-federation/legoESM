@@ -109,7 +109,7 @@ def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme, varyin
         use_polar_filter=True, K_h=3.0e6, implicit_vertical_mixing=True,
         gm_redi=GMRediConfig(kappa_GM=2.0e4, kappa_Redi=2.0e4, S_max=0.01,
                              visbeck=VisbeckConfig(enabled=varying, kappa_max=2.0e4),
-                             slope_scheme=scheme, implicit_K33=scheme == "triads"))
+                             slope_scheme=scheme, implicit_K33=True))
     model = LatLonCGridOceanModel(grid, z_coord, cfg)
     dt = 3600.0
     assert np.flatnonzero(narrow_rows(cfg, grid, dt)).tolist() == [

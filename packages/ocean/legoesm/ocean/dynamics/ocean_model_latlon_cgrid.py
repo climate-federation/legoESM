@@ -191,6 +191,7 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_eke_step_kappa,
     compute_geometric_step_kappa,
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
     compute_realized_gm_skew_conversion,
     compute_realized_signed_conversions,
     eke_3d_horizontal_transport,
@@ -6320,6 +6321,13 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 f"momentum_time_integrator must be one of {_valid_mom_int}, "
                 f"got {_mom_ti!r}")
+        # NEMO's iso-neutral operator has no such part to leave out, with or without the flag.
+        if (config.gm_redi is not None and config.gm_redi.implicit_K33
+                and config.gm_redi.slope_scheme != "nemo_iso_lap"
+                and not config.implicit_vertical_mixing):
+            raise ValueError(
+                "gm_redi.implicit_K33 requires implicit_vertical_mixing=True: the vertical "
+                "solve applies the part of Redi that the explicit operator leaves out.")
         # Implicit surface-forcing placement (Veros) requires the implicit
         # vertical-mixing solve — that is where the surface TRACER source is
         # added (the backward-Euler RHS).  With explicit vertical mixing there
@@ -6368,6 +6376,14 @@ class LatLonCGridOceanModel:
                 "delta = dt·kappaH/dzw). With explicit vertical mixing there is "
                 "no implicit solve to host it. Set implicit_vertical_mixing=True, "
                 "or implicit_vmix_dzw_slot=False to keep the midpoint slot.")
+
+        if (config.implicit_vmix_dzw_slot and config.gm_redi is not None
+                and config.gm_redi.implicit_K33
+                and config.gm_redi.slope_scheme == "nemo_iso_lap"):
+            raise ValueError(
+                "implicit_vmix_dzw_slot=True does not go with slope_scheme='nemo_iso_lap': "
+                "NEMO's vertical isoneutral part is made for the actual distance of the cell "
+                "centres, this solve divides by the reference distance.")
 
         # The NEMO e3w(Kmm) divisor is no longer a flag: it belongs to the
         # NEMO identity (zdf_implicit_solver_evaluation="nemo_literal"), which
@@ -14822,6 +14838,8 @@ class LatLonCGridOceanModel:
                     _zc, e3t_now, _tracer_stretch_now).astype(dz_cell.dtype)
         else:
             dz_half_cell = build_dz_half(dz_cell)
+        if K33_iso is not None and not _dzw_slot:
+            K33_iso = redi_k33_for_solve(K33_iso, dz_half_cell, J_cell, _zc, _cfg_b.gm_redi)
 
         mask_3d = state.land_mask.data[..., jnp.newaxis]
 

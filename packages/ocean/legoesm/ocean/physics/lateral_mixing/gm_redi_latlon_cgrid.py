@@ -2239,6 +2239,32 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
 # Tracer tendency (single tracer)
 # =====================================================================
 
+def redi_k33_for_solve(K33, dz_half, jacobian, z_coord, cfg: GMRediConfig):
+    """``K33`` of :func:`compute_isoneutral_K33_latlon` for a vertical solve over ``dz_half``.
+
+    Slopes and gradients of the triad and centred operators divide by ``dz_half_ref * J``.
+    A solve may divide by the distance of the actual cell centres, which is shorter above a
+    partial bottom cell.  Scaled so, it moves the operator's flux; unscaled it would break
+    the balance with the off-diagonal part.  NEMO's a33 is made for its own ``e3w``.
+    """
+    if cfg.slope_scheme == "nemo_iso_lap":
+        return K33
+    ref = z_coord.dz_half_ref * jacobian[..., jnp.newaxis]          # 0 on land
+    return K33 * jnp.where(ref > 0.0, dz_half / jnp.where(ref > 0.0, ref, 1.0), 1.0)
+
+
+def centred_redi_k33(S_x: jnp.ndarray, S_y: jnp.ndarray, kappa_Redi) -> jnp.ndarray:
+    """Vertical diagonal ``kappa_Redi * S^2`` of the centred Redi tensor at the interfaces.
+
+    The one definition for both places that can apply it: the explicit vertical flux of
+    :func:`gm_redi_tracer_tendency_latlon_cgrid` and, with ``implicit_K33``, the vertical
+    solve through :func:`compute_isoneutral_K33_latlon`.
+    """
+    if getattr(kappa_Redi, "ndim", 0) == 2:
+        kappa_Redi = kappa_Redi[:, :, jnp.newaxis]
+    return kappa_Redi * (S_x ** 2 + S_y ** 2)
+
+
 def gm_redi_tracer_tendency_latlon_cgrid(
     q: jnp.ndarray,
     S_x: jnp.ndarray,
@@ -2253,6 +2279,7 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     kappa_Redi,
     *,
     layer_thickness: jnp.ndarray | None = None,
+    implicit_K33: bool = False,
 ) -> jnp.ndarray:
     """GM+Redi tendency for a single tracer on the lat-lon C-grid.
 
@@ -2284,6 +2311,8 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     layer_thickness : (n_lat, n_lon, nlev) or None
         See :func:`_tracer_storage_geometry`; ``sum(area * h * tendency)`` is
         zero to round-off for this thickness.
+    implicit_K33 : bool
+        Leave ``kappa_Redi * S^2 * dq/dz`` out: the vertical solve applies it.
 
     Returns
     -------
@@ -2390,9 +2419,9 @@ def gm_redi_tracer_tendency_latlon_cgrid(
     # F_z = (kR + kG) * (S_x*dq/dx_center + S_y*dq/dy_center) + kR * S^2 * dq/dz
     # dq_dx_half, dq_dy_half already computed above (reused here).
 
-    S2_half = S_x ** 2 + S_y ** 2
-    F_z = ((kappa_Redi_b + kappa_GM_b) * (S_x * dq_dx_half + S_y * dq_dy_half)
-           + kappa_Redi_b * S2_half * dq_dz_half)
+    F_z = (kappa_Redi_b + kappa_GM_b) * (S_x * dq_dx_half + S_y * dq_dy_half)
+    if not implicit_K33:
+        F_z = F_z + centred_redi_k33(S_x, S_y, kappa_Redi) * dq_dz_half
 
     # Zero flux at the surface, at the bottom and through the sea floor.
     dq_vert = vertical_flux_divergence(jnp.where(w_open, F_z, 0.0), h, eps=0.0)
@@ -5100,12 +5129,12 @@ def gm_redi_tracer_tendency_latlon(
         dT_dt = gm_redi_tracer_tendency_latlon_cgrid(
             T, S_x, S_y, mask, u_mask, v_mask,
             z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff,
-            layer_thickness=layer_thickness,
+            layer_thickness=layer_thickness, implicit_K33=cfg.implicit_K33,
         )
         dS_dt = gm_redi_tracer_tendency_latlon_cgrid(
             S, S_x, S_y, mask, u_mask, v_mask,
             z_coord, jacobian, grid, kappa_GM, kappa_Redi_eff,
-            layer_thickness=layer_thickness,
+            layer_thickness=layer_thickness, implicit_K33=cfg.implicit_K33,
         )
         # --- Near-surface horizontal diffusion complement ---
         # In the mixed layer, DM95 tapers Redi to zero, leaving no
@@ -5501,7 +5530,10 @@ def compute_isoneutral_K33_latlon(
 ) -> jnp.ndarray:
     """Vertical isoneutral diffusivity K_33 at w-faces, for the implicit solve.
 
-    ``K_33 = 0.25 · kappa_Redi · Σ_8 taper_W · S_W²``  →  (n_lat, n_lon, nlev-1), ≥ 0.
+    ``K_33 = 0.25 · kappa_Redi · Σ_8 taper_W · S_W²``  →  (n_lat, n_lon, nlev-1), ≥ 0
+    for ``slope_scheme="triads"``; :func:`centred_redi_k33` for the centred slopes; NEMO's
+    a33 for "nemo_iso_lap" with ``slope_positions="nemo_native"`` (the other schemes do not
+    read ``slope_positions``).
 
     This is EXACTLY the coefficient of dq/dz in the explicit triad ``F_z`` diagonal
     term that ``gm_redi_tracer_tendency_triads_latlon_cgrid`` drops when
@@ -5514,6 +5546,9 @@ def compute_isoneutral_K33_latlon(
     core/isoneutral/diffusion.py:154, ``delta = dt/dzw · K_33``), applying the
     vertical isoneutral diffusion backward-Euler-implicitly as in Veros rather than
     explicitly.  Density-independent of the tracer, so one call serves both T and S.
+
+    It is for gradients over ``dz_half_ref * J``, as the explicit operator takes them; a
+    solve over another distance goes through :func:`redi_k33_for_solve`.
     """
     validate_redi_coefficient(cfg)
     if cfg.redi_coefficient == "nemo21" and (
@@ -5683,6 +5718,17 @@ def compute_isoneutral_K33_latlon(
     kappa_Redi = _weight_rows(
         cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override,
         row_weight, mask.shape)
+    if cfg.slope_scheme == "nemo_iso_lap":
+        raise ValueError(
+            "implicit_K33 with slope_scheme='nemo_iso_lap' needs slope_positions='nemo_native': "
+            "with 'mode_b' the explicit vertical flux reads its slopes one level off, and no "
+            "vertical diagonal here would match it (#1226).")
+    if cfg.slope_scheme != "triads":
+        S_x, S_y, _ = compute_isopycnal_slopes_latlon_cgrid(
+            rho, mask, z_coord, jacobian, grid, cfg,
+            T=T, S=S, eos_fn=eos_fn, rho_0=rho_0, g=g, eos=eos)
+        K_33 = centred_redi_k33(S_x, S_y, kappa_Redi)
+        return K_33 * mask[:, :, jnp.newaxis]
     nlev = T.shape[-1]
     # K_33 is evaluated at the nlev-1 w-faces, so kappa_Redi is needed there.
     # The shared dispatch (``_kappa_center_uvw``) puts a 3-D interface kappa on
@@ -6210,8 +6256,10 @@ def compute_realized_signed_conversions(
             # K_33 vertical isoneutral diagonal (dropped from the explicit F_z when
             # implicit) — its dynamic-enthalpy dissipation is part of Veros's
             # P_diss_iso (diffusion.py:274-278).  K_33 = 0.25·kappa_Redi·Σ taper·S².
+            # The fluxes above are the triads' whatever the scheme, so is their diagonal.
             K33 = compute_isoneutral_K33_latlon(
-                T, S, eta, H_bathy, grid, z_coord, cfg, eos=eos,
+                T, S, eta, H_bathy, grid, z_coord,
+                cfg._replace(slope_scheme="triads"), eos=eos,
                 eos_linear=eos_linear, mask=mask, rho_0=rho_0, g=g,
                 kappa_redi_override=kappa_redi,
                 # #1226: same wall masks as this function's flux path.

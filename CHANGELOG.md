@@ -97,6 +97,15 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
+  its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
+  explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and
+  `slope_positions="nemo_native"` the solve took NEMO's slopes for a triad operator. Explicit operator and
+  implicit solve now share one definition per scheme, and the solve no longer mixes too much above partial
+  bottom cells, where it divided by a shorter distance than the operator. MPAS refuses the flag, which it ignored. The default
+  stays `False`. **Results change** for the NEMO recipes `rest` and `eady` and for triads with the flag
+  over partial bottom cells; no committed run card combines the flag with `"centered"`.
+
 - **The lat-lon ocean keeps heat and salt over topography; results change.** Two
   repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
   form with the layer thickness and the masks of each level, on the lat-lon and

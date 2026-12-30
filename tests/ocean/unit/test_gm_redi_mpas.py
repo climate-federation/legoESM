@@ -659,6 +659,12 @@ def test_top_level_triads_not_implemented_yet(mesh, z_coord):
     msg = str(exc_info.value)
     assert "triad" in msg.lower()
     assert "gm_redi_mpas_plan.md" in msg
+    with pytest.raises(NotImplementedError, match="implicit_K33"):      # not silently ignored
+        gm_redi_tracer_tendency_mpas(
+            T, S, eta, H_bathy, mesh, z_coord,
+            cfg._replace(slope_scheme="centered", implicit_K33=True), eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M,
+        )
 
 
 # ============================================================================
