@@ -196,19 +196,19 @@ def test_a_step_that_does_not_settle_leaves_rock_alone(rain_mm, wet):
     dry = dry_floor(soil)[1]
     start = jnp.where(rock, 0.01, jnp.clip(wet * (liquid + ice), dry, 0.98 * soil.theta_sat))
     rain, none = jnp.full(200, 1e-3 * rain_mm / DT), jnp.zeros_like(start)
-    change, unsettled = {}, 0
+    change = {}
     for name, mask in (("without", None), ("with", rock)):
-        for rounds in (1, 2, 4):
+        for rounds in (1, 2, 4) if wet else (1, 2):                       # drizzle settles in 4
             new = solve_richards(psi_from_theta(start, soil), start, GRID, soil, RichardsConfig(
                 interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=jnp.inf, max_iter=rounds),
                 rain, none, DT, surface_water=jnp.zeros(200), log_impedance=jnp.where(rock, -600.0, 0.0), rock=mask)
             stored = jnp.sum((new.theta_new - start) * GRID.dz, 1) + new.surface_water
             np.testing.assert_allclose(stored, rain * DT + new.water_created + new.refill, rtol=0, atol=1e-13)
-            unsettled += int((~new.converged).sum())
+            assert not new.converged.all(), (name, rounds)
             gain = jnp.where(rock, new.theta_new - start, 0.0) * GRID.dz
             gain = jnp.abs(gain) if mask is not None else gain if wet else -gain
             change[name] = max(change.get(name, 0.0), float(gain.max()))
-    assert unsettled > 200 and change["with"] < 1e-16 and change["without"] > 1e-12, (unsettled, change)
+    assert change["with"] == 0.0 and change["without"] > 1e-12, change
 
 
 def test_a_start_file_with_water_in_the_rock_is_refused():
