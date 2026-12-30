@@ -5659,9 +5659,12 @@ def compute_isoneutral_K33_latlon(
                 source_ordered=cfg.redi_a33_source_ordering)
         return _akz[:, :, 1:]                              # interfaces 0..nlev-2
     kappa_Redi = cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override
+    if cfg.slope_scheme == "nemo_iso_lap":
+        raise ValueError(
+            "implicit_K33 with slope_scheme='nemo_iso_lap' needs slope_positions='nemo_native': "
+            "with 'mode_b' the explicit vertical flux reads its slopes one level off, and no "
+            "vertical diagonal here would match it (#1226).")
     if cfg.slope_scheme != "triads":
-        # "centered", and "nemo_iso_lap" with slope_positions="mode_b": their explicit
-        # fluxes take the centred slopes, so the diagonal must too (#1226).
         S_x, S_y, _ = compute_isopycnal_slopes_latlon_cgrid(
             rho, mask, z_coord, jacobian, grid, cfg,
             T=T, S=S, eos_fn=eos_fn, rho_0=rho_0, g=g, eos=eos)

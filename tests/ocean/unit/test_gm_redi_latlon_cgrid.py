@@ -1505,6 +1505,14 @@ class TestImplicitK33AndKisoSteep:
         assert corr > 0.999, f"explicit vs implicit K_33 mismatch (corr={corr:.5f})"
         np.testing.assert_allclose(b, a, rtol=0, atol=1e-2 * float(jnp.abs(a).max()))
 
+    def test_nemo_operator_with_mode_b_slopes_has_no_matching_diagonal(self):
+        (grid, z_coord, mask, _, _, eta, H_bathy,
+         _, _, T, S, cfg) = _stratified_with_meridional_tilt()
+        with pytest.raises(ValueError, match="nemo_native"):
+            compute_isoneutral_K33_latlon(
+                T, S, eta, H_bathy, grid, z_coord,
+                cfg._replace(slope_scheme="nemo_iso_lap", implicit_K33=True), mask=mask)
+
     def test_centred_vertical_diagonal_is_applied_once(self):
         """Through every interface the flag takes ``kappa S^2 dT/dz`` out of the explicit flux,
         and the vertical solve gets that same diffusivity.  Together they move no density:
