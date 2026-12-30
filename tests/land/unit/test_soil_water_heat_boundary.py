@@ -15,6 +15,7 @@ from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land import multilayer_land as land
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state, seed_snow_layers, step_multilayer_land_with_diagnostics)
 from legoesm.land.snow_column import SnowColumnState, column_enthalpy
@@ -75,17 +76,20 @@ def _step(s, rain, cfg=_CFG, lp=None, T_air=290.0, **air):
     from_air = d.sw_net + d.lw_net - r.shflx - r.lhflx + cfg.thermal.Q_geothermal
     left = energy(n) - energy(s) - _DT * (
         from_air + constants.L_f * r.frozen_mass_flux - d.runoff_heat)        # latent-ok: reference energy
-    return n, (left, d.runoff_heat, n.runoff_subsurface, s.T_soil[:, -1], r.shflx, d.held)
+    water = lambda s: (s.theta_soil @ dz + s.surface_water) * _RHO + s.snow_depth         # noqa: E731
+    lost = water(n) - water(s) - _DT * (rain - r.surface_mass_flux - r.freshwater_flux)
+    return n, (left, d.runoff_heat, n.runoff_subsurface, s.T_soil[:, -1], r.shflx, d.held, lost)
 
 
 def test_soil_air_and_river_keep_the_heat_of_the_water():
     """Six wet hours, then a dry day: what the land gains is what the air gave less what the
     river took.  Unpaid before: up to several 1e4 J/m2 a step under rain on warm soil."""
     rain = jnp.concatenate([jnp.full(12, 4.0e-3), jnp.zeros(48)])
-    _, (left, river, drained, T_base, _, held) = jax.jit(
+    _, (left, river, drained, T_base, _, held, lost) = jax.jit(
         lambda s: jax.lax.scan(_step, s, rain))(_start())
     assert not np.asarray(held).any()
     np.testing.assert_allclose(left, 0.0, atol=1e-3)
+    np.testing.assert_allclose(lost, 0.0, atol=1e-9)
     # the river's heat is that of the drainage, at the temperature of the lowest layer
     c_w = _CFG.thermal.C_water_vol / _RHO
     np.testing.assert_allclose(river[:, :4], (c_w * drained * (T_base - _TF))[:, :4],
@@ -93,20 +97,50 @@ def test_soil_air_and_river_keep_the_heat_of_the_water():
     assert float(jnp.abs(river).max()) > 0.1
 
 
-def test_sorted_sleet_and_ground_with_its_own_heat_close_too():
-    """The CAM6-like deck's land under sleet of 0.85 degC: the land sorts it into rain and
-    snow, and snow and bare soil have their own sunlight and heat.  The heat of the rain that
-    is left and of the pond is booked once, the heat of fusion of the sorted snow too."""
-    cells = jnp.array([0, 1, 4])
-    cfg = _snowy(2)._replace(snow_ground_heat="own", rain_snow_split="clm5")
-    lp = _lp(2, _surface(({_BARE: 1.0},) * 3))
-    s = _start(cfg, cells)._replace(surface_water=jnp.array([5e-3, 0.0, 0.0]))
-    sleet = jnp.concatenate([jnp.full(12, 4.0e-3), jnp.zeros(12)])
-    end, (left, river, _, _, _, held) = jax.jit(lambda s: jax.lax.scan(
-        lambda s, p: _step(s, p, cfg, lp, T_air=274.0, q_lowest=jnp.full(3, 0.0035)), s, sleet))(s)
-    assert not np.asarray(held).any() and (end.snow_depth > 1.0).any()
+def cam6_like_land(water):
+    """Options and ground of the CAM6-like deck for three bare cells: sleet sorted into rain and
+    snow, snow layers and soil that take the light that reaches them, puddles that freeze by
+    their own surface and, with ``water = "clm5"``, frozen soil whose liquid water alone moves."""
+    cfg = _snowy(2)._replace(snow_ground_heat="own", rain_snow_split="clm5", surface_water_scheme="clm5")
+    if water == "clm5":
+        soil = clm5_soil_hydraulics_config(dict(
+            pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+            organic=np.full((3, 10), 20.0), glacier_frac=np.zeros(3)),
+            make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+        cfg = cfg._replace(
+            hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(supercooled=soil),
+            richards=cfg.richards._replace(interface_conductivity="mean_wetness"))
+    return cfg, _lp(2, _surface(({_BARE: 1.0},) * 3))._replace(
+        saturated_area=jnp.array([0.0, 0.3, 0.1]), topographic_slope_deg=jnp.array([0.2, 0.2, 2.0]))
+
+
+@pytest.mark.parametrize("water", ["reference", "clm5"])
+def test_puddles_and_snow_and_ground_with_their_own_heat_close_too(water):
+    """The CAM6-like deck's land through six hours each of frost by night, sleet of 0.85 degC,
+    warm rain and a dry spell.  The heat of rain, puddle and sorted snow is booked once, the
+    water stays; with ``clm5`` water moves in frozen soil while its ice stays."""
+    cfg, lp = cam6_like_land(water)
+    s = _start(cfg, jnp.array([0, 3, 4]))._replace(surface_water=jnp.array([5e-3, 9e-3, 2e-3]))
+    part = lambda *x: jnp.repeat(jnp.array(x), 12)                                       # noqa: E731
+    weather = dict(rain=part(0.0, 2.0e-3, 2.0e-3, 0.0), T_air=part(248.0, 274.0, 280.0, 285.0),
+                   sw_down=part(0.0, 350.0, 350.0, 350.0), lw_down=part(180.0, 300.0, 330.0, 330.0))
+
+    def step(s, x):
+        q = 0.8 * saturation_specific_humidity(x["T_air"], 1e5) * jnp.ones(3)
+        n, o = _step(s, x["rain"], cfg, lp, T_air=x["T_air"], q_lowest=q,
+                     **{k: x[k] * jnp.ones(3) for k in ("sw_down", "lw_down")})
+        return n, (*o, n.snow_depth, n.surface_water * _RHO)
+    _, (left, river, _, _, _, held, lost, snow, puddle) = jax.jit(
+        lambda s: jax.lax.scan(step, s, weather))(s)
+    left, river, lost, snow, puddle = map(np.asarray, (left, river, lost, snow, puddle))
+    print("\nleft", np.abs(left).max(), "J/m2, water", np.abs(lost).max(), "kg/m2, river",
+          np.abs(river).max(), "W/m2\nsnow", snow[11::12], "\npuddle", puddle[11::12])
+    assert not np.asarray(held).any()
     np.testing.assert_allclose(left, 0.0, atol=1e-3)
-    assert float(jnp.abs(river).max()) > 0.1
+    np.testing.assert_allclose(lost, 0.0, atol=1e-9)
+    assert snow[11, 1] > 1.0, (snow[11], puddle[11])                             # the puddle froze
+    assert (snow[23] > snow[11]).any() and (snow[-1] < snow[23]).any()           # sleet, then melt
+    assert np.abs(river).max() > 0.1
 
 
 def test_the_air_pays_the_heat_of_the_rain():

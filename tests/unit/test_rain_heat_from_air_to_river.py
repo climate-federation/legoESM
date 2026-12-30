@@ -28,6 +28,7 @@ from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid  # noqa: E402
 from legoesm.land.soil_hydraulics import psi_from_theta  # noqa: E402
 from legoesm.land.soil_thermal import SoilThermalConfig, soil_layer_enthalpy  # noqa: E402
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig  # noqa: E402
+from tests.land.unit.test_soil_water_heat_boundary import cam6_like_land  # noqa: E402
 
 DT, NLEV, L_V, L_F = 600.0, 8, constants.L_v, constants.L_f     # latent-ok: reference energies of the air's and the snow's books
 _GRID = SoilGridConfig(n_layers=10, total_depth=3.0)
@@ -61,31 +62,32 @@ def air():
     set_policy(before)
 
 
-def _ground(n):
-    kind = {k: jnp.asarray(np.resize(v, n)) for k, v in _KIND.items()}
-    s = init_multilayer_land_state(n, _CFG, T_init=280.0, theta_init=0.2)
-    theta = kind["theta"][:, None] * jnp.ones((1, 10))
+def _ground(cfg, cells, puddle):
+    kind, layers = {k: jnp.asarray(v)[cells] for k, v in _KIND.items()}, cfg.soil_grid.n_layers
+    s = init_multilayer_land_state(cells.size, cfg, T_init=280.0, theta_init=0.2)
+    theta = kind["theta"][:, None] * jnp.ones((1, layers))
     return seed_snow_layers(s._replace(
-        T_soil=kind["T"][:, None] - 0.8 * jnp.arange(10.0), snow_depth=kind["swe"],
-        theta_soil=theta, psi_soil=psi_from_theta(theta, _CFG.hydraulics)), _CFG)
+        T_soil=kind["T"][:, None] - 0.8 * jnp.arange(float(layers)), snow_depth=kind["swe"],
+        theta_soil=theta, psi_soil=psi_from_theta(theta, cfg.hydraulics),
+        surface_water=jnp.full(cells.size, puddle)), cfg)
 
 
-def _ground_energy(s):
-    dz = jnp.asarray(make_soil_grid(_GRID).dz)
-    soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, _CFG.hydraulics, _CFG.thermal)
+def _ground_energy(s, cfg):
+    dz = jnp.asarray(make_soil_grid(cfg.soil_grid).dz)
+    soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, cfg.hydraulics, cfg.thermal)
     pack = column_enthalpy(SnowColumnState(
         s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers))
     return (soil - constants.rho_water * L_F * dz * s.theta_soil).sum(1) + pack - L_F * s.snow_depth
 
 
-def _land(s, T_air, q_air, rain, cfg):
+def _land(s, T_air, q_air, rain, cfg, lp):
     o = jnp.ones(T_air.size)
     return step_multilayer_land_with_diagnostics(s, AtmToSurface(
         sw_down=350 * o, lw_down=330 * o, precip_total=rain * o, precip_snow=0 * o,
         T_lowest=T_air, q_lowest=q_air, u_lowest=4 * o, v_lowest=0 * o,
         p_lowest=0.99e5 * o, p_surface=1e5 * o, rho_lowest=1e5 / (constants.R_d * T_air),
         cos_zenith=0.6 * o, co2_ppmv=400 * o, has_radiation=o, has_precipitation=o),
-        cfg, 1.0, DT, lat=0.4 * o)
+        cfg, 1.0, DT, lat=0.4 * o, land_params=lp)
 
 
 def _books(air, rain, sleet=False):
@@ -96,12 +98,24 @@ def _books(air, rain, sleet=False):
     from legoesm.atmosphere.physics.turbulence.integration import _make_mpas_turbulence
     model, mesh, sigma, s0 = air
     n = s0.T.data.shape[0]
-    if sleet:           # air of 0.85 degC, and the land sorts the rain into rain and snow
+    cfg, lp, cells = _CFG, None, np.arange(5)
+    if sleet:           # air of 0.85 degC over the CAM6-like deck's land with puddles
         s0 = s0._replace(T=s0.T.replace(data=jnp.full_like(s0.T.data, 274.0)), tracers={
             "q_v": s0.tracers["q_v"].replace(data=jnp.full_like(s0.T.data, 0.0025))})
-    old = _ground(n)
-    new, r, _, d = _land(old, s0.T.data[:, -1], s0.tracers["q_v"].data[:, -1], rain,
-                         _CFG._replace(rain_snow_split="clm5" if sleet else "air"))
+        cells, (cfg, lp) = np.array([2, 3, 4]), cam6_like_land("clm5")
+    old = _ground(cfg, cells, 5e-3 * sleet)
+    new, r, _, d = _land(old, s0.T.data[:cells.size, -1], s0.tracers["q_v"].data[:cells.size, -1],
+                         rain, cfg, lp)
+    assert not np.asarray(d.held).any()
+    if sleet:
+        print("\nsnow on frozen ground", new.snow_depth[1], "of", rain * DT, "kg/m2 of sleet and 5 of puddle")
+    ground = _ground_energy(new, cfg) - _ground_energy(old, cfg)
+    net = d.sw_net + d.lw_net + cfg.thermal.Q_geothermal
+    river = getattr(d, "runoff_heat", 0.0 * r.shflx)
+    # the ground's cells in turn under the uniform air's
+    at = jnp.arange(n) % cells.size
+    ground, net, river = (DT**k * x[at] for k, x in ((0, ground), (1, net), (1, river)))
+    r = jax.tree_util.tree_map(lambda x: x[at], r)
     clubb = CLUBBConfig(prognostic=True)
     turb = _make_mpas_turbulence(TurbulenceConfig(scheme="clubb", clubb=clubb), DT,
                                  f_land=jnp.ones(n))
@@ -131,11 +145,9 @@ def _books(air, rain, sleet=False):
     dry, wet = (model.step(s0, DT, physics_fn=physics(on)) for on in (False, True))
     np.testing.assert_allclose((wet.p_s.data - dry.p_s.data) / constants.g,
                                DT * (r.surface_mass_flux - rain), rtol=0, atol=1e-9)
-    assert not np.asarray(d.held).any()
-    river = DT * getattr(d, "runoff_heat", 0.0 * r.shflx)
     return SimpleNamespace(
-        air=np.asarray(energy(wet) - energy(dry)), ground=np.asarray(_ground_energy(new) - _ground_energy(old)),
-        river=np.asarray(river), radiation=np.asarray(DT * (d.sw_net + d.lw_net + _CFG.thermal.Q_geothermal)),
+        air=np.asarray(energy(wet) - energy(dry)), ground=np.asarray(ground),
+        river=np.asarray(river), radiation=np.asarray(net),
         turb=np.asarray(DT * (r.shflx + r.lhflx - L_F * r.frozen_mass_flux)),
         evap=np.asarray(DT * r.surface_mass_flux), shflx=np.asarray(DT * r.shflx))
 
