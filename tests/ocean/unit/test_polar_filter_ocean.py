@@ -270,7 +270,12 @@ def test_the_step_hands_the_rows_to_gm_redi_and_its_vertical_part(solver, monkey
         monkeypatch.setattr(core, name, spy)
     model, state, *_ = _stepped(
         K_h=0.0, gm_redi=GM._replace(implicit_K33=True), implicit_vertical_mixing=True, **solver)
+    mixed = []
+    monkeypatch.setattr(core, "implicit_zonal_mixing", lambda q, *a: mixed.append(1) or q)
     model.step(state, _DT)
+    assert len(mixed) == 2                         # T and S, once
+    model._step_impl(state, _DT)                   # what the coupled driver calls
+    assert len(mixed) == 4
     assert len(seen) == 2 and all(all(v) for v in seen.values()), seen
 
 

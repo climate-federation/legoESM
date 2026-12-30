@@ -12820,12 +12820,10 @@ class LatLonCGridOceanModel:
             return state_new, _aux
         if _tb is not None:
             _tb["T_pre_polar"] = state_new.T.data
-        if self.config.outer_integrator == "forward_euler":
-            # Here, not in ``step``: the scan drivers and the coupled model call this
-            # method.  The other integrators mix in ``_apply_polar_filter``, after their
-            # increments are stored.
-            state_new = self._mix_tracers_in_narrow_rows(
-                state_new, dt, grid=grid, z_coord=z_coord)
+        # Here, not in ``step``: the scan drivers and the coupled model call this method.
+        # AB2 takes the return above and mixes in ``_apply_polar_filter``, after its
+        # increments are stored.
+        state_new = self._mix_tracers_in_narrow_rows(state_new, dt, grid=grid, z_coord=z_coord)
         if _tb is not None:
             _tb["T1"] = state_new.T.data
             state_new = state_new._replace(tbudget=_tb)
