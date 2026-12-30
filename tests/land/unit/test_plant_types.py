@@ -247,11 +247,11 @@ def test_water_and_energy_close_with_snow_layers(weather, ground, heat):
     np.testing.assert_allclose(land_skin_temperature(s, cfg), cover * np.minimum(s.snow_T_layers[:, 0],
                                constants.T_freeze) + (1.0 - cover) * s.T_soil[:, 0], rtol=1e-12)
     np.testing.assert_allclose(s.snow_T_layers[2], constants.T_freeze, rtol=0, atol=1e-9)     # the ice sheet's: no heat
-    melted = np.asarray(first.snow_depth - s.snow_depth)
+    melted = np.asarray(first.snow_depth - s.snow_depth + s.snow_liq_layers.sum(-1))   # drained or held
     if weather == "cold":
         assert float(s.snow_T_layers[0, 0]) < constants.T_freeze - 3.0
     if weather == "melting":
-        assert (melted > 1.0).all(), melted
+        assert (melted > 4.0).all(), melted
 
 
 def test_gradient_through_the_snow_layers_with_everything_on():
