@@ -124,3 +124,17 @@ def test_step_with_latitude_scaled_viscosity_matches_one_device(viscosity):
         np.testing.assert_allclose(
             np.asarray(getattr(bands, name).data), np.asarray(getattr(one, name).data),
             rtol=0.0, atol=1e-12, err_msg=name)
+
+
+def test_meridionally_periodic_domain_keeps_its_end_rows():
+    """There is no wall to find there; the end rows keep the cell latitude they had."""
+    from legoesm.grids.halo_latlon import meridional_periodicity
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics import latlon_cgrid_operators as ops
+
+    grid = create_latlon_grid(n_lat=N_LAT, n_lon=16)
+    walls = ops._cos_lat_uv(grid)[1], ops._vface_lat(grid)
+    with meridional_periodicity(True):
+        periodic = ops._cos_lat_uv(grid)[1], ops._vface_lat(grid)
+    for a, b in zip(walls, periodic):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
