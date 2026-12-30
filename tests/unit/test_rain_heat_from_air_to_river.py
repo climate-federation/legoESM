@@ -78,17 +78,17 @@ def _ground_energy(s):
     return (soil - constants.rho_water * L_F * dz * s.theta_soil).sum(1) + pack - L_F * s.snow_depth
 
 
-def _land(s, T_air, rain):
+def _land(s, T_air, q_air, rain, cfg):
     o = jnp.ones(T_air.size)
     return step_multilayer_land_with_diagnostics(s, AtmToSurface(
         sw_down=350 * o, lw_down=330 * o, precip_total=rain * o, precip_snow=0 * o,
-        T_lowest=T_air, q_lowest=0.008 * o, u_lowest=4 * o, v_lowest=0 * o,
+        T_lowest=T_air, q_lowest=q_air, u_lowest=4 * o, v_lowest=0 * o,
         p_lowest=0.99e5 * o, p_surface=1e5 * o, rho_lowest=1e5 / (constants.R_d * T_air),
         cos_zenith=0.6 * o, co2_ppmv=400 * o, has_radiation=o, has_precipitation=o),
-        _CFG, 1.0, DT, lat=0.4 * o)
+        cfg, 1.0, DT, lat=0.4 * o)
 
 
-def _books(air, rain):
+def _books(air, rain, sleet=False):
     """Gains over one step [J/m2] of air and ground, the river's heat and the net radiation."""
     from legoesm.atmosphere.physics.turbulence.clubb import (
         CLUBBConfig, init_clubb_moments, pack_clubb_moments)
@@ -96,8 +96,12 @@ def _books(air, rain):
     from legoesm.atmosphere.physics.turbulence.integration import _make_mpas_turbulence
     model, mesh, sigma, s0 = air
     n = s0.T.data.shape[0]
+    if sleet:           # air of 0.85 degC, and the land sorts the rain into rain and snow
+        s0 = s0._replace(T=s0.T.replace(data=jnp.full_like(s0.T.data, 274.0)), tracers={
+            "q_v": s0.tracers["q_v"].replace(data=jnp.full_like(s0.T.data, 0.0025))})
     old = _ground(n)
-    new, r, _, d = _land(old, s0.T.data[:, -1], rain)
+    new, r, _, d = _land(old, s0.T.data[:, -1], s0.tracers["q_v"].data[:, -1], rain,
+                         _CFG._replace(rain_snow_split="clm5" if sleet else "air"))
     clubb = CLUBBConfig(prognostic=True)
     turb = _make_mpas_turbulence(TurbulenceConfig(scheme="clubb", clubb=clubb), DT,
                                  f_land=jnp.ones(n))
@@ -136,9 +140,10 @@ def _books(air, rain):
         evap=np.asarray(DT * r.surface_mass_flux), shflx=np.asarray(DT * r.shflx))
 
 
-@pytest.mark.parametrize("rain", [0.0, 5.0e-3], ids=["dry", "rain"])
-def test_air_ground_and_river_gain_the_net_radiation(air, rain):
-    b = _books(air, rain)
+@pytest.mark.parametrize("rain, sleet", [(0.0, False), (5.0e-3, False), (5.0e-3, True)],
+                         ids=["dry", "rain", "sleet"])
+def test_air_ground_and_river_gain_the_net_radiation(air, rain, sleet):
+    b = _books(air, rain, sleet)
     print("\nrain", rain * DT, "kg/m2; evaporation", b.evap[:5].round(4))
     print("air beyond its fluxes ", (b.air - b.turb)[:5].round(3))
     print("ground and river      ", (b.ground + b.river + b.turb - b.radiation)[:5].round(3))

@@ -24,6 +24,7 @@ from legoesm.land.soil_thermal import (
     SoilThermalConfig, add_moved_water_heat, soil_layer_enthalpy)
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 from legoesm.thermo import saturation_specific_humidity
+from tests.land.unit.test_plant_types import _BARE, _lp, _snowy, _surface
 
 pytestmark = pytest.mark.skipif(
     not jax.config.read("jax_enable_x64"),
@@ -40,16 +41,16 @@ _SWE = jnp.array([0.0, 0.0, 0.0, 0.0, 15.0])
 _N = 5
 
 
-def _start():
-    s = init_multilayer_land_state(_N, _CFG, T_init=280.0, theta_init=0.2)
-    theta = _THETA[:, None] * jnp.ones((1, 10))
-    s = s._replace(T_soil=_T0[:, None] - 0.8 * jnp.arange(10.0), snow_depth=_SWE,
-                   theta_soil=theta, psi_soil=psi_from_theta(theta, _CFG.hydraulics))
-    return seed_snow_layers(s, _CFG)
+def _start(cfg=_CFG, cells=slice(None)):
+    theta = _THETA[cells, None] * jnp.ones((1, cfg.soil_grid.n_layers))
+    s = init_multilayer_land_state(theta.shape[0], cfg, T_init=280.0, theta_init=0.2)
+    s = s._replace(T_soil=_T0[cells, None] - 0.8 * jnp.arange(theta.shape[1]), snow_depth=_SWE[cells],
+                   theta_soil=theta, psi_soil=psi_from_theta(theta, cfg.hydraulics))
+    return seed_snow_layers(s, cfg)
 
 
-def _weather(rain, T_air=290.0):
-    o = jnp.ones(_N)
+def _weather(rain, T_air=290.0, n=_N):
+    o = jnp.ones(n)
     return AtmToSurface(
         sw_down=350 * o, lw_down=330 * o, precip_total=rain * o, precip_snow=0 * o,
         T_lowest=T_air * o, q_lowest=0.006 * o, u_lowest=4 * o, v_lowest=0 * o,
@@ -57,20 +58,21 @@ def _weather(rain, T_air=290.0):
         cos_zenith=0.6 * o, co2_ppmv=400 * o, has_radiation=o, has_precipitation=o)
 
 
-def _step(s, rain, **air):
+def _step(s, rain, cfg=_CFG, lp=None, T_air=290.0, **air):
     """New state, and what the land gains less what air and river say [J/m2]."""
-    dz = jnp.asarray(make_soil_grid(_GRID).dz)
+    dz, cells = jnp.asarray(make_soil_grid(cfg.soil_grid).dz), s.T_soil.shape[0]
     n, r, _, d = step_multilayer_land_with_diagnostics(
-        s, _weather(rain)._replace(**air), _CFG, 1.0, _DT, lat=jnp.full(_N, 0.4))
+        s, _weather(rain, T_air, cells)._replace(**air), cfg, 1.0, _DT, lat=jnp.full(cells, 0.4),
+        land_params=lp)
 
     def energy(s):          # liquid water at 0 degC = 0
-        soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, _CFG.hydraulics, _CFG.thermal)
+        soil = soil_layer_enthalpy(s.T_soil, s.theta_soil, dz, cfg.hydraulics, cfg.thermal)
         pack = column_enthalpy(SnowColumnState(
             s.snow_ice_layers, s.snow_liq_layers, s.snow_T_layers, s.snow_rho_layers))
         return (soil - _RHO * constants.L_f * dz * s.theta_soil).sum(1) + (   # latent-ok: reference energy
             pack - constants.L_f * s.snow_depth)                              # latent-ok: reference energy
 
-    from_air = d.sw_net + d.lw_net - r.shflx - r.lhflx + _CFG.thermal.Q_geothermal
+    from_air = d.sw_net + d.lw_net - r.shflx - r.lhflx + cfg.thermal.Q_geothermal
     left = energy(n) - energy(s) - _DT * (
         from_air + constants.L_f * r.frozen_mass_flux - d.runoff_heat)        # latent-ok: reference energy
     return n, (left, d.runoff_heat, n.runoff_subsurface, s.T_soil[:, -1], r.shflx, d.held)
@@ -88,6 +90,22 @@ def test_soil_air_and_river_keep_the_heat_of_the_water():
     c_w = _CFG.thermal.C_water_vol / _RHO
     np.testing.assert_allclose(river[:, :4], (c_w * drained * (T_base - _TF))[:, :4],
                                rtol=5e-3, atol=1e-6)
+    assert float(jnp.abs(river).max()) > 0.1
+
+
+def test_sorted_sleet_and_ground_with_its_own_heat_close_too():
+    """The CAM6-like deck's land under sleet of 0.85 degC: the land sorts it into rain and
+    snow, and snow and bare soil have their own sunlight and heat.  The heat of the rain that
+    is left and of the pond is booked once, the heat of fusion of the sorted snow too."""
+    cells = jnp.array([0, 1, 4])
+    cfg = _snowy(2)._replace(snow_ground_heat="own", rain_snow_split="clm5")
+    lp = _lp(2, _surface(({_BARE: 1.0},) * 3))
+    s = _start(cfg, cells)._replace(surface_water=jnp.array([5e-3, 0.0, 0.0]))
+    sleet = jnp.concatenate([jnp.full(12, 4.0e-3), jnp.zeros(12)])
+    end, (left, river, _, _, _, held) = jax.jit(lambda s: jax.lax.scan(
+        lambda s, p: _step(s, p, cfg, lp, T_air=274.0, q_lowest=jnp.full(3, 0.0035)), s, sleet))(s)
+    assert not np.asarray(held).any() and (end.snow_depth > 1.0).any()
+    np.testing.assert_allclose(left, 0.0, atol=1e-3)
     assert float(jnp.abs(river).max()) > 0.1
 
 
