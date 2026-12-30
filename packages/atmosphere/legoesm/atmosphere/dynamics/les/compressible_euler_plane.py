@@ -51,6 +51,7 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
 from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2 as _lasd_cs2
+from legoesm.atmosphere.physics.turbulence.lasd_core import safe_sqrt_strain
 from legoesm.atmosphere.physics.turbulence.vreman import (
     VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t as _vreman_nu_t_core)
 from legoesm.atmosphere.physics.turbulence.amd import (
@@ -935,20 +936,6 @@ def vertical_K_diffusion_w(
         flux_full[..., 1:] - flux_full[..., :-1]) / (rho_iface * dz_half)
     pad_axes = ((0, 0),) * (tend_interior.ndim - 1)
     return jnp.pad(tend_interior, (*pad_axes, (1, 1)))         # (..., nlev+1)
-
-
-def safe_sqrt_strain(strain_mag_sq: jax.Array) -> jax.Array:
-    """``sqrt(strain_mag_sq)`` with AD-safe ``d/dx sqrt(0) = 0``.
-
-    Forward: zero where input is zero, ``sqrt(input)`` elsewhere
-    (preserves bit-exact zero on the rest state). Backward:
-    evaluates the gradient at a safe positive argument so
-    ``1/(2*sqrt)`` stays finite, then masks the zero-strain
-    contribution. Mirrors the double-where trick in
-    :func:`legoesm.core._smagorinsky_visc.compute_smagorinsky_ah_2d`.
-    """
-    safe = jnp.where(strain_mag_sq > 0.0, strain_mag_sq, 1.0)
-    return jnp.where(strain_mag_sq > 0.0, jnp.sqrt(safe), 0.0)
 
 
 def sgs_brunt_vaisala_sq(
