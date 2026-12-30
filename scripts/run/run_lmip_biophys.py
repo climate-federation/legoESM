@@ -245,6 +245,9 @@ _VAR_META = {
                        "standard_name": "surface_temperature"},
     "T_soil_top":     {"long_name": "top soil-layer temperature", "units": "K",
                        "standard_name": "soil_temperature"},
+    "sunlit":         {"long_name": "hours with sunlight", "units": "1"},
+    "respiration_warmth": {"long_name": "temperature factor of the plants' maintenance respiration, from the ground", "units": "1"},
+    "respiration_warmth_sunlit": {"long_name": "the same in hours with sunlight, 0 in the dark", "units": "1"},
     "theta_soil_top": {"long_name": "top soil-layer volumetric water content",
                        "units": "m3 m-3",
                        "standard_name": "volume_fraction_of_condensed_water_in_soil"},
@@ -726,6 +729,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         "runoff": resp.freshwater_flux,
         "precip": forcing_t.precip_total,
         "T_air": forcing_t.T_lowest, "sw_down": forcing_t.sw_down,
+        "sunlit": jnp.where(forcing_t.sw_down > 0.0, 1.0, 0.0),
         "LAI": lai_diag,
         "GPP": gpp_day,
         "ET": et_mmday,
@@ -736,6 +740,8 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
     }
     if is_multilayer:
         values["T_soil_top"] = new_state.T_soil[:, 0]
+        values["respiration_warmth"] = jnp.exp(cfg.carbon.Q10_exp * (new_state.T_soil[:, 0] - cfg.carbon.T_ref_ra))
+        values["respiration_warmth_sunlit"] = values["sunlit"] * values["respiration_warmth"]
         values["theta_soil_top"] = new_state.theta_soil[:, 0]
         values["snow_depth"] = new_state.snow_depth
         dz = make_soil_grid(cfg.soil_grid).dz
@@ -743,7 +749,7 @@ def physics_step(step_fn, is_multilayer, state, forcing_t, cfg, dt, lat,
         values["water_storage"] = total_water_storage(new_state, dz)
         values["runoff_surface"] = new_state.runoff_surface
     else:
-        values["T_soil_top"] = zeros
+        values["T_soil_top"] = values["respiration_warmth"] = values["respiration_warmth_sunlit"] = zeros
         values["theta_soil_top"] = zeros
         values["snow_depth"] = zeros
         values["soil_water"] = values["water_storage"] = values["runoff_surface"] = zeros

@@ -67,6 +67,8 @@ class World:
         self.failing = {}
     def forcing(self, year, places):
         return (100. + 10. * (year - 2000) + np.arange(N)[places] / 10)[None] * np.ones((4, 1))     # unique per place-year
+    def climate(self):
+        return np.cos(np.arange(1., N + 1)[:, None] * np.arange(1, 4))
     def january(self, year, places):
         return (np.zeros(len(places)), 50. + np.arange(N, dtype=float)[places]), None
     def batch(self, years, forcings, places, frozen_fraction):
@@ -78,20 +80,22 @@ class World:
 def compiled_anew():
     """The gradient of the misfit under the land model of this test.  The lambda is what makes it new: two
     Equinox wrappers of one function count as the same and would reuse the program of another test's land model."""
-    return eqx.filter_jit(eqx.filter_value_and_grad(lambda *a: T.misfit(*a), has_aux=True))
+    return eqx.filter_jit(eqx.filter_value_and_grad(lambda *a: T.misfit_in_a_row(*a), has_aux=True))
 
 
 @pytest.fixture
 def cfg(monkeypatch):
     world = World(None)
     monkeypatch.setattr(T, 'Experiment', lambda cfg: world)
+    for steps in ('hourly', 'daily'):
+        monkeypatch.setitem(T.STEPS, steps, lambda cfg: world)
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     monkeypatch.setattr(T, 'run_year', eqx.filter_jit(leaf_balance))
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
     monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
-    return dict(first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
+    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world,
                 streams=dict(LAI=1., biomass=1.))
 
@@ -101,33 +105,40 @@ def rows(out):
 
 
 def test_network_starts_at_the_defaults_and_stays_inside_bounds():
-    x = T.static_predictors(jnp.linspace(-1.5, 1.5, 9), jnp.linspace(0., 6., 9), jnp.arange(9) % 2, 2)
-    net = T.init_network(x.shape[1], key=jax.random.PRNGKey(4))
-    values = T.place_values(net, net, x)
+    kind = np.array([2, 4, 7, 9, 12, 14, 15, 16, 3])
+    x = T.static_predictors(jnp.linspace(-1.5, 1.5, 9), jnp.linspace(0., 6., 9), kind, 17)
+    net, default = T.init_network(x.shape[1], 16, key=jax.random.PRNGKey(4)), T.plant_defaults(kind)
+    values = T.place_values(net, net, x, default)
+    leaves = dict(leaf_lifespan=[3.3092, 1.4025, 1.1, 1.3233, 1.1, 1.1, 1.1, 1.1, 1.1], LCMA=1 / np.array([.01, .019, .0308, .01798, .04024, .03846, .035, .05, .02018]))      # leaf_long and slatop of clm5_params.c171117
     for name, v in values['parameters'].items():
-        np.testing.assert_allclose(v, getattr(T.CarbonConfig(), name), rtol=1e-14)
-    assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values)) < 1e-25
-    moved = T.place_values(jax.tree.map(lambda a: 1.5 * a, net), net, x)
+        np.testing.assert_allclose(v, leaves.get(name, getattr(T.CarbonConfig(), name)), rtol=1e-13)
+    assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values, default)) < 1e-25
+    moved = T.place_values(jax.tree.map(lambda a: 1.5 * a, net), net, x, default)
     for name, v in moved['parameters'].items():
         lo, hi = T.__param_spec__['CarbonConfig']['params'][name]['bounds']
         assert np.all((v >= lo) & (v <= hi)) and np.ptp(v) > 0
     # The same step away from the default costs more where the table values are well known, and less for wood.
-    step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}))
-    for name, width in (('LCMA', 1.), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
+    step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}, default))
+    for name, width in (('tor_root', 1.), ('LCMA', .35), ('leaf_lifespan', .35), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
         np.testing.assert_allclose(step('parameters', name, values['parameters'][name] * np.exp(.1)), (.1 / width) ** 2, rtol=1e-9)
     np.testing.assert_allclose([step('initial', 'C_wood', jnp.full(9, .1)), step('initial', 'C_fol', jnp.full(9, .1))], [.05 ** 2, .1 ** 2], rtol=1e-9)
     # Every layer receives a gradient although all outputs are still at the defaults.
-    grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x))))(net)
+    grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x, default))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
+    # Leaf life starts close to its lower limit in most plants; the network must still be able to move it, and nothing else with it.
+    life = jax.grad(lambda delta: jnp.sum(T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta, default)['parameters']['leaf_lifespan']))(jnp.zeros((9, len(T.PARAMETERS + T.INITIAL_POOLS))))
+    (lo, hi), v, column = T.__param_spec__['CarbonConfig']['params']['leaf_lifespan']['bounds'], values['parameters']['leaf_lifespan'], T.PARAMETERS.index('leaf_lifespan')
+    np.testing.assert_allclose(life[:, column], (v - lo) * (hi - v) / (hi - lo), rtol=1e-9)
+    assert life[:, column].min() > .04 and np.all(np.delete(life, column, axis=1) == 0)                             # [years] per unit of the network's output
 
 
 def test_a_run_reads_the_file_that_the_fit_writes(tmp_path):
     world, default = World(None), T.CarbonConfig()
-    x = T.static_predictors(world.lat, world.lon, jnp.asarray(world.pft), world.n_pft)
-    start = T.init_network(x.shape[1], key=jax.random.PRNGKey(4))
+    x = T.predictors(world, world.climate(), np.arange(N), world.pft)
+    start = T.init_network(x.shape[1], 32, key=jax.random.PRNGKey(4))
     fitted = jax.tree.map(lambda a: 1.5 * a, start)
-    T.save_parameters(tmp_path / 'parameters.npz', world, fitted, start, 7, np.arange(3))
-    values, degrees = T.place_values(fitted, start, x)['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
+    T.save_parameters(tmp_path / 'parameters.npz', world, world.climate(), fitted, start, 7, np.arange(3))
+    values, degrees = T.place_values(fitted, start, x, T.plant_defaults(world.pft))['parameters'], [np.rad2deg(np.asarray(v)) for v in (world.lat, world.lon)]
     fixed, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees)
     yearly, _ = with_fitted_parameters(default, tmp_path / 'parameters.npz', *degrees, main_type=np.stack([world.pft, 0 * world.pft]))
     for name in T.PARAMETERS:
@@ -154,8 +165,10 @@ def test_hand_on_gives_the_end_to_the_next_year_but_not_from_a_left_out_place():
         np.testing.assert_array_equal(starts[y]['a'], [y, y])
 
 
-def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, monkeypatch):
-    """Chain rule through network, repetition over series and first-year pools, against one direct gradient."""
+@pytest.mark.parametrize('steps, series, pieces', [('hourly', 2, [[0], [2]]), ('daily', 1, [[0, 1, 2, 3, 4]])])
+def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, monkeypatch, steps, series, pieces):
+    """Chain rule through network, years in a row, repetition over series and first-year pools, against one direct gradient;
+    and in hourly steps every end of a year becomes the next one's start."""
     world, seen = cfg['world'], {}
     class Spy:
         def __init__(self, tx): self.tx = tx
@@ -166,18 +179,19 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     monkeypatch.setattr(T.optax, 'chain', lambda *a: Spy(chain(*a)))
     init = T.init_network
     calls = []                                                    # start away from the defaults, so the prior pulls too
-    def moved(n_input, *, key):
-        calls.append(key); return init(n_input, key=key)
+    def moved(n_input, width, *, key):
+        calls.append(key); return init(n_input, width, key=key)
     monkeypatch.setattr(T, 'init_network', moved)
     values_of = T.place_values
     away = lambda net: jax.tree.map(lambda a: 1.2 * a, net)
-    monkeypatch.setattr(T, 'place_values', lambda net, reference, x: values_of(away(net), reference, x))
+    monkeypatch.setattr(T, 'place_values', lambda net, reference, x, default: values_of(away(net), reference, x, default))
     streams = dict(LAI=1., biomass=1., TROPOMI=.5, gpp_fluxnet=2., et_fluxnet=1., GRACE=3.)
-    T.train({**cfg, 'updates': 1, 'streams': streams}, tmp_path)
+    T.train({**cfg, 'updates': 1, 'streams': streams, 'steps': steps, 'series': series}, tmp_path)
     places = T.training_places(cfg, world); n = len(places)
-    x = T.static_predictors(world.lat[places], world.lon[places], jnp.asarray(world.pft[places]), 2)
-    ref = init(x.shape[1], key=jax.random.PRNGKey(3)); assert len(calls) == 1
-    assert float(T.prior(T.place_values(ref, ref, x))) > 1e-4
+    handed_on = T.load_checkpoint(_template({**cfg, 'steps': steps}, places), tmp_path / 'latest.eqx')[2]
+    x, default = T.predictors(world, world.climate(), places, world.pft[places]), T.plant_defaults(world.pft[places])
+    ref = init(x.shape[1], 32, key=jax.random.PRNGKey(3)); assert len(calls) == 2                     # the fit's and the template's
+    assert float(T.prior(T.place_values(ref, ref, x, default), default)) > 1e-4
     observed, towers_ok, light = observations(None, None, range(2001, 2006), places)
     field = dict(LAI='LAI', biomass='biomass', TROPOMI='GPP', gpp_fluxnet='GPP', et_fluxnet='ET', GRACE='TWS')
     target, each, var = {}, {}, {}
@@ -189,23 +203,31 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
         mean = np.nansum(target[k] * w) / w.sum()
         var[k] = np.nansum((target[k] - mean) ** 2 * w) / w.sum() * w.sum() / 5            # per value of an average year
     assert 0 < np.isfinite(target['gpp_fluxnet']).sum() < np.isfinite(observed['gpp_fluxnet']).sum()
-    def direct(net):
-        values, total = T.place_values(net, ref, x), .01 * T.prior(T.place_values(net, ref, x))
-        for y in T.series_years(0, 2, 5):
+    def direct(net, ends=None):
+        values, total = T.place_values(net, ref, x, default), .01 * T.prior(T.place_values(net, ref, x, default), default)
+        for y in np.concatenate(pieces):
             v = values if y == 0 else {**values, 'initial': {k: jnp.zeros(n) for k in values['initial']}}
-            start = T.start_from_biomass(world.january(2001 + y, places)[0], observed['biomass'][0, 0], world.woody[places])
-            model = leaf_balance(v, world.batch([2001 + y], [world.forcing(2001 + y, places)], places, None), start)[0]
+            if y in [p[0] for p in pieces]:
+                start = T.start_from_biomass(world.january(2001 + y, places)[0], observed['biomass'][0, 0], world.woody[places])
+            model, _, start = leaf_balance(v, world.batch([2001 + y], [world.forcing(2001 + y, places)], places, None), start)
+            if ends is not None:
+                ends[y] = start
             for k, o in target.items():
                 here, seen = model[field[k]], np.isfinite(o[y])
                 if k == 'GRACE':
                     here = here - jnp.sum(here * seen, axis=0) / max(seen[:, 0].sum(), 1)  # the same months at every place
                 if k == 'TROPOMI':
                     here = here * light[y]
-                total += streams[k] * jnp.sum(jnp.where(seen, here - jnp.nan_to_num(o[y]), 0.) ** 2 * each[k]) / var[k] / 2
+                total += streams[k] * jnp.sum(jnp.where(seen, here - jnp.nan_to_num(o[y]), 0.) ** 2 * each[k]) / var[k] / sum(map(len, pieces))
         return total
     want = eqx.filter_grad(direct)(ref)
     for a, b in zip(jax.tree.leaves(seen['g']), jax.tree.leaves(want), strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-13)
+    direct(ref, ends := {})
+    assert len(handed_on) == (5 if steps == 'hourly' else 1)
+    for y in ends if steps == 'hourly' else ():
+        for a, b in zip(handed_on[y + 1], ends[y], strict=True):
+            np.testing.assert_allclose(a, b, rtol=1e-12)
 
 
 def test_interrupted_fit_ends_bit_identical_and_lowers_the_misfit(cfg, tmp_path, monkeypatch):
@@ -257,10 +279,12 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     assert not (tmp_path / 'latest.eqx').exists()
 
 
-@pytest.mark.parametrize('kind', ['failed', 'nan', 'steep'])
-def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind):
-    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit."""
-    monkeypatch.setattr(T, 'FAILED_SHARE', .05)
+@pytest.mark.parametrize('kind, steps', [('failed', 'hourly'), ('nan', 'hourly'), ('steep', 'hourly'), ('failed', 'daily'), ('nan', 'daily'), ('steep', 'daily')])
+def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind, steps):
+    """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit.
+    With years in a row the place is left out in all of them."""
+    monkeypatch.setattr(T, 'FAILED_SHARE', .06)
+    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1}
     world = cfg['world']; places = T.training_places(cfg, world); victims = [7, 9] if kind == 'steep' else [7]
     marks = world.forcing(2003, places)[0, victims]
     if kind != 'failed':
@@ -273,15 +297,15 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
         monkeypatch.setattr(T, 'forward_year', balance)
     world.failing = {(float(x), 0): 1. + i for i, x in enumerate(marks)}
     T.train({**cfg, 'updates': 1}, tmp_path / 'a')
-    assert rows(tmp_path / 'a')[0]['left_out'] == [[2003, int(places[v])] for v in victims]
+    assert rows(tmp_path / 'a')[0]['left_out'] == [[y, int(places[v])] for v in victims for y in ([2003] if steps == 'hourly' else range(2001, 2006))]
     # The same fit with those place-years weighted zero: their misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
-    def unobserved(values, batch, start, target, weight, light):
-        weight = {k: np.where(np.isin(np.asarray(batch.forcing[0]), marks), 0., w) for k, w in weight.items()}
-        return real(values, batch, start, target, weight, light)
+    def unobserved(values, rows, start):
+        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for batch, *_ in rows], axis=0)
+        return real(values, [(batch, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for batch, target, weight, light in rows], start)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in 'ab')
@@ -294,7 +318,7 @@ def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit(
     """Pools count in the first year only; a place with little misfit left is measured by the mean one,
     to which a place that is left out already (NaN) adds nothing."""
     rng, n = np.random.default_rng(0), len(T.PARAMETERS + T.INITIAL_POOLS)
-    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta),
+    values, chain = jax.vjp(lambda delta: T.place_values(((), lambda x: x), ((), jnp.zeros_like), delta, T.plant_defaults(np.arange(1, 9))),
                             jnp.asarray(rng.normal(size=(8, n))))                    # the network's output itself
     slopes = jax.tree.map(lambda v: rng.normal(size=8), values)
     is_first, misfit = np.repeat([True, False], 4), np.array([1., 2., 3., 1e-9, 1., 2., 3., np.nan])
@@ -314,10 +338,10 @@ def test_too_many_failures_stop_the_fit_and_keep_the_last_checkpoint(cfg, tmp_pa
 
 
 def _template(cfg, places):
-    x = T.static_predictors(cfg['world'].lat[places], cfg['world'].lon[places], jnp.asarray(cfg['world'].pft[places]), 2)
-    net = T.init_network(x.shape[1], key=jax.random.PRNGKey(cfg['seed']))
+    x = T.predictors(cfg['world'], cfg['world'].climate(), places, cfg['world'].pft[places])
+    net = T.init_network(x.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
     adam = T.optax.chain(T.optax.clip_by_global_norm(1.), T.optax.adam(T.optax.cosine_decay_schedule(.01, 6), b1=.5))
-    return (net, adam.init(eqx.filter(net, eqx.is_array)), [cfg['world'].january(y, places)[0] for y in range(2001, 2006)],
+    return (net, adam.init(eqx.filter(net, eqx.is_array)), [cfg['world'].january(y, places)[0] for y in T.start_years(cfg)],
             np.asarray(0), np.arange(32, dtype=np.uint8))
 
 
@@ -412,9 +436,14 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     import yaml
     path = ROOT / 'config/lmip/gcb2026_leaf_area_fit.yaml'
     cfg = T.load_fit_config(path)
+    assert T.load_config(ROOT / cfg['lmip_config']).land_frac_min == 1e-12       # above the 7e-20 that rounding leaves in an ocean cell, below any real share (from 1e-7)
     assert cfg['held_out_from'] == 2020 and cfg['series'] == 5
     assert set(cfg['streams']) == set(T.COMPARED) - {'ET'}                       # the GLEAM product is for scores only
-    for broken in ({**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
+    daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
+    assert set(daily['streams']) == {'LAI', 'biomass', 'TROPOMI', 'gpp_fluxnet'}
+    differ = {'steps', 'streams', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
+    assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
+    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
         with pytest.raises(ValueError):
             T.load_fit_config(tmp_path / 'c.yaml')
@@ -555,15 +584,28 @@ def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch
             read['biomass'].value[9] = read['yield'].value[4] = np.nan
         return read
     monkeypatch.setattr(T, 'driver_months', lambda cfg, ex: (month, np.arange(20) != 9))
-    got, towers_ok, light = T.load_observed(dict(held_out_from=2004), None, [2002, 2003, 2004], np.array([4, 9]))
+    warmth, cover = np.full((2, 12, 20), 280.), np.zeros((20, 17))              # mean of two years: place 4 is frozen in January, 9 has conifers and one warm month
+    warmth[0, 0, 4], warmth[1, 6, 9], cover[9, 1:3] = 260., 300., .2
+    ex = NS(weather_months=lambda: (warmth, None), gsd=NS(pft_frac=cover[None]))
+    got, towers_ok, light = T.load_observed(dict(held_out_from=2004), ex, [2002, 2003, 2004], np.array([4, 9]))
+    leaves = np.isfinite(got['LAI'])
+    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
     first = 1e6 * names.index('yield') + 100 * 200307
     assert light.shape == (3, 12, 2) and light[1, 6].tolist() == [0., first + 9] and light[1, 7].tolist() == [first + 104, first + 109]     # 0 where it saw nothing
     assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False]
     for i, k in enumerate(names):
         if k in ('LAI', 'ET', 'gpp_fluxnet', 'et_fluxnet', 'TROPOMI'):
-            assert got[k].shape == (3, 12, 2) and got[k][2, 2].tolist() == [1e6 * i + 20040304, 1e6 * i + 20040309]
+            assert got[k].shape == (3, 12, 2) and got[k][2, 6].tolist() == [1e6 * i + 20040704, 1e6 * i + 20040709]
     i = 1e6 * names.index('biomass')                              # July, mean of the training years only, all of them needed
     assert got['biomass'].shape == (3, 1, 2) and got['biomass'][2, 0, 0] == i + 100 * (200207 + 200307) / 2 + 4 and np.isnan(got['biomass'][:, 0, 1]).all()
+
+
+def test_leaf_area_counts_where_the_satellite_sees_leaves():
+    """Columns: birch, a third conifers, just below the limit of conifers, larch; months at -1, 1, 9 and 11 degrees."""
+    cover = np.zeros((4, 17))
+    cover[0, 8], cover[1, [1, 2]], cover[2, [1, 2]], cover[3, 3] = 1., [.11, .22], [.1, .19], 1.
+    warmth = T.constants.T_freeze + np.array([-1., 1., 9., 11.])[:, None] * np.ones(4)
+    assert T.leaves_seen(warmth, cover).T.tolist() == [[False, True, True, True], [False, False, False, True], [False, True, True, True], [False, True, True, True]]
 
 
 def test_water_storage_loses_its_trend_and_the_mean_of_each_year():
@@ -699,7 +741,8 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc',
+             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -709,10 +752,177 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_file=str(tmp_path / 'tropomi.nc'),
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
-               harvest_file=str(tmp_path / 'harvest.nc'), first_year=2001, held_out_from=2002)
+               harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002,
+               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')])
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')
         seen.append(T.identity(cfg).tobytes())
     assert len(set(seen)) == len(names) + 1
     assert T.identity(cfg).tobytes() == seen[-1]
+
+
+def daily_world(tmp_path):
+    """An experiment in daily steps at five of eight columns (one without plants), whose hourly run used other leaf traits than the default."""
+    import hashlib
+    import xarray as xr
+    from legoesm.land.carbon import CarbonConfig
+    from legoesm.land.carbon.fire import clm5_fire_params
+    rng, n, place = np.random.default_rng(0), 8, np.array([1, 2, 4, 5, 6])
+    ex = object.__new__(T.DailyExperiment)
+    ex.crowding = rng.uniform(-.4, 1.5, (12, n))
+    south_north, west_east = np.array([-20., 60.]), np.array([0., 90., 180., 270.])
+    ex.n, ex.lat, ex.lon = n, jnp.deg2rad(np.repeat(south_north, 4)), jnp.deg2rad(np.tile(west_east, 2))
+    ex.vegetated, ex.cover = np.isin(np.arange(n), place), np.where(np.arange(n) == 5, 0., 1.)
+    ex.cfg = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003)
+    fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
+    ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', fire=fire)), np.full(n, .02), {y: np.where(np.arange(12)[:, None] == y - 1995, .1, 0.) * np.ones(n) for y in (2001, 2002)}
+    np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5))
+    shape, factor = (365, 2, 4), lambda kelvin: np.exp(CarbonConfig().Q10_exp * (kelvin - CarbonConfig().T_ref_ra))
+    light = np.full(shape, .6)
+    light[0, 0, 1], light[1, 0, 1] = 0., 1.                                  # a day without sun and one without night
+    stamp = hashlib.md5((tmp_path / 'run.npz').read_bytes()).hexdigest()
+    for year in (2002, 2001):
+        run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
+                   respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
+        xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()} | dict(n_steps=('time', np.full(365, 24.))), coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
+                   attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
+    pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
+    return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
+
+
+def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path):
+    import xarray as xr
+    ex, place, run, _ = daily_world(tmp_path)
+    potential, light, ground, rain = ex.forcing(2001, place)
+    capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
+    absorbed, crowding = -np.expm1(-.5 * run['LAI']), np.repeat(ex.crowding[:, place], T.observations.DAYS_IN_MONTH, axis=0)
+    np.testing.assert_allclose(potential * absorbed / (1 + crowding * absorbed) * capacity ** .65 * slope ** .08, run['GPP'], rtol=1e-6)
+    np.testing.assert_array_equal(light, run['sunlit'])
+    np.testing.assert_allclose(ground[2:], np.array([300., 290.])[None, :, None] * np.ones((363, 2, 5)), rtol=1e-12)
+    np.testing.assert_allclose(ground[:2, :, 0], [[290., 290.], [300., 300.]], rtol=1e-12)                          # without sun or night both parts have the day's
+    assert rain.shape == (365, 5) and np.all(potential[:, 3] == 0) and np.all(np.delete(potential, 3, 1) > 0)       # the fourth place has no plants
+    with open(tmp_path / 'run.npz', 'ab') as f: f.write(b' ')
+    with pytest.raises(ValueError, match='not the one that the run of 2001 used'):
+        ex.forcing(2001, place)
+    other = xr.load_dataset(tmp_path / 'lmip_biophys.daily.2002.nc')
+    for wrong in (dict(), dict(year_label='2003', tape_average='inst'), dict(year_label='2003', dt=1800.)):          # another year, moments, half of the hours
+        other.assign_attrs(wrong).to_netcdf(tmp_path / 'lmip_biophys.daily.2003.nc')
+        with pytest.raises(ValueError, match='not the means of all of 2003'):
+            ex.forcing(2003, place)
+    ex.lon = ex.lon[::-1]
+    with pytest.raises(ValueError, match='on the grid of the fit'):
+        ex.forcing(2001, place)
+
+
+def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(tmp_path):
+    """Means of the training years, leaf area of the plant-covered part; a pair that differs in anything else in one year is refused."""
+    import xarray as xr
+    from legoesm.land.carbon.daily_year import leaf_crowding
+    ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
+    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 5, 6))                       # 5: a main plant type that covers nothing
+    lai, gpp = rng.uniform(.3, 3., shape[1:]) * ex.cover, rng.uniform(1., 5., shape)
+    runs = {'once': (gpp, lai), 'twice': (gpp * rng.uniform(1., 1.6, shape), 2 * lai)}
+    for name, (g, a) in runs.items():
+        (tmp_path / name).mkdir()
+        for k, year in enumerate((2001, 2002)):
+            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), T_air=(('time', 'lat', 'lon'), np.full((12, 2, 4), 280. + k)),
+                            precip=(('time', 'lat', 'lon'), np.full((12, 2, 4), 2e-5)), n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
+                       coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+                       attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f'/{name}/fit.npz md5 0a1b')).to_netcdf(tmp_path / name / f'lmip_biophys.monthly.{year}.nc')
+    ex.cfg = {**ex.cfg, 'leaf_area_runs': [str(tmp_path / name) for name in runs]}
+    found, plants = ex.leaf_crowding(), np.arange(8) != 5
+    want = leaf_crowding(gpp.mean(0), lai / .8, runs['twice'][0].mean(0), 2 * lai / .8)
+    np.testing.assert_allclose(found[:, plants], np.asarray(want)[:, plants], rtol=1e-12)
+    assert found.shape == (12, 8) and np.all(found[:, 5] == 0) and (abs(found) > .1).mean() > .5
+    once, twice = ex.cfg['leaf_area_runs']
+    ex.cfg['leaf_area_runs'] = [twice, once]
+    with pytest.raises(ValueError, match='first of the run with fewer leaves'):
+        ex.leaf_crowding()
+    ex.cfg['leaf_area_runs'] = [once, twice]
+    paths = [tmp_path / f'twice/lmip_biophys.monthly.{year}.nc' for year in (2001, 2002)]
+    before, whole = (xr.load_dataset(path) for path in paths)
+    path = paths[1]
+    for other in (whole.assign_attrs(carbon_parameters='/twice/fit.npz md5 2c3d'), whole.assign_attrs(burned_area='none'), whole.assign(T_air=before.T_air)):
+        other.to_netcdf(path)
+        with pytest.raises(ValueError, match='same weather, settings and carbon parameters in 2002'):
+            ex.leaf_crowding()
+    whole.assign(GPP=whole.GPP.where((whole.lat > 0) | (whole.lon != 90.))).to_netcdf(path)                                    # nothing at a place with plants
+    with pytest.raises(ValueError, match='of every place are needed'):
+        ex.leaf_crowding()
+
+
+def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(tmp_path):
+    import xarray as xr
+    ex = object.__new__(T.Experiment)
+    ex.cfg, ex.n, ex.vegetated = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003), 8, np.arange(8) != 3
+    ex.lat, ex.lon = jnp.deg2rad(np.repeat([-20., 60.], 4)), jnp.deg2rad(np.tile([0., 90., 180., 270.], 2))
+    air, rain = np.random.default_rng(1).uniform(260., 300., (2, 12, 2, 4)), np.random.default_rng(2).uniform(1e-6, 1e-4, (2, 12, 2, 4))
+    for y in (2001, 2002):
+        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001]), n_steps=('time', 24. * np.asarray(T.observations.DAYS_IN_MONTH))), coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+                   attrs=dict(year_label=str(y), tape_average='mean', dt=3600., carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
+    warmth, water = ex.weather_months()
+    np.testing.assert_array_equal(warmth, air.reshape(2, 12, 8))
+    np.testing.assert_allclose(water, 86400. * rain.reshape(2, 12, 8), rtol=1e-12)                                  # mm a day
+    np.testing.assert_array_equal(ex.climate(), T.climate_predictors(warmth, water, ex.vegetated))
+
+
+def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
+    ex, place, _, start = daily_world(tmp_path)
+    batch = ex.batch([2001, 2002], [ex.forcing(y, place) for y in (2001, 2002)], place, None)
+    start = jax.tree.map(lambda a: jnp.concatenate((a, a)), start)
+    values = dict(parameters={k: jnp.full(10, float(getattr(T.CarbonConfig(), k))) for k in T.PARAMETERS},
+                  initial={k: jnp.where(jnp.arange(10) < 5, .2, 0.) for k in T.INITIAL_POOLS})
+    monthly, shares, (state, end) = T.run_year(values, batch, start)
+    assert state is None and set(monthly) == T.DAILY and monthly['LAI'].shape == monthly['GPP'].shape == (12, 10) and monthly['biomass'].shape == (1, 10)
+    assert all(np.all(np.asarray(v) == 0) for v in shares.values())
+    assert np.all(monthly['LAI'][0, [0, 1, 2, 4]] > monthly['LAI'][0, [5, 6, 7, 9]]) and np.all(np.asarray(monthly['LAI'])[:, [3, 8]] == 0)
+    one = T.run_year(jax.tree.map(lambda v: v[5:], values), ex.batch([2002], [ex.forcing(2002, place)], place, None), jax.tree.map(lambda a: a[5:], start))
+    np.testing.assert_allclose(one[0]['GPP'], monthly['GPP'][:, 5:], rtol=1e-12)                                    # years side by side do not touch each other
+    config = T.CarbonConfig()
+    before, after = start[1].C_wood[5:], end.C_wood[5:]
+    np.testing.assert_allclose(monthly['biomass'][0, 5:], T.wood_at_rest(before, after, config.tor_wood, 365., .02), rtol=1e-12)
+    observed = dict(LAI=1.3 * monthly['LAI'], biomass=.8 * monthly['biomass'], TROPOMI=.05 * monthly['GPP'].at[:6].set(jnp.nan))
+    weight, light = {k: jnp.full(10, w) for k, w in dict(LAI=1., biomass=1e-7, TROPOMI=30.).items()}, jnp.full((12, 10), .06)
+    # Two years in a row: the second begins where the first ended, and with those pools as they are.
+    rows = [(batch, observed, weight, light), (ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
+    misfit = eqx.filter_jit(T.misfit_in_a_row)
+    total, (each, _, ends) = misfit(values, rows, start)
+    np.testing.assert_allclose(total, sum(np.sum(e) for e in each.values()), rtol=1e-12)
+    assert all(e.shape == (2, 10) for e in each.values())
+    second = T.run_year({**values, 'initial': {k: jnp.zeros(10) for k in T.INITIAL_POOLS}}, rows[1][0], (state, end))[2]
+    np.testing.assert_allclose(ends[1][1].C_wood, second[1].C_wood, rtol=1e-12)
+    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
+        moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023
+        error = lambda h: float(misfit(moved(h), rows, start)[0])  # noqa: B023
+        slope = T.misfit_gradient(values, rows, start)[1][group][name]
+        assert np.all(np.asarray(slope)[[0, 1, 2, 4]] != 0)
+        np.testing.assert_allclose(slope.sum(), (error(1e-5) - error(-1e-5)) / 2e-5, rtol=1e-5)
+
+
+def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path):
+    """But not from one trained in other years or at other places, some of which would count as held out."""
+    T.train({**cfg, 'learning_rate': .03}, tmp_path / 'first')
+    again = {**cfg, 'updates': 1, 'learning_rate': 1e-12, 'start_network': str(tmp_path / 'first/network.eqx')}
+    T.train(again, tmp_path / 'second')
+    for other in (dict(seed=9), dict(held_out_from=2005)):
+        with pytest.raises(ValueError, match='trained in other years or at other places'):
+            T.train({**again, **other}, tmp_path / 'third')
+    a, b = (np.load(tmp_path / k / 'parameters.npz') for k in ('first', 'second'))
+    for k in T.PARAMETERS:
+        np.testing.assert_allclose(b[k], a[k], rtol=1e-7, err_msg=k)
+        assert np.abs(a[k] / getattr(T.CarbonConfig(), k) - 1).max() > 1e-3
+
+
+def test_climate_predictors_are_standardised_over_the_vegetated_columns():
+    season = np.cos(2 * np.pi * (np.arange(12) - 6.5) / 12)[:, None]
+    warmth = np.stack([T.constants.T_freeze + np.array([-10., 5., 25., 99.]) + np.array([20., 10., 1., 0.]) * season + d for d in (-1., 1.)])
+    rain = np.tile(np.array([1., 2., 8., 0.]) * (1. + np.array([0., .5, .9, 0.]) * season), (2, 1, 1))
+    x = T.climate_predictors(warmth, rain, np.array([True, True, True, False]))
+    assert x.shape == (4, 6) and np.isfinite(x).all()
+    np.testing.assert_allclose(x[:3].mean(0), 0., atol=1e-12)
+    np.testing.assert_allclose(x[:3].std(0), 1., rtol=1e-12)
+    assert np.all(np.diff(x[:3, [0, 1, 3, 5]], axis=0) > 0)              # warmer, milder winter, wetter, longer season from place to place
+    world = World(None)                                                    # and the network gets the climate of the place, beside its position and plant type
+    known = T.predictors(world, world.climate(), np.array([2, 5]), np.array([0, 1]))
+    np.testing.assert_array_equal(known, jnp.concatenate((T.static_predictors(world.lat[jnp.array([2, 5])], world.lon[jnp.array([2, 5])], jnp.array([0, 1]), 2), world.climate()[[2, 5]]), axis=1))
