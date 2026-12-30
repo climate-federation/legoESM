@@ -246,7 +246,7 @@
     "mass_rel_max": 1.5288089774272975e-15,
     "energy_rel_max": 4.4301831100295395e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=67ee3532f1",
+    "variant": "36x72L8 cfg=447b8b86dd",
     "energy_component_rel_max": [
      2.172650706051793e-12,
      4.4301831100295395e-08,
