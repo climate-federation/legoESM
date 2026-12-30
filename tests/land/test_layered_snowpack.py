@@ -17,6 +17,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
@@ -58,6 +59,15 @@ def _forcing(n, *, T_air, snow=0.0, rain=0.0, sw=50.0, lw=230.0, q=0.001, wind=4
 def _cfg(snow_scheme="layered", scheme=None, **kw):
     return MultiLayerLandConfig(surface_scheme=scheme or SimpleSEBConfig(),
                                 snow_scheme=snow_scheme, **kw)
+
+
+def _clm5_soil(cfg, n):
+    """``cfg`` with CLM5's soil water: peat over loam, supercooled water, limits by suction."""
+    levels = dict(pct_sand_levels=np.full((n, 10), 40.0), pct_clay_levels=np.full((n, 10), 20.0),
+                  organic=np.tile(np.linspace(100.0, 0.0, 10), (n, 1)), glacier_frac=np.zeros(n))
+    soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+    return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
+        enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
 
 
 def _state(cfg, n, *, T_soil, swe):
@@ -323,10 +333,11 @@ def test_insulation_bulk_vs_layered():
     assert top["layered"] > top["bulk"] + 5.0, top
 
 
-def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze():
+@pytest.mark.parametrize("clm5_soil", [False, True])
+def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze(clm5_soil):
     """d(SWE + soil + pond) = (P - evap - runoff) dt over cold snowfall, rain on
     snow and melt; snow_depth is the total pack water after every step."""
-    cfg = _cfg()
+    cfg = _clm5_soil(_cfg(), 2) if clm5_soil else _cfg()
     st = _state(cfg, 2, T_soil=271.0, swe=20.0)
     W0 = st.snow_depth + _soil_water(cfg, st)
     dt = 1800.0
@@ -354,7 +365,9 @@ def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze():
     ("two_leaf", True),
     ("two_leaf_implicit", False),
     ("two_leaf_implicit", True),
-    ("seb", True)])
+    ("seb", True),
+    ("two_leaf_implicit", "clm5_soil"),
+    ("seb", "clm5_soil")])
 def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     """Full land step, both surface schemes, through cold snowfall, rain on snow
     and a warm melt: pack enthalpy + soil energy change by exactly
@@ -362,8 +375,9 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     (snowfall, frost, rain in; sublimated ice, drainage out)."""
     two, implicit = scheme != "seb", scheme == "two_leaf_implicit"
     cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=implicit) if two else None)
-    cfg = cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft))
     n = 2
+    cfg = (_clm5_soil(cfg, n) if ft == "clm5_soil"
+           else cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft)))
     lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([0.3, 2.0])) if two else None
     s = _state(cfg, n, T_soil=270.0, swe=15.0)
     grid = make_soil_grid(cfg.soil_grid)
@@ -523,8 +537,9 @@ def test_moved_water_heat_conducts_and_closes():
             assert 0.0 < float(T1[0, 0] - T[0, 0]) < 0.3 * float(in_place[0, 0] - T[0, 0])
 
 
+@pytest.mark.parametrize("carrier", ["soil", "roots"])
 @pytest.mark.parametrize("T_top, T_below", [(300.0, 290.0), (290.0, 300.0), (TF - 4.0, TF + 6.0)])
-def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
+def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below, carrier):
     """1 kg/m2 moves from the fourth layer into the top one and back, across a step of
     10 K: nothing crossed the boundary, so the column's enthalpy stays (it changed by
     42 kJ/m2 while water took the temperature of its new layer), and the top layer goes
@@ -536,12 +551,36 @@ def test_water_moving_inside_the_column_makes_no_heat(T_top, T_below):
     hi = lo.at[0, 0].add(1e-3 / grid.dz[0]).at[0, 3].add(-1e-3 / grid.dz[3])
     E = lambda t, th: float(jnp.sum(soil_layer_enthalpy(t, th, grid.dz, hc, tc)))   # noqa: E731
     for old, new in ((lo, hi), (hi, lo)):
-        T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.zeros(1), jnp.zeros_like(T),
+        draw = RHO_W * grid.dz * (old - new) if carrier == "roots" else jnp.zeros_like(T)
+        T1, sensible, _ = add_moved_water_heat(T, old, new, jnp.zeros(1), draw,
                                             jnp.zeros(1), grid, hc, tc, 1800.0)
         assert float(sensible[0]) == pytest.approx(0.0, abs=1e-6)
         assert E(T1, new) - E(T, old) == pytest.approx(0.0, abs=1e-3)
         if new is hi and T_top > TF:
             assert (float(T1[0, 0]) - T_top) * (T_below - T_top) > 0.0
+
+
+def test_roots_turn_from_drawing_to_giving_smoothly():
+    """The top layer, 15 K above the third that gives 0.5 kg/m2, turns from giving to getting: the books
+    close on the way and the derivative of the heat that leaves does not jump (by 4188 x 15 J/kg if the
+    water took the temperature of its source at once)."""
+    _, _, _, hc, tc = _column_inputs(True)
+    grid = make_soil_grid(_PROD_GRID)
+    T = jnp.full((1, 10), 285.0).at[0, 0].set(300.0)
+    old = jnp.full_like(T, 0.2)
+
+    def step(d):
+        draw = jnp.zeros_like(T).at[0, 0].set(d).at[0, 2].set(0.5)
+        new = old - draw / (RHO_W * grid.dz)
+        return (new, *add_moved_water_heat(T, old, new, jnp.zeros(1), draw, jnp.zeros(1), grid, hc, tc, 1800.0))
+    for d in (-0.2, -1e-4, -3e-5, 0.0, 3e-5, 0.2):
+        new, T1, sensible, _ = step(d)
+        gained = float(jnp.sum(soil_layer_enthalpy(T1, new, grid.dz, hc, tc) - soil_layer_enthalpy(T, old, grid.dz, hc, tc)))
+        assert gained == pytest.approx(-constants.L_f * (0.5 + d) + float(sensible[0]), abs=1e-3)   # latent-ok: reference energy
+    slope = jax.grad(lambda d: step(d)[2][0])
+    jump = 4188.0 * 15.0
+    assert abs(float(slope(1e-9) - slope(-1e-9))) < 1e-3 * jump
+    assert abs(float(slope(1e-3) - slope(-1e-3))) > 0.5 * jump                  # both sides are there
 
 
 def test_water_crossing_the_boundary_brings_the_heat_of_its_layer():

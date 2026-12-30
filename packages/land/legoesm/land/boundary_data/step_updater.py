@@ -416,6 +416,30 @@ def apply_canopy_updater(pre: CanopyUpdaterInputs, theta_top: jnp.ndarray,
     return lp_filled, lp_filled.LAI
 
 
+def _update_seb(inputs, theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
+    """Return ``(LandSurfaceParams, lai_col)``: ``lai_col`` is the
+    PFT-weighted column LAI driving the albedo blend, useful as a
+    diagnostic in the scan body."""
+    lai_monthly, soil_color, glacier_col, covered_jnp, pft_years, years_jnp, bare_fb, lut_fc4, glac_bb = inputs
+    fracs = _cover_fracs_at_year(pft_years, years_jnp, year)       # (ncol, npft)
+    # PFT-weighted surface parameters at this year (public provider API; the
+    # CLM5 default table is data-independent, so XLA hoists it out of the loop).
+    base_lp = PFTParamProvider.from_defaults(fracs)()
+    # Fold the dominant-PFT C4 flag (from THIS year's cover) onto the SEB
+    # params so the big-leaf FvCB path runs the right pathway; from_defaults
+    # does not set fC4.
+    fc4_col = lut_fc4[jnp.argmax(fracs, axis=-1)]                   # (ncol,)
+    base_lp = base_lp._replace(fC4=fc4_col)
+    lai_m = interp_monthly(lai_monthly, doy)                       # (ncol, npft)
+    lai_col = jnp.sum(jnp.where(jnp.isfinite(lai_m), lai_m, 0.0) * fracs, axis=-1)
+    soil_bg = soil_albedo_broadband(soil_color, theta_top)
+    f_veg = 1.0 - jnp.exp(-0.5 * lai_col)
+    alb = base_lp.albedo_veg * f_veg + soil_bg * (1.0 - f_veg)
+    alb = jnp.where(glacier_col > 0.0, glac_bb, alb)
+    lp = base_lp._replace(albedo_veg=alb)
+    return gap_fill_tree(lp, bare_fb, covered_jnp), lai_col
+
+
 def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
                                   pft_root_params=None, plant_types=False):
     """Build a JAX-pure ``(theta_top, doy, year) -> (land_params, lai_col)``
@@ -456,7 +480,9 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
       - Glacier override (ice albedo + zero LAI) and surfdata-gap fill are
         applied with precomputed masks.
 
-    Returns a function ``(theta_top, doy, year) -> (land_params, lai_col)``:
+    Returns a function ``(theta_top, doy, year) -> (land_params, lai_col)``, a
+    ``jax.tree_util.Partial`` whose leaves are its per-column tables, so that it
+    can also be an argument of a compiled function:
     ``land_params`` has the same type as
     :func:`~legoesm.land.boundary_data.surface_data_to_land_params` for the
     given scheme; ``lai_col`` is the per-column LAI driving the albedo blend
@@ -475,14 +501,9 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
                                         plant_constants=surface_scheme.plant_constants,
                                         n_plant_types=surface_scheme.n_plant_types)
 
-        def _update_canopy(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
-            """Return ``(CanopyLandParams, lai_col)``: ``lai_col`` is the
-            per-column dominant-PFT LAI used in the params, useful as a
-            diagnostic in the scan body."""
-            return apply_canopy_updater(pre, theta_top, doy, year)
-
-        _update_canopy.canopy_updater_inputs = pre
-        return _update_canopy
+        update = jax.tree_util.Partial(apply_canopy_updater, pre)
+        update.canopy_updater_inputs = pre
+        return update
 
     # Ice-surface albedo pair: the calibrated override when supplied, else the
     # uncalibrated module default.  Resolved ONCE here (static Python floats, so
@@ -513,26 +534,5 @@ def make_step_land_params_updater(gsd, surface_scheme, *, glacier_alb=None,
     # forest->C4-grass transition flips the pathway with the fracs.
     lut_fc4 = jnp.asarray(np.asarray(pft_lookup_arrays()["fc4"]))       # (npft,)
 
-    def _update_seb(theta_top: jnp.ndarray, doy: jnp.ndarray, year: jnp.ndarray):
-        """Return ``(LandSurfaceParams, lai_col)``: ``lai_col`` is the
-        PFT-weighted column LAI driving the albedo blend, useful as a
-        diagnostic in the scan body."""
-        fracs = _cover_fracs_at_year(pft_years, years_jnp, year)       # (ncol, npft)
-        # PFT-weighted surface parameters at this year (public provider API; the
-        # CLM5 default table is data-independent, so XLA hoists it out of the loop).
-        base_lp = PFTParamProvider.from_defaults(fracs)()
-        # Fold the dominant-PFT C4 flag (from THIS year's cover) onto the SEB
-        # params so the big-leaf FvCB path runs the right pathway; from_defaults
-        # does not set fC4.
-        fc4_col = lut_fc4[jnp.argmax(fracs, axis=-1)]                   # (ncol,)
-        base_lp = base_lp._replace(fC4=fc4_col)
-        lai_m = interp_monthly(lai_monthly, doy)                       # (ncol, npft)
-        lai_col = jnp.sum(jnp.where(jnp.isfinite(lai_m), lai_m, 0.0) * fracs, axis=-1)
-        soil_bg = soil_albedo_broadband(soil_color, theta_top)
-        f_veg = 1.0 - jnp.exp(-0.5 * lai_col)
-        alb = base_lp.albedo_veg * f_veg + soil_bg * (1.0 - f_veg)
-        alb = jnp.where(glacier_col > 0.0, _glac_bb, alb)
-        lp = base_lp._replace(albedo_veg=alb)
-        return gap_fill_tree(lp, bare_fb, covered_jnp), lai_col
-
-    return _update_seb
+    return jax.tree_util.Partial(
+        _update_seb, (lai_monthly, soil_color, glacier_col, covered_jnp, pft_years, years_jnp, bare_fb, lut_fc4, _glac_bb))
