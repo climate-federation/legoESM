@@ -143,7 +143,7 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     assert a[-1] - a[0] > 5.0
     model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
     crossing = float((core.hc.dz / reference_sound_speed(core.hc)).min())
-    np.testing.assert_allclose(model._sound_substep_max(), limit * crossing, rtol=1e-6)
+    np.testing.assert_allclose(model._sound_substep_max, limit * crossing, rtol=1e-6)
     dt_max = cfg.n_acoustic_substeps * limit * crossing
     model.step(core.state0, 0.99 * dt_max)
     with pytest.raises(ValueError, match="sound substep"):
@@ -151,8 +151,10 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     # the implicit column needs no vertical limit; the horizontal one remains
     si = nh.SpectralCompressibleEulerModel(
         core.grid, core.hc, core.tm, cfg._replace(semi_implicit_acoustic=True))
-    assert si._sound_substep_max() > 5.0 * model._sound_substep_max()
-    assert np.isfinite(si._sound_substep_max())
+    assert si._sound_substep_max > 5.0 * model._sound_substep_max
+    assert np.isfinite(si._sound_substep_max)
+    # the check holds no traced work: step() runs inside an outer jit
+    jax.jit(lambda x: model.step(x, 0.5 * dt_max))(core.state0)
 
 
 @pytest.mark.parametrize("bad", [dict(sound_damping=-0.1),

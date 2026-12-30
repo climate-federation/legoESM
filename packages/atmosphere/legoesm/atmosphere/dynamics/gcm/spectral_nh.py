@@ -59,6 +59,11 @@ Time integration: split-explicit RK3.
     sound waves last longer.  Needs ``n_acoustic_substeps`` a multiple of 6.
     ``sound_damping`` adds the MPAS core's filter of sound waves to the sound
     loop (off by default; it takes acoustic energy and this core returns none).
+    Without it ws_rk3 over steep ground grows w alternating from level to level
+    (our mountain gap, T42, explicit vertical: blow-up after 6.75 h against
+    9.5 h for ssp_rk3, 11.75 h with the filter at 0.1; none of them is a clean
+    12 h run).  The filter costs balanced-flow accuracy at coarse resolution
+    (wind error at 10 min: +80 % at T10, +25 % at T21; under 1 % at 2 h).
 
 Tracer mass (#2641, RULE 0): conserved by construction, no fixer.  Measured
 with ``test_spectral_nh_tracer_mass_conservation.py`` (T21, 10 levels,
@@ -1532,6 +1537,9 @@ class SpectralCompressibleEulerModel:
                     f"error {_off:.3e} > {_tol:.1e}.  Build "
                     "z_s with band_limited_orography(grid, z_s, fraction).")
 
+        # once, outside any trace: step() may run inside an outer jit or scan
+        self._sound_substep_max = self._longest_sound_substep()
+
         # Warn if de-aliasing is off — the NH slow tendencies are
         # quadratic/cubic and alias without the Orszag 2/3 truncation.
         # This is the PRIMARY stabiliser (hyperdiff_coeff defaults to 0).
@@ -1545,7 +1553,7 @@ class SpectralCompressibleEulerModel:
                 stacklevel=2,
             )
 
-    def _sound_substep_max(self) -> float:
+    def _longest_sound_substep(self) -> float:
         """Longest stable sound substep [s] with the filter: the horizontal
         limit ``c_s dt_s K < 2`` of the shortest retained wave and, with
         explicit vertical acoustics, that of the thinnest layer.  Infinite
@@ -1572,7 +1580,7 @@ class SpectralCompressibleEulerModel:
             return
         # every scheme's longest stage is at most dt
         dt_s = float(dt) / self.config.n_acoustic_substeps
-        limit = self._sound_substep_max()
+        limit = self._sound_substep_max
         if dt_s > limit:
             raise ValueError(
                 f"spectral NH sound substep: {dt_s:.4g} s is longer than "
