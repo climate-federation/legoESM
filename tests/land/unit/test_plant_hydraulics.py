@@ -273,7 +273,8 @@ def test_rock_has_no_roots_as_in_clm5():
 
 def test_rock_stays_dry_under_plants_even_if_the_water_step_does_not_settle():
     """The whole land step with three plant types on CLM5's column, by day and by night, wet soil on
-    rock at 1, 3 and 50 m, two rounds for the water step: rock keeps its water to round-off."""
+    rock at 1, 3 and 50 m, two rounds for the water step: rock keeps its water to round-off, warm
+    and frozen."""
     from legoesm.land.clm_surface_map import with_clm5_bedrock
     from legoesm.land.multilayer_land import step_multilayer_land_with_diagnostics
     from legoesm.land.soil_grid import CLM5_GRID
@@ -284,15 +285,15 @@ def test_rock_stays_dry_under_plants_even_if_the_water_step_does_not_settle():
     cfg = with_clm5_bedrock(_clm5_soil(cfg, 3), dict(bedrock_depth=np.array([1.0, 3.0, 50.0])))
     cfg = cfg._replace(richards=cfg.richards._replace(max_iter=2))
     rock = cfg.thermal.bedrock
-    s = tpt._start(cfg, 293.0)
     lp = tpt._lp(3)._replace(saturated_area=jnp.full(3, 0.1), topographic_slope_deg=jnp.array([0.2, 2.0, 5.0]))
     rain = tpt._DAY._replace(precip_total=jnp.full(3, 2.0e-3))
     night = tpt._DAY._replace(sw_down=jnp.zeros(3), cos_zenith=jnp.zeros(3), precip_total=jnp.zeros(3))
     step = jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
         s, f, cfg, 1.0, 1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp))
-    drawn = 0.0
-    for f in (rain, rain, night, night):
-        new, _, _, so = step(s, f)
-        np.testing.assert_allclose(new.theta_soil[rock], s.theta_soil[rock], rtol=1e-12)
-        drawn, s = drawn + jnp.abs(so.LE_canopy).sum(), new
-    assert drawn > 1.0 and (s.theta_soil[~rock] > 0.05).all()
+    for T, weather in ((293.0, (rain, rain, night, night)), (250.0, (tpt._COLD,) * 3)):
+        s, drawn = tpt._start(cfg, T), 0.0
+        for f in weather:
+            new, _, _, so = step(s, f)
+            np.testing.assert_allclose(new.theta_soil[rock], s.theta_soil[rock], rtol=1e-12, err_msg=f"{T} K")
+            drawn, s = drawn + jnp.abs(so.LE_canopy).sum(), new
+        assert (drawn > 1.0 or T < 273.0) and (s.theta_soil[~rock] > 0.05).all()

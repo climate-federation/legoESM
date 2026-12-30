@@ -2199,6 +2199,9 @@ def _step_multilayer_land_impl(
         # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
         _liquid = jnp.minimum(theta, jnp.maximum(
             liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
+        if config.thermal.bedrock is not None:
+            # Rock's least liquid lies below the solver's dry floor: every frozen step would fill it up.
+            _liquid = jnp.where(config.thermal.bedrock, theta, _liquid)
         _from_ice = ice_drawn_by_evaporation(
             theta[:, 0], _liquid[:, 0], -flux_top * dt / dz[0], _richards.ice_smoothing)
         _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
