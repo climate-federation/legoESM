@@ -236,20 +236,23 @@ def volume_is_fixed(config, z_coord=None) -> bool:
     keeps ``h*S`` and ``h*T`` while the water stretches the column, and a
     virtual flux on top would count the same water twice.
     """
-    return (config.barotropic.barotropic_solver == "rigid_lid"
-            or config.prescribed_flow is not None
+    solver = getattr(getattr(config, "barotropic", config), "barotropic_solver")
+    return (solver == "rigid_lid" or getattr(config, "prescribed_flow", None) is not None
             or bool(getattr(z_coord, "linear_free_surface", False)))
 
 
-def refuse_water_under_a_volume_fixer(config) -> None:
-    """The conservation fixer drives the global volume back to its old value and
-    so deletes the water, and with it the freshening (#1484).  Called where water
-    arrives: the default closure also covers runs without any."""
-    if config.use_conservation_fixer and config.fix_volume:
-        raise ValueError(
-            "fresh water on a moving free surface is incompatible with "
-            "use_conservation_fixer=True + fix_volume=True: the fixer deletes "
-            "the volume the water brings.  Set fix_volume=False.")
+def fixer_config(config, freshwater, z_coord=None):
+    """The conservation fixer's config for a step that receives ``freshwater``.
+
+    Its volume target is the OLD volume, so it would delete the water, and the
+    freshening with it (#1484).  On a free surface the sea level is already set to
+    the old volume plus the water; the fixer then corrects heat and salt only.
+    """
+    if (freshwater is None or config.freshwater_closure == "none"
+            or volume_is_fixed(config, z_coord)
+            or not getattr(config, "fix_eta_drift", True)):
+        return config
+    return config._replace(fix_volume=False)
 
 
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):

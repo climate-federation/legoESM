@@ -283,16 +283,27 @@ class TestSaltMassConservation:
         assert abs(old[6] - old[7]) > got[7]
 
 
-    def test_a_volume_fixer_refuses_the_water_it_would_delete(self):
+    def test_the_volume_fixer_leaves_the_water(self, monkeypatch):
+        """It holds the OLD volume: left on, it deletes the rain and the freshening."""
         import jax.numpy as jnp
-        from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+        from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as core
         from legoesm.ocean.freshwater import FreshwaterForcing
         g, z, st, _, cfg = self._setup("virtual_salt_flux")
-        model = LatLonCGridOceanModel(g, z, cfg._replace(use_conservation_fixer=True, fix_volume=True))
+        cfg = cfg._replace(use_conservation_fixer=True, fix_volume=True, fix_salt=True, fix_heat=True)
         o = jnp.zeros(st.eta.data.shape)
-        model.step(st, 300.0)       # no water: nothing to refuse
-        with pytest.raises(ValueError, match="fix_volume=False"):
-            model.step(st, 300.0, freshwater=FreshwaterForcing(o + 4.0e-5, o, o, o))
+        w = g.area_T * st.land_mask.data
+
+        def run():
+            s1 = core.LatLonCGridOceanModel(g, z, cfg).step(
+                st, 300.0, freshwater=FreshwaterForcing(o + 4.0e-5, o, o, o))
+            return (float(jnp.sum(w * (s1.eta.data - st.eta.data)) / jnp.sum(w)),
+                    self._salt_mass(s1, cfg, g, z) - self._salt_mass(st, cfg, g, z))
+        rain = 4.0e-5 * 300.0 / cfg.rho_0
+        signal = 1e-3 * cfg.S_ref * 4.0e-5 * 300.0 * float(jnp.sum(w))
+        level, salt = run()
+        assert abs(level / rain - 1.0) < 1e-6 and abs(salt) < 1e-6 * signal
+        monkeypatch.setattr(core, "fixer_config", lambda config, *a: config)
+        assert abs(run()[0]) < 1e-6 * rain
 
     def test_linear_free_surface_still_dilutes(self):
         """Layers that do not follow the sea surface need the virtual flux."""
@@ -331,14 +342,12 @@ def test_mpas_keeps_salt_and_the_heat_of_the_rivers(closure, fixer):
     from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
     mesh, z = create_voronoi_mesh(2), create_ocean_z_star(4, H_max=400.0)
     st = rest_state_mpas_ocean(mesh, z)
+    # real_freshwater refuses a volume fixer; the default option ignores it here
     cfg = MPASOceanConfig(freshwater_closure=closure, use_conservation_fixer=fixer,
-                          fix_volume=False)
+                          fix_volume=closure == "virtual_salt_flux")
     o = jnp.zeros(mesh.nCells)
     fw = FreshwaterForcing(precip=o + 4.0e-5, evap=o + 1.0e-5, runoff=o + 2.0e-5, ice_fw=o)
     s1 = MPASOceanModel(mesh, z, cfg).step(st, 300.0, freshwater=fw)
-    if fixer and closure == "virtual_salt_flux":
-        with pytest.raises(ValueError, match="fix_volume=False"):
-            MPASOceanModel(mesh, z, cfg._replace(fix_volume=True)).step(st, 300.0, freshwater=fw)
     w = np.asarray(mesh.areaCell * st.land_mask.data)[:, None]
 
     def total(x, name):
@@ -351,6 +360,8 @@ def test_mpas_keeps_salt_and_the_heat_of_the_rivers(closure, fixer):
     assert rivers > 0
     np.testing.assert_allclose(total(s1, "T") - total(st, "T"), rivers, rtol=1e-3)
     assert abs(total(s1, "S") - total(st, "S")) < 1e-5 * cfg.S_ref * 5.0e-5 * volume
+    level = float((w[:, 0] * np.asarray(s1.eta.data - st.eta.data)).sum())
+    assert abs(level / (5.0e-5 * volume) - 1.0) < 1e-6
 
 
 def test_mpas_tendency_entrypoint_refuses_an_unknown_closure():

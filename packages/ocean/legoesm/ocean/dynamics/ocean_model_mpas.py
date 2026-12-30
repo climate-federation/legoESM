@@ -43,11 +43,11 @@ from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
 from legoesm.ocean.freshwater import (
     FreshwaterForcing,
+    fixer_config,
     freshwater_eta_tendency,
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
     refuse_multiprocess_eta_normalization,
-    refuse_water_under_a_volume_fixer,
     resolve_runoff_spread_arg,
 )
 from legoesm.ocean.mpas_config import (
@@ -1072,7 +1072,6 @@ class MPASOceanModel(IntegrationMixin):
                 raise NotImplementedError(
                     "MPASOceanModel takes fresh water through the layer "
                     "thickness, which a linear_free_surface coordinate holds fixed.")
-            refuse_water_under_a_volume_fixer(config)
             F_slow_eta = freshwater_eta_tendency(freshwater, config.rho_0) * mask
 
             # Global freshwater normalization: subtract the area-weighted
@@ -1452,7 +1451,7 @@ class MPASOceanModel(IntegrationMixin):
                 expected_dHeat = expected_dHeat_local
                 expected_dSalt = expected_dSalt_local
             state_new = mpas_ocean_conservation_fixer(
-                state_new, state, mesh, z_coord, config,
+                state_new, state, mesh, z_coord, fixer_config(config, freshwater),
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
                 owned_mask=owned_mask,

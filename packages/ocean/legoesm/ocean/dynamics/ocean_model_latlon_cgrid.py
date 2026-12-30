@@ -154,13 +154,13 @@ from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.freshwater import (
+    fixer_config,
     freshwater_eta_tendency,
     net_freshwater_flux,
     normalize_freshwater_net,
     normalized_virtual_salt_flux,
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
-    refuse_water_under_a_volume_fixer,
     resolve_runoff_spread_arg,
     runoff_spread_virtual_salt_tendency_3d,
     virtual_closure_temperature_twin,
@@ -4800,8 +4800,8 @@ class LatLonCGridOceanModel:
         # C-grid was missed, and it is reachable on either barotropic solver
         # with any explicit filter. fix_volume=False is safe for VOLUME (the
         # fixer mutates eta only inside that branch), so that stays allowed.
-        # virtual_salt_flux, the default, also covers runs without water; there
-        # the step refuses this pair when water arrives.
+        # virtual_salt_flux, the default, also covers runs without water: there
+        # the fixer leaves the volume alone when water arrives (fixer_config).
         if (config.freshwater_closure == "real_freshwater"
                 and getattr(config, "use_conservation_fixer", False)
                 and getattr(config, "fix_volume", True)):
@@ -8314,8 +8314,6 @@ class LatLonCGridOceanModel:
         F_slow_eta = None
         _F_fw_rate_now = None
         if freshwater is not None and _cfg_b.freshwater_closure != "none":
-            if not volume_is_fixed(_cfg_b, _zc):
-                refuse_water_under_a_volume_fixer(_cfg_b)
             F_slow_eta = freshwater_eta_tendency(
                 freshwater, _cfg_b.rho_0,
             ) * state.land_mask.data
@@ -12430,7 +12428,7 @@ class LatLonCGridOceanModel:
             _gains = self._fixer_global_gains(_fixer_columns, stored, _grid)
             # ``stored``: close in the dtype the last cast keeps
             state_new = ocean_conservation_fixer(
-                state_new, stored, _grid, _zc, _cfg_b,
+                state_new, stored, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1],
             )
 
@@ -17138,7 +17136,7 @@ class LatLonCGridOceanModel:
                         state.T.data.dtype))
             _gains = self._fixer_global_gains(_columns, state, _grid)
             state_ab2 = ocean_conservation_fixer(
-                state_ab2, state, _grid, _zc, _cfg_b,
+                state_ab2, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # Prescribed-flow lever: FINAL re-pin from state_expl (which carries
@@ -17853,7 +17851,7 @@ class LatLonCGridOceanModel:
                         naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
             _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b,
+                naa, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter on the NOW fields (plain RA — DINO, not
@@ -18240,7 +18238,7 @@ class LatLonCGridOceanModel:
                         naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
             _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b,
+                naa, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter -- identical to ``_leapfrog_step``. This IS
