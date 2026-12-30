@@ -14,7 +14,7 @@ from legoesm.land.multilayer_land import ice_drawn_by_evaporation, plant_water_l
 from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
-    SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, moisture_capacity,
+    SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, least_liquid, lift_beside_ice, moisture_capacity,
     psi_from_theta, theta_from_psi)
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
@@ -321,3 +321,52 @@ def test_plants_limits_are_per_layer_at_the_same_suctions():
     flat = root_zone_beta_soil(fc, root, wp[:, 0], fc[:, 0], 0.0, spatial=True)
     np.testing.assert_array_equal(flat[1], root_zone_beta_soil(
         fc, root, jnp.broadcast_to(wp[:, :1], (5, 10)), jnp.broadcast_to(fc[:, :1], (5, 10)), 0.0, spatial=True)[1])
+
+
+def _icy_columns(n=60, seed=5):
+    """Columns with some layers full or nearly so, a random part of their water frozen."""
+    rng, soil = np.random.default_rng(seed), _soil(ncol=n, seed=seed)
+    pores = np.asarray(soil.theta_sat)
+    water = pores * np.where(rng.random(pores.shape) < 0.8, rng.uniform(0.97, 1.0, pores.shape), rng.uniform(0.5, 1.0, pores.shape))
+    liquid = np.minimum(water, np.maximum(least_liquid(soil), water * rng.uniform(0.1, 1.1, pores.shape)))
+    return soil, jnp.asarray(liquid), jnp.asarray((water - liquid) * constants.rho_water / constants.rho_ice)
+
+
+def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
+    """SoilHydrologyMod.F90, LateralFlowPowerLaw, "excess water above saturation", line by line (hard
+    limit), water kept; the smooth default's difference on the ground per column, stored."""
+    soil, liquid, ice = _icy_columns()
+    dz, pores = np.asarray(GRID.dz) * 1e3, np.asarray(soil.theta_sat)
+    held = np.array(liquid) * dz                                                      # mm
+    least = np.maximum(0.01, least_liquid(soil))           # known difference: what cannot freeze stays
+    ground = np.zeros(60)
+    for c in range(60):
+        eff = np.maximum(least[c], pores[c] - np.minimum(pores[c], np.asarray(ice[c]))) * dz
+        for j in range(9, 0, -1):
+            xsi = max(held[c, j] - eff[j], 0.0)
+            held[c, j] = min(eff[j], held[c, j])
+            held[c, j - 1] += xsi
+        ground[c] = max(held[c, 0] - eff[0], 0.0)
+        held[c, 0] -= ground[c]
+    out, onto = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.0)
+    np.testing.assert_allclose(out * dz, held, atol=1e-10)
+    np.testing.assert_allclose(onto * 1e3, ground, atol=1e-10)
+    assert (ground > 1.0).sum() > 20 and (ground == 0.0).sum() == 5
+    smooth, up = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.1)
+    np.testing.assert_allclose((smooth * dz).sum(1) + up * 1e3, (np.asarray(liquid) * dz).sum(1), rtol=1e-13)
+    gap = np.asarray(up) * 1e3 - ground
+    stored = {0: -0.329873861, 18: -0.0128417764, 23: -1.66260028, 25: -0.108697233, 32: -0.774553681,
+              46: -0.201872019, 48: -2.05604081, 49: -0.0987331813, 56: -0.071793529}    # mm; mean lift 7.3
+    np.testing.assert_allclose(gap[list(stored)], list(stored.values()), rtol=1e-6, atol=1e-12)
+    assert np.abs(np.delete(gap, list(stored))).max() < 1e-12
+
+
+def test_nothing_is_lifted_without_ice_and_the_lift_has_a_slope():
+    soil, liquid, ice = _icy_columns()
+    full = soil.theta_sat
+    out, onto = lift_beside_ice(full, jnp.zeros_like(full), soil, GRID.dz, 0.1)
+    np.testing.assert_array_equal(out, full)
+    np.testing.assert_array_equal(onto, 0.0)
+    f = lambda x, i: jnp.sum(lift_beside_ice(x, i, soil, GRID.dz, 0.1)[1]) * 10.0
+    check_grads(f, (liquid, ice), order=1, modes=("rev",), eps=1e-7, atol=1e-3, rtol=1e-3)
+    assert (jnp.abs(jax.grad(f)(liquid, ice)).sum(1) > 0).mean() > 0.3

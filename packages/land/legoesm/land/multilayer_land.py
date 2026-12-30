@@ -63,6 +63,7 @@ from legoesm.land.soil_hydraulics import (
     ICE_FREE_PORES_MIN,
     hydraulics_beside_ice,
     least_liquid,
+    lift_beside_ice,
     psi_from_theta,
     theta_from_psi,
 )
@@ -2219,7 +2220,12 @@ def _step_multilayer_land_impl(
         ice_volume=_ice,
     )
     if _ice is not None:
-        _wet = richards_out.theta_new + _ice
+        _wet = richards_out.theta_new
+        if _pond is not None:        # what the expanding ice pushes out ends on the ground
+            _wet, _lifted = lift_beside_ice(_wet, _ice * (constants.rho_water / constants.rho_ice),
+                                            config.hydraulics, dz, _richards.ice_smoothing)
+            richards_out = richards_out._replace(surface_water=richards_out.surface_water + _lifted)
+        _wet = _wet + _ice
         richards_out = richards_out._replace(
             theta_new=_wet, psi_new=psi_from_theta(_wet, config.hydraulics))
     if _drawn_off is not sink:
