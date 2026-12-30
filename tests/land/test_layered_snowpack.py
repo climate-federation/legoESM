@@ -518,6 +518,27 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     assert moved          # water moved through the (frozen) soil
 
 
+def test_bare_frozen_ground_evaporates_its_ice_and_closes():
+    """No snow, -8 C, dry wind and some sun: half a day of evaporation from CLM5's frozen soil takes
+    ice from the top layer, water closes, and the soil pays vaporisation and the fusion of the ice."""
+    n, dt = 2, 1800.0
+    cfg = _clm5_soil(_cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=True)), n)
+    lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([0.1, 0.3]))
+    s, grid, tc, hc = _state(cfg, n, T_soil=265.0, swe=0.0), make_soil_grid(cfg.soil_grid), cfg.thermal, cfg.hydraulics
+    top_ice = lambda x: (x.theta_soil - liquid_water_content(x.T_soil, x.theta_soil, tc)[0])[:, 0]     # noqa: E731
+    before, lost = top_ice(s), 0.0
+    _, out = _run(cfg, s, _forcing(n, T_air=265.0, sw=200.0, lw=230.0, q=5e-4), 24, dt, lp=lp)
+    for new, resp, sfc in out:
+        gone = _soil_water(cfg, s) - _soil_water(cfg, new) + s.snow_depth - new.snow_depth
+        np.testing.assert_allclose(gone, dt * (resp.surface_mass_flux + resp.freshwater_flux), rtol=0, atol=1e-9)
+        dE = column_enthalpy(_pack(new)) - column_enthalpy(_pack(s)) + _soil_dE(s, new, grid, hc, tc)
+        np.testing.assert_allclose(
+            dE, dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat, rtol=1e-9, atol=1e-3)
+        lost, s = lost + dt * resp.surface_mass_flux, new
+        assert (s.T_soil[:, 0] < constants.T_freeze - 1.0).all()
+    assert (lost > 0.03).all() and (before - top_ice(s) > 0.005).all(), (lost, before, top_ice(s))
+
+
 def test_melt_is_dt_converged_and_overshoot_is_first_order():
     """A pack under strong sun through the full two-leaf step: the first day's
     melt (pack still present) changes < 5% when dt is halved; ice-bearing layers
