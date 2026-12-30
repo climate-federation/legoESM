@@ -1,7 +1,9 @@
 # First stage of the fit of the land model to satellite and flux-tower observations (scripts/run/fit_land_carbon.py):
-# the carbon pools in daily steps with the photosynthesis of an hourly run, seconds per update.  Everything that both
-# stages have must be the same in gcb2026_leaf_area_fit.yaml.  Order of work: this fit, an hourly run with its
-# parameters (gcb2026_lai_restart_library.yaml), this fit again with that run as restart_dir, until both agree.
+# the carbon pools in daily steps with the photosynthesis and the warmth of the ground of an hourly run, seconds per
+# update.  Everything that both stages have must be the same in gcb2026_leaf_area_fit.yaml.  Order of work: this fit, an
+# hourly run with its parameters (gcb2026_lai_restart_library.yaml), this fit again with that run as restart_dir, until
+# both agree.  The first hourly run should have about the leaf area of the satellite: photosynthesis under far more or
+# far fewer leaves misleads the fit.
 steps: daily
 start_network: ''
 network_width: 128

@@ -720,7 +720,7 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'start.eqx', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -730,7 +730,7 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_file=str(tmp_path / 'tropomi.nc'),
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
-               harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), first_year=2001, held_out_from=2002)
+               harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002)
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')
@@ -739,7 +739,7 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     assert T.identity(cfg).tobytes() == seen[-1]
 
 
-def daily_world(tmp_path, monkeypatch):
+def daily_world(tmp_path):
     """An experiment in daily steps at five of eight columns (one without plants), whose hourly run used other leaf traits than the default."""
     import hashlib
     import xarray as xr
@@ -753,32 +753,46 @@ def daily_world(tmp_path, monkeypatch):
     fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
     ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', fire=fire)), np.full(n, .02), {2001: np.where(np.arange(12)[:, None] == 6, .1, 0.) * np.ones(n)}
     np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5))
-    run = dict(LAI=rng.uniform(.5, 5., (12, 2, 4)) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., (12, 2, 4)) * ex.cover.reshape(2, 4), T_air=rng.uniform(270., 300., (12, 2, 4)), precip=np.full((12, 2, 4), 3e-5))
+    shape, factor = (365, 2, 4), lambda kelvin: np.exp(CarbonConfig().Q10_exp * (kelvin - CarbonConfig().T_ref_ra))
+    light = np.full(shape, .6)
+    light[0, 0, 1], light[1, 0, 1] = 0., 1.                                  # a day without sun and one without night
+    run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
+               respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
     stamp = hashlib.md5((tmp_path / 'run.npz').read_bytes()).hexdigest()
-    xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()}, attrs=dict(carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / 'lmip_biophys.monthly.2001.nc')
-    warmth = 285. + 8. * np.sin(np.arange(8760) * 2 * np.pi / 24)[:, None] + np.arange(5.)
-    np.savez(tmp_path / 'weather.npz', T_lowest=warmth, precip_total=np.full((8760, 5), 2e-5))
-    monkeypatch.setattr(T.DailyExperiment, 'weather_file', lambda self, year: tmp_path / 'weather.npz')
+    xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()}, attrs=dict(carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / 'lmip_biophys.daily.2001.nc')
     pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
-    return ex, place, {k: v.reshape(12, n)[:, place] for k, v in run.items()}, (None, pools)
+    return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
 
-def test_daily_steps_take_photosynthesis_from_the_hourly_run_and_its_parameters(tmp_path, monkeypatch):
-    ex, place, run, _ = daily_world(tmp_path, monkeypatch)
-    potential, warmth, rain = ex.forcing(2001, place)
+def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path):
+    ex, place, run, _ = daily_world(tmp_path)
+    potential, light, ground, rain = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
     np.testing.assert_allclose(potential * -np.expm1(-.5 * run['LAI']) * capacity ** .45 * slope ** .15, run['GPP'], rtol=1e-6)
-    np.testing.assert_allclose(warmth, np.tile(285. + np.arange(5.), (365, 1)), rtol=1e-12)
+    np.testing.assert_array_equal(light, run['sunlit'])
+    np.testing.assert_allclose(ground[2:], np.array([300., 290.])[None, :, None] * np.ones((363, 2, 5)), rtol=1e-12)
+    np.testing.assert_allclose(ground[:2, :, 0], [[290., 290.], [300., 300.]], rtol=1e-12)                          # without sun or night both parts have the day's
     assert rain.shape == (365, 5) and np.all(potential[:, 3] == 0) and np.all(np.delete(potential, 3, 1) > 0)       # the fourth place has no plants
-    with pytest.raises(ValueError, match='vegetated places only'):
-        ex.forcing(2001, np.array([0, 1]))
     with open(tmp_path / 'run.npz', 'ab') as f: f.write(b' ')
     with pytest.raises(ValueError, match='not the one that the run of 2001 used'):
         ex.forcing(2001, place)
 
 
-def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path, monkeypatch):
-    ex, place, _, start = daily_world(tmp_path, monkeypatch)
+def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(tmp_path):
+    import xarray as xr
+    ex = object.__new__(T.Experiment)
+    ex.cfg, ex.n, ex.vegetated = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003), 8, np.arange(8) != 3
+    air, rain = np.random.default_rng(1).uniform(260., 300., (2, 12, 2, 4)), np.random.default_rng(2).uniform(1e-6, 1e-4, (2, 12, 2, 4))
+    for y in (2001, 2002):
+        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001])), attrs=dict(carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
+    warmth, water = ex.weather_months()
+    np.testing.assert_array_equal(warmth, air.reshape(2, 12, 8))
+    np.testing.assert_allclose(water, 86400. * rain.reshape(2, 12, 8), rtol=1e-12)                                  # mm a day
+    np.testing.assert_array_equal(ex.climate(), T.climate_predictors(warmth, water, ex.vegetated))
+
+
+def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
+    ex, place, _, start = daily_world(tmp_path)
     batch = ex.batch([2001, 2001], [ex.forcing(2001, place)] * 2, place, None)
     start = jax.tree.map(lambda a: jnp.concatenate((a, a)), start)
     values = dict(parameters={k: jnp.full(10, float(getattr(T.CarbonConfig(), k))) for k in T.PARAMETERS},

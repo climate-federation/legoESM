@@ -94,7 +94,11 @@ output:
   - name: monthly
     freq: monthly
     average: mean
-    vars: [GPP, NBP, LAI, T_air, precip, reverted, reverted_carbon, held_water, held_energy]   # the first five but NBP drive the fit in daily steps
+    vars: [GPP, NBP, LAI, T_air, precip, reverted, reverted_carbon, held_water, held_energy]   # T_air and precip tell the fit's network the climate
+  - name: daily                   # drives the fit in daily steps (gcb2026_leaf_area_fit_daily.yaml)
+    freq: daily
+    average: mean
+    vars: [GPP, LAI, sunlit, respiration_warmth, respiration_warmth_sunlit, precip]
   - name: annual
     freq: annual
     average: mean

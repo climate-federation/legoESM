@@ -240,8 +240,9 @@ def bad_places(tree, n):
 
 class DailyBatch(NamedTuple):
     """What a year in daily steps needs; place-years are the columns."""
-    potential: jax.Array                 # photosynthesis of the hourly run under a closed canopy [gC/m2/day], (month, place-years)
-    temperature: jax.Array               # of the air [K], (day, place-years)
+    potential: jax.Array                 # photosynthesis of the hourly run under a closed canopy [gC/m2/day], (day, place-years)
+    light: jax.Array                     # share of the day with the sun up
+    temperature: jax.Array               # of the ground in the light and in the dark [K], (day, 2, place-years)
     precipitation: jax.Array             # [kg/m2/s]
     carbon: Any                          # CarbonConfig
     lat: jax.Array
@@ -257,7 +258,7 @@ def with_first_pools(carbon, values):
 def forward_days(values, batch, start):
     """:func:`forward_year` for the carbon pools alone: no evaporation, no water, and no hour that could stay unsolved."""
     config, carbon, n = batch.carbon._replace(**values['parameters']), with_first_pools(start[1], values), len(batch.lat)
-    (leaf, gpp, _), end = daily_year(carbon, config, batch.potential, batch.temperature, batch.precipitation, batch.lat, batch.burned_area)
+    (leaf, gpp, _), end = daily_year(carbon, config, batch.potential, batch.light, batch.temperature, batch.precipitation, batch.lat, batch.burned_area)
     monthly = dict(LAI=observations.lai_grid_mean(leaf, config.LCMA, batch.cover), GPP=gpp,
                    biomass=wood_at_rest(carbon.C_wood, end.C_wood, config.tor_wood, DAYS_PER_YEAR, batch.harvest)[None])
     never = jnp.zeros(n)
@@ -509,9 +510,11 @@ class Experiment:
         days = np.cumsum(observations.DAYS_IN_MONTH) * SECONDS_PER_DAY
         self.month = np.searchsorted(days, self.times, side='right')
 
-    def weather_file(self, year):
-        """Hourly weather of ``year`` at every vegetated place, kept in ``forcing_cache``."""
+    def forcing(self, year, places):
+        """Hourly weather of ``year`` at ``places``; ``forcing_cache`` keeps it for every vegetated place."""
         kept_places = np.flatnonzero(self.vegetated)
+        if not np.isin(places, kept_places).all():
+            raise ValueError('weather is kept for vegetated places only')
         how = dict(data_dir=self.args.forcing_dir, source=self.args.forcing_source, cache_dir=self.args.forcing_cache_dir,
                    prefix=self.args.prefix, suffix=self.args.suffix, k_neighbors=self.args.k_neighbors, co2_ppmv=self.co2[year])
         key = hashlib.sha256(b''.join(np.asarray(a).tobytes() for a in (kept_places, self.lat, self.lon, self.times))
@@ -524,28 +527,19 @@ class Experiment:
             part = kept.with_suffix(f'.{os.getpid()}.npz')
             np.savez(part, **{k: np.asarray(v)[:, kept_places] for k, v in full._asdict().items() if v is not None})
             part.replace(kept)
-        return kept
-
-    def kept_columns(self, places):
-        """Where ``places`` are in the weather file."""
-        if not self.vegetated[places].all():
-            raise ValueError('weather is kept for vegetated places only')
-        return np.searchsorted(np.flatnonzero(self.vegetated), places)
-
-    def forcing(self, year, places):
-        column = self.kept_columns(places)
-        with np.load(self.weather_file(year)) as f:
+        column = np.searchsorted(kept_places, places)
+        with np.load(kept) as f:
             return AtmToSurface(**{k: f[k][:, column] for k in f.files})
 
-    def run_months(self, year, *names):
-        """((month, column) of every name, its carbon parameters) of the run that wrote the January-1 states."""
+    def run_means(self, tape, year, *names):
+        """((month or day, column) of every name, its carbon parameters) of the run that wrote the January-1 states."""
         import xarray as xr
-        with xr.open_dataset(monthly_file(self.cfg, year), decode_times=False) as run:
-            return [np.asarray(run[k], float).reshape(12, self.n) for k in names], run.attrs['carbon_parameters']
+        with xr.open_dataset(run_file(self.cfg, tape, year), decode_times=False) as run:
+            return [np.asarray(run[k], float).reshape(-1, self.n) for k in names], run.attrs['carbon_parameters']
 
     def weather_months(self):
         """Air temperature [K] and precipitation [mm/day] of the years of the fit, (year, month, column)."""
-        warmth, rain = zip(*(self.run_months(y, 'T_air', 'precip')[0] for y in range(self.cfg['first_year'], self.cfg['held_out_from'])))
+        warmth, rain = zip(*(self.run_means('monthly', y, 'T_air', 'precip')[0] for y in range(self.cfg['first_year'], self.cfg['held_out_from'])))
         return np.stack(warmth), np.stack(rain) * SECONDS_PER_DAY
 
     def climate(self):
@@ -587,8 +581,9 @@ class DailyExperiment(Experiment):
         self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
 
     def forcing(self, year, places):
-        """Potential photosynthesis (month, place), air temperature and precipitation (day, place)."""
-        (gpp, lai), source = self.run_months(year, 'GPP', 'LAI')
+        """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
+        (gpp, lai, light, warmth, in_light, rain), source = self.run_means(
+            'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
         used, (file, _, stamp) = CarbonConfig(), source.rpartition(' md5 ')
         if source != 'default':
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
@@ -596,10 +591,11 @@ class DailyExperiment(Experiment):
                 raise ValueError(f'{file} is not the one that the run of {year} used')
         leaves = lai / np.where(self.cover > 0., self.cover, 1.)
         potential = potential_photosynthesis(gpp, leaves, used.leaf_capacity_scale, used.stomatal_slope_scale)
-        column = self.kept_columns(places)
-        with np.load(self.weather_file(year)) as f:
-            daily = [f[k][:, column].reshape(DAYS_PER_YEAR, -1, len(places)).mean(1) for k in ('T_lowest', 'precip_total')]
-        return np.asarray(potential)[:, places], *daily
+        light, warmth, in_light = (a[:, places] for a in (light, warmth, in_light))
+        part = lambda total, share: np.where(share > 0., total / np.where(share > 0., share, 1.), warmth)
+        kelvin = lambda factor: self.model.carbon.T_ref_ra + np.log(factor) / self.model.carbon.Q10_exp
+        ground = np.stack([kelvin(part(in_light, light)), kelvin(part(warmth - in_light, 1. - light))], axis=1)
+        return np.asarray(potential)[:, places], light, ground, rain[:, places]
 
     def january(self, year, places):
         ((_, carbon), _) = super().january(year, places)
@@ -607,15 +603,15 @@ class DailyExperiment(Experiment):
 
     def batch(self, years, forcings, places, frozen_fraction):
         index = np.tile(places, len(years))
-        return DailyBatch(*(np.concatenate(a, axis=1) for a in zip(*forcings, strict=True)), select_places(self.model.carbon, index, self.n),
+        return DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), select_places(self.model.carbon, index, self.n),
                           self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
 
 
 STEPS = {'hourly': Experiment, 'daily': DailyExperiment}
 
 
-def monthly_file(cfg, year):
-    return Path(cfg['restart_dir']) / f'lmip_biophys.monthly.{year}.nc'
+def run_file(cfg, tape, year):
+    return Path(cfg['restart_dir']) / f'lmip_biophys.{tape}.{year}.nc'
 
 
 def wood_taken(cfg, ex):
@@ -655,7 +651,8 @@ def identity(cfg):
              cfg['fluorescence_file'], cfg['fluorescence_network'], lmip.surfdata['path'], lmip.forcing['co2_file'], lmip.forcing['burned_area_file'], __file__,
              build_land_model.__code__.co_filename,
              *([cfg['start_network']] if cfg['start_network'] else []),
-             *(f for y in range(cfg['first_year'], cfg['held_out_from']) for f in (Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz', monthly_file(cfg, y))),
+             *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
+             *(run_file(cfg, tape, y) for tape in ('monthly', *(['daily'] if cfg['steps'] == 'daily' else [])) for y in range(cfg['first_year'], cfg['held_out_from'])),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
     total = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode())
     for f in map(Path, files):

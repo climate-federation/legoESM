@@ -6,15 +6,18 @@ import pytest
 
 from legoesm.land.carbon.carbon_cycle import init_carbon_state, step_carbon
 from legoesm.land.carbon.config import CarbonConfig
-from legoesm.core.solar import half_day_angle, solar_declination
 from legoesm.land.carbon.daily_year import daily_year, potential_photosynthesis
 from legoesm.land.observation_operators import DAYS_IN_MONTH, SECONDS_PER_DAY
 
 LAT = jnp.deg2rad(jnp.array([-3.0, 48.0, 62.0]))
 SEASON = -np.cos(2 * np.pi * (np.arange(365) - 15) / 365)[:, None] * np.array([0.0, 1.0, 1.0])
-WEATHER = jnp.asarray(299.0 + np.array([0.0, -16.0, -27.0]) + 11.0 * SEASON), jnp.full((365, 3), 3e-5)          # temperature, precipitation
-MONTH = np.repeat(np.arange(12), DAYS_IN_MONTH)
-POTENTIAL = jnp.asarray(np.stack([12.0 * np.clip(0.5 + 0.5 * SEASON[MONTH == m].mean(0), 0.02, None) for m in range(12)]))
+HOUR = (np.arange(24) + 0.5) / 24 - 0.5
+LIGHT = np.round(24 * (0.5 + SEASON * np.array([0.0, 0.17, 0.27])) / 2) / 12                                       # even numbers of hours around noon
+SUNNY = np.abs(HOUR)[:, None, None] < LIGHT / 2                                                                    # (hour, day, place)
+GROUND = 296.0 + np.array([0.0, -14.0, -25.0]) + 11.0 * SEASON + np.where(SUNNY, 9.0, 0.0)                         # [K], warm while the sun shines
+SKY = np.random.default_rng(0).uniform(0.4, 1.0, (365, 1))                                                         # another photosynthesis every day
+POTENTIAL = jnp.asarray(12.0 * np.clip(0.5 + 0.5 * SEASON, 0.02, None) * SKY)
+WEATHER = jnp.asarray(LIGHT), jnp.asarray(np.stack([GROUND.max(0), GROUND.min(0)], 1)), jnp.full((365, 3), 3e-5)   # share of light, temperature in it and in the dark, precipitation
 CONFIG = CarbonConfig(scheme="differland", leaf_capacity_scale=jnp.array([0.8, 1.0, 1.3]), stomatal_slope_scale=jnp.array([1.0, 0.9, 1.1]), leaf_lifespan=jnp.array([3.0, 1.2, 1.2]))
 
 
@@ -23,26 +26,28 @@ def start():
 
 
 def test_two_steps_a_day_give_what_hourly_steps_give():
-    """Leaf carbon, labile carbon and wood after a year, within 2 % of hourly steps with a day's course of light."""
+    """Pools after a year, within 1 % of hourly steps with a day's course of light and a ground that is warm in it.  With the
+    mean temperature of the day the same test is off by more, so it knows the light from the dark."""
+    light, ground, rain = WEATHER
     (leaf, gpp, _), end = daily_year(start(), CONFIG, POTENTIAL, *WEATHER, LAT)
-    hour = (np.arange(24) + 0.5) / 24 - 0.5
+    shine = jnp.asarray(np.where(SUNNY, np.cos(np.pi * HOUR[:, None, None] / LIGHT), 0.0))
 
     @jax.jit
     def hourly(pools):
         def step(pools, xs):
-            doy, k = xs
-            d = doy.astype(int)
-            light = jnp.clip(half_day_angle(LAT, solar_declination(doy + 1.0)) / jnp.pi, 0.05, 0.95)
-            shine = jnp.where(jnp.abs(jnp.asarray(hour)[:, None]) < light / 2, jnp.cos(jnp.pi * jnp.asarray(hour)[:, None] / light), 0.0)
-            full = POTENTIAL[jnp.asarray(MONTH)[d]] * -jnp.expm1(-0.5 * pools.C_fol / CONFIG.LCMA) * CONFIG.leaf_capacity_scale ** 0.45 * CONFIG.stomatal_slope_scale ** 0.15
-            pools, _ = step_carbon(pools, jnp.zeros(3), WEATHER[0][d], jnp.zeros(3), jnp.zeros(3), LAT, doy + k / 24, WEATHER[1][d], CONFIG,
-                                   3600.0, gpp_override=full * shine[k] / shine.mean(0) / SECONDS_PER_DAY)
+            d, k = xs
+            full = POTENTIAL[d] * -jnp.expm1(-0.5 * pools.C_fol / CONFIG.LCMA) * CONFIG.leaf_capacity_scale ** 0.45 * CONFIG.stomatal_slope_scale ** 0.15
+            pools, _ = step_carbon(pools, jnp.zeros(3), jnp.asarray(GROUND)[k, d], jnp.zeros(3), jnp.zeros(3), LAT, d + k / 24, rain[d], CONFIG,
+                                   3600.0, gpp_override=full * shine[k, d] / shine[:, d].mean(0) / SECONDS_PER_DAY)
             return pools, None
-        return jax.lax.scan(step, pools, (jnp.repeat(jnp.arange(365.0), 24), jnp.tile(jnp.arange(24), 365)))[0]
+        return jax.lax.scan(step, pools, (jnp.repeat(jnp.arange(365), 24), jnp.tile(jnp.arange(24), 365)))[0]
 
     real = hourly(start())
-    for name in ("C_fol", "C_wood", "C_root"):
-        np.testing.assert_allclose(getattr(end, name), getattr(real, name), rtol=0.02, err_msg=name)
+    off = lambda pools: max(float(np.max(np.abs(getattr(pools, k) / getattr(real, k) - 1))) for k in ("C_fol", "C_wood", "C_root"))  # noqa: E731
+    mean = (light * ground[:, 0] + (1 - light) * ground[:, 1])[:, None] * jnp.ones((1, 2, 1))
+    _, by_mean = daily_year(start(), CONFIG, POTENTIAL, light, mean, rain, LAT)
+    print("largest difference from hourly steps: %.4f, with the day's mean temperature %.4f" % (off(end), off(by_mean)))
+    assert off(end) < 0.01 < off(by_mean)
     assert np.all(np.abs(end.C_lab - real.C_lab) < 0.02 * end.C_fol + 0.5)          # near nothing in the tropics
     assert leaf.shape == gpp.shape == (12, 3)
 
