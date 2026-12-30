@@ -47,6 +47,7 @@ from legoesm.land.soil_hydraulics import (
     psi_from_theta,
     hydraulic_conductivity,
     moisture_capacity,
+    hydraulics_beside_ice,
     interblock_K,
 )
 from legoesm.timestepping.tridiagonal import thomas_solve
@@ -57,6 +58,7 @@ __param_spec__ = {
         "scheme_key": "land.richards",
         "excluded": {
             "theta_tol": "numerics: Picard convergence tolerance [m3/m3]",
+            "ice_smoothing": "numerics: RULE 5 relative width of the least pores beside ice (0 = CLM5's hard floor)",
             "max_dse_per_iter": "numerics: per-iteration Picard step limit, fraction "
             "of (theta_sat - theta_r)",
             "pond_max": "numerics: surface ponding cap before overland runoff [m]",
@@ -98,6 +100,8 @@ _N_PAIR_NEWTON = 6
 # Applied identically to the interior interface K (K_half), the surface
 # infiltration conductivity (_Ksat) and the free-drainage bottom flux (K_bot).
 _CFL_SAFETY = 0.9
+_FULL_STEPS = 10             # numerics: iterations before the half steps beside ice.  Never config.
+_LEAST_WETNESS = 0.01        # CLM5's floor of the filled share of the pores in its conductivity
 
 # --- numerics: dry-side effective-saturation floor (Richards degeneracy guard) ---
 # As a layer dries toward theta_r the matric potential psi -> -inf and BOTH the
@@ -208,6 +212,10 @@ class RichardsConfig(NamedTuple):
     # ice density over porosity.  Read only when the caller passes log_impedance
     # (MultiLayerLand does so whenever soil freeze/thaw is on).  CLM5 value 6.
     ice_impedance_exponent: float = 6.0
+    # Conductivity between two layers: "geometric" mean of both, or as CLM5 that of the "mean_wetness"
+    # (upper layer's K_sat and exponent at the mean share of the pores that liquid fills).
+    interface_conductivity: str = "geometric"
+    ice_smoothing: float = 0.1       # relative width of the least pores beside ice (0 = CLM5's hard one)
 
 
 class RichardsOutput(NamedTuple):
@@ -296,7 +304,7 @@ def solve_richards(
     dt: float,
     surface_water: jnp.ndarray | None = None,
     log_impedance: jnp.ndarray | None = None,
-    log_liquid_conduction: jnp.ndarray | None = None,
+    ice_volume: jnp.ndarray | None = None,
     evap_slope: jnp.ndarray | None = None,
     T_top: jnp.ndarray | None = None,
 ) -> RichardsOutput:
@@ -330,10 +338,11 @@ def solve_richards(
         mean), the surface infiltration conductance (top layer's factor) and the
         free-drainage bottom flux (bottom layer's factor).  None = no factor, the
         original code path.
-    log_liquid_conduction : jnp.ndarray, optional
-        Same shape: ln(K of the liquid water alone / K of all water) of frozen soil.  Added
-        to ``log_impedance`` between layers and at the bottom, not at the surface: CLM5's
-        infiltration takes the saturated conductivity with the ice impedance alone.
+    ice_volume : jnp.ndarray, optional
+        Same shape: volume of ice per volume of soil, fixed in the step (CLM5).  ``psi`` and
+        ``theta`` (in and out) are then those of the LIQUID water alone, on the curves of
+        :func:`hydraulics_beside_ice`: water moves towards freezing soil.  The surface keeps the
+        saturated conductivity of all pores with the ice impedance, as CLM5's infiltration.
     evap_slope : jnp.ndarray, optional
         Evaporation [m/s, >= 0] per unit of pore humidity of the top layer, shape (ncol,).
         ``flux_top`` holds the evaporation at the humidity of the START of the step; with
@@ -411,6 +420,14 @@ def solve_richards(
     # downward, q01>0 downward into the soil.
     _Ksat = jnp.minimum(_Ksat, _CFL_SAFETY * dz[0] / dt)
     _Kc = _Ksat / _half0                                    # surface conductance [1/s]
+    _open = hydro_config                                    # all pores
+    if ice_volume is not None:
+        hydro_config = hydraulics_beside_ice(hydro_config, ice_volume, richards_config.ice_smoothing)
+    if richards_config.interface_conductivity not in ("geometric", "mean_wetness"):
+        raise ValueError(f"Unknown RichardsConfig.interface_conductivity {richards_config.interface_conductivity!r}; "
+                         "expected 'geometric' or 'mean_wetness'")
+    if richards_config.interface_conductivity == "mean_wetness" and _curve != "clapp_hornberger":
+        raise ValueError("interface_conductivity='mean_wetness' needs retention_curve='clapp_hornberger'")
     _pond_max = richards_config.pond_max
     # Default zero pond carries flux_top's dtype so it never widens _work_dtype on its
     # own in a mixed-precision run (codex dtype hygiene; matches the _work_dtype care).
@@ -488,8 +505,16 @@ def solve_richards(
     _h_sat = saturation_head(hydro_config)
 
     _log_K = log_impedance
-    if log_liquid_conduction is not None:
-        _log_K = log_liquid_conduction + (0.0 if log_impedance is None else log_impedance)
+
+    def _between_layers(K_m, theta_m):
+        """Conductivity [m/s] at the interfaces, (ncol, nlayers-1)."""
+        if richards_config.interface_conductivity == "geometric":
+            return interblock_K(K_m[:, :-1], K_m[:, 1:], *(
+                () if _log_K is None else (_log_K[:, :-1], _log_K[:, 1:])))
+        filled = jnp.clip(theta_m / _open.theta_sat, _LEAST_WETNESS, 1.0)
+        upper = lambda x: jnp.broadcast_to(x, theta_m.shape)[:, :-1]                      # noqa: E731
+        K = upper(_open.K_sat * _kdecay) * (0.5 * (filled[:, :-1] + filled[:, 1:])) ** (2.0 * upper(_open.b_ch) + 3.0)
+        return K if _log_K is None else K * jnp.exp(0.5 * (_log_K[:, :-1] + _log_K[:, 1:]))
 
     def _bottom_drain_K(K_m):
         """Free-drainage bottom conductivity, CFL-capped: ONE expression shared by
@@ -507,11 +532,7 @@ def solve_richards(
         K_m = hydraulic_conductivity(psi_m, theta_m, hydro_config) * _kdecay[None, :]  # (ncol, nlayers)
         C_m = moisture_capacity(psi_m, theta_m, hydro_config)       # (ncol, nlayers)
 
-        # Interblock conductivity (geometric mean)
-        if _log_K is None:
-            K_half = interblock_K(K_m[:, :-1], K_m[:, 1:])  # (ncol, nlayers-1)
-        else:
-            K_half = interblock_K(K_m[:, :-1], K_m[:, 1:], _log_K[:, :-1], _log_K[:, 1:])
+        K_half = _between_layers(K_m, theta_m)
 
         # CFL flux limiter (stability at high K_sat).  The gravity-drainage flux
         # is applied EXPLICITLY (grav_flux term in the rhs below), so it must not
@@ -732,8 +753,11 @@ def solve_richards(
                 - pore_humidity(psi_m[:, 0], T_top))
             lam = jnp.minimum(lam, reach_m / jnp.maximum(change, reach_m))
             turn_m = turn
-        dpsi = dpsi * lam[:, None]
-        dh_s = dh_s * lam
+        # Beside ice the cap on the liquid can hand water up and take it back for ever, in a
+        # cycle of a few iterates: half steps end that.
+        share = jnp.where(m < _FULL_STEPS, 1.0, 0.5) if ice_volume is not None else 1.0
+        dpsi = dpsi * (lam * share)[:, None]
+        dh_s = dh_s * (lam * share)
         h_s_new = h_s_m + dh_s
 
         # Update in THETA, the storage change the linearised balance solved for,
@@ -778,7 +802,7 @@ def solve_richards(
         # converges on an undamped step whose applied theta change (after the
         # dry-floor clamp) is below theta_tol in every layer.
         conv = (lam >= 1.0) & (
-            jnp.max(jnp.abs(theta_new - theta_m), axis=1) < richards_config.theta_tol)
+            jnp.max(jnp.abs(theta_new - theta_m), axis=1) < richards_config.theta_tol * share)
         # where() masks the frozen lane's cotangent but not a NaN made upstream
         # in it: keep every division in this body finite at a converged state.
         h_s_new = jnp.where(done_m, h_s_m, h_s_new)
