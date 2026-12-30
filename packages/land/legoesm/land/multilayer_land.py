@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import smooth_max_c1
+from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
@@ -562,17 +562,30 @@ def _canopy_exposed_vai(lp, lai, swe, config, by_type=False, depth=None):
     return elai + esai if by_type else jnp.sum(share * (elai + esai), axis=1)
 
 
+def _depth_over_cover(swe, config, thickness=None):
+    """Depth [m] of the snow ``swe`` over the ground it covers (CLM5 ``snow_depth``);
+    ``thickness``: the layered pack's, spread over the whole ground, None = the bulk
+    density's.  The burial sees the PHYSICAL cover: the calibrated per-PFT
+    ``snow_cover_scale`` is a brightness correction (user 2026-10-03)."""
+    cover = snow_cover_fraction(swe, config.land_albedo)
+    thickness = swe / constants.rho_snow_land if thickness is None else thickness
+    onset = config.land_albedo.burial_onset_cover
+    if onset == 0.0:
+        return jnp.where(cover > 0.0, thickness / jnp.where(cover > 0.0, cover, 1.0), 0.0)
+    return thickness / smooth_max_c1(cover, onset, onset)
+
+
 def _plants_above_snow(lp, lai, swe, config, depth=None):
     """The canopy's plant types as they stand above the snow ``swe`` (CLM5 burial):
     ``(share, elai, esai, kind)``, ``(ncol, n)`` each; without ``lp.tiles`` the one
-    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`."""
-    cover = snow_cover_fraction(swe, config.land_albedo)[:, None]
-    depth = (swe / constants.rho_snow_land if depth is None else depth)[:, None]
-    share, p = ((jnp.ones_like(cover), lp._replace(LAI=lai)) if lp.tiles is None
+    dominant type with leaf area ``lai``.  ``depth`` as in :func:`_canopy_exposed_vai`,
+    spread over the whole ground."""
+    depth = _depth_over_cover(swe, config, depth)[:, None]
+    share, p = ((jnp.ones_like(depth), lp._replace(LAI=lai)) if lp.tiles is None
                 else lp.tiles)
     each = lambda x: x if jnp.ndim(x) == 2 else jnp.broadcast_to(x, swe.shape)[:, None]
     leaves, stems, top, bottom, kind = map(each, (p.LAI, p.SAI_dom, p.hc, p.hbot_dom, p.pft_dom))
-    return (share, *clm5_exposed_area(leaves, stems, top, bottom, kind, cover, depth), kind)
+    return (share, *clm5_exposed_area(leaves, stems, top, bottom, kind, depth), kind)
 
 
 def _diffuse_share(forcing, band):
@@ -660,9 +673,7 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
     """``a -> column albedo`` of one band with the canopy hiding the snow
     (``config.canopy_snow_masking``): wraps the unmasked ``snowy_fn`` (:func:`_snowy_ground`)
     in :func:`canopy_masked_snow_albedo`, with the LAI the
-    canopy fluxes use.  The burial uses the PHYSICAL snow cover (CTSM frac_sno):
-    the calibrated per-PFT ``snow_cover_scale`` is a brightness correction and
-    stays in ``snowy_fn`` only (user 2026-10-03).  ``f_dif``: the diffuse share of
+    canopy fluxes use, buried by :func:`_depth_over_cover`.  ``f_dif``: the diffuse share of
     the light, instead of this step's.  With ``albedo_by_band`` ice sheets take
     their own snow albedo, from ``T_soil`` (ncol, layer) at depth."""
     if lp.SAI_dom is None or lp.hbot_dom is None or lp.pft_dom is None:
@@ -670,14 +681,11 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
             "canopy_snow_masking needs per-column SAI_dom, hbot_dom and pft_dom in the "
             "canopy parameters (build_canopy_params / the per-step updater set "
             "them); these parameters carry none")
-    f_snow = snow_cover_fraction(swe, config.land_albedo)
     lai = lp.LAI if LAI_override is None else LAI_override
-    # Snow depth [m] for the CLM5 burial of short plants: the layered pack's own,
-    # else SWE over a bulk density.
-    depth = swe / constants.rho_snow_land if depth is None else depth
     f_dif = (_diffuse_share(forcing, band) if f_dif is None
              else jnp.full_like(forcing.sw_down, f_dif))
     fcansno = _snowy_canopy_share(snocan, lp, lai, swe, config, depth)
+    depth = _depth_over_cover(swe, config, depth)
     if config.canopy_two_stream_albedo:
         if lp.plant_types is None or LAI_override is not None:
             raise ValueError(
@@ -694,14 +702,47 @@ def _canopy_masked_band(snowy_fn, lp, LAI_override, swe, config, band, forcing,
             ground = _ground_albedo(a, band, snowy_fn, lp, config, forcing, f_dif,
                                     T_soil, z_interface)
             return ground + jnp.sum(share * (canopy_column_albedo(
-                col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(f_snow),
-                col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
+                col(ground), band, lai_p, sai_p, top_p, bot_p, kinds, col(depth), col(forcing.cos_zenith), col(f_dif), col(fcansno))
                 - col(ground)), axis=1)
         return mixed
     return lambda a: canopy_masked_snow_albedo(
         a, snowy_fn(a, band, f_dif), band, jnp.broadcast_to(lai, swe.shape), lp.SAI_dom, lp.hc,
-        lp.hbot_dom, lp.pft_dom, f_snow, depth, forcing.cos_zenith, f_dif,
+        lp.hbot_dom, lp.pft_dom, depth, forcing.cos_zenith, f_dif,
         fcansno=fcansno)
+
+
+# --- CLM5's split of rain and snow (CESM 2.1 namelist precip_repartition_*) ---
+_ALL_SNOW_C = 0.0            # the lowest air at which everything falls as snow [degC]
+_ALL_SNOW_ICE_SHEET_C = -2.0
+_RAIN_RAMP_K = 2.0           # warmer than that by this much: everything is rain
+
+
+def resort_precipitation(forcing, config):
+    """``(forcing, heat)`` with rain and snow sorted again by the temperature of the lowest
+    air, as CLM5 does (atm2lndMod.F90 partition_precip): all snow up to 0 degC, all rain from
+    2 degC, linear between (ice sheets, ``thermal.firn_ground``: -2 to 0 degC).
+
+    The sum stays.  ``heat`` [W/m2, positive up] is the heat of fusion of what changed: rain
+    that becomes snow gives it to the air, snow that becomes rain takes it, so that air and
+    land together keep their energy.  The heat that snow colder or rain warmer than 0 degC
+    carries is booked as for precipitation the air delivers in that form (the change: up to
+    0.017 W/m2 in any latitude belt over 1979).  KNOWN DIFFERENCE: the corners of the ramp
+    are rounded (``rain_snow_split_width`` w of the ramp: at most w/8 of the precipitation,
+    there)."""
+    if config.rain_snow_split == "air":
+        return forcing, None
+    if config.rain_snow_split != "clm5":
+        raise ValueError(f"Unknown MultiLayerLandConfig.rain_snow_split "
+                         f"{config.rain_snow_split!r}; expected 'air' or 'clm5'.")
+    ice_sheet = config.thermal.firn_ground
+    all_snow = constants.T_freeze + (_ALL_SNOW_C if ice_sheet is None else jnp.where(
+        ice_sheet, _ALL_SNOW_ICE_SHEET_C, _ALL_SNOW_C))
+    width = config.rain_snow_split_width
+    rain = smooth_max_c1(smooth_min_c1(
+        (forcing.T_lowest - all_snow) / _RAIN_RAMP_K, 1.0, width), 0.0, width)
+    snow = forcing.precip_total * (1.0 - rain)
+    heat = latent_heat_fusion(constants.T_freeze) * (snow - forcing.precip_snow)
+    return forcing._replace(precip_snow=snow), heat
 
 
 def _step_multilayer_land_impl(
@@ -739,6 +780,7 @@ def _step_multilayer_land_impl(
     the non-CLM-ML schemes and by forward-only runs.
     """
     lp = scale_leaf_traits(land_params, config)
+    forcing, _resorted_heat = resort_precipitation(forcing, config)
     T_soil = state.T_soil        # (ncol, n_layers)
     psi = state.psi_soil         # (ncol, n_layers)
     theta = state.theta_soil     # (ncol, n_layers)
@@ -997,7 +1039,8 @@ def _step_multilayer_land_impl(
         pack = _state_pack(state)
         # Enthalpy [J/m^2, relative to ice at T_freeze] carried INTO the pack by
         # mass this step (snowfall, frost, rain) minus that leaving it (sublimated
-        # ice, drainage) -- the closure term reported as snow_advected_heat.
+        # ice, drainage).  What the air pays of it moves to the sensible heat below;
+        # the rest is the closure term reported as snow_advected_heat.
         _T_fresh = jnp.where(_firn, constants.T_freeze, forcing.T_lowest)   # heat-free there
         snow_advected_heat = (snow_to_ground * dt * constants.c_pi
                               * (jnp.minimum(_T_fresh, constants.T_freeze)
@@ -1865,11 +1908,14 @@ def _step_multilayer_land_impl(
         # pack top as liquid at max(T_air, T_freeze), carrying its enthalpy
         # (it refreezes into a cold pack, releasing L_f); the rest infiltrates.
         rain_pack = f_pack * jnp.maximum(infil_rain, 0.0) * dt
-        snow_advected_heat = snow_advected_heat + rain_pack * (
-            constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
-                              - constants.T_freeze)
-            # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
-            + constants.L_f)  # latent-ok: reference energy definition
+        # The atmosphere counts its water from 0 degC.  What snowfall, rain and
+        # sublimated ice (all booked above) bring relative to T_freeze is therefore
+        # paid by the sensible heat, in this step.  Sign: + = into the pack, SH + = up.
+        _mass_heat = (snow_advected_heat + rain_pack * constants.c_pw * (
+            jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)) / dt
+        shflx = shflx - _mass_heat
+        # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+        snow_advected_heat = rain_pack * constants.L_f  # latent-ok: reference energy definition
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -2043,7 +2089,7 @@ def _step_multilayer_land_impl(
         # (#2542; see the bulk branch's final solve).  Sign: _robin_flux > 0 = the
         # surface lost more than the explicit balance (less INTO the column, more
         # UP); SH positive up.
-        snow_ground_heat_applied = _G0 - _robin_flux
+        snow_ground_heat_applied = _G0 - _robin_flux + _mass_heat
         shflx = shflx + _robin_flux
         pack = pack._replace(T=T_pack_solved)
         if _water_store:
@@ -2642,6 +2688,8 @@ def _step_multilayer_land_impl(
         state, new_state, response, surface_out, forcing, config, ncol,
         carbon_old=carbon_state, carbon_new=carbon_state_new,
         fallback_ok=_fallback_ok, albedo=alpha_start, albedo_bands=bands_start)
+    if _resorted_heat is not None:           # held columns too: they took the sorted snow
+        response = response._replace(shflx=response.shflx + _resorted_heat)
     if _canopy_snow_on:
         # A held column's store and fluxes were reverted: so is its diagnostic.
         surface_out = surface_out._replace(canopy_snow_sublimation=jnp.where(
@@ -2889,7 +2937,7 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         forcing.precip_total, forcing.q_lowest)]
     # Non-finite values are replaced before any arithmetic: a NaN operand would
     # reach the gradient even where its result is not selected.
-    sw_down, lw_down, snowfall, T_air, precip, q_air = (
+    sw_down, lw_down, snowfall, _, precip, q_air = (
         jnp.where(jnp.isfinite(x), x, 0.0) for x in raw)
     held_state = held_state._replace(
         runoff_surface=jnp.where(bad, precip.astype(held_state.runoff_surface.dtype),
@@ -2912,13 +2960,11 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
     # Snowfall leaves as water at T_freeze.  Its cold content counts as in the step:
-    # the layered pack takes snow in at the air temperature, the one-node pack at the
-    # node's (a new pack at the top soil's), the plain bulk pack and the heat-free one
-    # of ice sheets at T_freeze.
+    # the one-node pack takes snow in at the node's temperature (a new pack at the top
+    # soil's), all others at T_freeze (the air pays what the layered pack takes beyond).
     melt = constants.L_f                         # latent-ok: reference energy definition
-    if state.snow_T_layers is not None or state.T_snow is not None:
-        T_fall = T_air if state.T_snow is None else jnp.where(
-            state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
+    if state.T_snow is not None:
+        T_fall = jnp.where(state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
         if config.thermal.firn_ground is not None:
             T_fall = jnp.where(config.thermal.firn_ground, constants.T_freeze, T_fall)
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_fall, 0.0)

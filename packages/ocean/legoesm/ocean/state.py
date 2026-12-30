@@ -2951,18 +2951,17 @@ class LatLonCGridOceanConfig(NamedTuple):
     # without AB2; rejected otherwise at config validation).  Default "total"
     # ⇒ BIT-IDENTICAL for every existing config.
     ab2_scope: str = "total"
-    # --- East-west cyclic-overlap projection (ORCA tripole seam) -----------
-    # When True, the two longitude HALO columns are slaved to their ORCA
-    # 2-point cyclic-overlap partners at the END of each step (cell-centred
-    # fields: ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]``), reconnecting
-    # the east-west seam that the regular-grid roll-periodicity (period-nx)
-    # leaves severed on an ORCA grid (physically period nx-2, with 2 overlap
-    # halos).  The eORCA1 mesh marks the halo columns LAND, so the seam
-    # (lon ~72.5E) carries a spurious wall; this + the matching mask/bathy/IC
-    # overlap-fill at construction reconnects it.  ORCA-OVERLAP-SPECIFIC: only
-    # valid on a grid whose first/last columns DUPLICATE columns nx-2 / 1 (the
-    # tripole) -- WRONG on a genuinely period-nx regular lat-lon grid.  Default
-    # False -> bit-exact for every existing grid/config; set only for tripole.
+    # --- East-west cyclic overlap (ORCA tripole seam) ----------------------
+    # An ORCA mesh stores two columns twice: column 0 is a copy of column nx-2
+    # and column nx-1 a copy of column 1, so the true east-west period is nx-2.
+    # When True, every step runs on the nx-2 real columns with that period (as
+    # NEMO, whose neighbours are right in every operator) and the two copies are
+    # filled again afterwards: state, forcing, output and restart files keep nx
+    # columns (``dynamics/cyclic_overlap.py``).  The eORCA1 mesh marks the
+    # copies LAND, so mask, bathymetry and initial state are filled at
+    # construction as well.  A grid without such copies (regular lat-lon, a mesh
+    # with the copies stripped) is refused: the option would drop real ocean.
+    # Default False -> the grid is stepped as stored.
     ew_cyclic_overlap: bool = False
     # --- Meridional (j) periodicity (NEMO ln_Jperio) ------------------------
     # Every public model entry point traces inside
@@ -3106,8 +3105,8 @@ class LatLonCGridOceanConfig(NamedTuple):
     # mass-flux block: GM/Redi — model-level ``gm_redi`` (incl. the
     # prognostic-EKE closure riding on it) or the physics pipeline's
     # ``lateral_mixing.scheme="gm_redi"`` — and Fox-Kemper MLE
-    # (``physics.mle``).  ``ew_cyclic_overlap`` slaves TRACERS only under
-    # the lever (it runs after the final re-pin).  T/S column budgets are
+    # (``physics.mle``).  Under "frozen" the flow of the copies
+    # of ``ew_cyclic_overlap`` is held as given, too.  T/S column budgets are
     # unchanged except through the (zeroed/held) advection.
     prescribed_flow: str | None = None
     # Salinity the virtual-salt closure multiplies the freshwater flux by:

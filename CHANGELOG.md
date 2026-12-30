@@ -53,6 +53,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
+  `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
+  without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
+  `land_snow_scheme: layered` with `land_snow_layers: clm5` instead of one store of
+  snow without a temperature of its own. New baseline for the runs of these decks;
+  an older checkpoint or start file gets its layers from its snow water.
 - **License: MIT.** legoESM is now released under the MIT License, replacing
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
@@ -91,6 +97,15 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
+  itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
+  in the same step. The snow itself is unchanged; one store of snow never had the term.
+- **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
+  layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
+  the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now
+  runs without it (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no
+  layer falls that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
+  A pressure of zero or less still stops the run.
 - **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
   rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
   and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where
