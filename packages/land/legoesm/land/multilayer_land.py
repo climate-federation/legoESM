@@ -2206,7 +2206,7 @@ def _step_multilayer_land_impl(
                              "(land_soil_water_scheme='clm5')")
         _lateral, _ = lateral_drainage(
             _liquid, _ice * (constants.rho_water / constants.rho_ice), config.thermal.bedrock, config.hydraulics, grid,
-            land_params.topographic_slope_deg, _richards.ice_impedance_exponent, dt, config.surface_water_smoothing)
+            land_params.topographic_slope_deg, _richards.ice_impedance_exponent, dt, config.surface_water_smoothing, sink)
         _drawn_off = sink + _lateral
         _richards = _richards._replace(bottom_bc="zero_flux")
         _log_imped = jnp.where(config.thermal.bedrock, _NO_FLOW_LOG, _log_imped)

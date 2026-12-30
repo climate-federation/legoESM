@@ -5,9 +5,11 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
+from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import CLM5_GRID, CLM5_SOIL_LAYERS, SoilGridConfig, above_bedrock, make_soil_grid
-from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
-from legoesm.land.water_table import bedrock_layers, lateral_drainage, water_table_depth
+from legoesm.land.soil_hydraulics import (
+    SoilHydraulicsConfig, hydraulics_beside_ice, least_liquid, psi_from_theta, theta_from_psi)
+from legoesm.land.water_table import bedrock_layers, lateral_drainage, refuse_water_in_rock
 
 GRID = make_soil_grid(CLM5_GRID)
 ZI, Z, DZ = (np.asarray(x) for x in (GRID.z_interface, GRID.z_node, GRID.dz))
@@ -96,10 +98,13 @@ def test_hard_limit_is_clm5s():
     case = _case()
     ours, table, theirs, theirs_table = _both(case, 0.0)
     np.testing.assert_allclose(table, theirs_table, atol=1e-12)
-    liquid = np.asarray(case[2]) * DZ * 1e3
-    room = (theirs <= 0.02 * liquid).all(1)              # columns whose layers have the water: no borrowing
+    can_give = 0.5 * np.maximum(np.asarray(case[2] - least_liquid(case[0])), 0.0) * DZ * 1e3
+    room = (theirs <= can_give).all(1)              # columns whose layers have the water: no borrowing
     assert room.mean() > 0.8 and (theirs.sum(1) > 0.01).mean() > 0.3
     np.testing.assert_allclose(ours[room], theirs[room], atol=1e-10)
+    # where a layer lacks the water CLM5 borrows from below: other layers give it, the total is the same
+    assert 0 < (~room).sum() < 40
+    np.testing.assert_allclose(ours.sum(1), theirs.sum(1), rtol=0, atol=1e-10)
 
 
 def test_roots_stay_above_bedrock():
@@ -128,3 +133,64 @@ def test_smooth_default_takes_no_more_than_there_is_and_has_derivatives():
     s6 = pick(soil)
     check_grads(lambda x: lateral_drainage(x, ice[:6], rock[:6], s6, GRID, slope[:6], 6.0, DT, 0.1)[0] * 1e8,
                 (liquid[:6],), order=1, modes=("rev",), eps=1e-7, rtol=1e-3)
+
+
+def _step(liquid, ice, soil, rock, slope, rain, roots, within):
+    """One water step on CLM5's column: drainage drawn within the solve (as the land step does), or
+    taken out before it."""
+    out, _ = lateral_drainage(liquid, ice, rock, soil, GRID, slope, 6.0, DT, 0.1, roots)
+    start = liquid if within else liquid - out * DT
+    log_k = jnp.where(rock, -600.0, -6.0 * np.log(10.0) * jnp.minimum(ice / soil.theta_sat, 1.0))
+    new = solve_richards(psi_from_theta(start, hydraulics_beside_ice(soil, ice, 0.1)), start, GRID, soil,
+                         RichardsConfig(interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=jnp.inf),
+                         rain, roots + (out if within else 0.0), DT, surface_water=jnp.zeros_like(rain),
+                         log_impedance=log_k, ice_volume=ice)
+    return new, out
+
+
+def test_drawing_within_the_solve_is_draining_before_it():
+    """Ten days, no ice, 2 mm/d of rain, roots in the upper metre: total drainage and the water of
+    every layer against the split form, CLM5's order."""
+    soil, rock, liquid, _, slope = _case(2, 40)
+    soil = soil._replace(K_sat=jnp.full((40, 25), 3e-6))
+    roots = jnp.where(GRID.z_node < 1.0, 1.5e-3 / 86400.0, 0.0) / jnp.sum(jnp.where(GRID.z_node < 1.0, GRID.dz, 0.0)) * jnp.ones((40, 25))
+    none, rain = jnp.zeros_like(liquid), jnp.full(40, 2e-3 / 86400.0)
+
+    def run(within):
+        def one(theta, _):
+            new, out = _step(theta, none, soil, rock, slope, rain, roots, within)
+            return new.theta_new, jnp.sum(out * GRID.dz, 1) * DT
+        return jax.lax.scan(one, liquid, None, length=480)
+    (ours, gone), (split, left) = (jax.jit(run, static_argnums=0)(w) for w in (True, False))
+    gone, left = np.asarray(gone.sum(0)) * 1e3, np.asarray(left.sum(0)) * 1e3                       # mm
+    assert left.mean() > 100.0
+    np.testing.assert_allclose(gone, left, atol=1e-3)
+    assert (jnp.abs(ours - split) * GRID.dz).sum(1).max() * 1e3 < 5e-3
+
+
+def test_drainage_leaves_hard_frozen_soil_its_last_liquid():
+    """Full of ice, liquid just above what cannot freeze, steep ground, roots that draw or not: the
+    solver refills nothing on account of the drainage, and what is reported as runoff left the soil."""
+    soil, rock, _, _, _ = _case(3, 30)
+    least = least_liquid(soil)
+    for above in (1e-6, 1e-3):
+        liquid = jnp.where(rock, theta_from_psi(jnp.asarray(-1e6), soil), least + above)
+        ice = jnp.where(rock, 0.0, soil.theta_sat - liquid)
+        for pull in (0.0, 0.7 * above / DT):           # roots take 70 % of what there is: 15 % is left to drain
+            roots = jnp.where(rock, 0.0, pull)
+            new, out = _step(liquid, ice, soil, rock, jnp.full(30, 60.0), jnp.zeros(30), roots, True)
+            bare, _ = _step(liquid, ice, soil, rock, jnp.full(30, 60.0), jnp.zeros(30), roots, False)
+            lost = jnp.sum((liquid - new.theta_new) * GRID.dz, 1) - new.surface_water
+            assert (new.refill <= bare.refill).all() and (jnp.sum(out * GRID.dz, 1) > 0.0).any()
+            np.testing.assert_allclose(lost, DT * jnp.sum((out + roots) * GRID.dz, 1), rtol=0, atol=1e-15)
+
+
+def test_a_start_file_with_water_in_the_rock_is_refused():
+    rock = bedrock_layers(np.array([1.0, 1.0, 0.0]), GRID.z_interface)
+    floor = np.full(rock.shape, 1e-6)
+    dry = np.where(rock, floor, 0.3)
+    refuse_water_in_rock(dry, rock, floor, GRID.dz, np.array([True] * 3), "f")
+    wet = np.where(np.arange(3)[:, None] == 1, 0.3, dry)
+    refuse_water_in_rock(wet, rock, floor, GRID.dz, np.array([True, False, True]), "f")          # sea
+    with pytest.raises(ValueError, match="bedrock of 1 land columns"):
+        refuse_water_in_rock(wet, rock, floor, GRID.dz, np.array([True] * 3), "f")

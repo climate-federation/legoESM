@@ -6325,6 +6325,11 @@ class ModelDriver:
                         " kg/m2 in one column); the first solve would create that "
                         "water.  Rebuild the file lifted to the floor "
                         "(regrid_land_ic --lift-only).")
+                if cfg.thermal.bedrock is not None:
+                    from legoesm.land.water_table import refuse_water_in_rock
+                    refuse_water_in_rock(
+                        _th_ic, cfg.thermal.bedrock, np.broadcast_to(_fl_ic, _th_ic.shape),
+                        make_soil_grid(cfg.soil_grid).dz, _f_land_ic > 0.0, _land_ic_path)
             except Exception:
                 # The conversion is per column, so its refusals are rank-local
                 # while the other ranks walk on into the next collective.  Take
