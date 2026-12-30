@@ -228,23 +228,27 @@ def test_unesco_derivative_matches_finite_differences(S):
                               order=2, atol=1e-6, rtol=1e-6)
 
 
-def test_ice_surrogates_follow_the_salinity_by_default():
+def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch):
     """--freeze-floor / --ice-thermo without --freeze-scheme: the drivers' default; the fixed
     value where it is named and where nothing reads the scheme (the cube has no floor)."""
     from legoesm.ocean.eos import DRIVER_FREEZE_SCHEME
     from scripts.run import run_omip_core2 as R
     assert DRIVER_FREEZE_SCHEME == "unesco"
-    res = lambda *a: R._resolve_freeze_scheme(
-        R._build_arg_parser().parse_args(["--grid", "tripole", *a]), given="--freeze-scheme" in a)
+    p = R._build_arg_parser()
+
+    def res(*a):
+        monkeypatch.setattr("sys.argv", ["run", "--grid", "tripole", *a])
+        return R._resolve_freeze_scheme(p.parse_args())
     assert res("--freeze-floor") == res("--ice-thermo") == "unesco"
-    assert res("--freeze-floor", "--freeze-scheme", "constant") == "constant"
+    for named in (["--freeze-scheme", "constant"], ["--freeze-scheme=constant"], ["--freeze-s", "constant"]):
+        assert res("--freeze-floor", *named) == "constant"
     assert res() == "constant" and res("--freeze-floor", "--grid", "cubed_sphere") == "constant"
     assert res("--ice-thermo", "--grid", "cubed_sphere") == "unesco"
-    # a FESOM run carries no trace of the option, so its stage gate accepts the resolved run
-    p = R._build_arg_parser()
+    # a FESOM run carries no trace of the option, so its stage gate (raises) accepts it
+    monkeypatch.setattr("sys.argv", ["run"])
     for ice in ([], ["--prognostic-sea-ice"]):
         args = p.parse_args(["--grid", "fesom", "--fesom-mesh-dir", "/unused", *ice])
-        args.freeze_scheme = R._resolve_freeze_scheme(args, given=False)
+        args.freeze_scheme = R._resolve_freeze_scheme(args)
         args.ice_freeze_scheme = R._resolve_ice_freezing(args.ice_freeze_scheme, args.prognostic_sea_ice)
         R.validate_fesom_stage(args, p)
 
