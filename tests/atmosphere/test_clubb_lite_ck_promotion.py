@@ -284,12 +284,11 @@ def _mass_weight(kw):
     return np.asarray(kw["rho"]) * dz_layer            # (ncol, nlev)
 
 
-def _exner_pref(kw):
-    """``θ = T·(p_ref/p)^κ`` ⇒ dθ/dt = exner_pref·dT/dt; the energy-conserving
-    weight for the θ-space heat diffusion (raw Σw·dT/dt is NOT conserved).
-    Matches ``implicit_vertical_diffusion_theta``'s ``clip(p_full, 1, None)``."""
-    p_safe = np.clip(np.asarray(kw["p_full"]), 1.0, None)
-    return (constants.p_ref / p_safe) ** constants.kappa
+def _energy_tendency(kw, out, dt):
+    """c_pd dT/dt + d(KE)/dt of the update by ``dt`` [W/kg]."""
+    ke = sum(np.asarray(d) * (np.asarray(x) + 0.5 * dt * np.asarray(d))
+             for x, d in ((kw["u"], out.du_dt), (kw["v"], out.dv_dt)))
+    return constants.c_pd * np.asarray(out.dT_dt) + ke
 
 
 def _col_int(tendency, weight):
@@ -305,7 +304,7 @@ def test_per_column_ck_prt_conserves_column_integrals():
     tendency = the surface flux — and the surface fluxes are bulk-formula
     (``compute_surface_fluxes``), INDEPENDENT of C_K/Pr_t/C_eps.  So two runs
     differing ONLY in a strongly-varying per-column C_K AND Pr_t produce IDENTICAL
-    column integrals of q_v, u, v (raw) and θ (energy = exner-weighted T), even
+    column integrals of q_v, u, v and energy (c_pd T + KE), even
     though every per-LEVEL profile differs.  (wp2_new is C_eps-dependent BY DESIGN
     and excluded.)"""
     kw = _inputs()
@@ -321,12 +320,12 @@ def test_per_column_ck_prt_conserves_column_integrals():
     out1, _ = clubb_lite_turbulence(**kw, config=cfg._replace(C_K=ck, Pr_t=prt))
 
     w = _mass_weight(kw)
-    we = w * _exner_pref(kw)                            # energy (θ) weight
+    e0, e1 = (_energy_tendency(kw, o, kw["dt"]) for o in (out0, out1))
     for name, t0, t1, weight in [
         ("moisture", out0.dq_v_dt, out1.dq_v_dt, w),
         ("u-momentum", out0.du_dt, out1.du_dt, w),
         ("v-momentum", out0.dv_dt, out1.dv_dt, w),
-        ("energy (θ)", out0.dT_dt, out1.dT_dt, we),
+        ("energy", e0, e1, w),
     ]:
         np.testing.assert_allclose(
             _col_int(t1, weight), _col_int(t0, weight), rtol=1e-9, atol=1e-12,

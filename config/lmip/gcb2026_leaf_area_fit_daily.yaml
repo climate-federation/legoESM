@@ -4,6 +4,8 @@
 # hourly run with its parameters (gcb2026_lai_restart_library.yaml), this fit again with that run as restart_dir, until
 # both agree.  The first hourly run should have about the leaf area of the satellite: photosynthesis under far more or
 # far fewer leaves misleads the fit.
+# If every core has its own places, a processor node with 128 cores needs 2.0 s per update (a graphics card 1.3 s, one core alone 56 s); 114 is a divisor of 4,218:
+# XLA_FLAGS="--xla_force_host_platform_device_count=114 --xla_cpu_multi_thread_eigen=false --xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=1000000000000000000"
 steps: daily
 start_network: ''
 network_width: 128
@@ -32,6 +34,8 @@ held_out_from: 2020            # 2020-2023 never enter the fit
 last_year: 2023
 held_out_places: 0.1           # share of every plant type
 seed: 42
+network: 0                     # which first weights; a run takes the mean of several fits, 0 to 4 (--mean-of)
+fold: []                       # [0, 5]: trains without the first of five random parts of the training places and tells its misfit (misfit_of_fold); five such fits show together how many updates are best at places that a fit has not seen
 series: 1                      # all training years in a row
 updates: 1000                  # the misfit still falls by a tenth between 500 and 1000
 learning_rate: 0.01

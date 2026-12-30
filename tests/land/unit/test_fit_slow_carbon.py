@@ -147,6 +147,9 @@ def test_new_rates_join_the_parameters_of_the_first_stage(tmp_path):
     np.testing.assert_allclose(got.LCMA[2:], 60.)
     np.testing.assert_allclose(got.decomp_rate[2:], default.decomp_rate * litter[[1, 2], kind])
     np.testing.assert_allclose(got.decomp_rate + got.tor_litter, default.decomp_rate + default.tor_litter)
+    np.savez(tmp_path / 'plain.npz', **{k: v for k, v in first.items() if 'tor_wood' not in k})       # as the first stage writes it: its runs lost wood at the default rate
+    S.write_parameters(tmp_path / 'third.npz', tmp_path / 'plain.npz', kind, land, wood, soil, litter)
+    np.testing.assert_allclose(with_fitted_parameters(default, tmp_path / 'third.npz', lat, lon)[0].tor_wood, [default.tor_wood] * 2 + [1.5 * default.tor_wood] * 2)
     changed = np.array([[0, 0, 4, 2], [14, 0, 13, 2]])
     got, _ = with_fitted_parameters(default, tmp_path / 'second.npz', lat, lon, main_type=changed)
     np.testing.assert_allclose(got.tor_som_passive[1], default.tor_som_passive * np.array([soil[0, 14], 1., soil[1, 13], soil[2, 2]]))

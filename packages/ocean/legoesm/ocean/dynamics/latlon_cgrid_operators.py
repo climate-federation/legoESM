@@ -319,8 +319,8 @@ def min_cell_to_uface(f: jnp.ndarray) -> jnp.ndarray:
     -------
     f_u : (n_lat, n_lon+1, ...) at u-faces.
     """
-    f_u = jnp.minimum(jnp.roll(f, 1, axis=1), f)
-    return jnp.concatenate([f_u, f_u[:, 0:1]], axis=1)
+    f_pad = pad_lon_cgrid(f)  # true neighbour columns under a longitude split
+    return jnp.minimum(f_pad[:, :-1], f_pad[:, 1:])
 
 
 def min_cell_to_vface(f: jnp.ndarray, grid=None) -> jnp.ndarray:

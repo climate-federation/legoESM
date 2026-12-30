@@ -2,7 +2,8 @@
 (tests/land/unit/oracle_fixtures/clm5_snow_optics.npz).
 
 Brightness: snow columns as CESM 2.1 left them in its land restart files, with the
-brightness its SNICAR_RT gave them there (``albsnd_hst``, ``albsni_hst``): the layers' water,
+brightness its SNICAR_RT gave them there (``albsnd_hst``, ``albsni_hst``) and what each layer and
+the soil beneath absorb (``flx_abs*``): the layers' water,
 grain radius, soot and dust, the sun's height and the soil's brightness are in the same
 file.  Grain growth: SnowSnicarMod.F90 of CESM 2.1, compiled unmodified with
 snow_age_driver.F90 and the stub modules of scripts/validate/clm50_snicar_oracle.F90.
@@ -41,7 +42,9 @@ def columns_of_restart(path, layers=LAYERS, per_choice=PER_CHOICE):
         out = dict(water=water, radius=read("snw_rds")[k][:, lying], mu=read("coszen")[k],
                    ground=read("albsoi")[k],
                    soot=np.stack([read("mss_" + s)[k][:, lying] for s in AEROSOLS], -1) / water[..., None],
-                   albedo=np.stack([read("albsnd_hst")[k], read("albsni_hst")[k]], -1))
+                   albedo=np.stack([read("albsnd_hst")[k], read("albsni_hst")[k]], -1),
+                   absorbed=np.stack([np.stack([read(f"flx_abs{light}{band}")[k][:, sno - layers:sno + 1]
+                                                for light in "di"], 1) for band in "vn"], 1))
     out["soot"][..., 2:4] = 0.0                 # CLM5 leaves organic carbon out (DO_SNO_OC)
     order = (out["mu"], water.sum(1), out["soot"][:, 0, :2].sum(-1), out["soot"][:, 0, 4:].sum(-1),
              out["radius"][:, 0])

@@ -106,6 +106,11 @@ All notable changes to legoESM. Format roughly follows
   before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
   dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
 
+- **Turbulence schemes `louis`, `clubb_lite` and `smagorinsky` keep the energy of the column (#3384).** They
+  took kinetic energy from the wind and returned no heat, and mixed potential temperature, which makes or
+  loses energy in a column that is not neutral. They now return the heat where the wind loses it and mix dry
+  static energy, as `holtslag_boville` does. No switch. This changes runs with these schemes; production
+  (`clubb`) is not affected. Parameters trained with them were fitted without the heat.
 - **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
   itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
   in the same step. The snow itself is unchanged; one store of snow never had the term.
