@@ -237,6 +237,41 @@ def test_gradient_through_the_implicit_mixing():
     check_grads(loss, (T, state.eta.data), order=1, modes=("rev",), rtol=1e-5)
 
 
+def test_redi_dissipates_at_the_edge_of_the_narrow_rows():
+    """Two layers, a slope to the south, tracer equal along rows: with a coefficient that
+    just falls to 0 between two rows the horizontal and vertical part of a triad no longer
+    match and the variance grows; with whole triads off it cannot."""
+    from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+        gm_redi_tracer_tendency_triads_latlon_cgrid)
+    grid = create_latlon_grid(48, 96)
+    z = create_ocean_z_star(n_levels=2, H_max=20.0)
+    one, J = jnp.ones((48, 96)), jnp.ones((48, 96))
+    um, vm = jnp.ones((48, 97)), jnp.ones((49, 96)).at[jnp.array([0, 48])].set(0.0)
+    lat = jnp.asarray(grid.lat) * grid.radius
+    slope, dz = 1.0e-3, float(z.dz_half_ref[0])
+    rho_z = -1.0e-2
+    rho = (-slope * rho_z * lat[:, None, None] + rho_z * jnp.asarray(z.z_full_ref)
+           ) * jnp.ones((48, 96, 1))
+    kap = 1.0e3
+    w = jnp.ones(48).at[-1].set(0.0)
+    h = jnp.asarray(z.dz_ref)
+    area = jnp.asarray(grid.area).reshape(48, -1)[:, :1, None]
+    dy = float(lat[-1] - lat[-2])
+    worst = {}
+    for name in ("coefficient", "triads"):
+        worst[name] = -np.inf
+        for b in np.linspace(-1.0, 1.0, 41) * slope * dy / dz:
+            q = jnp.zeros((48, 96, 2)).at[-1].set(jnp.array([1.0, -1.0]) + b)
+            k = kap * jnp.broadcast_to(w[:, None], (48, 96)) if name == "coefficient" else kap
+            dq = gm_redi_tracer_tendency_triads_latlon_cgrid(
+                q, rho, one, um, vm, z, J, grid, 0.0, k, S_max=0.01,
+                row_weight=None if name == "coefficient" else w)
+            worst[name] = max(worst[name], float((area * h * q * dq).sum()
+                                                 / (area * h * q * q).sum()))
+    assert worst["coefficient"] > 0.0
+    assert worst["triads"] < 1e-20
+
+
 def test_rows_are_chosen_from_grid_step_and_configuration():
     """Sum of what can act at once, closures with their caps; no row at a short step; a
     trained coefficient counts with the end of its range, so nothing depends on its value."""
@@ -248,7 +283,9 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     both = base.replace_flat(K_h=1.0e3, gm_redi=gm)
     assert largest_diffusivities(both, grid) == (3700.0, 0.0)
     steep = both._replace(gm_redi=gm._replace(double_redi_diagonal=True, K_iso_steep=100.0))
-    assert largest_diffusivities(steep, grid) == (4500.0, 0.0)
+    assert largest_diffusivities(steep, grid) == (4600.0, 0.0)
+    centred = both._replace(gm_redi=gm._replace(slope_scheme="centered"))
+    assert largest_diffusivities(centred, grid) == (4400.0, 0.0)
     assert not narrow_rows(base, grid, 1.0).any()
     out = model._mix_tracers_in_narrow_rows(state, 1.0)
     np.testing.assert_array_equal(out.T.data, state.T.data)

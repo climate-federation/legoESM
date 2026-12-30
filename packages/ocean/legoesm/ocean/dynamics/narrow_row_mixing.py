@@ -6,8 +6,8 @@ of the lateral tracer mixing breaks its limit ``nu dt / dx^2 <= 1/2`` (89.5 degr
 the filter's cutoff in which that number can exceed 1/8
 
 * take no part in the explicit zonal mixing: the zonal faces are closed for ``K_h`` and
-  ``K_bih``, and the GM and Redi coefficients are zero there, cross terms and ``K_33``
-  included (:func:`explicit_row_weight`);
+  ``K_bih``, and GM and Redi are off there, cross terms and ``K_33`` included, whole
+  triads at a time (:func:`explicit_row_weight`);
 * get the configured zonal diffusivity ``K_h + kappa_Redi`` in one backward-Euler solve
   after the step instead (:func:`implicit_row_number`, ``implicit_zonal_mixing``).
 
@@ -79,8 +79,11 @@ def largest_diffusivities(config, grid) -> tuple[float, float]:
     if gm.kappa_redi_diffusive_velocity is not None:       # 1/2 U max(e1, e2)
         redi.append(0.5 * _top(gm, "GMRediConfig", "kappa_redi_diffusive_velocity")
                     * float(grid.radius) * max(float(grid.dlon), float(grid.dlat)))
-    along = max(redi) * (2.0 if gm.double_redi_diagonal else 1.0)
-    return harmonic + max(skew) + along + _top(gm, "GMRediConfig", "K_iso_steep"), biharmonic
+    along = (max(redi) + _top(gm, "GMRediConfig", "K_iso_steep")) * (
+        2.0 if gm.double_redi_diagonal else 1.0)
+    if gm.slope_scheme == "centered" and gm.surface_complement:
+        along += _top(gm, "GMRediConfig", "kappa_Redi")
+    return harmonic + max(skew) + along, biharmonic
 
 
 def _narrow(config, grid, dt, bounds, xp):

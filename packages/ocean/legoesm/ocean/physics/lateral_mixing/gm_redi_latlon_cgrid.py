@@ -3863,6 +3863,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     veros_triad_weights: bool = False,
     adjoint_stabilization: str = "none",
     layer_thickness: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Triad-based GM+Redi tracer tendency on the lat-lon C-grid.
 
@@ -3963,6 +3964,11 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
         u_mask_lvl = jnp.ones((n_lat, n_lon + 1, 1), dtype=q.dtype)
         v_mask_lvl = jnp.ones((n_lat + 1, n_lon, 1), dtype=q.dtype)
         w_mask_if = jnp.ones((n_lat, n_lon, 1), dtype=q.dtype)
+    if row_weight is not None:
+        # Whole triads of a cell in a row of weight 0 are off, horizontal and vertical
+        # part together, as beside rock: the pairs that make Redi dissipate stay intact.
+        w_mask_if = (jnp.broadcast_to(w_mask_if, (n_lat, n_lon, nlev - 1))
+                     * row_weight[:, None, None])
 
     # PER-TRIAD activity (variable bathymetry only; None ⇒ legacy bit-identical
     # path with zero added ops).  Veros kills triads PER LEVEL: a u/v-face
@@ -3978,7 +3984,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     # survives at full strength, exactly Veros's max(K_iso_steep, K·taper));
     # W-face triads → mask the horizontal slope NUMERATORS (threaded into
     # _w_triad_slopes_tapers below).
-    if _is_active_3d is not None:
+    if _is_active_3d is not None or row_weight is not None:
         _zer1 = jnp.zeros((n_lat, n_lon, 1), dtype=q.dtype)
         _act_below = jnp.concatenate([w_mask_if, _zer1], axis=-1)
         _act_above = jnp.concatenate([_zer1, w_mask_if], axis=-1)
@@ -3990,8 +3996,8 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
         act_V2 = _to_vface_south(_act_above)
         act_V3 = _to_vface_north(_act_below)
         act_V4 = _to_vface_north(_act_above)
-        _u_face_act = u_mask_lvl
-        _v_face_act = v_mask_lvl
+        _u_face_act = u_mask_lvl if _is_active_3d is not None else None
+        _v_face_act = v_mask_lvl if _is_active_3d is not None else None
     else:
         act_T1 = act_T2 = act_T3 = act_T4 = None
         act_V1 = act_V2 = act_V3 = act_V4 = None
@@ -4992,12 +4998,14 @@ def gm_redi_tracer_tendency_latlon(
             kappa_GM, jnp.broadcast_to(grid.f, mask.shape), cfg.redi_f_f,
             u_mask[:, 1:], v_mask[1:, :], cfg.redi_aht0, omega, grid=grid)
     if row_weight is not None:
-        # Rows of weight 0 mix implicitly (``dynamics.narrow_row_mixing``): no GM, no Redi;
-        # the closed zonal faces stop the terms with a fixed coefficient (K_iso_steep, the
+        # Rows of weight 0 mix implicitly (``dynamics.narrow_row_mixing``): no GM, no Redi.
+        # The triads switch off as a whole; the other schemes take the coefficients to 0.
+        # The closed zonal faces stop the terms with a fixed coefficient (K_iso_steep, the
         # surface complement).
-        kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff = (
-            _weight_rows(k, row_weight, mask.shape)
-            for k in (kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff))
+        if cfg.slope_scheme != "triads":
+            kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff = (
+                _weight_rows(k, row_weight, mask.shape)
+                for k in (kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff))
         u_mask = u_mask * row_weight[:, None]
 
     scheme = getattr(cfg, "slope_scheme", "triads")
@@ -5060,6 +5068,7 @@ def gm_redi_tracer_tendency_latlon(
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
             layer_thickness=layer_thickness,
+            row_weight=row_weight,
         )
         dS_dt = gm_redi_tracer_tendency_triads_latlon_cgrid(
             S, rho, mask, u_mask, v_mask,
@@ -5072,6 +5081,7 @@ def gm_redi_tracer_tendency_latlon(
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
             layer_thickness=layer_thickness,
+            row_weight=row_weight,
         )
     elif scheme == "centered":
         dT_dt = gm_redi_tracer_tendency_latlon_cgrid(
