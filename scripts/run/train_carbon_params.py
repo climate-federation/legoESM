@@ -1942,8 +1942,12 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         with_d13c=args.with_d13c)
     if args.with_d13c:
         from legoesm.land.carbon.d13c_observations import c4_archetype_mask
-        if not c4_archetype_mask(target_bundle["table"].pft_id).any():
-            print("[preflight] no C4 archetype: C4 leakiness is not trained", flush=True)
+        seen = (c4_archetype_mask(target_bundle["table"].pft_id)
+                & (np.asarray(target_bundle["cover_weight"]) > 0)
+                & (np.asarray(target_bundle["losses"]["d13c"].mask) > 0))
+        if not seen.any():
+            print("[preflight] no observed C4 archetype: C4 leakiness is not trained",
+                  flush=True)
             initial_params = _filter_params(
                 initial_params, {c.name for c in initial_params.constraints}
                 - {f"{D13C_SCHEME_KEY}.{f}" for f in D13C_LEAKINESS_FIELDS})

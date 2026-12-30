@@ -207,16 +207,6 @@ def test_all_carbon_params_slow_path_reaches_the_inert_gate(tmp_path):
             "'land.carbon.moist_modifier_min'];") in str(e.value)
 
 
-def test_one_live_pool_stream_leaves_out_what_it_cannot_see():
-    """Biomass does not depend on LCMA, leaf area only on the leaf pool."""
-    def fields(**streams):
-        params = tcp.build_carbon_trainables(**streams)
-        return {c.name.rsplit(".", 1)[1] for c in params.constraints}
-    both = fields(with_biomass=True, with_lai=True)
-    assert both - fields(with_biomass=True) == {"LCMA"}
-    assert both - fields(with_lai=True) == {"f_root", "tor_root", "tor_wood"}
-
-
 def test_chunk_bounds_partitions_exactly():
     """``_chunk_bounds`` tiles ``[0, n)`` with contiguous ``<=chunk`` blocks;
     ``chunk<=0`` or ``chunk>=n`` collapses to a single batch."""
@@ -732,13 +722,15 @@ def test_total_loss_sums_soc_biomass_lai_from_bundle():
 
 
 def test_build_carbon_trainables_with_live_pool_streams_includes_fields():
-    """--with-biomass / --with-lai add the seven live-pool allocation/residence/LCMA fields
-    ALONGSIDE the SOM set; OFF (default) -> none of them."""
-    for kw in ({"with_biomass": True}, {"with_lai": True}):
+    """--with-biomass / --with-lai add the live-pool allocation/residence/LCMA fields
+    ALONGSIDE the SOM set, less those one stream alone cannot see (biomass has no
+    LCMA, leaf area depends on the leaf pool only); OFF (default) -> none of them."""
+    for kw, unseen in (({"with_biomass": True, "with_lai": True}, set()),
+                       ({"with_biomass": True}, {"LCMA"}),
+                       ({"with_lai": True}, {"f_root", "tor_root", "tor_wood"})):
         params = tcp.build_carbon_trainables(som_only=True, **kw)
         names = {c.field for c in params.constraints}
-        assert set(tcp.SOM_FIELDS) <= names
-        assert set(tcp.LIVE_POOL_FIELDS) <= names, (kw, names)
+        assert names == set(tcp.SOM_FIELDS) | (set(tcp.LIVE_POOL_FIELDS) - unseen), kw
     off = {c.field for c in tcp.build_carbon_trainables(som_only=True).constraints}
     assert not (set(tcp.LIVE_POOL_FIELDS) & off)   # no live-pool fields when both off
     assert set(off) == set(tcp.SOM_FIELDS)
