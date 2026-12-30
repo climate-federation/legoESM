@@ -7343,6 +7343,7 @@ class LatLonCGridOceanModel:
         if _shortwave_tendency_test_delta is not None:
             tend = tend._replace(dT_dt=tend.dT_dt.replace(
                 data=tend.dT_dt.data + _shortwave_tendency_test_delta))
+        tend = self._filter_polar_tendency(tend, state, dt, _grid)
         # AB2 "advective" scope (Veros-faithful): the DISSIPATIVE tendencies are
         # WITHHELD from tend.{du,dv,dT,dS}_dt and exposed on tend.{...}_diss so
         # they can be applied at WEIGHT 1.0 (forward-Euler) rather than being
@@ -7364,8 +7365,6 @@ class LatLonCGridOceanModel:
             _diss_dS_incr = dt * tend.dS_diss.data
             _diss_du_incr = dt_mom * tend.du_diss.data
             _diss_dv_incr = dt_mom * tend.dv_diss.data
-
-        tend = self._filter_polar_tendency(tend, state, dt, _grid)
 
         # 2. Update tracers
         T_new = state.T.data + dt * tend.dT_dt.data
@@ -16601,9 +16600,13 @@ class LatLonCGridOceanModel:
         """
         if not self.config.polar_filter.use_polar_filter:
             return tend
-        du, dv = self._filter_polar_currents(
-            tend.du_dt.data, tend.dv_dt.data, state, dt, grid)
-        return tend._replace(du_dt=tend.du_dt.replace(data=du), dv_dt=tend.dv_dt.replace(data=dv))
+        out = {}
+        for u, v in (("du_dt", "dv_dt"), ("du_diss", "dv_diss")):
+            fu, fv = getattr(tend, u), getattr(tend, v)
+            if fu is not None:
+                du, dv = self._filter_polar_currents(fu.data, fv.data, state, dt, grid)
+                out.update({u: fu.replace(data=du), v: fv.replace(data=dv)})
+        return tend._replace(**out)
 
     def _filter_polar_currents(self, u, v, state, dt, grid=None):
         """The mask-aware Fourier filter of :meth:`_apply_polar_filter` for one pair."""

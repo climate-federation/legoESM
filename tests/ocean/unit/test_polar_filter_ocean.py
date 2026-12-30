@@ -227,13 +227,17 @@ def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
     assert np.abs(np.asarray(pairs[1][0])[-4:]).max() == 0.0
 
 
-@pytest.mark.parametrize("momentum", ["euler", "rk3"])
-def test_an_internal_wave_at_the_pole_does_not_grow(momentum):
+@pytest.mark.parametrize("option", [
+    {}, dict(momentum_time_integrator="rk3",
+             barotropic_slow_forcing_depth_evaluation="min_rule_live"),
+    dict(outer_integrator="ab2", ab2_scope="advective")], ids=["euler", "rk3", "ab2"])
+def test_an_internal_wave_at_the_pole_does_not_grow(option):
     """A temperature wave of the grid scale drives currents that move it within one step;
-    unfiltered they multiply it by 1 - (2 c dt/dx)^2, about -3 here, every step."""
+    unfiltered they multiply it by 1 - (2 c dt/dx)^2, about -3 here, every step (18 K
+    after five).  The steps of the sea floor make waves of 0.02 K of their own."""
     model, state, active, _ = _stepped(
         K_h=0.0, A_h=0.0, bottom_drag_r=0.0, barotropic_solver="implicit_cn",
-        momentum_time_integrator=momentum, implicit_vertical_mixing=True, K_v=0.0)
+        implicit_vertical_mixing=True, K_v=0.0, **option)
     z = np.cumsum(np.asarray(model.z_coord.dz_ref)) / 4000.0
     wave = 0.01 * (-1.0) ** np.arange(96)[:, None] * np.sin(np.pi * z)
     T = np.broadcast_to(20.0 - 18.0 * z, active.shape).copy()
@@ -249,7 +253,7 @@ def test_an_internal_wave_at_the_pole_does_not_grow(momentum):
     for _ in range(5):
         state = model.step(state, _DT)
     assert first > 5.0e-3
-    assert size(state) < 1.5 * first
+    assert size(state) < 0.05
 
 
 @pytest.mark.parametrize("solver", [dict(barotropic_solver="implicit_cn"),
@@ -268,6 +272,20 @@ def test_the_step_hands_the_rows_to_gm_redi_and_its_vertical_part(solver, monkey
         K_h=0.0, gm_redi=GM._replace(implicit_K33=True), implicit_vertical_mixing=True, **solver)
     model.step(state, _DT)
     assert len(seen) == 2 and all(all(v) for v in seen.values()), seen
+
+
+def test_the_filter_takes_every_part_of_the_change_of_the_currents():
+    """Also friction, which the "advective" scope of AB2 carries apart."""
+    model, state, *_ = _stepped(outer_integrator="ab2", ab2_scope="advective", A_h=1.0e4)
+    rng = np.random.default_rng(3)
+    state = _with(state, "u", rng.standard_normal(state.u.data.shape))
+    raw = model.tendencies(state, dt=_DT)
+    out = model._filter_polar_tendency(raw, state, _DT)
+    for name in ("du_dt", "dv_dt", "du_diss", "dv_diss"):
+        a, b = (np.asarray(getattr(t, name).data) for t in (raw, out))
+        np.testing.assert_allclose(b[20:28], a[20:28], rtol=1e-12, atol=1e-18)
+        assert np.abs(np.diff(b[-2, 50:60], axis=0)).max() < 0.2 * np.abs(
+            np.diff(a[-2, 50:60], axis=0)).max()
 
 
 def test_gradient_through_the_implicit_mixing():
