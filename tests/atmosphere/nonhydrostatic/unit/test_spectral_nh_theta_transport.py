@@ -138,6 +138,16 @@ def test_the_model_steps_theta_on_both_vertical_paths(semi_implicit):
     np.testing.assert_allclose(g, fd, rtol=1e-4)
 
 
+def test_stretched_levels_are_refused():
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))
+    hc = core.hc._replace(dz=core.hc.dz * jnp.linspace(1.2, 0.8, 10))
+    config = core.model.config._replace(theta_vertical_transport="upwind3")
+    with pytest.raises(ValueError, match="uniform"):
+        nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, config)
+    nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, core.model.config)
+
+
 def test_unknown_transport_is_refused():
     core = probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="rest", noise=0.0, set=[]))

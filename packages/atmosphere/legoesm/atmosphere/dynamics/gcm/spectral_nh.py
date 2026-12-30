@@ -773,9 +773,12 @@ def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
     that moves the density, with MPAS-A's upwind-biased 3rd-order interface
     values (``mpas_vertical_flux_ho``; unlimited, ``|omega|`` smoothed):
     ``J rho theta`` then changes by interface fluxes only, none through the
-    lid or the ground.  ``rho_new`` is the density after the vertical flux;
-    the horizontal part of continuity is added outside, and its theta term
-    stays the advective one of the slow tendency.
+    lid or the ground, IN EACH SUBSTEP.  ``rho_new`` is the density after the
+    vertical flux.  The step's total is not closed by this: the horizontal
+    term stays the advective one of the slow tendency, and the ssp_rk3 stage
+    blends average rho and theta separately.  The interface values are those
+    of a uniform grid (as MPAS-A applies them), so the model refuses
+    stretched levels.
     """
     if config.theta_vertical_transport == "centred":
         nlev = theta_total.shape[-1]
@@ -1478,6 +1481,13 @@ class SpectralCompressibleEulerModel:
                 "spectral NH: unknown theta_vertical_transport "
                 f"{self.config.theta_vertical_transport!r}; expected "
                 "'centred' or 'upwind3'.")
+        dz = height_coord.dz
+        if (self.config.theta_vertical_transport == "upwind3"
+                and not isinstance(dz, jax.core.Tracer)
+                and float(jnp.max(dz) - jnp.min(dz)) > 1e-5 * float(jnp.max(dz))):
+            raise ValueError(
+                "spectral NH: theta_vertical_transport='upwind3' needs uniform "
+                "levels (its interface values would distort a straight profile).")
         if (self._is_ws_rk3()
                 and not self.config.substep_horizontal_acoustic):
             raise ValueError(
