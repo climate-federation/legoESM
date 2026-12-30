@@ -1260,6 +1260,14 @@ def test_rain_snow_split_reaches_the_land_tile(monkeypatch):
         assert tile["cfg"].rain_snow_split == split
 
 
+def test_snow_ground_heat_reaches_the_land_tile(monkeypatch):
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    for heat in ("shared", "own"):
+        tile = build_multilayer_land_tile(_small_cfg()._replace(land_snow_ground_heat=heat), np.zeros(3), np.arange(3.0), None)
+        assert tile["cfg"].snow_ground_heat == heat
+
+
 def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
     """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
     without it the snow would silently stay clean."""

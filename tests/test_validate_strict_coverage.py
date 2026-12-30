@@ -81,6 +81,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "land_soil_heat_scheme",
         "land_soil_water_scheme",
         "land_rain_snow_split",
+        "land_snow_ground_heat",
         "land_ground_exchange",
         "land_canopy_plant_constants",
         "land_snow_layers",
