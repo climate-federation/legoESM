@@ -283,15 +283,18 @@ def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, leaf_stress_fn):
     """Water stress of sunlit and shaded leaves that goes with the demand of a solved canopy.
 
     ``leaf over boundary``: conductances in series; a stress ``s`` on the stomata leaves the
-    demand ``E (r + 1) / (r + s)`` for a transpiration ``E`` with ``r = gs Rb`` stressed."""
+    demand ``E (r + 1) / (r + s)`` for a transpiration ``E`` with ``r = gs Rb`` stressed.  Leaves
+    that CLM5's cut-offs closed (stress 0, never by default) stay closed for the step."""
     share = 1.0 if leaf_share is None else leaf_share
     ratio, demand = [], []
     for part, s in zip(("Sun", "Sh"), stress):
         r = fluxes["gs_" + part] * fluxes["Rb_" + part] / share
         E = (fluxes["LE_" + part] - fluxes["LE_wet_" + part]) / lam
+        s = jnp.where(s > 0.0, s, 1.0)
         ratio.append(r / s)
         demand.append(E * (r + 1.0) / (r + s))
-    return leaf_stress_fn(*demand, *ratio, sunlit * LAI, (1.0 - sunlit) * LAI)
+    new = leaf_stress_fn(*demand, *ratio, sunlit * LAI, (1.0 - sunlit) * LAI)
+    return tuple(jnp.where(s > 0.0, n, 0.0) for s, n in zip(stress, new))
 
 
 def compute_two_leaf_canopy_fluxes(

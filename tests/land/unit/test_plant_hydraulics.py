@@ -219,12 +219,17 @@ _CUTOFF_GAP = {-1.0: -1.758726534084598e-05, -200.0: -0.003184460756041063, -400
 
 
 def test_cutoffs_of_clm5_come_back():
-    """RULE 5: with the switch, what is left of a tissue below 0.5 % and a stress below 1 % are 0; stored gap."""
-    psi = -np.linspace(1.0, 900.0, 400)
-    smooth, cut = (np.asarray(ph.vulnerability(psi, 340.0, CFG._replace(clm5_cutoffs=c))) for c in (False, True))
-    np.testing.assert_array_equal(cut, np.where(smooth < 0.005, 0.0, smooth))
-    assert (cut == 0).any() and (cut > 0).any()
+    """RULE 5: with the switch, plants with less than 0.5 % of a tissue or 1 % of the stomata left close; stored gap."""
     soil = np.asarray(list(_CUTOFF_GAP))[:, None]
     hard, default = (np.asarray(_stress(np.full(soil.size, 3.0e-5), 0.0, soil=soil, clm5_cutoffs=c)) for c in (True, False))
     assert hard[0] > 0.9 and hard[-1] == 0.0 and np.all((hard == 0.0) | (hard >= 0.01))
     np.testing.assert_allclose(hard - default, list(_CUTOFF_GAP.values()), rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("dry", [-700.0, -5000.0])
+def test_plants_that_cutoffs_closed_stay_finite(dry):
+    """The passes after a stress of exactly 0, one type without leaves among them."""
+    out = _land(2, dry=dry, plant_hydraulics=CFG._replace(clm5_cutoffs=True))[2]
+    for _, s2, _, so in out:
+        assert all(np.all(np.isfinite(np.asarray(v))) for v in (so.lhflx, so.shflx, so.LE_canopy, s2.T_soil, s2.theta_soil))
+        assert np.all(np.asarray(so.n_held) == 0) and np.all(np.asarray(so.LE_canopy) < 20.0)

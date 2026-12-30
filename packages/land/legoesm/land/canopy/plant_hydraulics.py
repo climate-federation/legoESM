@@ -103,11 +103,10 @@ class PlantWater(NamedTuple):
     flow: jax.Array          # [kg m-2 s-1]
 
 
-def vulnerability(psi, psi50_m, cfg):
+def vulnerability(psi, psi50_m, shape):
     """Share of a tissue's conductance left at the potential ``psi`` [m]: 2**-(suction / psi50)**shape."""
     dryness = jnp.clip(-psi / psi50_m, 0.0, _MAX_DRYNESS)
-    left = 2.0 ** (-(dryness ** cfg.vulnerability_shape))
-    return jnp.where(left < _CUT_CONDUCTANCE, 0.0, left) if cfg.clm5_cutoffs else left
+    return 2.0 ** (-(dryness ** shape))
 
 
 def root_profile(beta, z_interface):
@@ -132,7 +131,10 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
     length_density = biomass / (cfg.fine_root_density_g_m3 * jnp.pi * cfg.fine_root_radius_m ** 2)
     half_distance = jnp.sqrt(1.0 / (jnp.pi * length_density))                        # [m]
     soil = conductivity / half_distance
-    root = (vulnerability(psi_soil, of(PSI50_M)[:, None], cfg) * root_frac
+    left = vulnerability(psi_soil, of(PSI50_M)[:, None], cfg.vulnerability_shape)
+    if cfg.clm5_cutoffs:
+        left = jnp.where(left < _CUT_CONDUCTANCE, 0.0, left)
+    root = (left * root_frac
             * ((leaf_area + stem_area) * per_leaf * of(ROOT_CONDUCTANCE))[:, None]) / (
                 cfg.lateral_root_length_m + z_node)
     soil, root = jnp.maximum(soil, _MIN_CONDUCTANCE), jnp.maximum(root, _MIN_CONDUCTANCE)
@@ -176,7 +178,7 @@ def plant_water(demand_sun, demand_shade, leaf_sun, leaf_shade, stem_area, heigh
             jnp.maximum(stem_area, _MIN_STEM_AREA), psi50_m)
 
     def left(psi, p50):
-        return vulnerability(psi, p50, cfg)
+        return vulnerability(psi, p50, cfg.vulnerability_shape)
 
     def stem_and_root(flow, a):
         _, _, _, _, tot, rest, h, stem, p50 = a
@@ -220,9 +222,14 @@ def leaf_stress(demand_sun, demand_shade, ratio_sun, ratio_shade, leaf_sun, leaf
     asked = [positive_part_c1(d, sharp) for d in (demand_sun, demand_shade)]
     water = plant_water(*asked, leaf_sun, leaf_shade, stem_area, height, conductance,
                         psi_soil, z_node, kind, cfg)
-    stress = [stress_from_opening(o, r) for o, r in ((water.open_sun, ratio_sun), (water.open_shade, ratio_shade))]
-    if cfg.clm5_cutoffs:
-        return tuple(jnp.where(s < _CUT_STRESS, 0.0, s) for s in stress)
+    opened = (water.open_sun, water.open_shade)
+    stress = [stress_from_opening(o, r) for o, r in zip(opened, (ratio_sun, ratio_shade))]
+    if cfg.clm5_cutoffs:   # on the solved balance: with a jump inside it has no solution near the jump
+        psi50_m = jnp.asarray(PSI50_M, psi_soil.dtype)[kind]
+        reach = jnp.minimum(*(vulnerability(psi, psi50_m, cfg.vulnerability_shape)
+                              for psi in (water.psi_root, water.psi_stem)))
+        return tuple(jnp.where((jnp.minimum(reach, o) < _CUT_CONDUCTANCE) | (s < _CUT_STRESS), 0.0, s)
+                     for o, s in zip(opened, stress))
     return tuple(cfg.least_stress + (1.0 - cfg.least_stress) * s for s in stress)
 
 
