@@ -12817,8 +12817,7 @@ class LatLonCGridOceanModel:
             return state_new, _aux
         if _tb is not None:
             _tb["T_pre_polar"] = state_new.T.data
-        if (self.config.polar_filter.use_polar_filter
-                and self.config.outer_integrator == "forward_euler"):
+        if self.config.outer_integrator == "forward_euler":
             # Here, not in ``step``: the scan drivers and the coupled model call this
             # method.  The other integrators mix in ``_apply_polar_filter``, after their
             # increments are stored.
@@ -16503,9 +16502,13 @@ class LatLonCGridOceanModel:
 
         Inside ``jit`` the step is an argument, so all rows poleward of the cutoff are
         solved; those that mix explicitly get their values back."""
+        if not self.config.polar_filter.use_polar_filter:
+            return state
         bounds = largest_diffusivities(self.config)
         if bounds == (0.0, 0.0):
             return state
+        if not isinstance(dt, jax.core.Tracer):         # scan drivers do not pass ``step``
+            narrow_rows(self.config, self.grid, dt)
         zc = self.z_coord if z_coord is None else z_coord
         if grid is None or grid is self.grid:
             grid = self.grid

@@ -109,19 +109,27 @@ def largest_diffusivities(config) -> tuple[float, float]:
     return harmonic + max(skew) + along, biharmonic
 
 
-def _narrow(config, grid, dt, bounds, xp):
+def _narrow(config, grid, dt, bounds, xp, cutoff_deg=None):
     """(rows that mix implicitly, dx^2 of every row); ``xp`` is numpy or jax.numpy."""
     dx2 = (xp.asarray(grid.cos_lat) * grid.radius * grid.dlon) ** 2
     number = (bounds[0] + 4.0 * bounds[1] / dx2) * dt / dx2
-    cutoff = np.deg2rad(config.polar_filter.polar_filter_cutoff_lat_deg)
+    cutoff = np.deg2rad(config.polar_filter.polar_filter_cutoff_lat_deg
+                        if cutoff_deg is None else cutoff_deg)
     return (number > _EXPLICIT_LIMIT) & (xp.abs(xp.asarray(grid.lat)) >= cutoff), dx2
 
 
 def narrow_rows(config, grid, dt: float) -> np.ndarray:
-    """The rows at step ``dt``, outside ``jit``; prints them once."""
+    """The rows at step ``dt``, for a plain number ``dt``; prints them once.  Refuses a
+    cutoff that leaves out rows which are too narrow as well."""
     bounds = largest_diffusivities(config)
     rows, _ = _narrow(config, grid, float(dt), bounds, np)
+    everywhere, _ = _narrow(config, grid, float(dt), bounds, np, cutoff_deg=0.0)
     lat = np.rad2deg(np.asarray(grid.lat, np.float64))
+    if (everywhere & ~rows).any():
+        raise ValueError(
+            "polar_filter_cutoff_lat_deg leaves out rows too narrow for the explicit lateral "
+            f"tracer mixing at step {float(dt):g} s: latitudes "
+            f"{lat[everywhere & ~rows].round(2).tolist()}. Lower the cutoff.")
     _print_once(
         f"[polar] zonal tracer mixing implicit in {int(rows.sum())} of {rows.size} rows, "
         f"latitudes {lat[rows].round(2).tolist()} (diffusivity at most {bounds[0]:g} m2/s, "
