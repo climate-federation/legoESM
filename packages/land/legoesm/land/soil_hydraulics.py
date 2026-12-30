@@ -82,7 +82,8 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
-from legoesm.core.smooth import max_rel
+from legoesm import constants
+from legoesm.core.smooth import max_rel, min_rel
 
 # Fixed hydraulic-fit coefficients (not tunable).
 _GAMMA_VAL_OFFSET = 0.75   # macroscopic capillary gamma offset
@@ -224,6 +225,14 @@ _DRIEST_LIQUID_PSI_M = -1.0e5         # CLM5's smpmin: water held tighter does n
 def least_liquid(config: SoilHydraulicsConfig):
     """Water [m3/m3] that stays liquid at any temperature of a soil."""
     return clapp_hornberger_theta(jnp.asarray(_DRIEST_LIQUID_PSI_M), config)
+
+
+def room_of_ice(config: SoilHydraulicsConfig, liquid, ice, smoothing: float):
+    """Volume [m3/m3] that ``ice`` [m3 water/m3] takes beside ``liquid``: 9 % more than its water,
+    but never the liquid's place.  Known difference: CLM5 pushes that liquid up, layer by layer,
+    onto the ground; in our coupled solve it would seep back in every iteration, without end."""
+    return min_rel(ice * (constants.rho_water / constants.rho_ice),
+                   jnp.maximum(config.theta_sat - liquid, 0.0), smoothing)
 
 
 def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: float):

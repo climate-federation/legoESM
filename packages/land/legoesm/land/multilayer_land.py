@@ -64,6 +64,7 @@ from legoesm.land.soil_hydraulics import (
     hydraulics_beside_ice,
     least_liquid,
     psi_from_theta,
+    room_of_ice,
     theta_from_psi,
 )
 from legoesm.land.soil_thermal import (
@@ -2196,7 +2197,7 @@ def _step_multilayer_land_impl(
         _from_ice = (theta - _liquid)[:, 0] * jnp.minimum(positive_part_c1(
             _drawn, 1.0 / (_DRAW_ONSET * _richards.ice_smoothing) if _richards.ice_smoothing else jnp.inf), 1.0)
         _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
-        _ice_volume = _ice * (constants.rho_water / constants.rho_ice)
+        _ice_volume = room_of_ice(config.hydraulics, _liquid, _ice, _richards.ice_smoothing)
         psi, theta_moves = psi_from_theta(_liquid, hydraulics_beside_ice(
             config.hydraulics, _ice_volume, _richards.ice_smoothing)), _liquid
     richards_out = solve_richards(

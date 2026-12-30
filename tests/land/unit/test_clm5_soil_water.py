@@ -15,7 +15,7 @@ from legoesm.land.richards import RichardsConfig, solve_richards
 from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, moisture_capacity,
-    psi_from_theta, theta_from_psi)
+    psi_from_theta, room_of_ice, theta_from_psi)
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
     invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
@@ -239,6 +239,27 @@ def test_freezing_soil_draws_water_from_below(between):
     frozen = np.asarray(GRID.z_node) < 0.09
     np.testing.assert_allclose(gain.sum(1), 0.0, atol=1e-8)
     assert (gain[:, frozen].sum(1) > 0.3).all(), gain
+
+
+def test_soil_nearly_full_of_ice_takes_melt_water_without_circling():
+    """Melt water on 300 columns that are full or nearly so.  Ice takes 9 % more room than its water:
+    if that pushed the liquid out, it would seep back in every iteration, and half of the columns at
+    -1 C would never settle.  Half steps after ten settle most of the rest."""
+    rng = np.random.default_rng(3)
+    n = 300
+    soil, thermal = _soil(ncol=n), SoilThermalConfig(enable_freeze_thaw=True)
+    T = jnp.asarray(TF + rng.uniform(-2.0, 0.5, (n, 1)) + rng.uniform(-0.2, 0.2, (n, 10)))
+    theta = soil.theta_sat * jnp.asarray(rng.uniform(0.8, 1.0, (n, 10)))
+    liquid = liquid_water_content(T, theta, thermal._replace(supercooled=soil))[0]
+    ice = room_of_ice(soil, liquid, theta - liquid, 0.1)
+    assert (soil.theta_sat - ice >= liquid * (1.0 - 1e-12)).all() and (ice >= 0.0).all()
+    out = solve_richards(psi_from_theta(liquid, hydraulics_beside_ice(soil, ice, 0.1)), liquid, GRID, soil,
+                         RichardsConfig(interface_conductivity="mean_wetness", max_iter=30, theta_tol=1e-6, pond_max=jnp.inf),
+                         jnp.full(n, 5e-8), jnp.zeros_like(theta), 1800.0, surface_water=jnp.zeros(n), ice_volume=ice,
+                         log_impedance=-6.0 * np.log(10.0) * ice / soil.theta_sat)
+    gained = ((out.theta_new - liquid) * GRID.dz).sum(1) + out.surface_water
+    np.testing.assert_allclose(gained, 1800.0 * (5e-8 - out.runoff_subsurface / constants.rho_water), atol=1e-12)
+    assert (~out.converged).mean() < 0.005
 
 
 def test_plants_limits_are_per_layer_at_the_same_suctions():

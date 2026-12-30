@@ -100,6 +100,7 @@ _N_PAIR_NEWTON = 6
 # Applied identically to the interior interface K (K_half), the surface
 # infiltration conductivity (_Ksat) and the free-drainage bottom flux (K_bot).
 _CFL_SAFETY = 0.9
+_FULL_STEPS = 10             # numerics: iterations before the half steps beside ice.  Never config.
 _LEAST_WETNESS = 0.01        # CLM5's floor of the filled share of the pores in its conductivity
 
 # --- numerics: dry-side effective-saturation floor (Richards degeneracy guard) ---
@@ -700,8 +701,11 @@ def solve_richards(
         # denominator division whose float32 VJP overflows (0 * inf = NaN).
         lam = richards_config.max_dse_per_iter / jnp.maximum(
             dse_try, richards_config.max_dse_per_iter)
-        dpsi = dpsi * lam[:, None]
-        dh_s = dh_s * lam
+        # Beside ice the cap on the liquid can hand water up and take it back for ever, in a
+        # cycle of a few iterates: half steps end that.
+        share = jnp.where(m < _FULL_STEPS, 1.0, 0.5) if ice_volume is not None else 1.0
+        dpsi = dpsi * (lam * share)[:, None]
+        dh_s = dh_s * (lam * share)
         h_s_new = h_s_m + dh_s
 
         # Update in THETA, the storage change the linearised balance solved for,
@@ -746,7 +750,7 @@ def solve_richards(
         # converges on an undamped step whose applied theta change (after the
         # dry-floor clamp) is below theta_tol in every layer.
         conv = (lam >= 1.0) & (
-            jnp.max(jnp.abs(theta_new - theta_m), axis=1) < richards_config.theta_tol)
+            jnp.max(jnp.abs(theta_new - theta_m), axis=1) < richards_config.theta_tol * share)
         # where() masks the frozen lane's cotangent but not a NaN made upstream
         # in it: keep every division in this body finite at a converged state.
         h_s_new = jnp.where(done_m, h_s_m, h_s_new)
