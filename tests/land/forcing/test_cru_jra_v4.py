@@ -94,6 +94,11 @@ def test_kept_columns_give_the_same_weather(tmp_path, monkeypatch):
     plain = [stage(*w) for w in wanted]
     kept = cru_jra.keep_forcing_columns(lat, lon, **how)
     before = kept.stat().st_mtime_ns
+    hole = {k: np.full((_NT, 2, 3), 300.0) for k in _UNITS}
+    hole["tmp"][:100, 0, 0] = np.nan
+    _write_v4(tmp_path / "hole", value=hole)
+    with pytest.raises(ValueError, match="a part of the year only"):            # a window of this year would get other weights
+        cru_jra.keep_forcing_columns(lat, lon, **{**how, "data_dir": tmp_path / "hole"})
 
     def refuse(*a, **k):
         raise AssertionError("the globe was read again")
@@ -102,6 +107,10 @@ def test_kept_columns_give_the_same_weather(tmp_path, monkeypatch):
         jax.tree.map(np.testing.assert_array_equal, a, b)
     assert cru_jra.keep_forcing_columns(lat, lon, **how) == kept and kept.stat().st_mtime_ns == before
     assert [f.name for f in (tmp_path / "c").glob("columns_*")] == [kept.name]           # no unfinished file
+    jax.config.update("jax_enable_x64", False)
+    single = cru_jra._kept_columns_file(lat, lon, **how)
+    jax.config.update("jax_enable_x64", True)
+    assert single != kept
     source = next((tmp_path / "f" / "crujra3").glob("*.tmp.*"))
     os.utime(source, (1, 1))
     assert cru_jra._kept_columns_file(lat, lon, **how) != kept
