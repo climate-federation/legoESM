@@ -20,6 +20,12 @@ the model state.
 KNOWN DIFFERENCE: in these rows there is no eddy-induced transport and no mixing along
 sloping surfaces (a steep-slope floor ``K_iso_steep`` stays, meridionally).  ``K_bih`` acts
 there as the harmonic diffusivity with the same rate for the shortest wave.
+
+LIMITS: switching whole triads off keeps heat and salt and the pairs of fluxes, but in the
+top and bottom level the triad scheme weights the two halves of a pair differently
+(1/2 and 1/4), so beside a narrow row, as beside a step in the sea floor, variance need not
+fall for every field.  A trained coefficient counts with the upper end of its range, so a
+training run can treat a few more rows as narrow than a plain run with the same value.
 """
 
 from __future__ import annotations
