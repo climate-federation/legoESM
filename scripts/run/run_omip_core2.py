@@ -7428,9 +7428,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "OFF (for the #939 A/B or an emergency disable). "
                         "truncate the zonal modes exceeding the per-latitude CFL near the "
                         "converging-meridian poles, where a global lat-lon ocean otherwise "
-                        "blows up ~day 0.25. Mask-aware (land filled with ocean zonal mean "
-                        "before the FFT, restored after) so continents are not smeared into "
-                        "ocean; tracer-conservative (k=0 mode kept). NOTE: lat-lon stays "
+                        "blows up ~day 0.25. Filters the currents only, land filled with the "
+                        "zonal mean of the row; sea level is left alone; temperature and "
+                        "salinity mix implicitly along rows too narrow for the explicit "
+                        "lateral mixing. NOTE: lat-lon stays "
                         "imperfect in the land-locked Arctic -- ORCA tripole is the faithful "
                         "path; this is for lat-lon stability + a tropics/mid-lat/SH compare.")
     p.add_argument("--polar-filter-cutoff-lat", type=float, default=None,

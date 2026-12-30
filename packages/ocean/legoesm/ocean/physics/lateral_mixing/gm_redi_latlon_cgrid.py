@@ -85,7 +85,10 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate, OceanZStarCoordinate, compute_ocean_jacobian,
 )
-from legoesm.grids.halo_latlon import pad_with_pole_bc_lat, refuse_split_latitude
+from legoesm.grids.operators_latlon_cgrid import interp_cell_to_vface_halo
+from legoesm.grids.halo_latlon import (
+    band_pole_flags, pad_with_pole_bc_lat, refuse_split_latitude,
+)
 
 __physics_contract__ = {
     "summary": (
@@ -204,12 +207,12 @@ def _kappa_center_uvw(kappa, nlev: int):
         kappa_w = kappa                              # (n_lat, n_lon, nlev-1)
         kappa_c = interp_wface_to_center(kappa)      # (n_lat, n_lon, nlev)
         kappa_u = interp_cell_to_uface(kappa_c)      # (n_lat, n_lon+1, nlev)
-        kappa_v = interp_cell_to_vface(kappa_c)      # (n_lat+1, n_lon, nlev)
+        kappa_v = interp_cell_to_vface_halo(kappa_c) # (n_lat+1, n_lon, nlev)
         return kappa_c, kappa_u, kappa_v, kappa_w
     if isinstance(kappa, jnp.ndarray) and kappa.ndim == 2:
         kappa_c = kappa[:, :, jnp.newaxis]           # (n_lat, n_lon, 1)
         kappa_u = interp_cell_to_uface(kappa_c)      # (n_lat, n_lon+1, 1)
-        kappa_v = interp_cell_to_vface(kappa_c)      # (n_lat+1, n_lon, 1)
+        kappa_v = interp_cell_to_vface_halo(kappa_c) # (n_lat+1, n_lon, 1)
         return kappa_c, kappa_u, kappa_v, kappa_c
     # Scalar (or already a (n,n,1) broadcast array): pass through unchanged.
     return kappa, kappa, kappa, kappa
@@ -368,8 +371,8 @@ def _slope_density_face_grads(
             dz_half, _EPS_DIV)
         drdT_u = interp_cell_to_uface(drdT)
         drdS_u = interp_cell_to_uface(drdS)
-        drdT_v = interp_cell_to_vface(drdT)
-        drdS_v = interp_cell_to_vface(drdS)
+        drdT_v = interp_cell_to_vface_halo(drdT)
+        drdS_v = interp_cell_to_vface_halo(drdS)
         drho_dx_u = drdT_u * dTdx_u + drdS_u * dSdx_u
         drho_dy_v = drdT_v * dTdy_v + drdS_v * dSdy_v
         drdT_w = drdT[:, :, :-1]
@@ -3610,18 +3613,27 @@ def _to_uface_east(field: jnp.ndarray) -> jnp.ndarray:
     return jnp.concatenate([field, field[:, 0:1]], axis=1)
 
 
+def _with_neighbour_rows(field: jnp.ndarray) -> jnp.ndarray:
+    """``field`` with one more row on each side: the next latitude band's at a cut, a copy
+    of its own last row at a pole (the masks close the face there)."""
+    rows = pad_with_pole_bc_lat(field)
+    at_south, at_north = band_pole_flags()
+    rows = rows.at[0].set(jnp.where(at_south, field[0], rows[0]))
+    return rows.at[-1].set(jnp.where(at_north, field[-1], rows[-1]))
+
+
 def _to_vface_south(field: jnp.ndarray) -> jnp.ndarray:
     """Lift a cell-centre field to the *south* neighbour of every v-face.
 
     No periodic wrap in latitude — wall BCs at the poles.  The pole
     sentinels are inert because the v-face mask zeroes the flux there.
     """
-    return jnp.concatenate([field[0:1], field], axis=0)
+    return _with_neighbour_rows(field)[:-1]
 
 
 def _to_vface_north(field: jnp.ndarray) -> jnp.ndarray:
     """Lift a cell-centre field to the *north* neighbour of every v-face."""
-    return jnp.concatenate([field, field[-1:]], axis=0)
+    return _with_neighbour_rows(field)[1:]
 
 
 
@@ -3892,6 +3904,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     veros_triad_weights: bool = False,
     adjoint_stabilization: str = "none",
     layer_thickness: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Triad-based GM+Redi tracer tendency on the lat-lon C-grid.
 
@@ -3992,6 +4005,11 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
         u_mask_lvl = jnp.ones((n_lat, n_lon + 1, 1), dtype=q.dtype)
         v_mask_lvl = jnp.ones((n_lat + 1, n_lon, 1), dtype=q.dtype)
         w_mask_if = jnp.ones((n_lat, n_lon, 1), dtype=q.dtype)
+    if row_weight is not None:
+        # Whole triads of a cell in a row of weight 0 are off, horizontal and vertical
+        # part together, as beside rock: the pairs that make Redi dissipate stay intact.
+        w_mask_if = (jnp.broadcast_to(w_mask_if, (n_lat, n_lon, nlev - 1))
+                     * row_weight[:, None, None])
 
     # PER-TRIAD activity (variable bathymetry only; None ⇒ legacy bit-identical
     # path with zero added ops).  Veros kills triads PER LEVEL: a u/v-face
@@ -4007,7 +4025,7 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
     # survives at full strength, exactly Veros's max(K_iso_steep, K·taper));
     # W-face triads → mask the horizontal slope NUMERATORS (threaded into
     # _w_triad_slopes_tapers below).
-    if _is_active_3d is not None:
+    if _is_active_3d is not None or row_weight is not None:
         _zer1 = jnp.zeros((n_lat, n_lon, 1), dtype=q.dtype)
         _act_below = jnp.concatenate([w_mask_if, _zer1], axis=-1)
         _act_above = jnp.concatenate([_zer1, w_mask_if], axis=-1)
@@ -4019,8 +4037,8 @@ def gm_redi_tracer_tendency_triads_latlon_cgrid(
         act_V2 = _to_vface_south(_act_above)
         act_V3 = _to_vface_north(_act_below)
         act_V4 = _to_vface_north(_act_above)
-        _u_face_act = u_mask_lvl
-        _v_face_act = v_mask_lvl
+        _u_face_act = u_mask_lvl if _is_active_3d is not None else None
+        _v_face_act = v_mask_lvl if _is_active_3d is not None else None
     else:
         act_T1 = act_T2 = act_T3 = act_T4 = None
         act_V1 = act_V2 = act_V3 = act_V4 = None
@@ -4729,6 +4747,14 @@ def native_treguier_kappa_for_state(
     return kappa_GM
 
 
+def _weight_rows(kappa, weight, shape):
+    """``kappa`` times a weight per latitude row; unchanged without a weight."""
+    if weight is None:
+        return kappa
+    w = jnp.broadcast_to(weight[:, None], shape)
+    return kappa * (w[..., None] if jnp.ndim(kappa) == 3 else w)
+
+
 def gm_redi_tracer_tendency_latlon(
     T: jnp.ndarray,
     S: jnp.ndarray,
@@ -4751,6 +4777,7 @@ def gm_redi_tracer_tendency_latlon(
     kappa_gm_override: jnp.ndarray | None = None,
     kappa_redi_override: jnp.ndarray | None = None,
     kappa_redi_v_override: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
     density_jacobian: tuple[jnp.ndarray, jnp.ndarray] | None = None,
     native_prd_jacobian: jnp.ndarray | None = None,
     native_prd_TS: tuple[jnp.ndarray, jnp.ndarray] | None = None,
@@ -5011,7 +5038,17 @@ def gm_redi_tracer_tendency_latlon(
         kappa_Redi_eff, kappa_Redi_v_eff = nemo21_redi_from_gm(
             kappa_GM, jnp.broadcast_to(grid.f, mask.shape), cfg.redi_f_f,
             u_mask[:, 1:], v_mask[1:, :], cfg.redi_aht0, omega, grid=grid)
-
+    if row_weight is not None:
+        # Rows of weight 0 mix implicitly (``dynamics.narrow_row_mixing``): no GM, no Redi.
+        # The triads switch off as a whole; the centred scheme takes the coefficients to 0.
+        # The closed zonal faces stop the terms with a fixed coefficient (K_iso_steep, the
+        # surface complement).
+        if cfg.slope_scheme == "nemo_iso_lap":
+            raise ValueError("row_weight is not supported by slope_scheme='nemo_iso_lap'")
+        if cfg.slope_scheme != "triads":
+            kappa_GM, kappa_Redi_eff = (
+                _weight_rows(k, row_weight, mask.shape) for k in (kappa_GM, kappa_Redi_eff))
+        u_mask = u_mask * row_weight[:, None]
 
     scheme = getattr(cfg, "slope_scheme", "triads")
     # Guard (codex r5-r7): msc_stabilize (ln_traldf_msc) is implemented ONLY
@@ -5073,6 +5110,7 @@ def gm_redi_tracer_tendency_latlon(
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
             layer_thickness=layer_thickness,
+            row_weight=row_weight,
         )
         dS_dt = gm_redi_tracer_tendency_triads_latlon_cgrid(
             S, rho, mask, u_mask, v_mask,
@@ -5085,6 +5123,7 @@ def gm_redi_tracer_tendency_latlon(
             veros_triad_weights=_vtw,
             adjoint_stabilization=_adj_stab,
             layer_thickness=layer_thickness,
+            row_weight=row_weight,
         )
     elif scheme == "centered":
         dT_dt = gm_redi_tracer_tendency_latlon_cgrid(
@@ -5476,6 +5515,7 @@ def compute_isoneutral_K33_latlon(
     omega: float = constants.Omega,
     kappa_redi_override: jnp.ndarray | None = None,
     kappa_redi_v_override: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
     density_jacobian: tuple[jnp.ndarray, jnp.ndarray] | None = None,
     native_prd_jacobian: jnp.ndarray | None = None,
     native_prd_TS: tuple[jnp.ndarray, jnp.ndarray] | None = None,
@@ -5675,7 +5715,9 @@ def compute_isoneutral_K33_latlon(
                 evaluation=cfg.redi_a33_evaluation,
                 source_ordered=cfg.redi_a33_source_ordering)
         return _akz[:, :, 1:]                              # interfaces 0..nlev-2
-    kappa_Redi = cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override
+    kappa_Redi = _weight_rows(
+        cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override,
+        row_weight, mask.shape)
     if cfg.slope_scheme == "nemo_iso_lap":
         raise ValueError(
             "implicit_K33 with slope_scheme='nemo_iso_lap' needs slope_positions='nemo_native': "

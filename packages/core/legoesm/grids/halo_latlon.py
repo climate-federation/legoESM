@@ -892,6 +892,22 @@ def refuse_split_latitude(what: str) -> None:
             "latitude axis, or select another option.")
 
 
+def refuse_split_longitude(what: str) -> None:
+    """Raise if longitude is split over ranks or devices.
+
+    For operators that need the whole latitude circle in one array.
+    """
+    from legoesm.grids.halo import get_halo_backend, get_mpi_topology, get_spmd_mesh
+    backend, parts = get_halo_backend(), 1
+    if backend == "mpi":
+        parts = getattr(get_mpi_topology(), "proc_lon", 1)
+    elif backend == "spmd" and get_spmd_mesh() is not None:
+        parts = dict(get_spmd_mesh().shape).get("lon", 1)
+    if parts > 1:
+        raise NotImplementedError(
+            f"{what} needs whole latitude circles: run it without a split longitude axis.")
+
+
 def _clamp_pole_pad_rows(x_ext: jnp.ndarray, halo: int,
                          south_is_pole, north_is_pole) -> jnp.ndarray:
     """Overwrite beyond-pole pad rows with the nearest PHYSICAL row.

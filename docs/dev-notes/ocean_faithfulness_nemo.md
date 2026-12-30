@@ -8,6 +8,8 @@ commit messages; `OMIP_faithful.md`. Memories: [[omip-faithful-project]], [[omip
 
 **Known defect in the tripole results (30 December 2026):** in June 2026 the tripole set-up always chose centred GM/Redi, which lost about 45 W/m² of heat and 1.4e-6 of the salt per day over topography on this grid (measured in one January step, #3409; repaired on main on 30 December 2026, #3419). If the loss stays as large, two years make about 0.2 K in the mean of the whole ocean; the effect on the scores is not measured.
 
+**Known defects in the lat-lon results (30 December 2026):** the polar filter smoothed temperature, salinity and sea level through land and sea floor, and the horizontal tracer diffusion (1000 m²/s) ignored the thickness of the bottom cells. From a real ocean state the first added 83,000 W/m² of heat in the global mean at the first step, the second took out 46 W/m² all the time, and both together still added 51 W/m² after four hours (#3469). The global conservation fixer hid the second by a uniform temperature change and did not see the first. The lat-lon scores and transports below carry both; the effect on them is not measured.
+
 ## UPDATE 2026-06-14 (iter-L — interior-diagnostic battery + geothermal BC + 2-res matrix)
 **Diagnosis-driven.** The surface scorer hid the interior; built the **interior battery**
 `scripts/validate/diag_omip_nemo_battery.py` (horizontal T/S depth snapshots @ 0/100/300/1000 m,

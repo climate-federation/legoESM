@@ -36,6 +36,8 @@ LATLON = {
     "GM/Redi triads": dict(gm_redi=GMRediConfig(slope_scheme="triads")),
     "GM/Redi nemo_iso_lap": dict(gm_redi=GMRediConfig(slope_scheme="nemo_iso_lap", kappa_GM=0.0)),
 }
+# K_h large enough that the rows at 67.5 degrees mix implicitly
+POLAR = {"polar filter": dict(use_polar_filter=True, K_h=5.0e8, gm_redi=GMRediConfig())}
 MPAS = {
     "advection only": {},
     "K_h": dict(K_h=1.0e5),
@@ -116,8 +118,8 @@ class _Case:
     """One step of ``core`` with the option ``name``, on the same water every time."""
 
     def __init__(self, core, name):
-        option = name if isinstance(name, dict) else (MPAS if core is _mpas else LATLON)[name]
-        model, state, z, area, self.cfg = core(option)
+        table = MPAS if core is _mpas else {**LATLON, **POLAR}
+        model, state, z, area, self.cfg = core(name if isinstance(name, dict) else table[name])
         cfg = self.cfg
         rng = np.random.default_rng(0)
         self.wet = wet = np.asarray(state.land_mask.data) > 0.5
@@ -150,7 +152,7 @@ def _advection_only(core):
 
 
 @pytest.mark.parametrize("core, name", [(c, n) for c in (_latlon, _tripole) for n in LATLON]
-                         + [(_tripole_pivot, "K_h and K_bih")]
+                         + [(_latlon, "polar filter"), (_tripole_pivot, "K_h and K_bih")]
                          + [(_mpas, n) for n in MPAS])
 def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
@@ -234,7 +236,7 @@ def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     um = state.u_mask.data.at[j, i + 1].set(0.0)      # wall to the eastern neighbour
     h = jnp.broadcast_to(jnp.asarray(z.dz_ref), T.shape)
     dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
-                                  z, h, (um, state.v_mask.data))
+                                  z, h, (um, state.v_mask.data), DT)
     assert float(jnp.abs(dT[j, i - 1]).min()) > 0.0
     for closed in (i + 1, int(grid.fold.perm_T[i])):
         assert float(jnp.abs(dT[j, closed]).max()) == 0.0

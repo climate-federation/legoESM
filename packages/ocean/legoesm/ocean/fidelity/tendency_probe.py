@@ -34,6 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.grids.latlon import LatLonGrid
+from legoesm.ocean.dynamics.narrow_row_mixing import refuse_polar_filter
 from legoesm.ocean.dynamics.latlon_cgrid_operators import coriolis_cgrid
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
     static_kappa_redi_override,
@@ -192,6 +193,7 @@ def probe_latlon_cgrid(
         u_mask=state.u_mask.data, v_mask=state.v_mask.data,
     )
 
+    refuse_polar_filter(config, "probe_latlon_cgrid")
     J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord)
     # Thickness of the water, partial bottom cells included, as in the model's solve.
     dz_cell = getattr(z_coord, "h_partial", z_coord.dz_ref) * J[:, :, jnp.newaxis]
