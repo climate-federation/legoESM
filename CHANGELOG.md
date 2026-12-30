@@ -97,6 +97,23 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **The lat-lon ocean keeps heat and salt over topography; results change.** Two
+  repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
+  form with the layer thickness and the masks of each level, on the lat-lon and
+  the MPAS grid (#3470). (2) The polar filter acts on the currents only; it no
+  longer mixes water with the values stored in the rock. Polar rows too narrow for
+  the explicit lateral tracer mixing mix implicitly along the row instead; the
+  model prints which. Neither has a switch back.
+  Changed results: `run_omip.py --grid latlon`
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`); the lat-lon cards of
+  `run_omip_core2.py` (`rerun_ll3_ri015`, `run_core2_llsmoke`,
+  `run_faithful_ll2_base_ab`, `run_faithful_ll2_noiwm_ab`, `run_faithful_ll2_p45`,
+  `run_ll8_kppeice`, `run_ll_ship1`, `run_ll_ship2`); MPAS runs over topography with
+  `K_h` or `K_bih` above 0 (`run_mpas_etopo_spinup.py`). Not changed: the tripole and
+  MPAS OMIP cards and the coupled model (`K_h` = `K_bih` = 0, no polar filter).
+  `use_polar_filter` now refuses a prognostic eddy energy, the Veros triad weights and
+  `slope_scheme="nemo_iso_lap"`.
+
 - **Turbulence schemes `louis`, `clubb_lite` and `smagorinsky` keep the energy of the column (#3384).** They
   took kinetic energy from the wind and returned no heat, and mixed potential temperature, which makes or
   loses energy in a column that is not neutral. They now return the heat where the wind loses it and mix dry
