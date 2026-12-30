@@ -3700,8 +3700,9 @@ class ModelDriver:
                 "its snow water).")
         _init_missing = {f for f in _LAND_ML_INIT_ON_RESTORE
                          if f in expected and f not in got}
-        if _land_cfg is None:
-            _init_missing.discard("TgC")              # its first guess needs the soil's depths
+        from legoesm.land.multilayer_land import growth_temperature_of_soil, has_clm5_plants
+        if _land_cfg is None or not has_clm5_plants(_land_cfg):
+            _init_missing.discard("TgC")
         if not _SNOW_GRAIN_FIELDS <= _init_missing:
             _init_missing -= _SNOW_GRAIN_FIELDS       # some of them only: refused below
         expected = expected - _init_missing
@@ -3759,7 +3760,6 @@ class ModelDriver:
             logger.info("  land_ml restore: checkpoint has no snow grains, soot and dust; "
                         "starting with clean snow of the smallest grains")
         if "TgC" in _init_missing:
-            from legoesm.land.multilayer_land import growth_temperature_of_soil
             self._land_ml_state = self._land_ml_state._replace(TgC=growth_temperature_of_soil(
                 self._land_ml_state.T_soil, _land_cfg).astype(template.TgC.dtype))
             logger.info("  land_ml restore: checkpoint has no growth temperature of the "

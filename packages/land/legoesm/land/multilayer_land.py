@@ -2255,7 +2255,7 @@ def _step_multilayer_land_impl(
     # --- Advance the growth temperature (only when state carries it) ---
     if state.TgC is not None:
         TgC_new = advance_TgC_ema(state.TgC, forcing.T_lowest, dt, (
-            CLM5_TGC_EMA_TAU_S if _clm5_plants(config) else TGC_EMA_TAU_S))
+            CLM5_TGC_EMA_TAU_S if has_clm5_plants(config) else TGC_EMA_TAU_S))
     else:
         TgC_new = None
 
@@ -3098,7 +3098,7 @@ def init_multilayer_land_state(
 
     if TgC_init is not None:
         TgC = jnp.full(ncol, TgC_init, dtype=_state_dtype)
-    elif _clm5_plants(config):
+    elif has_clm5_plants(config):
         TgC = growth_temperature_of_soil(T_soil, config).astype(_state_dtype)
     else:
         TgC = None
@@ -3184,7 +3184,8 @@ def land_skin_temperature(state: MultiLayerLandState,
 _GROWTH_T_DEPTH_M = 0.3
 
 
-def _clm5_plants(config) -> bool:
+def has_clm5_plants(config) -> bool:
+    """Do the plants follow CLM5, whose growth temperature the state carries?"""
     return getattr(config.surface_scheme, "plant_constants", None) == "clm5"
 
 
