@@ -1399,6 +1399,13 @@ class LatLonCGridGeometry(NamedTuple):
     # reading f_v.
     ff_f: jax.Array | None = None
 
+    # Optional depth-limited walls: number of open levels (from the surface) at
+    # each u-face ``(n_lat, n_lon+1)`` / v-face ``(n_lat+1, n_lon)``, ANDed into
+    # the cell-derived face masks and face thicknesses (a 1-deg face between two
+    # wet cells can still be blocked below a sub-grid sill).  ``None`` = no walls.
+    face_nlev_u: jax.Array | None = None
+    face_nlev_v: jax.Array | None = None
+
     # ------------------------------------------------------------------
     # GridProtocol properties
     # ------------------------------------------------------------------

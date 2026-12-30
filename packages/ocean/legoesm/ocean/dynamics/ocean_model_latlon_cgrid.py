@@ -32,6 +32,7 @@ from legoesm.core.field import Field as _Field
 from legoesm.core.field import Field as _Field_fs
 from legoesm.core.precision import cast as _cast
 from legoesm.core.precision import cast_pytree
+from legoesm.core.param_overrides import is_active
 from legoesm.core.smooth import validate_smoothing_width
 from legoesm.core.source_rounding import nemo_source_round, nemo_source_store
 from legoesm.grids.halo_latlon import (meridional_periodicity, refuse_split_latitude,
@@ -89,6 +90,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     biharmonic_scaling_factor,
     compute_face_masks,
     compute_face_masks_3d,
+    wall_faces,
     divergence_cgrid,
     implicit_zonal_mixing,
     interp_cell_to_uface,
@@ -133,6 +135,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     tvd_to_v_points,
     upwind_to_u_points,
     upwind_to_v_points,
+    validate_A_h_scale_placement,
 )
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     VALID_TRACER_ADVECTION as _valid_tracer_adv,
@@ -2416,7 +2419,7 @@ def _nemo_ws_stage_transport(
     if legacy_min_face_thickness:
         # Private ablation control ONLY (_NEMOWSRK3TestHooks); NEMO has no
         # such switch and the WS-RK3 identity never selects this arm.
-        hu_stage = min_cell_to_uface(h_stage)
+        hu_stage = min_cell_to_uface(h_stage, grid)
         hv_stage = min_cell_to_vface(h_stage, grid)
         r1_hu_stage = r1_hv_stage = None
     else:
@@ -3304,8 +3307,8 @@ def _forward_backward_coriolis_3d(
     """
     u.shape[-1]
 
-    u_mask_3d = u_mask[..., jnp.newaxis]
-    v_mask_3d = v_mask[..., jnp.newaxis]
+    u_mask_3d, v_mask_3d = wall_faces(
+        u_mask[..., jnp.newaxis], v_mask[..., jnp.newaxis], grid, u.shape[-1])
 
     # --- Layer thickness at face points for depth averaging ---
     min_water_col = jnp.asarray(config.min_water_column_m, dtype=eta.dtype)
@@ -3322,7 +3325,7 @@ def _forward_backward_coriolis_3d(
     # both use min_cell_to_uface/min_cell_to_vface.  Arithmetic mean
     # overestimates face depth at topographic steps, creating a
     # barotropic-baroclinic residual that drives spurious currents.
-    h_u = min_cell_to_uface(h_k)
+    h_u = min_cell_to_uface(h_k, grid)
     h_v = min_cell_to_vface(h_k, grid)
 
     # --- Depth-averaged velocity (barotropic component) ---
@@ -4148,6 +4151,33 @@ class LatLonCGridOceanModel:
                 "solve through a separate diffusivity K_v + (avs - avt) in the "
                 "implicit path; the explicit / shared-K pair path cannot carry "
                 "avs != avt — codex r2).")
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and self.config.barotropic.barotropic_solver != "implicit_cn"):
+            raise ValueError(
+                "depth-limited face walls (grid.face_nlev_u/v) are wired into the "
+                "implicit_cn barotropic path only; got barotropic_solver="
+                f"{self.config.barotropic.barotropic_solver!r}")
+        _gm_walls = getattr(self.config, "gm_redi", None)
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and _gm_walls is not None and _gm_walls.slope_scheme != "triads"):
+            raise ValueError(
+                "depth-limited face walls: GM/Redi slope_scheme="
+                f"{_gm_walls.slope_scheme!r} builds its face masks without the walls "
+                "and would mix heat and salt through them; only slope_scheme='triads' "
+                "(per-level face masks from compute_face_masks_3d) honours them.")
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and getattr(self.z_coord, "is_active", None) is None):
+            raise ValueError(
+                "depth-limited face walls count open z-LEVELS and need a partial-cell "
+                "coordinate (z_coord.is_active): on a pure z-star coordinate the "
+                "implicit vertical friction and the GM/Redi triads build their level "
+                "masks without them (momentum lost into closed levels, tracer flux "
+                "through the wall).")
+        if ((getattr(self.grid, "face_nlev_u", None) is None)
+                != (getattr(self.grid, "face_nlev_v", None) is None)):
+            raise ValueError(
+                "depth-limited face walls need both grid.face_nlev_u and face_nlev_v; "
+                "exactly one is set")
         # Static rigid-lid data (islands, basis, depths), built eagerly from the
         # first concrete state (host-side flood-fill).  None until built.
         self.rigid_lid_data = None
@@ -4546,7 +4576,7 @@ class LatLonCGridOceanModel:
                     "rk3_stage3_tracer_krhs_nemo_order: the written stage-3 "
                     "Krhs term list does not yet carry tra_bbc")
             _after_ldf = config.rk3_stage3_geothermal_after_ldf_nemo_order
-            _has_ldf = (config.K_h > 0.0 or config.K_bih > 0.0
+            _has_ldf = (is_active(config.K_h) or is_active(config.K_bih)
                         or config.gm_redi is not None)
             if _has_ldf and not _after_ldf:
                 raise ValueError(
@@ -4721,7 +4751,7 @@ class LatLonCGridOceanModel:
         # some terms and 3-D for others (the 2-D x–z oracle has none of them).
         if getattr(config, "meridionally_flat", False):
             _ungated = []
-            _visc_on = (config.lateral_viscosity.A_h > 0.0 or config.lateral_viscosity.B_h > 0.0
+            _visc_on = (is_active(config.lateral_viscosity.A_h) or is_active(config.lateral_viscosity.B_h)
                         or getattr(config.lateral_viscosity, "C_smag", 0.0) > 0.0)
             if _visc_on and config.lateral_viscosity_operator == "flux_divergence":
                 _ungated.append(
@@ -5053,6 +5083,7 @@ class LatLonCGridOceanModel:
                 f"{sorted(VALID_LATERAL_VISCOSITY_OPERATOR)}, "
                 f"got {config.lateral_viscosity_operator!r}",
             )
+        validate_A_h_scale_placement(config)
         # #1455: e3-weighting selector for the "nemo_div_curl" operator only.
         _mlev = getattr(config, "lateral_viscosity_mask_levels", "per_level")
         if _mlev not in VALID_LATERAL_VISCOSITY_MASK_LEVELS:
@@ -7103,8 +7134,8 @@ class LatLonCGridOceanModel:
         dt_mom = dt / _cfg_b.dt_mom_ratio
         self._check_coriolis_dt(_cfg_b, dt)
 
-        u_mask_3d = state.u_mask.data[..., jnp.newaxis]
-        v_mask_3d = state.v_mask.data[..., jnp.newaxis]
+        u_mask_3d, v_mask_3d = wall_faces(
+            state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
         mask_3d = state.land_mask.data[..., jnp.newaxis]
         # momentum_face_mask="3d": close the faces below the shallower
         # seafloor for the velocity as for the tracers (see the config field).
@@ -7438,7 +7469,7 @@ class LatLonCGridOceanModel:
         # that F_slow = depth_avg(du_dt, h_u) is consistent with the
         # 3D tendency.  Arithmetic mean overestimates face depth at
         # topographic steps, creating a barotropic-baroclinic residual.
-        h_u_pre = min_cell_to_uface(h_k_pre)
+        h_u_pre = min_cell_to_uface(h_k_pre, _grid)
         # h at v-faces — same min-rule for meridional direction.
         h_v_pre = min_cell_to_vface(h_k_pre, _grid)
 
@@ -7873,7 +7904,7 @@ class LatLonCGridOceanModel:
         #   ∂U_bar/∂t |_diss = -ν₄ · ∇⁴ U_bar.
         # MOM6/HIM BIHARMONIC_BAROTROPIC analog.  No-op at default
         # ``B_h_barotropic = 0`` (bit-exact backward compat).
-        if getattr(_cfg_b.lateral_viscosity, "B_h_barotropic", 0.0) > 0.0:
+        if is_active(getattr(_cfg_b.lateral_viscosity, "B_h_barotropic", 0.0)):
             U_bar = jnp.sum(state.u.data * h_u_pre, axis=-1) / H_u_pre
             V_bar = jnp.sum(state.v.data * h_v_pre, axis=-1) / H_v_pre
             U_bar = U_bar * state.u_mask.data
@@ -8973,7 +9004,7 @@ class LatLonCGridOceanModel:
             # it, masked by the live 3-D face mask, IS ``e3u_0``, and its column
             # sum IS ``hu_0`` (both measured equal to NEMO's mesh_mask to 0.0
             # over every wet face).
-            _ws_h_u_ref = min_cell_to_uface(_ws_h_ref) * _ws_u_live_mask
+            _ws_h_u_ref = min_cell_to_uface(_ws_h_ref, _grid) * _ws_u_live_mask
             _ws_h_v_ref = min_cell_to_vface(_ws_h_ref, _grid) * _ws_v_live_mask
             _ws_H_u_ref = jnp.maximum(jnp.sum(_ws_h_u_ref, axis=-1), 1e-10)
             _ws_H_v_ref = jnp.maximum(jnp.sum(_ws_h_v_ref, axis=-1), 1e-10)
@@ -10432,7 +10463,7 @@ class LatLonCGridOceanModel:
         # baroclinic structure) and apply a uniform barotropic correction
         # so that sum_k(h_k * u_corrected_k) = Hu_avg exactly.
         # (Hallberg & Adcroft 2009, Shchepetkin & McWilliams 2005).
-        _min_uface_op = min_cell_to_uface
+        _min_uface_op = lambda f: min_cell_to_uface(f, _grid)
         _min_vface_op = lambda f: min_cell_to_vface(f, _grid)
         mask = state.land_mask.data
 
@@ -10463,8 +10494,8 @@ class LatLonCGridOceanModel:
             v_mask_3d_tracer = v_mask_3d_tracer.astype(h_v_old.dtype)
             active_3d = _zc.is_active.astype(h_u_old.dtype)
         else:
-            u_mask_3d_tracer = state.u_mask.data[..., jnp.newaxis]
-            v_mask_3d_tracer = state.v_mask.data[..., jnp.newaxis]
+            u_mask_3d_tracer, v_mask_3d_tracer = wall_faces(
+                state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
             active_3d = mask_3d
 
         # Full 3D velocity (barotropic + baroclinic) from state after
@@ -12466,8 +12497,8 @@ class LatLonCGridOceanModel:
             _u_mean_now, _v_mean_now = self._fixed_depth_means(state_new, z_coord=z_coord, config=config, grid=grid)
             _du = (_u_mean_baro - _u_mean_now)[..., jnp.newaxis]
             _dv = (_v_mean_baro - _v_mean_now)[..., jnp.newaxis]
-            _um = state.u_mask.data[..., jnp.newaxis]
-            _vm = state.v_mask.data[..., jnp.newaxis]
+            _um, _vm = wall_faces(
+                state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
             state_new = state_new._replace(
                 u=state_new.u.replace(data=state_new.u.data + _du * _um),
                 v=state_new.v.replace(data=state_new.v.data + _dv * _vm),
@@ -13539,7 +13570,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "step-entry face-native shear requires z_coord.is_active "
                 "for NEMO face masks.")
-        u_mask, v_mask = compute_face_masks_3d(is_active)
+        u_mask, v_mask = compute_face_masks_3d(is_active, self.grid)
         metric_source = getattr(
             tke_cfg, "tke_shear_metric_source", "tpoint_jacobian")
         fold_top_v = bool(getattr(tke_cfg, "nemo_sh2_fold_top_v", False))
@@ -15172,8 +15203,8 @@ class LatLonCGridOceanModel:
                 dz_u, dz_v = _nemo_dynzdf_drag_face_thickness(
                     state.eta.data, state.H_bathy.data, _zc, _cfg_b, _grid,
                     dz_u.dtype)
-            u_mask_3d = state.u_mask.data[..., jnp.newaxis]
-            v_mask_3d = state.v_mask.data[..., jnp.newaxis]
+            u_mask_3d, v_mask_3d = wall_faces(
+                state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
 
         # ---- #1226 NEMO dynzdf composition options (u/v ONLY) ----
         # zdf_baroclinic_only: split u_solve_in/v_solve_in into (baroclinic
@@ -16549,7 +16580,7 @@ class LatLonCGridOceanModel:
         h = wet * compute_layer_thickness(
             state.eta.data, state.H_bathy.data, zc,
             min_water_column_m=cfg.min_water_column_m)
-        h_u = min_cell_to_uface(h) * state.u_mask.data[..., None]
+        h_u = min_cell_to_uface(h, grid) * state.u_mask.data[..., None]
         return state._replace(**{
             n: getattr(state, n).replace(data=getattr(state, n).data.at[rows].set(
                 implicit_zonal_mixing(
@@ -16665,8 +16696,9 @@ class LatLonCGridOceanModel:
         mask_v = compute_polar_filter_mask(pf_grid, is_v_face=True, **kw)
 
         def _masked_filter_3d(data, wet2d, fmask):
-            # wet2d: (n_lat_f, n_lon_f) wet=1/land=0 on the field's stagger.
-            wet = wet2d[:, :, None]
+            # wet2d: (n_lat_f, n_lon_f) wet=1/land=0 on the field's stagger, or
+            # per level (n_lat_f, n_lon_f, nlev) under depth-limited walls.
+            wet = wet2d[:, :, None] if wet2d.ndim == 2 else wet2d
             ocean_cnt = jnp.maximum(jnp.sum(wet, axis=1, keepdims=True), 1.0)
             zmean = jnp.sum(data * wet, axis=1, keepdims=True) / ocean_cnt
             filled = jnp.where(wet > 0.0, data, zmean)
@@ -16678,6 +16710,11 @@ class LatLonCGridOceanModel:
 
         u_mask = state.u_mask.data     # (n_lat, n_lon+1)
         v_mask = state.v_mask.data     # (n_lat+1, n_lon)
+        if getattr(_grid, "face_nlev_u", None) is not None:
+            # Depth-limited walls: a closed face level is land to the filter, which
+            # then neither puts momentum on it nor counts it in the mean it keeps.
+            u_mask, v_mask = wall_faces(
+                u_mask[..., None], v_mask[..., None], _grid, u.shape[-1])
 
         v = _masked_filter_3d(v, v_mask, mask_v)
         # u-face is periodic with a duplicated wrap column (u[:, n_lon] == u[:, 0]);
@@ -16852,8 +16889,8 @@ class LatLonCGridOceanModel:
         eps = _cfg_b.ab2_epsilon
         a_n, a_p = 1.5 + eps, 0.5 + eps
         mask3 = state.land_mask.data[..., jnp.newaxis]
-        u_mask3 = state.u_mask.data[..., jnp.newaxis]
-        v_mask3 = state.v_mask.data[..., jnp.newaxis]
+        u_mask3, v_mask3 = wall_faces(
+            state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
         # Partial-cell coords: fold the per-level FACE/CELL activity into the
         # AB2 masks.  Without this, a face that is wet at the surface but
         # CLOSED at depth (variable bathymetry) carries a growing artifact:
@@ -16906,7 +16943,7 @@ class LatLonCGridOceanModel:
         h_k = compute_layer_thickness(
             state.eta.data, state.H_bathy.data, _zc,
             min_water_column_m=_cfg_b.min_water_column_m)
-        h_u = min_cell_to_uface(h_k)
+        h_u = min_cell_to_uface(h_k, _grid)
         h_v = min_cell_to_vface(h_k, _grid)
 
         def _split(field, h_face):
@@ -17538,8 +17575,8 @@ class LatLonCGridOceanModel:
         gamma = _cfg_b.asselin_gamma
         _tke_n2_bundle = self._tke_step_entry_n2_bundle(
             state, z_coord=_zc, config=_cfg_b)
-        u_mask3 = state.u_mask.data[..., jnp.newaxis]
-        v_mask3 = state.v_mask.data[..., jnp.newaxis]
+        u_mask3, v_mask3 = wall_faces(
+            state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
         cmask = state.land_mask.data
         mask3 = cmask[..., jnp.newaxis]
         # Partial-cell coords: fold the per-level FACE/CELL activity into the
@@ -17664,7 +17701,7 @@ class LatLonCGridOceanModel:
         #    depth-mean, stpmlf.F90:392/514-524) and legoESM ``_ab2_step`` (which
         #    keeps the barotropic mode un-AB2'd).  TRACERS leap-frog fully
         #    (T(Naa)=T(Nbb)+2dt·(flux-form increment); NEMO ``tra_atf``).
-        h_u = min_cell_to_uface(h_k)
+        h_u = min_cell_to_uface(h_k, _grid)
         h_v = min_cell_to_vface(h_k, _grid)
 
         def _split(field, h_face):
@@ -18046,8 +18083,8 @@ class LatLonCGridOceanModel:
         gamma = _cfg_b.asselin_gamma
         _tke_n2_bundle = self._tke_step_entry_n2_bundle(
             state, z_coord=_zc, config=_cfg_b)
-        u_mask3 = state.u_mask.data[..., jnp.newaxis]
-        v_mask3 = state.v_mask.data[..., jnp.newaxis]
+        u_mask3, v_mask3 = wall_faces(
+            state.u_mask.data[..., jnp.newaxis], state.v_mask.data[..., jnp.newaxis], self.grid, state.u.data.shape[-1])
         cmask = state.land_mask.data
         mask3 = cmask[..., jnp.newaxis]
         if isinstance(_zc, OceanPartialCellCoordinate):
@@ -18107,7 +18144,7 @@ class LatLonCGridOceanModel:
         #    baroclinic/barotropic momentum split, same tracer combine, same
         #    thickness_weighted option); ``diss_incr`` now carries the
         #    single-pass Nbb-evaluated dissipation instead of a second pass's.
-        h_u = min_cell_to_uface(h_k)
+        h_u = min_cell_to_uface(h_k, _grid)
         h_v = min_cell_to_vface(h_k, _grid)
 
         def _split(field, h_face):
@@ -18445,7 +18482,7 @@ class LatLonCGridOceanModel:
         h_k = compute_layer_thickness(
             state.eta.data, state.H_bathy.data, _zc,
             min_water_column_m=_cfg_b.min_water_column_m)
-        h_u = min_cell_to_uface(h_k)
+        h_u = min_cell_to_uface(h_k, _grid)
         h_v = min_cell_to_vface(h_k, _grid)
         eta_new, u_corr, v_corr = solve_unsplit_freesurface(
             state.eta.data, u_star, v_star, h_u, h_v, dt, g, _grid,
