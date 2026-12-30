@@ -21,15 +21,25 @@ the sun shines.  Leaves feed on their own photosynthesis, so small errors grow f
 temperature of the air instead the leaf area was 25 % too large after four years, with a day's mean of the ground's
 15 %, with monthly photosynthesis 12 %.
 
+Evaporation and water storage of a month are those of the hourly run that gave the potential, moved by what hourly
+runs did that differ in one thing only: more leaves, or another stomatal slope (:func:`water_runs`,
+:func:`water_of_year`).
+
 SIGN CONVENTION: as :func:`legoesm.land.carbon.carbon_cycle.step_carbon`, whose steps these are; the budget
 of every step closes there, and the returned CO2 flux is positive upward.
 
 KNOWN DIFFERENCES from the hourly model: with the parameters that gave the potential .3 % of the variance of the
 leaf area in the fourth free year at 111 places of the 2 degree grid, .1 % for photosynthesis.  With others the
-potential changes, by 5 to 20 % where the leaf area falls by half: hence the next hourly run.
+potential changes, by 5 to 20 % where the leaf area falls by half: hence the next hourly run.  Evaporation and storage:
+of the squared difference between two free hourly runs with the parameters of two fits (all places, 2001 to 2003) the
+response explains .55 and .40; what it misses is .1 % of the variance of evaporation at flux towers and .7 % of that of
+GRACE's storage.  Leaf capacity is left out there (evaporation goes with its power .12).  The two are estimates for a
+comparison with observations: they need not close a water budget together, and the model's own water is not touched.
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -62,6 +72,7 @@ _BARE = 1e-3                      # LAI below which a run says nothing about the
 _IDLE = 0.05                      # photosynthesis [gC/m2/day] below which a month says nothing about the crowding
 _LEAST_GAIN = 0.1                 # of what more leaves would gain by light alone: at least this is taken to be left, so that the crowding stays finite
 _LEAST_CROWDING = -0.5            # -1 would divide by nothing under a closed canopy
+_LEAST_GAP = 0.02                 # share of the light that two runs' leaves must differ by to tell how water answers them
 
 
 def _light(lai):
@@ -89,6 +100,45 @@ def leaf_crowding(gpp, lai, gpp_dense, lai_dense):
     thin, dense, gpp = (jnp.where(tells, a, b) for a, b in ((thin, 0.25), (dense, 0.5), (gpp, 1.0)))
     kept = jnp.maximum(gpp_dense / gpp * thin / dense, (thin + _LEAST_GAIN * (dense - thin)) / dense)
     return jnp.where(tells, jnp.maximum((1.0 - kept) / (kept * dense - thin), _LEAST_CROWDING), 0.0)
+
+
+class WaterRuns(NamedTuple):
+    """Evaporation [mm/day] and water storage [mm] of a year in hourly runs, (month, place); made by :func:`water_runs`."""
+    light: jax.Array                  # share of the light that the leaves absorb in the run that gave the potential,
+    slope: jax.Array                  # its stomatal_slope_scale, (place,),
+    evaporation: jax.Array            # its evaporation
+    storage: jax.Array                # and its water storage
+    gap: jax.Array                    # what more leaves change: share of the light,
+    evaporation_leaves: jax.Array     # evaporation
+    storage_leaves: jax.Array         # and storage
+    evaporation_stomata: jax.Array    # what the stomata change per unit of ln(slope): evaporation
+    storage_stomata: jax.Array        # and storage
+
+
+def water_runs(run, once, dense, wide):
+    """From monthly (evaporation, storage, leaf area of the plant-covered part, stomatal slope scale) of four hourly runs of one year:
+    the one that gave the potential, and three of which ``dense`` differs from ``once`` in more leaves only and ``wide`` in the slope only."""
+    stomata = jnp.log(wide[3] / once[3])
+    return WaterRuns(_light(run[2]), run[3], run[0], run[1], _light(dense[2]) - _light(once[2]), dense[0] - once[0], dense[1] - once[1],
+                     (wide[0] - once[0]) / stomata, (wide[1] - once[1]) / stomata)
+
+
+def water_of_year(runs, lai, slope_scale):
+    """Monthly (evaporation [mm/day], water storage [mm]) of a year with this leaf area (monthly means, plant-covered part) and stomatal slope::
+
+        evaporation = E + r dE_leaves + ln(slope / slope_run) dE_stomata,      r = (l - l_run) / gap
+
+    with the light share ``l`` of the module text.  Storage likewise, but it adds up what evaporation took: there ``r`` is
+    the mean of the year, weighted by the size of ``dE_leaves``.
+    """
+    tells = runs.gap > _LEAST_GAP
+    more = jnp.where(tells, (_light(lai) - runs.light) / jnp.where(tells, runs.gap, 1.0), 0.0)
+    weight = jnp.where(tells, jnp.abs(runs.evaporation_leaves), 0.0)
+    total = weight.sum(0)
+    more_of_year = (weight * more).sum(0) / jnp.where(total > 0, total, 1.0)
+    stomata = jnp.log(slope_scale / runs.slope)
+    return (runs.evaporation + more * runs.evaporation_leaves + stomata * runs.evaporation_stomata,
+            runs.storage + more_of_year * runs.storage_leaves + stomata * runs.storage_stomata)
 
 
 def daily_year(pools, config, potential, crowding, light, temperature, precipitation, lat, burned_area=None):

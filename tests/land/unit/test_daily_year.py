@@ -3,10 +3,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.test_util import check_grads
 
 from legoesm.land.carbon.carbon_cycle import init_carbon_state, step_carbon
 from legoesm.land.carbon.config import CarbonConfig
-from legoesm.land.carbon.daily_year import daily_year, leaf_crowding, potential_photosynthesis
+from legoesm.land.carbon.daily_year import daily_year, leaf_crowding, potential_photosynthesis, water_of_year, water_runs
 from legoesm.land.observation_operators import DAYS_IN_MONTH, SECONDS_PER_DAY
 
 LAT = jnp.deg2rad(jnp.array([-3.0, 48.0, 62.0]))
@@ -83,6 +84,26 @@ def test_two_runs_with_other_leaves_give_the_crowding():
     found = np.asarray(leaf_crowding(jnp.asarray(gpp), jnp.asarray(lai), jnp.asarray(dense), jnp.asarray(2 * lai)))
     np.testing.assert_allclose(np.delete(found, (4, 5)), np.delete(crowding, (4, 5)), atol=1e-12, rtol=1e-10)
     np.testing.assert_allclose(found[4:6], [-0.5, 0.9 / (0.1 * absorbed(0.8))], rtol=1e-10)             # a tenth of the gain by light is taken to be left
+
+
+def test_water_follows_the_runs_and_storage_the_leaves_of_the_whole_year():
+    rng, light = np.random.default_rng(3), lambda a: -np.expm1(-0.5 * a)
+    def run(lai, slope): return rng.uniform(1.0, 3.0, (12, 3)), rng.uniform(300.0, 400.0, (12, 3)), lai, slope
+    few = rng.uniform(0.5, 2.0, (12, 3))
+    few[4, 0], few[:, 2] = 12.0, 0.0                       # a closed canopy tells nothing in this month, a bare place never
+    once, dense, wide = run(few, np.array([1.0, 0.8, 1.0])), run(2 * few, np.array([1.0, 0.8, 1.0])), run(few, np.array([1.5, 1.2, 1.5]))
+    runs = water_runs(once, once, dense, wide)
+    lai, slope = jnp.asarray(few * np.linspace(0.6, 1.9, 12)[:, None]), jnp.array([1.1, 0.7, 1.4])
+    evaporation, storage = water_of_year(runs, lai, slope)
+    tells = light(2 * few) - light(few) > 0.02
+    assert not tells[4, 0] and not tells[:, 2].any() and tells.sum() == 23
+    more = np.where(tells, (light(np.asarray(lai)) - light(few)) / np.where(tells, light(2 * few) - light(few), 1.0), 0.0)
+    stomata = np.log(np.array([1.1, 0.7 / 0.8, 1.4])) / np.log(1.5)
+    np.testing.assert_allclose(evaporation, once[0] + more * (dense[0] - once[0]) + stomata * (wide[0] - once[0]), rtol=1e-12)
+    by = np.where(tells, np.abs(dense[0] - once[0]), 0.0)
+    of_year = np.array([np.average(more[:, i], weights=by[:, i]) for i in (0, 1)] + [0.0])
+    np.testing.assert_allclose(storage, once[1] + of_year * (dense[1] - once[1]) + stomata * (wide[1] - once[1]), rtol=1e-12)
+    check_grads(lambda a, s: water_of_year(runs, a, s), (lai, slope), order=2, modes=["rev"])
 
 
 @pytest.mark.parametrize("name", ["f_lab", "leaf_lifespan", "Bday", "leaf_capacity_scale", "LCMA"])
