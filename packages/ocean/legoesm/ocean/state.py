@@ -1972,6 +1972,8 @@ class PolarFilterConfig(NamedTuple):
     # existing ``grids.polar_filter``, already used by the atmosphere C-grid).
     # Temperature, salinity and sea level are not filtered: a Fourier filter mixes
     # them through land and sills and does not keep heat, salt or water.
+    # Rows too narrow for the explicit lateral tracer mixing get an implicit zonal
+    # one instead, in flux form (``_mix_tracers_in_narrow_rows``).
     # Land faces are filled with the zonal mean of the row's wet faces before the
     # FFT and restored afterward, and that mean is kept.
     # Off by default (bit-exact for tripole/regression configs).  NOTE: even
