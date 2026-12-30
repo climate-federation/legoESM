@@ -4945,18 +4945,11 @@ def _resolve_ice_freezing(scheme, prognostic_sea_ice):
     return DRIVER_FREEZE_SCHEME
 
 
-def _resolve_freeze_scheme(args):
+def _resolve_freeze_scheme(args, *, given):
     """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
-    is on, ``"constant"`` where none reads it or the cube cannot thread it."""
-    if args.freeze_scheme is not None:
-        return args.freeze_scheme
-    if not (args.freeze_floor or args.ice_thermo):
-        return "constant"
-    if args.grid == "cubed_sphere":
-        print("[setup] ice surrogates on the cube freeze at a fixed -1.8 C "
-              "(--freeze-scheme is not wired there)", flush=True)
-        return "constant"
-    return DRIVER_FREEZE_SCHEME
+    reads it (the cube has no freeze floor), else the parser's ``"constant"``."""
+    read = args.ice_thermo or (args.freeze_floor and args.grid != "cubed_sphere")
+    return DRIVER_FREEZE_SCHEME if read and not given else args.freeze_scheme
 
 
 def _resolve_ice_shortwave(scheme, prognostic_sea_ice, *,
@@ -7161,7 +7154,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "prognostic ice, so high-lat (esp. Arctic) cells over-cool "
                         "3-5 C below NEMO (LIM ice caps SST). NEMO-faithful; removes "
                         "~half the Arctic SST RMSE. Off = bit-exact legacy.")
-    p.add_argument("--freeze-scheme", type=str, default=None,
+    p.add_argument("--freeze-scheme", type=str, default="constant",
                    choices=sorted(VALID_FREEZE_SCHEMES),
                    help="Seawater freezing-point (liquidus) scheme (MED-1) for the "
                         "freeze surrogates: 'unesco' (default when one is on; "
@@ -8517,7 +8510,8 @@ def main() -> int:
             raise ValueError("--ice-thermo-tau-days must be > 0 (freezing-relaxation "
                              f"timescale [days]); got {args.ice_thermo_tau_days}.")
 
-    args.freeze_scheme = _resolve_freeze_scheme(args)
+    args.freeze_scheme = _resolve_freeze_scheme(
+        args, given="freeze_scheme" in _cli_flags_given())
     if args.freeze_scheme != "constant":
         # The liquidus scheme only feeds the freeze surrogates -- with neither
         # enabled it would be a silent no-op (dispatch-hardening: fail loud).
@@ -8527,7 +8521,7 @@ def main() -> int:
                 "--freeze-floor (salinity-dependent model freeze floor) and/or "
                 "--ice-thermo (salinity-dependent under-ice relaxation target). "
                 "Add one of those flags or drop --freeze-scheme.")
-        if args.grid == "cubed_sphere":
+        if args.grid == "cubed_sphere" and not args.ice_thermo:
             raise ValueError(
                 "--freeze-scheme is not wired for --grid cubed_sphere (the cube "
                 "builder does not thread the freeze-floor config; matching its "
@@ -10214,7 +10208,9 @@ def main() -> int:
             _v = getattr(args, _k)
             if _k == "ice_freeze_scheme" and _v == "constant":
                 # Archives from before #3483 left the option out and froze at the
-                # fixed value: naming it continues them under the same digest.
+                # fixed value: naming it continues them under the same digest.  (No
+                # script ever named 'constant' before; such an archive needs
+                # --restart-branch-from-different-config.)
                 _v = None
             if _k in _RESTART_FP_PATH_KEYS and _v:
                 if isinstance(_v, str):
