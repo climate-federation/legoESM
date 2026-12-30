@@ -1678,6 +1678,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "times the factors fitted offline per plant type "
                              "(default), or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-snow-ground-heat", dest="land_snow_ground_heat",
+                        choices=("shared", "own"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_ground_heat,
+                        help="Heat of ground that snow covers in part: the ground's mean per "
+                             "area for snow and bare soil (default), or each its own sunlight "
+                             "and surface flux, as CLM5.")
+    parser.add_argument("--land-rain-snow-split", dest="land_rain_snow_split",
+                        choices=("air", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_rain_snow_split,
+                        help="Rain or snow on the land: as the atmosphere delivers it "
+                             "(default), or sorted again by the air temperature as CLM5 "
+                             "does (snow at 0 degC, rain at 2 degC).")
     parser.add_argument("--land-plant-water-stress", dest="land_plant_water_stress",
                         choices=["soil", "hydraulics"],
                         default=_EXPERIMENT_DEFAULTS.land_plant_water_stress,
@@ -4423,6 +4435,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_soil_heat_scheme=args.land_soil_heat_scheme,
         land_soil_water_scheme=args.land_soil_water_scheme,
         land_plant_water_stress=args.land_plant_water_stress,
+        land_rain_snow_split=args.land_rain_snow_split,
+        land_snow_ground_heat=args.land_snow_ground_heat,
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
