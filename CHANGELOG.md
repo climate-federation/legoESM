@@ -109,6 +109,12 @@ All notable changes to legoESM. Format roughly follows
 - **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
   itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
   in the same step. The snow itself is unchanged; one store of snow never had the term.
+- **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
+  layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
+  the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now
+  runs without it (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no
+  layer falls that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
+  A pressure of zero or less still stops the run.
 - **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
   rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
   and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where

@@ -219,3 +219,16 @@ def test_water_standing_on_saturated_soil_pays_for_its_evaporation():
         np.testing.assert_allclose(gained, (out.flux_top - runoff) * dt + out.refill, atol=1e-13)
         np.testing.assert_allclose(
             rain - out.flux_top, slope * pore_humidity(out.psi_new[:, 0], T), rtol=1e-3)
+
+
+def test_an_open_budget_makes_no_dew():
+    """No iteration at all on saturated soil that drains: ground that evaporates less than is
+    open, or nothing, gives up its evaporation at most; the rest stays on record."""
+    hyd, grid = SoilHydraulicsConfig(), make_soil_grid(_GRID)
+    psi = jnp.zeros((2, 1)) + jnp.asarray(grid.z_node)
+    theta, slope = theta_from_psi(psi, hyd), jnp.array([0.0, 1.0e-9])
+    out = solve_richards(psi, theta, grid, hyd, RichardsConfig(max_iter=0), -slope,
+                         jnp.zeros_like(theta), 1800.0, surface_water=jnp.zeros(2),
+                         evap_slope=slope, T_top=jnp.full(2, 300.0))
+    np.testing.assert_allclose(out.flux_top, 0.0, atol=1e-12)
+    assert (out.water_created > 1e-6).all(), out

@@ -553,6 +553,9 @@ Root-caused, NOT a flux regression:
   DEEPER: legoESM treats the (332,362) grid as a period-**362** ring (operators `jnp.roll(...,axis=1)` over
   all 362 cols), but eORCA1 is physically period-**360** with 2 duplicate-longitude overlap halos — so even
   filling the mask won't hold: the 2 seam columns evolve independently (no halo slaving) and re-drift.
+- **Update 30 December 2026:** `--ew-cyclic-overlap` now does (b) below, inside the step: the 360 real columns with
+  period 360, the copies filled afterwards (`dynamics/cyclic_overlap.py`). The former exchange at the end of the step
+  left wrong neighbours within the step and leaked water, heat and salt at the seam (#3409).
 - **FIX = careful dycore work (DEFERRED, needs user steer — load-bearing + stability-risky):** EITHER
   (a) per-step ORCA cyclic-overlap exchange on T/S/eta/u/v (col0←col360, col361←col1; lbc_lnk-style, in the
   hot loop), OR (b) strip to 360 physical columns with period-360 roll (cleaner, bigger grid/state refactor).
