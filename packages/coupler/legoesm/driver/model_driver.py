@@ -2524,7 +2524,8 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         # an ice sheet holds no supercooled water
         _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
         cfg = cfg._replace(
-            hydraulics=_soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
+            hydraulics=_soil, plant_water_limits="suction",
+            richards=cfg.richards._replace(interface_conductivity="mean_wetness"), thermal=cfg.thermal._replace(
                 supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
     logger.info("  land soil water retention and conductivity: %s", config.land_soil_water_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)

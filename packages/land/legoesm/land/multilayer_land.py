@@ -36,12 +36,12 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+from legoesm.core.smooth import positive_part_c1, smooth_max_c1, smooth_min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.richards import dry_floor, solve_richards
+from legoesm.land.richards import dry_floor, pore_humidity, solve_richards
 from legoesm.land.snow_budget import update_snow, update_snow_age
 from legoesm.land.snow_column import (
     SnowColumnState,
@@ -58,7 +58,14 @@ from legoesm.land.snow_column import (
     total_water,
 )
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
-from legoesm.land.soil_hydraulics import hydraulic_conductivity, psi_from_theta, theta_from_psi
+from legoesm.land.soil_hydraulics import (
+    hydraulic_conductivity,
+    ICE_FREE_PORES_MIN,
+    hydraulics_beside_ice,
+    least_liquid,
+    psi_from_theta,
+    theta_from_psi,
+)
 from legoesm.land.soil_thermal import (
     add_moved_water_heat,
     liquid_water_content,
@@ -605,16 +612,16 @@ def _snowy_canopy_share(snocan, lp, lai, swe, config, depth):
         _canopy_snow_params(config), config.canopy_snow)
 
 
-def _pack_albedo(pack, lp, forcing, config):
+def _pack_albedo(pack, lp, forcing, config, *, layers=False):
     """``(ncol, band, light)`` brightness of the snow layers over the soil of ``lp``; None
-    where the snow's brightness follows its age."""
+    where the snow's brightness follows its age.  ``layers``: with what each layer absorbs."""
     if config.snow_scheme != "layered" or config.snow_column.albedo == "age":
         return None
     if pack.radius is None:
         raise ValueError("snow_column.albedo='snicar' needs the grains of the snow layers in the "
                          "state; build it with init_multilayer_land_state or seed_snow_layers")
     return snow_albedo_by_band(pack, forcing.cos_zenith, jnp.stack([lp.ALB_VIS, lp.ALB_NIR], axis=-1),
-                               config.snow_column)
+                               config.snow_column, layers=layers)
 
 
 def _snowy_ground(snow, snow_age, by_band, lat, config):
@@ -1199,15 +1206,18 @@ def _step_multilayer_land_impl(
     _alpha_applied = None    # set by the two-leaf branch: one albedo, absorbed + exported
     _sw_scheme = getattr(config.surface_scheme, "sw_scheme", None)
     _lp_soil = None          # two-leaf: params with soil bands at start-of-step water
-    _to_snow = None          # snow_ground_heat "own": sunlight the snow takes beyond its share
+    _own_light = None        # snow_ground_heat "own": sunlight of each snow layer and the soil
+    _bare_light = None       # and of a square metre of bare ground beyond the mean
     if config.snow_ground_heat not in ("shared", "own"):
         raise ValueError(f"Unknown MultiLayerLandConfig.snow_ground_heat "
                          f"{config.snow_ground_heat!r}; expected 'shared' or 'own'.")
     if config.snow_ground_heat == "own" and not (
-            layered and config.albedo_by_band and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
+            layered and scc.albedo == "snicar" and config.snow_albedo_feedback and config.albedo_by_band
+            and isinstance(config.surface_scheme, TwoLeafCanopyConfig)
             and _sw_scheme == "clm5" and config.surface_scheme.implicit_ground_flux):
-        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered', albedo_by_band and the "
-                         "two-leaf canopy with sw_scheme='clm5' and implicit_ground_flux")
+        raise ValueError("snow_ground_heat='own' needs snow_scheme='layered' with the brightness of "
+                         "snicar, snow_albedo_feedback, albedo_by_band and the two-leaf canopy with "
+                         "sw_scheme='clm5' and implicit_ground_flux")
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
         # Canopy surface scheme: Newton closure with Picard loop that
         # advances soil thermal tentatively between passes.  These run before
@@ -1220,7 +1230,7 @@ def _step_multilayer_land_impl(
                 C_s, coeff_s, rb_s = snow_thermal_props(pack, scc, f_pack, config.land_albedo.snow_depth_crit)
                 T_s, T_g = solve_snow_soil_thermal(
                     pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
-                    config.hydraulics, config.thermal, G, dt_, linear=True, to_snow=_to_snow)
+                    config.hydraulics, config.thermal, G, dt_, linear=True, own_light=_own_light)
                 return _snow_skin(pack._replace(T=T_s), T_g[:, 0], f_pack)
             if _snow_node:
                 # Ground = cover-blended skin of the tentative node + soil solve
@@ -1256,9 +1266,7 @@ def _step_multilayer_land_impl(
         # Kelvin pore relative humidity h_r = exp(psi_top g/(R_v T)) — the
         # thermodynamic vapour-pressure lowering of the drying surface (bites only
         # near residual water).  Shape (ncol,), in state precision.
-        _h_r_top = jnp.exp(jnp.minimum(
-            psi_avail[:, 0] * constants.g
-            / (constants.R_v * jnp.maximum(T_soil[:, 0], 1.0)), 0.0)).astype(theta.dtype)
+        _h_r_top = pore_humidity(psi_avail[:, 0], T_soil[:, 0]).astype(theta.dtype)
         # Top-layer RELATIVE saturation W_1 = theta_1/theta_sat for the Sellers-1992
         # surface resistance (computed in layer space then sliced, same broadcast-safe
         # pattern as _S_top above).
@@ -1322,7 +1330,9 @@ def _step_multilayer_land_impl(
         if (config.snow_albedo_feedback and lat is not None
                 and lp is not None and hasattr(lp, "ALB_VIS")):
             _snow_by_band = _pack_albedo(_state_pack(state) if layered else None, lp, forcing,
-                                         config)
+                                         config, layers=config.snow_ground_heat == "own")
+            if config.snow_ground_heat == "own":
+                _snow_by_band, _snow_takes = _snow_by_band
             _band = _snowy_ground(snow, snow_age, _snow_by_band, lat, config)
             _vis, _nir = (lambda a, ib=ib: _band(a, ib, _diffuse_share(forcing, ib))
                           for ib in (0, 1))
@@ -1363,17 +1373,26 @@ def _step_multilayer_land_impl(
                     lp.LAI if LAI_override is None else LAI_override, snow, config,
                     _pack_depth(state, config)))
             if config.snow_ground_heat == "own":
-                # Sunlight [W/m2 of the cell] the snow takes beyond its area share of the
-                # ground's: f (1 - f) (S_snow - S_soil), S = (1 - own brightness) times the light
-                # that reaches the ground; < 0 for snow brighter than the soil.
-                _to_snow = (1.0 - f_snow) * sum(
-                    jnp.sum(_share * x, axis=1) * (soil - ground) / jnp.maximum(1.0 - ground, 1e-6)
-                    for x, soil, ground in zip(
-                        (_light.par_ground, _light.sw_ground - _light.par_ground),
-                        _soil_bands, _ground_bands))
+                # Sunlight [W/m2 of the cell] beyond the ground's mean: the layers below the
+                # snow's top take what reaches them, the soil that through the snow and that beside
+                # it, each by its own brightness; the top layer the rest (less, snow is bright).
+                _below = _bare_light = 0.0
+                for ib, x in enumerate((_light.par_ground, _light.sw_ground - _light.par_ground)):
+                    _down = jnp.sum(_share * x, axis=1) / jnp.maximum(1.0 - _ground_bands[ib], 1e-6)
+                    _dif = _diffuse_share(forcing, ib)[:, None]
+                    _takes = (1.0 - _dif) * _snow_takes[:, ib, 0, 1:] + _dif * _snow_takes[:, ib, 1, 1:]
+                    _bare = _down * (_ground_bands[ib] - _soil_bands[ib])
+                    _bare_light = _bare_light + _bare
+                    _below = _below + (_down * f_snow)[:, None] * _takes
+                    _below = _below.at[:, -1].add((1.0 - f_snow) * _bare)
                 # none on an ice sheet: one brightness, and its snow takes no heat
-                _to_snow = _on_node(jnp.where(lp.ice_sheet > 0.0, 0.0, _to_snow))
+                _below = jnp.where(((lp.ice_sheet > 0.0) | _firn)[:, None], 0.0, _below)
+                _own_light = jnp.concatenate([-jnp.sum(_below, 1, keepdims=True), _below], axis=1)
             _light, _above = jax.tree.map(lambda x: x.reshape(-1), (_light, _above))
+        # What a unit of pore humidity adds to the efficiency of the ground's evaporation.
+        _per_humidity = (1.0 if config.soil_evap_series_resistance
+                         or config.ground_exchange == "clm5"
+                         else _S_top ** config.soil_evap_resistance_exp)
         _r_dry = _w_bare = _z0_ground = None
         if config.ground_exchange == "clm5":
             # Snow is saturated, whatever the soil beneath it (qg = f q_sat + (1-f) h_r q_sat);
@@ -1384,6 +1403,7 @@ def _step_multilayer_land_impl(
                     covered_fraction(state.surface_water, land_params.topographic_slope_deg),
                     _w_ground_snow, config.surface_water_smoothing), 1.0)
             _h_r_top = _h_r_top + (1.0 - _h_r_top) * _w_wet
+            _per_humidity = 1.0 - _w_wet
             _z0_ground = snowy_ground_roughness(snow, config.snow_roughness_width)
             _r_dry = dry_layer_evap_resistance(
                 theta, theta_avail, T_soil, grid, config.hydraulics,
@@ -1429,7 +1449,7 @@ def _step_multilayer_land_impl(
                              or _r_dry is not None)
                 # _S_top floored at 1e-6 keeps d(S_top**exp)/dS_top finite at the
                 # residual boundary for a trainable exp<1 (AD-safe; see above).
-                else _h_r_top * _S_top ** config.soil_evap_resistance_exp),
+                else _h_r_top * _per_humidity),
             soil_surface_relsat=_W1_top,
             soil_surface_resistance=_r_dry,
             ground_roughness=_z0_ground,
@@ -1963,9 +1983,7 @@ def _step_multilayer_land_impl(
         #   * _S_top (top-layer effective saturation, floored at 1e-6 in its shared
         #     definition above so d(S_top**exp)/dS_top stays finite at the residual-water
         #     boundary for a trainable exp < 1; AD-safe, negligible fwd).
-        _h_r = jnp.exp(jnp.minimum(
-            psi_avail[:, 0] * constants.g
-            / (constants.R_v * jnp.maximum(T_soil[:, 0], 1.0)), 0.0))
+        _h_r = pore_humidity(psi_avail[:, 0], T_soil[:, 0])
         _beta_surf = (_h_r * _S_top ** config.soil_evap_resistance_exp).astype(
             soil_evap_demand.dtype)
         soil_evap_demand = jnp.where(
@@ -2011,6 +2029,9 @@ def _step_multilayer_land_impl(
         _liq_reserved = _wet_evap - _snow_reserved
         soil_evap_demand = soil_evap_demand - _wet_evap
     soil_evap = jnp.minimum(soil_evap_demand, max_soil_evap)
+    _evaporates = soil_evap_demand > 0.0
+    _met = jnp.where(                                     # part of the demand allowed [-]
+        _evaporates, soil_evap / jnp.where(_evaporates, soil_evap_demand, 1.0), 1.0)
 
     # --- Root water uptake partition ---
     # ``soil_flux`` is the L_v soil / plant-water stream ONLY: the snowpack
@@ -2093,7 +2114,9 @@ def _step_multilayer_land_impl(
             state.surface_water,
             beside_snow(covered_fraction(state.surface_water, land_params.topographic_slope_deg),
                         f_pack, config.surface_water_smoothing),
-            config.surface_water_smoothing)
+            config.surface_water_smoothing,
+            None if _bare_light is None else surface_out.surface_conductance * (
+                constants.T_freeze - surface_out.surface_conductance_T_ref) - _G0 - _bare_light)
         T_pack_solved, T_soil_new, _robin_flux, *_unfrozen = solve_snow_soil_thermal(
             pack.T, C_s, coeff_s, rb_s, f_pack, T_soil, theta, grid,
             config.hydraulics, config.thermal, _G0, dt,
@@ -2102,7 +2125,7 @@ def _step_multilayer_land_impl(
             skin_ref=surface_out.surface_conductance_T_ref,
             n_substeps=(FINAL_THERMAL_SUBSTEPS
                         if config.thermal.enable_freeze_thaw else 1),
-            return_robin_flux=True, pond=_standing, to_snow=_to_snow)
+            return_robin_flux=True, pond=_standing, own_light=_own_light)
         snow_T_top_excess = jnp.maximum(
             T_pack_solved[:, 0] - constants.T_freeze, 0.0)
         # Ground heat flux the column actually received [W/m^2].  The semi-implicit
@@ -2153,9 +2176,6 @@ def _step_multilayer_land_impl(
     # At start-of-step T and water, held for the step.  Off -> original Richards path.
     _log_imped = (soil_ice_log_impedance(T_soil, theta, config)
                   if config.thermal.enable_freeze_thaw else None)
-    _log_liquid = (soil_log_liquid_conduction(T_soil, theta, config)
-                   if config.thermal.enable_freeze_thaw
-                   and config.thermal.supercooled is not None else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
     _pond, _richards = state.surface_water, config.richards
@@ -2170,14 +2190,41 @@ def _step_multilayer_land_impl(
             land_params.saturated_area, land_params.topographic_slope_deg, _w_ground_snow, dt,
             config.surface_water_smoothing)
         _pond, _richards = jnp.zeros_like(_store), _richards._replace(pond_max=jnp.inf)
+    _ice = None
+    if config.thermal.enable_freeze_thaw and config.thermal.supercooled is not None:
+        # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
+        _liquid = jnp.minimum(theta, jnp.maximum(
+            liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
+        _from_ice = ice_drawn_by_evaporation(
+            theta[:, 0], _liquid[:, 0], -flux_top * dt / dz[0], _richards.ice_smoothing)
+        _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
+        psi, theta_moves = psi_from_theta(_liquid, hydraulics_beside_ice(
+            config.hydraulics, _ice, _richards.ice_smoothing)), _liquid
+    # The surface solve took the pore humidity of the START of the step.  The ground's
+    # evaporation is taken at the humidity of the END here, solved with the water (see
+    # solve_richards); its latent heat differs from the surface solve's like any demand
+    # the soil does not meet: through the sensible heat, below.  In frozen soil both
+    # humidities are those over the liquid water; the ice gives its share of the start.
+    _evap_slope = None if surface_out.E_bare_slope is None else (
+        surface_out.E_bare_slope * _per_humidity * _met / rho_w)
+    _flux_solve = flux_top if _ice is None else flux_top + _from_ice * dz[0] / dt
     richards_out = solve_richards(
-        psi, theta, grid,
+        psi, theta if _ice is None else theta_moves, grid,
         config.hydraulics, _richards,
-        flux_top, sink, dt,
+        _flux_solve, sink, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
-        log_liquid_conduction=_log_liquid,
+        ice_volume=_ice,
+        evap_slope=_evap_slope, T_top=T_soil[:, 0],
     )
+    _less_evap = richards_out.flux_top - _flux_solve
+    evap_bare = evap_bare - _less_evap * rho_w
+    flux_top = flux_top + _less_evap
+    richards_out = richards_out._replace(flux_top=flux_top)      # of ice and liquid, as theta below
+    if _ice is not None:
+        _wet = richards_out.theta_new + _ice
+        richards_out = richards_out._replace(
+            theta_new=_wet, psi_new=psi_from_theta(_wet, config.hydraulics))
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
         flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
@@ -3038,7 +3085,6 @@ _DRY_LAYER_DEPTH_M = 0.02
 # Matric potential of air-dry soil in CLM5's dry surface layer [m].
 _AIR_DRY_PSI_M = -1.0e4
 # Floor of the ice-free pore space there [-].
-_ICE_FREE_PORES_MIN = 0.01
 
 
 def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
@@ -3062,9 +3108,17 @@ def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
     ice = (top(theta) - liquid) * constants.rho_water / constants.rho_ice
     return soil_resistance_sl14(
         liquid * _DRY_LAYER_DEPTH_M * constants.rho_water, _DRY_LAYER_DEPTH_M,
-        smooth_max_c1(pores - ice, _ICE_FREE_PORES_MIN, width["w_num"]), pores,
+        smooth_max_c1(pores - ice, ICE_FREE_PORES_MIN, width["w_num"]), pores,
         top(theta_from_psi(jnp.full_like(theta, _AIR_DRY_PSI_M), hydraulics)),
         top(hydraulics.b_ch), top(T_soil), **width)[1]
+
+
+def ice_drawn_by_evaporation(water, liquid, drawn, smoothing):
+    """Ice [m3/m3] that leaves the top layer when ``drawn`` [m3/m3] evaporates from it: the share
+    ice has of the layer's ``water``; none where water enters (``drawn`` <= 0)."""
+    share = positive_part_c1(drawn / jnp.maximum(water, 1e-6),
+                             1.0 / (_DRAW_ONSET * smoothing) if smoothing else jnp.inf)
+    return (water - liquid) * jnp.minimum(share, 1.0)
 
 
 def soil_ice_log_impedance(
@@ -3088,23 +3142,7 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
-def soil_log_liquid_conduction(
-    T_soil: jnp.ndarray,
-    theta: jnp.ndarray,
-    config: MultiLayerLandConfig,
-) -> jnp.ndarray:
-    """ln(K of the liquid water alone / K of all water) per layer of frozen soil.
-
-    ``(2 b + 3) ln(theta_liq / theta)`` after Clapp and Hornberger, as CLM5
-    (SoilWaterMovementMod.F90), where ice does not count as water that conducts.
-    KNOWN DIFFERENCES: CLM5 takes the suction from the liquid alone too, which draws
-    water towards freezing soil; here the suction is that of all water.  Between layers
-    CLM5 takes K at the mean saturation, the solver here the geometric mean of both K.
-    The ratio is that of the start of the step, as the ice is in CLM5.
-    """
-    liq, _ = liquid_water_content(T_soil, theta, config.thermal)
-    return ((2.0 * config.hydraulics.b_ch + 3.0)
-            * jnp.log(jnp.maximum(liq, 1e-6) / jnp.maximum(theta, 1e-6)))
+_DRAW_ONSET = 1e-3      # numerics: band of the onset of evaporation out of ice, per ice_smoothing
 
 
 def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):

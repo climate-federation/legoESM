@@ -35,11 +35,6 @@ Builders: ``latlon_ocean_pe_operators`` in
 KNOWN DIFFERENCES between the grids, kept as plug-ins (voted): continuity face
 thickness (lat-lon MIN of the two cells, MPAS MEAN on z*) and the depth-mean
 divisor floor (lat-lon ``1e-10``, MPAS ``max(H, min_water_column_m)``).
-
-KNOWN DIFFERENCE from both models (user decision, measured in the tests): the
-models' lateral tracer diffusion ``K mask_cell div(mask_face grad q)`` is not
-thickness weighted and leaks heat and salt where ``h`` varies; the core uses
-the thickness-weighted form ``L`` above.
 """
 
 from __future__ import annotations
@@ -225,7 +220,7 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
     tr = jnp.stack([T, S], axis=-1)
     flat = tr.reshape(*tr.shape[:-2], -1)
     dflat = jnp.zeros_like(flat)
-    if tracers and (c.K_h > 0 or c.K_bih > 0):
+    if tracers and (is_active(c.K_h) or is_active(c.K_bih)):
         # Flat column index is 2 k + tracer; a level-broadcast mask (last dim 1) stays.
         def rep(a):
             return a if a.shape[-1] == 1 else jnp.repeat(a, 2, axis=-1)
@@ -238,9 +233,9 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
             return thickness_weighted_laplacian(q, gops, hf_rep, fm_rep, h_rep, cell_mask_3d)
 
         lap1 = lap(flat)
-        if c.K_h > 0:
+        if is_active(c.K_h):
             dflat = dflat + c.K_h * lap1
-        if c.K_bih > 0:
+        if is_active(c.K_bih):
             inner = lap1 if ops.refresh_cells is None else ops.refresh_cells(lap1)
             dflat = dflat - c.K_bih * lap(inner)
     dtr = dflat.reshape(tr.shape)

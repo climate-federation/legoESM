@@ -81,7 +81,8 @@ def split(records, cells, held_out_from, columns):
     weights = observations.spatial_weights(cells['lat'], cells['lon'], *columns)
     held = observations.fluxnet_holdout(cells['kind'], cells['tower'], fraction=HELD_SHARE, seed=HELD_SEED)
     clean = np.zeros(held.size, bool)
-    clean[np.asarray(weights.src_indices)[np.asarray(observations.uncontaminated_training_cells(weights, held))]] = True
+    within = np.asarray(weights.weights) * np.asarray(observations.uncontaminated_training_cells(weights, held))[:, None] > 0      # each column lists cells next to it too
+    clean[np.asarray(weights.src_indices)[within]] = True
     old, at = records['year'] < held_out_from, records['cell']
     usable = (~held & clean)[at]
     return dict(train=old & usable, held_towers=old & held[at], held_years=~old & usable), held

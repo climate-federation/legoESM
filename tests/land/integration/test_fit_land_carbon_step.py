@@ -111,7 +111,7 @@ def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     assert float(aux[2]['unsolved'].max()) == 0
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
-                               ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
+                               ('initial', 'C_root', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)

@@ -125,10 +125,8 @@ def mpas_ocean_baroclinic_tendencies(
     (:func:`mpas_ocean_pe_tendencies`, thickness-weighted lateral tracer
     diffusion); partial cells, ``pgf_scheme="zero"``, non-linear / BBL /
     background-velocity bottom drag and ``term_diagnostics`` run the original
-    code (:func:`_mpas_tendencies_outside_core`).  KNOWN DEFECT: that original
-    code's lateral tracer diffusion is not thickness weighted and leaks heat
-    and salt where the layer thickness varies (5.3e-6 of the gross on the
-    shared-core test fixture).
+    code (:func:`_mpas_tendencies_outside_core`) with the same lateral tracer
+    diffusion.
     """
     # Dispatch hardening (#1484 codex): this is a PUBLIC entrypoint, so a typo
     # must not fall through the "not in (none, real_freshwater)" test and
@@ -392,7 +390,7 @@ def _mpas_tendencies_outside_core(
     # *and* for the inner gradient of the K_bih biharmonic, so the
     # batched gradient must include the (T, S) channels when *either*
     # coefficient is non-zero.
-    _need_tracer_grad = config.K_h > 0 or config.K_bih > 0
+    _need_tracer_grad = is_active(config.K_h) or is_active(config.K_bih)
     if _need_tracer_grad:
         _tracer_flat_pre = jnp.stack([T_3d, S_3d], axis=-1).reshape(
             T_3d.shape[0], nlev_B * 2,
@@ -674,68 +672,35 @@ def _mpas_tendencies_outside_core(
     # field instead of being called twice per timestep — eliminates the
     # per-tracer kernel duplication.  Vertical diffusion stays per-tracer
     # because ``_vertical_diffusion`` hard-codes the vertical axis at -1.
+    h_safe = jnp.maximum(h_k, 1e-10)  # (nCells, nlev)
     tracer_stack = jnp.stack([T_3d, S_3d], axis=-1)  # (nCells, nlev, 2)
     nCells_t, nlev_t, n_tracers = tracer_stack.shape
 
-    # Horizontal tracer diffusion: K_h * lap(T,S) per layer.  edge_mask is
-    # (nEdges,) and broadcasts across the trailing axis via [:, None].
-    # ``_tracer_grad_flat_pre`` was computed alongside ``grad_B`` via the
-    # batched gradient block above (Loop 148) — reuse it here so we
-    # don't issue a redundant ``gradient_edge_3d`` on the same input.
-    #
-    # When BOTH K_h and K_bih are active, the K_h Laplacian
-    # ``div(grad*edge_mask)`` is identical to the *inner* (raw)
-    # Laplacian of the biharmonic ``bilaplacian_cell_3d`` (which is
-    # defined as ``laplacian_cell_3d(laplacian_cell_3d(f, mask=mask),
-    # mask=mask)`` — its inner step computes ``div(grad(f)*edge_mask)
-    # * cell_mask``).  Inline the bilaplacian and share the inner
-    # ``div(grad*edge_mask)`` with K_h's Laplacian — saves one
-    # ``divergence_cell_3d`` call (1 ``edgesOnCell`` gather + reduce)
-    # per RHS evaluation when both coefficients are active.  Same
-    # Loop 135 exploit as the latlon ocean K_h+K_bih sharing.
-    _inner_lap_div: jnp.ndarray | None = None
-    if config.K_h > 0 or config.K_bih > 0:
-        # Use per-level edge mask on partial cells: zero the tracer
-        # gradient at levels below the shallower neighbor's seafloor.
-        # Without this, the gradient sees T_active vs T=0 (inactive
-        # levels are zero-filled) and injects a massive spurious flux
-        # into thin partial cells at step edges.
-        # ``_tracer_grad_flat_pre`` is (nEdges, nlev*n_tracers) with
-        # interleaved layout [gradT_0, gradS_0, gradT_1, gradS_1, ...].
-        # Repeat mask per-level to match: [mask_0, mask_0, mask_1, mask_1, ...].
-        _tracer_edge_mask = jnp.repeat(edge_mask_3d, n_tracers, axis=1)  # (nEdges, nlev*2)
-        # Fluxes between layers of the step's thickness: what leaves one cell
-        # enters the next, also where one is cut (0.05 W/m2 leaked before).
-        h_tr = jnp.repeat(h_k, n_tracers, axis=1)
-        _tracer_edge_mask = _tracer_edge_mask * jnp.repeat(h_e_3d, n_tracers, axis=1)
-        grad_flat = _tracer_grad_flat_pre * _tracer_edge_mask
-        _inner_lap_div = divergence_cell_3d(grad_flat, mesh) / jnp.where(h_tr > 0.0, h_tr, 1.0)
-    if config.K_h > 0:
-        div_stack = _inner_lap_div.reshape(nCells_t, nlev_t, n_tracers)
-        diff_stack = config.K_h * div_stack
-    else:
-        diff_stack = jnp.zeros_like(tracer_stack)
-
-    # Biharmonic tracer diffusion: -K_bih * bilap(T,S).  Same sign convention
-    # as the latlon ``bilaplacian_cgrid`` wiring: ``bilaplacian_cell_3d``
-    # returns ∇²(∇²f), so the physical dissipation sign is applied at the
-    # call site.  The ``mask`` kwarg zeros gradients at coastlines and the
-    # intermediate Laplacian on land on both passes.
-    if config.K_bih > 0:
-        # Inline the bilaplacian: inner = ``div(grad*edge_mask_3d) *
-        # cell_mask`` (already partially computed above as
-        # ``_inner_lap_div``); outer = ``laplacian_cell_3d(inner,
-        # mask=mask)``.
-        inner_lap_masked = _inner_lap_div * mask[:, jnp.newaxis]
-        # [stage-halo T2] the bilaplacian's inner div(grad) already
-        # consumed 2 hops; the outer grad->div pair needs a fresh ring
-        # (the K_h branch's use of _inner_lap_div is a FINAL tendency —
-        # no further hops — so only this copy is refreshed).
-        if halo_refresh is not None:
-            (inner_lap_masked,) = halo_refresh.cells(inner_lap_masked)
-        outer_grad = gradient_edge_3d(inner_lap_masked, mesh) * _tracer_edge_mask
-        outer_div = divergence_cell_3d(outer_grad, mesh) / jnp.where(h_tr > 0.0, h_tr, 1.0)
-        diff_stack = diff_stack - config.K_bih * outer_div.reshape(nCells_t, nlev_t, n_tracers)
+    # Horizontal tracer diffusion in flux form, thickness-weighted:
+    # div(h_edge * mask_edge * grad q) / h, so sum(area * h * tendency) telescopes
+    # to zero.  ``h_e_3d`` is the smaller of the two thicknesses on partial cells and
+    # the per-level edge mask closes edges below the shallower sea floor, so nothing
+    # is read from the rock.
+    # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
+    # ``_tracer_grad_flat_pre`` (computed alongside ``grad_B`` in the batched gradient
+    # block above) is (nEdges, nlev*n_tracers), interleaved [gradT_0, gradS_0, ...];
+    # K_bih reuses the K_h Laplacian as its inner one.
+    diff_flat = jnp.zeros((nCells_t, nlev_t * n_tracers), dtype=tracer_stack.dtype)
+    if _need_tracer_grad:
+        _h_edge = jnp.repeat(h_e_3d * edge_mask_3d, n_tracers, axis=1)
+        _h_cell = jnp.repeat(h_safe, n_tracers, axis=1)
+        _lap_flat = (divergence_cell_3d(_tracer_grad_flat_pre * _h_edge, mesh)
+                     / _h_cell * mask[:, jnp.newaxis])
+        if is_active(config.K_h):
+            diff_flat = diff_flat + config.K_h * _lap_flat
+        if is_active(config.K_bih):
+            # [stage-halo T2] the inner div(grad) already consumed 2 hops; the
+            # outer grad->div pair needs a fresh ring.
+            if halo_refresh is not None:
+                (_lap_flat,) = halo_refresh.cells(_lap_flat)
+            diff_flat = diff_flat - config.K_bih * (divergence_cell_3d(
+                gradient_edge_3d(_lap_flat, mesh) * _h_edge, mesh) / _h_cell)
+    diff_stack = diff_flat.reshape(nCells_t, nlev_t, n_tracers)
 
     # Mask land cells (mask broadcasts via [..., None, None] over level + tracer)
     diff_stack = diff_stack * mask[:, jnp.newaxis, jnp.newaxis]
@@ -748,7 +713,7 @@ def _mpas_tendencies_outside_core(
     # in ``step()`` (unconditionally stable).  The explicit tendency here
     # is skipped.  The legacy explicit path is kept for back-compat when
     # the flag is False.
-    mixing = (dT_dt_3d, dS_dt_3d) if config.K_h > 0 or config.K_bih > 0 else None
+    mixing = (dT_dt_3d, dS_dt_3d) if _need_tracer_grad else None
     if not config.implicit_vertical_mixing:
         dz_half = z_coord.dz_half_ref  # (nlev-1,)
         dz = z_coord.dz_ref  # (nlev,)

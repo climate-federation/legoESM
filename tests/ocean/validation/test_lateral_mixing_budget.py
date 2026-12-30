@@ -9,6 +9,8 @@ cube (0.6 W/m2), the cores' own ``K_h`` / ``K_bih`` ignored it on cut cells (MPA
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -261,9 +263,10 @@ def test_on_even_layers_the_operators_are_the_plain_laplacians():
     the whole lat-lon grid with its coasts."""
     from legoesm.core.operators_3d import content_diffusion_3d
     from legoesm.grids.cubed_sphere import create_cubed_sphere
-    from legoesm.grids.latlon import create_latlon_geometry
+    from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.latlon_cgrid_operators import (
-        content_diffusion_cgrid, laplacian_cgrid)
+        laplacian_cgrid, min_cell_to_uface, min_cell_to_vface)
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _bc_tracer_tendencies
     from legoesm.ocean.physics.mixing import laplacian_viscosity_3d
     rng = np.random.default_rng(3)
     g = create_cubed_sphere(12)
@@ -272,9 +275,12 @@ def test_on_even_layers_the_operators_are_the_plain_laplacians():
     old = laplacian_viscosity_3d(q, g, 1e3)
     inner = (slice(None), slice(2, -2), slice(2, -2))
     np.testing.assert_allclose(new[inner], old[inner], atol=1e-13 * float(jnp.max(jnp.abs(old))))
-    g = create_latlon_geometry(24, 48)
+    g = create_latlon_grid(24, 48)
     q = jnp.asarray(rng.random((24, 48, 3)))
     wet = jnp.asarray((rng.random((24, 48)) > 0.2) * 1.0)
     old = laplacian_cgrid(q, g, mask=wet)
-    new = content_diffusion_cgrid(q, 7.0 * wet[..., None] + 0.0 * q, g) * wet[..., None]
+    faces = (min_cell_to_uface(wet[..., None])[..., 0], min_cell_to_vface(wet[..., None], g)[..., 0])
+    new, _, _ = _bc_tracer_tendencies(
+        q, q, SimpleNamespace(K_h=1.0, K_bih=0.0, K_v=0.0), g, wet, jnp.ones_like(wet),
+        SimpleNamespace(), jnp.full_like(q, 7.0), faces)
     np.testing.assert_allclose(new, old, atol=1e-13 * float(jnp.max(jnp.abs(old))))

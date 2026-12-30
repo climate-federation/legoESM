@@ -5,7 +5,9 @@ tests/land/integration/test_fit_land_carbon_step.py.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace as NS
 
@@ -96,7 +98,7 @@ def cfg(monkeypatch):
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
     monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
-    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
+    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, network=0, fold=[], series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world,
                 streams=dict(LAI=1., biomass=1.))
 
@@ -120,11 +122,14 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     for name, v in moved['parameters'].items():
         lo, hi = T.__param_spec__['CarbonConfig']['params'][name]['bounds']
         assert np.all((v >= lo) & (v <= hi)) and np.ptp(v) > 0
-    # The same step away from the default costs more where the table values are well known, and less for wood.
+    # The network cannot take wood away from the plants: it starts as observed and is lost at the default rate.
+    first = T.with_first_pools(init_carbon_state((9,), T.CarbonConfig())._replace(C_wood=jnp.full(9, 9000.)), moved)
+    assert 'tor_wood' not in moved['parameters'] and np.all(first.C_wood == 9000.) and np.ptp(first.C_root) > 0
+    # The same step away from the default costs more where the table values are well known.
     step = lambda group, name, v: float(T.prior({**values, group: {**values[group], name: v}}, default))
     for name, width in (('tor_root', 1.), ('LCMA', .35), ('leaf_lifespan', .35), ('leaf_capacity_scale', .35), ('stomatal_slope_scale', .25)):
         np.testing.assert_allclose(step('parameters', name, values['parameters'][name] * np.exp(.1)), (.1 / width) ** 2, rtol=1e-9)
-    np.testing.assert_allclose([step('initial', 'C_wood', jnp.full(9, .1)), step('initial', 'C_fol', jnp.full(9, .1))], [.05 ** 2, .1 ** 2], rtol=1e-9)
+    np.testing.assert_allclose(step('initial', 'C_fol', jnp.full(9, .1)), .1 ** 2, rtol=1e-9)
     # Every layer receives a gradient although all outputs are still at the defaults.
     grad = eqx.filter_grad(lambda n: sum(jnp.sum(v) for v in jax.tree.leaves(T.place_values(n, net, x, default))))(net)
     T.assert_no_inert({jax.tree_util.keystr(k): v for k, v in jax.tree_util.tree_leaves_with_path(grad)})
@@ -332,6 +337,56 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
     assert not np.allclose(a['LCMA'], T.CarbonConfig().LCMA, rtol=1e-6)
 
 
+@pytest.mark.parametrize('steps', ['hourly', 'daily'])
+def test_a_fold_does_not_train_and_its_misfit_is_told(cfg, tmp_path, monkeypatch, steps):
+    """Other observations at the places of the fold change their misfit and nothing else."""
+    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1}
+    world = cfg['world']; places = T.training_places(cfg, world)
+    folds = np.array([T.places_of_fold({**cfg, 'fold': [k, 5]}, world.pft[places]) for k in range(5)])
+    assert np.all(folds.sum(0) == 1) and not T.places_of_fold(cfg, world.pft[places]).any()
+    for kind in (0, 1):
+        assert np.ptp(folds[:, world.pft[places] == kind].sum(1)) <= 1
+    prior, asked = T.prior, []
+    monkeypatch.setattr(T, 'prior', lambda values, default: asked.append(len(values['parameters']['LCMA'])) or prior(values, default))
+    T.train({**cfg, 'fold': [1, 5]}, tmp_path / 'fold')
+    assert set(asked) == {np.sum(~folds[1])}
+    T.train(cfg, tmp_path / 'all')
+    def others(cfg, ex, years, places):
+        seen, towers_ok, light = observations(cfg, ex, years, places)
+        return {name: np.where(folds[1], 1.7 * v, v) for name, v in seen.items()}, towers_ok, light
+    monkeypatch.setattr(T, 'load_observed', others)
+    T.train({**cfg, 'fold': [1, 5]}, tmp_path / 'others')
+    fold, all_places, changed = (np.load(tmp_path / k / 'parameters.npz') for k in ('fold', 'all', 'others'))
+    for k in T.PARAMETERS:
+        np.testing.assert_allclose(changed[k], fold[k], rtol=1e-12, err_msg=k)
+    assert not np.allclose(fold['LCMA'], all_places['LCMA'], rtol=1e-6)
+    a, b, whole = (rows(tmp_path / k) for k in ('fold', 'others', 'all'))
+    for name in cfg['streams']:
+        assert all(x['misfit_of_fold'][name] > 0 for x in a) and not np.isclose(a[-1]['misfit_of_fold'][name], b[-1]['misfit_of_fold'][name], rtol=1e-3)
+        assert whole[0]['misfit_of_fold'][name] == 0
+    # A fold that fails stops no fit, and has no misfit that could look good.
+    world.failing = {(float(x), 0): 1. for y in range(2001, 2006) for x in world.forcing(y, places[folds[1]])[0]}
+    T.train({**cfg, 'fold': [1, 5], 'updates': 1}, tmp_path / 'failing')
+    assert all(np.isnan(v) for v in rows(tmp_path / 'failing')[0]['misfit_of_fold'].values())
+
+
+def test_a_run_takes_the_mean_of_fits_that_began_with_other_networks(cfg, tmp_path):
+    for k in (0, 1):
+        T.train({**cfg, 'network': k}, tmp_path / str(k))
+    files = [str(tmp_path / k / 'parameters.npz') for k in '01']
+    T.main(['--config', 'unread', '--out', str(tmp_path / 'mean'), '--mean-of', *files])
+    one, other, mean = (dict(np.load(f)) for f in (*files, tmp_path / 'mean/parameters.npz'))
+    assert set(mean) == set(one) and not np.allclose(one['LCMA'], other['LCMA'], rtol=1e-6)
+    for k in ('LCMA', 'by_type_LCMA', 'initial_C_fol'):
+        np.testing.assert_allclose(mean[k], (one[k] + other[k]) / 2, rtol=1e-14)
+    for k in ('place', 'main_type', 'by_type_place', 'update'):
+        np.testing.assert_array_equal(mean[k], one[k])
+    assert mean['identity'].dtype == one['identity'].dtype and not np.array_equal(mean['identity'], one['identity'])
+    np.savez(tmp_path / 'later.npz', **{**other, 'update': other['update'] + 1})
+    with pytest.raises(ValueError, match='number of updates'):
+        T.mean_parameters(tmp_path / 'x.npz', [files[0], tmp_path / 'later.npz'])
+
+
 def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit():
     """Pools count in the first year only; a place with little misfit left is measured by the mean one,
     to which a place that is left out already (NaN) adds nothing."""
@@ -428,6 +483,11 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
         np.savez(tmp_path / 'parameters.npz', **{**fitted, **wrong})
         with pytest.raises(ValueError, match='other vegetated places or plant types'):
             T.evaluate(cfg, tmp_path)
+    # The places of a fold did not train: they count as held out.
+    np.savez(tmp_path / 'parameters.npz', **fitted)
+    fold, training = {**cfg, 'fold': [1, 5]}, T.training_places(cfg, world)
+    T.evaluate(fold, tmp_path)
+    np.testing.assert_array_equal(places[np.load(tmp_path / 'free_run.npz')['trained']], training[~T.places_of_fold(fold, world.pft[training])])
 
 
 def test_score_is_weighted_and_refuses_a_missing_prediction():
@@ -460,7 +520,7 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
     differ = {'steps', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
     assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
-    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
+    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {**cfg, 'fold': [5, 5]}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
         with pytest.raises(ValueError):
             T.load_fit_config(tmp_path / 'c.yaml')
@@ -606,7 +666,8 @@ def test_observations_come_in_calendar_order_at_the_places_asked_for(monkeypatch
     ex = NS(weather_months=lambda: (warmth, None), gsd=NS(pft_frac=cover[None]))
     got, towers_ok, light = T.load_observed(dict(held_out_from=2004), ex, [2002, 2003, 2004], np.array([4, 9]))
     leaves = np.isfinite(got['LAI'])
-    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
+    assert leaves.shape == (3, 12, 2) and not leaves[:, 0, 0].any() and leaves[1:, 1:, 0].all() and leaves[:, 6, 1].all() and leaves[..., 1].sum() == 3
+    assert leaves[0, :, 0].tolist() == [False] * 6 + [True] * 6                                     # one MODIS sensor until June 2002
     first = 1e6 * names.index('yield') + 100 * 200307
     assert light.shape == (3, 12, 2) and light[1, 6].tolist() == [0., first + 9] and light[1, 7].tolist() == [first + 104, first + 109]     # 0 where it saw nothing
     assert set(got) == set(T.COMPARED) and towers_ok.tolist() == [True, False]
@@ -984,6 +1045,31 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
         slope = T.misfit_gradient(values, rows, start)[1][group][name]
         assert np.all(np.asarray(slope)[[0, 1, 2, 4]] != 0)
         np.testing.assert_allclose(slope.sum(), (error(1e-5) - error(-1e-5)) / 2e-5, rtol=1e-5)
+
+
+def test_places_shared_out_over_devices_get_the_same_slopes(tmp_path):
+    """Five places on a machine with seven devices: five of them take one each.  In a process of its own, because JAX counts its devices once."""
+    code = """
+import sys
+from pathlib import Path
+import jax, numpy as np
+import test_fit_land_carbon as here
+T = here.T
+ex, place, _, start = here.daily_world(Path(sys.argv[1]))
+values = lambda x: dict(parameters={k: np.full(5, x * getattr(T.CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: np.linspace(-.2, .2, 5) for k in T.INITIAL_POOLS})
+seen = dict(LAI=np.full((12, 5), 2.), biomass=np.full((1, 5), 9000.), TROPOMI=np.where(np.arange(12)[:, None] > 4, .4, np.nan) * np.ones(5), GRACE=np.sin(np.arange(12.))[:, None] * np.ones(5))
+rows = [(ex.batch([y], [ex.forcing(y, place)], place, None), seen, dict(LAI=np.ones(5), biomass=np.full(5, 1e-7), TROPOMI=30., GRACE=1e-3), np.full((12, 5), .06)) for y in (2001, 2002)]
+gradient, laid_out = T.shared_out(values(1.), rows, start)
+assert len(jax.devices()) == 7 and all([part.data.shape for part in batch.potential.addressable_shards] == [(365, 1)] * 5 for batch, *_ in laid_out)
+for x in (1., 1.1):
+    (_, aux), slopes = gradient(values(x), laid_out, start)
+    (_, plain_aux), plain = T.misfit_gradient(values(x), rows, start)
+    assert np.all(np.asarray(plain['initial']['C_fol'])[[0, 1, 2, 4]] != 0)
+    jax.tree.map(lambda a, b: np.testing.assert_allclose(a, b, rtol=1e-12), (aux, slopes), (plain_aux, plain))
+"""
+    env = {**os.environ, 'JAX_PLATFORMS': 'cpu', 'XLA_FLAGS': '--xla_force_host_platform_device_count=7', 'PYTHONPATH': os.pathsep.join([str(Path(__file__).parent), *sys.path])}
+    run = subprocess.run([sys.executable, '-c', code, str(tmp_path)], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-3000:]
 
 
 def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path, monkeypatch):

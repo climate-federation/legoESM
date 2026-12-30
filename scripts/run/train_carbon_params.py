@@ -76,6 +76,7 @@ from legoesm.ml.training import (
     configure_jax_compilation_cache,
     create_optimizer,
 )
+from legoesm.training.inert_params import assert_no_inert
 from legoesm.training.param_collector import build_trainable_params
 from legoesm.training.trainable_params import TrainablePhysicsParams
 
@@ -128,8 +129,8 @@ SOM_FIELDS: tuple[str, ...] = (
 # area LCMA.  Their gradient flows analytically through the single-step live-pool
 # equilibrium C_pool = a_pool*NPP/k_pool, so they are FAST-valid (like SOM_FIELDS through
 # analytic_som_soc) and added to the fast trainable set only when a live-pool stream is on.
-# The preflight freezes any that the requested stream(s) leave with a zero gradient (e.g.
-# tor_wood under --with-lai alone: LAI depends only on C_fol).
+# A field the requested stream(s) cannot see is left out of the set (tor_wood under
+# --with-lai alone: LAI depends only on C_fol); see build_carbon_trainables.
 #
 # EXCLUDED (deliberately, like Q10_het_exp is from SOM_FIELDS):
 #   * ``f_lab`` -- the labile fraction.  The closed-form foliage uses the DIRECT allocation
@@ -415,6 +416,22 @@ def _weighted_sse(preds, losses: dict[str, LossTerm], cover_weight: jax.Array) -
     return total
 
 
+# Carbon fields the archetype spin-up never reads, so they are not trainable there:
+_SPINUP_INACTIVE_FIELDS = (
+    # per-place leaf capacity and slope, which the plant-type table does not hold
+    # (scripts/run/fit_land_carbon.py fits these two);
+    "leaf_capacity_scale", "stomatal_slope_scale",
+    # the bulk light-use GPP and scalar LCMA (the two-leaf canopy supplies GPP,
+    # the plant-type table LCMA);
+    "K_CO2", "T_opt_C", "T_width_C", "epsilon", "k_ext", "LCMA",
+    # the prescribed seasonal-flux scheme;
+    "nee_amplitude", "nee_peak_day",
+    # reserve-gated respiration and freeze dormancy, both switched off there.
+    "nsc_reserve_days", "r_maint_floor_frac", "freeze_dormancy_threshold_K",
+    "leaf_bootstrap_lai", "leaf_bootstrap_frac",
+)
+
+
 # ===========================================================================
 # Trainable parameters (warm-started from the CarbonConfig production defaults)
 # ===========================================================================
@@ -446,8 +463,8 @@ def build_carbon_trainables(
     allocation/residence/LCMA fields (:data:`LIVE_POOL_FIELDS`) -- the biomass/LAI streams'
     calibration target -- which are FAST-valid through the closed-form live-pool forward
     (their gradient is analytic; NPP is frozen upstream of allocation).  Kept in the
-    ``som_only`` set so the fast path can train them; the preflight freezes any left with a
-    zero gradient by the requested stream(s).
+    ``som_only`` set so the fast path can train them; a single stream leaves out those it
+    cannot see.
 
     ``with_sif`` additionally includes the tier-1/2 ``SIFConfig`` fluorescence params
     (``kn0``/``kn_beta``/``kn_gamma``/``max_electron_yield``/``escape_probability``/
@@ -503,12 +520,19 @@ def build_carbon_trainables(
         # Vc_max25 / kinetics).  keep_non_stomata already carries the land.d13c phi.  With
         # --with-d13c off this returns the prior full set.
         keep_non_stomata = {n for n in have if not n.startswith(STOMATA_SCHEME_KEY + ".")}
+        keep_non_stomata -= {f"{CARBON_SCHEME_KEY}.{f}" for f in _SPINUP_INACTIVE_FIELDS}
         return _filter_params(params, keep_non_stomata | keep_stomata | keep_d13c)
     # SOM-only carbon subset, PLUS all SIF fluorescence params, PLUS the live-pool fields
     # when a biomass/LAI stream is on, PLUS the stomata WUE + C4 phi subsets when --with-d13c.
     carbon_fields = set(SOM_FIELDS)
     if with_biomass or with_lai:
         carbon_fields |= set(LIVE_POOL_FIELDS)
+        # One live-pool stream alone does not see every field: biomass has no
+        # LCMA, leaf area depends on the leaf pool only.
+        if not with_lai:
+            carbon_fields -= {"LCMA"}
+        if not with_biomass:
+            carbon_fields -= {"f_root", "tor_root", "tor_wood"}
     keep = ({f"{CARBON_SCHEME_KEY}.{f}" for f in carbon_fields}
             | sif_names | keep_stomata | keep_d13c)
     missing = {f"{CARBON_SCHEME_KEY}.{f}" for f in carbon_fields} - have
@@ -1916,6 +1940,22 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         som_only=not args.all_carbon_params, with_sif=args.with_sif,
         with_biomass=args.with_biomass, with_lai=args.with_lai,
         with_d13c=args.with_d13c)
+    if args.with_d13c:
+        # The stomata fields move only C3 places, leakiness only C4 places: a
+        # pathway with no observed place is not trained.
+        from legoesm.land.carbon.d13c_observations import c4_archetype_mask
+        c4 = c4_archetype_mask(target_bundle["table"].pft_id)
+        seen = ((np.asarray(target_bundle["cover_weight"]) > 0)
+                & (np.asarray(target_bundle["losses"]["d13c"].mask) > 0))
+        for pathway, here, scheme, fields in (
+                ("C3", ~c4, STOMATA_SCHEME_KEY, STOMATA_WUE_FIELDS),
+                ("C4", c4, D13C_SCHEME_KEY, D13C_LEAKINESS_FIELDS)):
+            if not (seen & here).any():
+                print(f"[preflight] no observed {pathway} archetype: {fields} not "
+                      "trained", flush=True)
+                initial_params = _filter_params(
+                    initial_params, {c.name for c in initial_params.constraints}
+                    - {f"{scheme}.{f}" for f in fields})
     params = initial_params
     n_sif = sum(c.name.startswith(SIF_SCHEME_KEY + ".") for c in params.constraints)
     # d13c stream trains TWO schemes: C3 stomata WUE (land.stomata) + C4 leakiness (land.d13c).
@@ -1951,7 +1991,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     # with --grad-chunk C>0 and >C archetypes these are the EXACT chunked
     # accumulation (each per-chunk VJP <=C archetypes, past the CPU batched-VJP
     # crash); otherwise the single-batch eqx.filter_value_and_grad of the full loss.
-    # Neither closes over `params`, so both survive the preflight param filter below.
+    # Neither closes over `params`.
     value_and_grad_fn, loss_eval_fn = _build_grad_and_loss_fns(
         args, target_bundle, spin, precomputed)
     if not args.fast_analytic and args.grad_chunk > 0:
@@ -1961,22 +2001,16 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
               f"<= {args.grad_chunk} archetypes over {n_arch_kept} kept "
               f"(EXACT cover-weighted-MSE gradient, normalised once at the end)")
 
-    # Preflight: finite + non-zero gradient gate (drop dead DOFs before MUON).
+    # Preflight: finite + non-zero gradient gate.
     t0 = time.time()
     pre_loss, pre_grads = value_and_grad_fn(params)
     pre_loss_val = float(pre_loss)
     if not np.isfinite(pre_loss_val):
         raise RuntimeError(f"preflight loss non-finite: {pre_loss_val}")
-    pre_stats = _grad_stats(pre_grads, tol=args.grad_nonzero_tol)
-    keep_names = {n for n, s in pre_stats.items() if s["nonzero"]}
-    frozen = {n: ("non-finite grad" if not s["finite"] else "zero preflight grad")
-              for n, s in pre_stats.items() if not s["nonzero"]}
-    if not keep_names:
-        raise RuntimeError(
-            f"no carbon param has a finite non-zero gradient: {pre_stats}")
-    if frozen:
-        print(f"[preflight] freezing {sorted(frozen)} ({sorted(set(frozen.values()))})")
-    params = _filter_params(params, keep_names)
+    # No inert parameters: every trained one has a finite, non-zero gradient at
+    # the first step, or the run stops and names it.
+    assert_no_inert({n: jnp.where(jnp.abs(g) <= args.grad_nonzero_tol, 0.0, g)
+                     for n, g in pre_grads.raw_values.items()})
     _assert_bounds(params)
     print(f"[preflight] loss={pre_loss_val:.8g}  trainable={len(params.constraints)}  "
           f"({time.time() - t0:.1f}s)")
@@ -2062,7 +2096,6 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
             "source": target_bundle["source"],
             "n_archetypes_full": target_bundle["n_arch_full"],
             "n_archetypes_kept": target_bundle["n_arch_kept"],
-            "frozen_params": sorted(frozen),
             "initial_loss": loss_history[0], "final_loss": loss_history[-1],
             "loss_improved": bool(improved),
             "analytic_vs_spinup_match": match_info,
