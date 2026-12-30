@@ -183,9 +183,14 @@ def on_each_device(fn, mesh: Mesh, axes, out_axes):
     Under a plain ``jit`` with sharded arrays one loop serves all devices, so
     each pass of a solver waits for the slowest column of all.  Here every
     device loops for itself, and they meet at the end of ``fn``.
+
+    The arguments are laid out before the call: ``jit`` would compile once more
+    when a result, which is laid out already, comes back as an argument.
     """
     from legoesm.parallel.shard_map_compat import shard_map
     name, = mesh.axis_names
     specs = lambda tree: jax.tree.map(lambda axis: P(*(None,) * axis, name) if axis >= 0 else P(), tree)  # noqa: E731
+    layout = jax.tree.map(lambda axis: NamedSharding(mesh, specs(axis)), axes)
     # check_vma off: loops start from shared zeros and end with columns of their own
-    return jax.jit(shard_map(fn, mesh=mesh, in_specs=specs(axes), out_specs=specs(out_axes), check_vma=False))
+    run = jax.jit(shard_map(fn, mesh=mesh, in_specs=specs(axes), out_specs=specs(out_axes), check_vma=False))
+    return lambda *args: run(*jax.device_put(args, layout))
