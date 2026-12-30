@@ -182,6 +182,16 @@ def test_cli_and_unknown_scheme():
 scan = _load("test_run_omip_sea_ice_scan")
 
 
+def _interp_step(ro, model, state, js, *ice, **raw):
+    """One step of the driver's default loop (forcing interpolated in the scan); ``raw``
+    replaces forcing records by a number."""
+    stack, runoff, meta = ro._preload_jra55_raw_records(0, 1, 300.0, js)
+    stack = {**stack, **{k: jnp.full_like(stack[k], v) for k, v in raw.items()}}
+    return ro._build_jra55_block_fn_interp(model, js, 300.0)(1)(
+        state, stack, runoff, meta["record_days"], jnp.float64(meta["block_start_day"]),
+        jnp.float64(meta["block_start_day_forcing"]), *ice)
+
+
 @pytest.mark.parametrize("scheme", ["unesco", "constant"])
 def test_run_omip_freeze_cap_uses_the_salinity(tmp_path, scheme):
     model, state, js = scan._setup(tmp_path, sea_ice=False)
@@ -192,6 +202,7 @@ def test_run_omip_freeze_cap_uses_the_salinity(tmp_path, scheme):
     atm, runoff = ro._preload_jra55_forcing_block(0, 1, 300.0, js)
     zone = np.asarray(js["sponge_gamma_2d"]) > 0
     for new in (ro._build_jra55_block_fn(model, js, 300.0)(state, atm, runoff, jnp.int32(0)),
+                _interp_step(ro, model, state, js),
                 ro._apply_freeze_cap(state, js)):
         S0 = new.S.data[..., 0]
         want = (np.full(S0.shape, constants.T_freeze_ocean) if scheme == "constant"
@@ -201,10 +212,8 @@ def test_run_omip_freeze_cap_uses_the_salinity(tmp_path, scheme):
 
 
 def test_run_omip_ice_tile_uses_the_salinity(tmp_path):
-    """Both JRA55 loops hand the point to the tile, and the block scan makes ice in brackish
-    water at -1 C that the fixed point leaves open."""
+    """Both JRA55 loops make ice in brackish water at -1 C that the fixed point leaves open."""
     ro = scan.run_omip
-    assert inspect.getsource(ro).count("ocean_freezing_temperature_K=ice_freezing_temperature_K(") == 2
     model, state, js = scan._setup(tmp_path, sea_ice=True)
     state = state._replace(T=state.T.replace(data=state.T.data.at[..., 0].set(-1.0)),
                            S=state.S.replace(data=state.S.data.at[..., 0].set(5.0)))
@@ -214,10 +223,12 @@ def test_run_omip_ice_tile_uses_the_salinity(tmp_path):
 
     def ice(scheme):
         js["ice_freeze_scheme"] = scheme
-        return np.asarray(ro._build_jra55_block_fn(model, js, 300.0)(
-            state, atm, runoff, jnp.int32(0), js["ice_state_init"])[1].concentration.data)
-    fixed, own = ice("constant"), ice("unesco")
-    assert not np.any(fixed > 0) and np.any(own > 0)
+        for new in (ro._build_jra55_block_fn(model, js, 300.0)(
+                        state, atm, runoff, jnp.int32(0), js["ice_state_init"]),
+                    _interp_step(ro, model, state, js, js["ice_state_init"], tas=250.0, huss=1e-4, rlds=150.0, rsds=0.0)):
+            yield np.asarray(new[1].concentration.data)
+    for fixed, own in zip(ice("constant"), ice("unesco")):
+        assert not np.any(fixed > 0) and np.any(own > 0)
 
 
 def test_run_omip_restart_names_the_scheme(tmp_path, monkeypatch):
