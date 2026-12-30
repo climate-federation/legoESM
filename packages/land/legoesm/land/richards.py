@@ -226,8 +226,9 @@ class RichardsOutput(NamedTuple):
     refill_roots: jnp.ndarray  # (ncol,) the part of ``refill`` that the root sink drew [m], in
     #   proportion to its share of the draws on the layers at the floor
     flux_top: jnp.ndarray      # (ncol,) net downward flux at the surface [m/s] of the solve: the
-    #   argument, with ``evap_slope`` its evaporation at the pore humidity of the end (to what
-    #   the last iterate leaves open).  The storage closes on this number.
+    #   argument, with ``evap_slope`` its evaporation at the pore humidity of the last iterate.
+    #   The storage closes on this number; the closing moves the top layer of a column that
+    #   did not converge a little away from that humidity.
 
 
 def pore_humidity(psi, T):
