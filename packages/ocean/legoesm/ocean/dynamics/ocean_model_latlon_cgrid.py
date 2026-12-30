@@ -12818,6 +12818,13 @@ class LatLonCGridOceanModel:
         if _tb is not None:
             _tb["T1"] = state_new.T.data
             state_new = state_new._replace(tbudget=_tb)
+        if (self.config.polar_filter.use_polar_filter
+                and self.config.outer_integrator == "forward_euler"):
+            # Here, not in ``step``: the scan drivers and the coupled model call this
+            # method.  The other integrators mix in ``_apply_polar_filter``, after their
+            # increments are stored.
+            state_new = self._mix_tracers_in_narrow_rows(
+                state_new, dt, grid=grid, z_coord=z_coord)
         return state_new
 
     def _fixed_depth_means(self, st, z_coord=None, config=None, grid=None):
@@ -16567,7 +16574,8 @@ class LatLonCGridOceanModel:
         OMIP path uses the ORCA tripole.  This keeps the lat-lon grid STABLE and
         good for a tropics/mid-lat/SH comparison.
         """
-        state = self._mix_tracers_in_narrow_rows(state, dt, grid=grid, z_coord=z_coord)
+        if self.config.outer_integrator != "forward_euler":     # else done in the step
+            state = self._mix_tracers_in_narrow_rows(state, dt, grid=grid, z_coord=z_coord)
         if getattr(self.config, "prescribed_flow", None) is not None:
             return state    # filtering a held flow would walk it away from its values
         cfg = self.config

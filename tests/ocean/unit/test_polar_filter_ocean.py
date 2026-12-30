@@ -133,7 +133,7 @@ def test_implicit_mixing_keeps_heat_and_salt_of_each_row_and_level():
     """Budget: sum(h q) of a row and level stays; no value outside the row's range; rock is
     neither read nor written; rows wide enough for the explicit mixing are untouched."""
     model, state, active, h = _stepped()
-    out = model._apply_polar_filter(state, _DT)
+    out = model._mix_tracers_in_narrow_rows(state, _DT)
     for name in ("T", "S"):
         a, b = (np.asarray(getattr(s, name).data) for s in (state, out))
         changed = np.any(a != b, axis=(1, 2))
@@ -154,7 +154,7 @@ def test_implicit_mixing_keeps_a_constant_and_passes_no_land_and_no_sill():
     state = _with(state, "S", np.where(active, 35.0, -1.0))
     T = np.where(active, 0.0, 50.0)
     T[-1, 50] = np.where(active[-1, 50], 8.0, 50.0)            # between island 41 and sill 70
-    out = model._apply_polar_filter(_with(state, "T", T), _DT)
+    out = model._mix_tracers_in_narrow_rows(_with(state, "T", T), _DT)
     np.testing.assert_allclose(np.asarray(out.S.data)[active], 35.0, rtol=0, atol=1e-12)
     T1 = np.where(active, np.asarray(out.T.data), 0.0)[-1]
     k = 3                                                       # below the sill
@@ -177,8 +177,10 @@ def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
     model, state, active, _ = _stepped(
         **cfg, implicit_vertical_mixing=True, A_h=0.0, fix_eta_drift=False,
         bottom_drag_r=0.0, n_barotropic_substeps=60)
-    T = np.where(active, 5.0 + 1.0e-3 * np.asarray(state.T.data), -999.0)    # weak currents
-    state = _with(_with(state, "T", T), "eta", np.zeros(active.shape[:2]))
+    rng = np.random.default_rng(1)                              # small, so weak currents
+    T, S = (np.where(active, m + 1.0e-3 * rng.uniform(-1.0, 9.0, active.shape), -999.0)
+            for m in (5.0, 35.0))
+    state = _with(_with(_with(state, "T", T), "S", S), "eta", np.zeros(active.shape[:2]))
     area = np.asarray(model.grid.area)[..., None] if np.ndim(model.grid.area) == 2 \
         else np.asarray(model.grid.area)[:, None, None]
 
@@ -198,14 +200,14 @@ def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
 
 
 def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
-    """K_h, GM/Redi and K_33 with and without the narrow rows: bit for bit the same two rows
-    and more away from them, nothing along the row inside them."""
+    """K_h, GM/Redi and K_33 with and without the narrow rows: bit for bit the same away
+    from them and their neighbours; no K_33 inside."""
     from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight, narrow_rows
     from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
         compute_isoneutral_K33_latlon, gm_redi_tracer_tendency_latlon)
     model, state, active, _ = _stepped(gm_redi=GM, implicit_vertical_mixing=True)
     np.testing.assert_array_equal(
-        np.flatnonzero(narrow_rows(model.config, model.grid, _DT)), [0, 1, 2, 45, 46, 47])
+        np.flatnonzero(narrow_rows(model.config, model.grid, _DT)), [0, 1, 2, 3, 44, 45, 46, 47])
     w = explicit_row_weight(model.config, model.grid, _DT)
     args = (state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
             model.grid, model.z_coord, GM)
@@ -220,9 +222,9 @@ def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
              tuple(LatLonCGridOceanModel(model.grid, model.z_coord, c._replace(gm_redi=None))
                    .tendencies(state, dt=_DT).dT_dt.data for c in (model.config, off))]
     for narrow, full in pairs:
-        np.testing.assert_array_equal(np.asarray(narrow)[4:-4], np.asarray(full)[4:-4])
+        np.testing.assert_array_equal(np.asarray(narrow)[5:-5], np.asarray(full)[5:-5])
         assert np.abs(np.asarray(narrow - full))[-1].max() > 0.0
-    assert np.abs(np.asarray(pairs[1][0])[-3:]).max() == 0.0
+    assert np.abs(np.asarray(pairs[1][0])[-4:]).max() == 0.0
 
 
 def test_gradient_through_the_implicit_mixing():
