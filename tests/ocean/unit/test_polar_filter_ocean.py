@@ -344,16 +344,12 @@ def test_narrow_rows_close_the_zonal_mixing_and_only_that(floor):
                     for m in (model, full))
             assert np.abs(b[-2:]).max() > 0.0
             np.testing.assert_array_equal(a[-2:], b[-2:] if inside is None else 0.0)
-        # with currents: the rows still carry tracer along the row, as without any mixing
+        # advection is no part of this tendency, so the closed faces cannot stop it
         u = rng.uniform(-0.1, 0.1, state.u.data.shape)
-        u[:, -1] = u[:, 0]
-        moving = _with(_with(_with(state, "T", zonal), "S", np.full(zonal.shape, 35.0)), "u", u)
         plain = LatLonCGridOceanModel(model.grid, model.z_coord, model.config.replace_flat(
             K_h=0.0, K_bih=0.0))
-        a, b = (np.where(active, np.asarray(m.tendencies(moving, dt=_DT).dT_dt.data), 0.0)
-                for m in (model, plain))
-        assert np.abs(b[-2:]).max() > 0.0
-        np.testing.assert_array_equal(a[-2:], b[-2:])
+        moving = _with(_with(state, "T", zonal), "u", u)
+        np.testing.assert_array_equal(plain.tendencies(moving, dt=_DT).dT_dt.data, 0.0)
     w = jnp.ones(48).at[-3:].set(0.0)
     dT = gm_redi_tracer_tendency_latlon(
         jnp.asarray(zonal), jnp.full(zonal.shape, 35.0), state.eta.data, state.H_bathy.data,
@@ -440,7 +436,7 @@ _STEPPERS = {"euler": dict(barotropic_solver="implicit_cn"),
 def _step_with(model, state, config, dt=_DT):
     """One step of ``model`` on coefficients handed in, as a training run does it."""
     c = model.config
-    step = (model._unsplit_ab2_step if c.barotropic_solver == "implicit_unsplit"
+    step = (model._unsplit_ab2_step if c.flat_get("barotropic_solver") == "implicit_unsplit"
             else model._ab2_step if c.outer_integrator == "ab2" else model._step_impl)
     return step(state, dt, config=config)
 
