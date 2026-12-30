@@ -178,6 +178,14 @@ def test_combined_solve_conserves_energy_with_split_flux_and_robin(ft):
     assert float(f[3]) > 0.9 and float(f[0]) == 0.0
 
 
+def _through_water(water, cover, k, z, k_water):
+    """Resistance [m2 K/W] between standing water and the top soil node: SoilTemperatureMod.F90 of
+    CLM5, ``dzm / tk_h2osfc`` with ``zh2osfc`` from the mean and ``dz_h2osfc`` from the local depth."""
+    zh2osfc = 0.5 * water
+    tk_h2osfc = k_water * k * (z + zh2osfc) / (k_water * z + k * zh2osfc)
+    return (0.5 * (water / cover) + z) / tk_h2osfc
+
+
 @pytest.mark.parametrize("smoothing", [0.0, 0.1])
 def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
     """Water at freezing on part of the ground: the heat it gives equals what the solved
@@ -198,7 +206,7 @@ def test_standing_water_freezes_by_the_heat_the_soil_draws(smoothing):
         jnp.sum(C * (Ts - Ts0), -1) + jnp.sum(Cg * (Tg - Tg0), -1), heat * dt, rtol=1e-9, atol=1e-5)
     from legoesm.land.soil_thermal import compute_thermal_conductivity
     k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
-    draws = cover * (TF - Tg[:, 0]) / (0.5 * water / tc.k_water + grid.z_node[0] / k)
+    draws = cover * (TF - Tg[:, 0]) / _through_water(water, cover, k, grid.z_node[0], tc.k_water)
     assert float(T[3, 0]) > TF + 2 and float(heat[3]) == 0.0
     np.testing.assert_allclose(heat[:2], draws[:2], rtol=1e-10 if smoothing == 0 else 0.03)
     assert (heat[:2] > 1.0).all() and (left >= 0.0).all()
@@ -223,7 +231,7 @@ def _freezing_under_a_flux(canopy_skin, own=False, n=4800):
     pack = seed_snow_state(swe, T[:, 0] - 2.0)
     f = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo)
     C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
-    water, cover, dt, lam = jnp.full(n, 2e-2), jnp.full(n, 0.3), 450.0, 15.0
+    water, cover, dt, lam = jnp.full(n, 6e-3), jnp.full(n, 0.3), 450.0, 15.0
     G, ref = jnp.linspace(-20.0, 1500.0, n), T[:, 0]
     to_air = jnp.where(jnp.arange(n) % 3 == 0, -60.0, 90.0) if own else None
     run = lambda **kw: solve_snow_soil_thermal(
@@ -238,7 +246,7 @@ def _freezing_under_a_flux(canopy_skin, own=False, n=4800):
     top = snow_skin_cap(Ts[:, 0], tc.snow_skin_cap_width_K) if canopy_skin else Ts[:, 0]
     from legoesm.land.soil_thermal import compute_thermal_conductivity
     k = compute_thermal_conductivity(theta, hc, tc)[:, 0]
-    resists = 0.5 * water / tc.k_water + grid.z_node[0] / k
+    resists = _through_water(water, cover, k, grid.z_node[0], tc.k_water)
     draws = cover * jnp.maximum((TF - Tg[:, 0]) / resists + (to_air if own else 0.0), 0.0)
     if own:                                   # each part of the ground at its own temperature
         snow = jnp.minimum(f, 1.0 - cover)
@@ -284,8 +292,8 @@ def test_what_the_water_loses_to_the_air_does_not_reach_the_soil():
         pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, dt, linear=True, surface_conductance=jnp.full(3, lam),
         return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((3, pack.T.shape[1] + 1)), pond=(water, cover, 0.0, to_air))
     from legoesm.land.soil_thermal import compute_thermal_conductivity
-    into_soil = cover * (TF - Tg[:, 0]) / (0.5 * water / tc.k_water + grid.z_node[0] / compute_thermal_conductivity(
-        theta, hc, tc)[:, 0])
+    into_soil = cover * (TF - Tg[:, 0]) / _through_water(
+        water, cover, compute_thermal_conductivity(theta, hc, tc)[:, 0], grid.z_node[0], tc.k_water)
     snow = jnp.minimum(f, 1.0 - cover)
     own = snow * (G - lam * (Ts[:, 0] - ref)) + (1.0 - snow - cover) * (G - lam * (Tg[:, 0] - ref))
     gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(compute_heat_capacity(theta, hc, tc) * grid.dz * (Tg - T), -1)
@@ -1423,7 +1431,7 @@ def test_water_on_the_ground_freezes_into_the_pack_and_closes():
         store.append(s.surface_water)
         snow.append(s.snow_depth)
     frozen = RHO_W * (store[0] - store[1])
-    assert (frozen[:2] > 0.5).all() and (snow[1] - snow[0] > 0.5)[:2].all(), (frozen, snow)
+    assert (frozen[:2] > 0.4).all() and (snow[1] - snow[0] > 0.4)[:2].all(), (frozen, snow)
     assert (store[2] > store[1])[jnp.array([0, 2])].all() and (ran[1:] > 1.0).all(), (store, ran)
 
 

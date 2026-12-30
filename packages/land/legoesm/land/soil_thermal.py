@@ -870,7 +870,7 @@ def solve_snow_soil_thermal(
     ``pond``: ``(water, cover, smoothing, to_air)``, water [m, cell mean] that stands at
     ``T_freeze`` on the part ``cover`` of the cell.  While the top soil layer is below
     freezing it draws heat from that water through half its depth and half the layer
-    (CLM5 ``tk_h2osfc``); ``to_air`` [W/m^2 of the water, or None] is what the water's own
+    (CLM5 ``tk_h2osfc``, ``dz_h2osfc``); ``to_air`` [W/m^2 of the water, or None] is what the water's own
     surface at ``T_freeze`` loses to the air (CLM5 ``hs_h2osfc``; negative: gains).  The water
     freezes by the sum, never more than there is, and gives its heat of fusion to the top soil
     layer.  That layer bears the surface flux of the whole bare part, over the water at
@@ -967,7 +967,9 @@ def solve_snow_soil_thermal(
             G = _skin_flux(T_new)
         if pond is not None:
             answer = thomas_solve(a, diag, c, jnp.zeros_like(rhs).at[:, ns].set(1.0))
-            resists = 0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0]
+            # CLM5: conductivity over half the MEAN depth of the water, distance over half its own
+            resists = (0.5 * left / pond_cover + grid.z_node[0]) / (0.5 * left + grid.z_node[0]) * (
+                0.5 * left / thermal_config.k_water + grid.z_node[0] / k_soil[:, 0])
             across = pond_cover / resists
             _below = constants.T_freeze + (0.0 if _to_air is None else _to_air * resists)
             gives = jnp.zeros_like(left)
