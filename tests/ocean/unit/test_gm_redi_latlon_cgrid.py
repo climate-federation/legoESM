@@ -1506,10 +1506,12 @@ class TestImplicitK33AndKisoSteep:
         np.testing.assert_allclose(b, a, rtol=0, atol=1e-2 * float(jnp.abs(a).max()))
 
     @pytest.mark.parametrize("scheme", ["triads", "centered"])
-    def test_the_solve_moves_the_operators_flux_above_a_partial_cell(self, scheme):
+    def test_the_solve_moves_the_operators_flux_at_any_spacing(self, scheme):
         (grid, z_coord, mask, _, _, eta, _,
          _, _, T, S, cfg) = _stratified_with_meridional_tilt(slope=3e-3)
         H = jnp.asarray(np.random.default_rng(0).uniform(1500.0, 3900.0, mask.shape))
+        # also where the reference distance is not the mean of two layers (first one)
+        z_coord = z_coord._replace(dz_half_ref=z_coord.dz_half_ref.at[0].multiply(0.5))
         zc = create_partial_cell_coordinate(z_coord, H)
         cfg = cfg._replace(slope_scheme=scheme, implicit_K33=True)
         solve, operator = (compute_isoneutral_K33_latlon(

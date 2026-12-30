@@ -2239,16 +2239,13 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
 def _for_true_spacing(K33, z_coord):
     """``K33`` for a vertical solve that divides by the true distance of the cell centres.
 
-    Slopes and gradients of the operator use the distance of the reference levels, which is
-    longer above a partial bottom cell.  Scaled so, the solve moves the operator's flux;
-    unscaled it would move more there and break the balance with the off-diagonal part.
+    Slopes and gradients of the operator divide by ``dz_half_ref``, which is longer above a
+    partial bottom cell and need not be the mean of the two layers.  Scaled so, the solve
+    moves the operator's flux; unscaled it would break the balance with the off-diagonal part.
     """
-    h = getattr(z_coord, "h_partial", None)
-    if h is None:
-        return K33
-    partial = z_coord.is_active[..., 1:] & (h[..., 1:] != z_coord.dz_ref[1:])
-    return K33 * jnp.where(
-        partial, 0.5 * (h[..., :-1] + h[..., 1:]) / z_coord.dz_half_ref, 1.0)
+    h = getattr(z_coord, "h_partial", z_coord.dz_ref)
+    ratio = 0.5 * (h[..., :-1] + h[..., 1:]) / z_coord.dz_half_ref
+    return K33 * jnp.where(getattr(z_coord, "is_active", h > 0.0)[..., 1:], ratio, 1.0)
 
 
 def centred_redi_k33(S_x: jnp.ndarray, S_y: jnp.ndarray, kappa_Redi) -> jnp.ndarray:
