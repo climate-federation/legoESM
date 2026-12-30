@@ -1,0 +1,6 @@
+SURFACE TEMPERATURE ON ALL 32 HELD-OUT DATES. Owner's "1" (2026-12-30, after 13:15) to: should the next training give the surface more weight? Yes, if the problem holds up: first measure it on all 32 dates, then bring a specific weighting and its cost before any training starts. Written before any of the 90 new forecasts.
+RUNS: one.sh unchanged (model abd92b3274, CPU, 10 days, one member, noise seed 0), arms untrained / start / trained; 30 new dates plus the two snapshot dates already done.
+MAIN NUMBER: area-weighted RMS error of the top-level temperature against ORAS5 on day 6, trained minus untrained, paired by date.
+THE PROBLEM HOLDS if, on the 30 NEW dates (the other two raised the question), the mean difference is above zero with a 95 % bootstrap interval above zero AND the trained model is worse on at least 20 of 30.
+ALSO REPORTED, no rule: trained against start; all 32 dates; without 2020-12-29; mean over days 1-6; latitude bands and bias; 97 m temperature, surface salinity, sea level, surface current. Neighbouring dates (e.g. 2021-02-14 and -15) are not independent, so the interval is somewhat too narrow.
+NOT COVERED: no training, no change of the loss. Those need the owner's yes to a named weighting and cost.

@@ -643,3 +643,12 @@ Repair on main's code: branch fix/ocean-vertical-momentum-form (worktree wt_vert
 2026-12-30 13:09 HELD-OUT VERDICT (30304256, 30304259; 32 dates, 2018-2022): ALL RULES PASS. RECOMMENDED SET = THE NEW PARAMETERS in the new model (abd92b3274). Own / common / 6-day: final 0.96058 / 0.91604 / 0.13286; start 0.99268 / 0.94567 / 0.14001; 26 Dec parameters in the same model 0.98107 / 0.93449 / 0.13983; 26 Dec training in its own model 0.99031 / 1.00662 / 0.16349. Final against start -3.23 / -3.13 / -5.11 %; against the 26 Dec parameters in the same model -2.09 / -1.97 / -4.98 %, better on 31 of 32 dates. The one date that is not better is 2020-12-29, the window that crosses the ORAS5 jump.
   WITHOUT 2020-12-29 (31 dates, dec28/without_seam.py): final 0.95340 / 0.90912 / 0.13171, start 0.98627 / 0.93945 / 0.13915, 26 Dec parameters in the same model 0.97460 / 0.92822 / 0.13893; final against those two -3.33 / -3.23 / -5.35 % and -2.18 / -2.06 / -5.20 %. Same verdict.
   LIMITS: "nothing changes" still scores 0.0917 on the 6-day error, so the model does not beat it. Of the three parts of the energy score the variance part got worse against the start (common scale 0.9431 to 0.9848); mean 0.9088 to 0.8573 and spectrum 0.9851 to 0.9060 improved. Surface temperature got worse on the two snapshot dates (entry of 10:25), not measured on the 32 dates.
+
+## 30 Dec 2026 14:50 surface check on all 32 held-out dates (rule: dec28/snap/surf_prereg.txt): THE PROBLEM HOLDS
+Owner chose (30 Dec 13:15): measure the surface on all dates; if it holds, propose ONE weighting with its cost; no training before a new yes.
+Day-6 surface temperature RMS error, mean of 32 dates: untrained 0.3318 K, start 0.3544, trained 0.3662; trained against untrained +10.3 % [8.7, 12.1], worse on 32 of 32.
+30 new dates alone: +9.8 % [8.2, 11.4], worse on 30 of 30. Against the start +3.3 % (32 of 32), so most of the harm (+6.8 %) came with the older training.
+Other fields, trained against untrained, day 6: 97 m temperature -26.9 %, surface salinity -8.3 %, sea level -14.3 %, surface current -13.4 %.
+Where: 60-90 N 46 % of the squared-error change, 30-60 N 21 %, 60-90 S 17 %. It is scatter more than mean bias (60-90 N bias stays near zero).
+Loss code read: levels count by thickness (top metre about 0.03 % of a deep column); T errors are divided by 4.50 K, u and v by 0.045 and 0.033 m/s.
+Next (dec28/weight, training dates only): one-parameter-back forecasts and candidate weightings scored offline; jobs 30345534 30345535 30345536 30345537 30345538 30345539, score 30345543.

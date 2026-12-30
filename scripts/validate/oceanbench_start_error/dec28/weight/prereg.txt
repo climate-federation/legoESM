@@ -1,0 +1,7 @@
+Which weighting gives the surface a real say? (written before the runs; training dates only, held-out dates are not used to choose)
+Runs: 10-day forecasts, one member, 4 training dates, model abd92b3274 on CPU. Arms: trained, start, untrained, and "trained with ONE parameter back at its untrained value" (8 arms).
+Saved: model and ORAS5 window mean and variance at full depth (exactly the training sample), daily RMS error per level.
+Instrument check first: the unchanged loss function on these fields must give the mean, var and spec terms of epoch 42 (trained) and epoch 35 (start) per date to about 2 % (one member instead of four, parameters moving within an epoch).
+Questions: (1) share of each field and of the top 50 m in the squared distance of the mean term; (2) which parameter carries the surface warming error; (3) for each candidate weighting, does the loss rank "trained with parameter X back" below "trained" where that repairs the surface, and what does it cost at depth?
+A weighting is only worth proposing if (a) the loss under it falls for at least one single-parameter change that lowers the day-6 surface temperature error on 4 of 4 dates and (b) that change keeps the 97 m temperature error below the untrained one.
+If no single-parameter change lowers the surface error on 4 of 4 dates: the eight parameters cannot repair the surface alone; say so, do not propose a training on this ground.
