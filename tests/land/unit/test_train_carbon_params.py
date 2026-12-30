@@ -14,6 +14,7 @@ node.  ``JAX_ENABLE_X64=1``; forced CPU here.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 
@@ -25,6 +26,25 @@ import numpy.testing as npt
 import pytest
 
 from scripts.run import train_carbon_params as tcp
+
+
+_PRECOMPUTED = {}
+
+
+@pytest.fixture
+def shared_precompute(monkeypatch):
+    """The --quick runs below build the same synthetic world, and its one-time
+    spin-up takes over 20 minutes: run it once and hand the result to the others
+    (keyed like the trainer's own disk cache, which --quick switches off)."""
+    real = tcp._load_or_precompute
+
+    def once(table, spin, **kw):
+        key = tcp._precompute_cache_key(table, spin)
+        if key not in _PRECOMPUTED:
+            _PRECOMPUTED[key] = real(table, spin, **kw)
+        return copy.deepcopy(_PRECOMPUTED[key])   # no run sees another's edits
+
+    monkeypatch.setattr(tcp, "_load_or_precompute", once)
 
 
 def test_cover_weighted_mse_matches_hand_value():
@@ -105,7 +125,7 @@ def test_som_only_filter_selects_exactly_seven_and_excludes_q10():
     assert "permafrost_frozen_fraction_threshold" in names
 
 
-def test_quick_dry_run_writes_wellformed_json(tmp_path):
+def test_quick_dry_run_writes_wellformed_json(tmp_path, shared_precompute):
     """One optimizer step on a 2-3-archetype synthetic world changes the loss
     finitely and writes a well-formed tuned_carbon_parameters.json + scorecard."""
     outdir = tmp_path / "carbon_calib"
@@ -670,7 +690,7 @@ def test_with_sif_all_gap_sif_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_sif_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_sif_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-sif: the registry sums
     soc + sif, the 1-step line-search never increases the summed loss, and the tuned JSON
     + scorecard carry the trained SIF params + a SIF RMSE (fast-analytic default mode)."""
@@ -798,7 +818,7 @@ def test_with_biomass_real_path_requires_biomass_obs():
     assert args.with_biomass is True
 
 
-def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-lai --with-biomass: the
     registry sums soc + biomass + lai, the line-search is monotone, and the tuned JSON +
     scorecard carry the trained live-pool params + biomass/LAI RMSEs (fast default mode)."""
@@ -952,7 +972,7 @@ def test_with_d13c_all_gap_d13c_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-d13c: the registry sums
     soc + d13c, the 1-step line-search never increases the summed loss, and the tuned JSON +
     scorecard carry the trained stomata WUE params + a delta13C RMSE (fast default mode)."""

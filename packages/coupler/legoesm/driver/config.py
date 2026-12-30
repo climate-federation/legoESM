@@ -3104,6 +3104,11 @@ class ExperimentConfig(NamedTuple):
     # per area; "own" = each its own sunlight and surface flux, as CLM5
     # (MultiLayerLandConfig.snow_ground_heat).
     land_snow_ground_heat: str = "shared"
+    # Layers and lower end of the land's soil: "calibrated" = the layers of the land set-up, water
+    # drains freely through the bottom; "clm5" = CLM5's 20 layers over 8.6 m and 5 of rock, the
+    # depth to bedrock of the CLM surface file (zbedrock), a water table on it that drains sideways
+    # (land.water_table).  Needs a soil start file made with it.
+    land_soil_column: str = "calibrated"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4092,6 +4097,15 @@ class ExperimentConfig(NamedTuple):
                 self.use_multilayer_land and self.land_soil_freeze_thaw):
             errors.append("land_soil_water_scheme='clm5' requires use_multilayer_land (the land "
                           "with soil layers) and land_soil_freeze_thaw (its supercooled water).")
+        if self.land_soil_column not in ("calibrated", "clm5"):
+            errors.append(f"Unknown land_soil_column {self.land_soil_column!r}; "
+                          "expected 'calibrated' or 'clm5'.")
+        if self.land_soil_column == "clm5" and not (
+                self.land_soil_water_scheme == "clm5" and self.land_soil_heat_scheme == "clm5"
+                and self.land_surface_water_scheme == "clm5"):
+            errors.append("land_soil_column='clm5' requires land_soil_water_scheme='clm5' (its water "
+                          "table drains liquid water), land_soil_heat_scheme='clm5' (it knows rock) "
+                          "and land_surface_water_scheme='clm5' (it brings the slope).")
         if self.land_ground_exchange not in ("sellers", "clm5"):
             errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
                           "expected 'sellers' or 'clm5'.")

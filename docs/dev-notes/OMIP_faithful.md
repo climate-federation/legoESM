@@ -661,6 +661,7 @@ dai_trenberth.py` exists) onto the forcing → ungate the freshwater metrics.
   mpas7 kppdeep r2 (ico7), DINO pub campaign r2 (latlon 365d wright+seos + MPAS 90d + figures),
   DINO L2 recipe intercomparison r2. Score day-90 vs NEMO month-3 as before.
 
+- **Known defects in ll2 and ll3 (30 December 2026):** both arms ran with a polar filter and a horizontal tracer diffusion that did not keep heat and salt over topography (#3469). The difference between the arms is one-variable; the absolute scores carry the defects.
 - **2026-07-14 (post-fix A/B RESULT — ll3 vs ll2, clean one-variable):** ll3_ri015 (8974876) and
   ll2_ri015 (8920073) ran the BYTE-IDENTICAL command (latlon_bathy 180×360, --kpp-ri-crit 0.15,
   full P45, --prognostic-sea-ice, dt150, 0.25yr), day-90 vs NEMO month-3 — the ONLY difference is

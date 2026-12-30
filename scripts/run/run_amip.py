@@ -1703,6 +1703,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "soil of each texture class (default), or CLM5's per "
                              "layer with organic matter and supercooled water; the "
                              "latter needs a soil start file made with it.")
+    parser.add_argument("--land-soil-column", dest="land_soil_column",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_column,
+                        help="Layers and lower end of the soil: those of the land set-up with "
+                             "free drainage (default), or CLM5's 25 layers with bedrock and a "
+                             "water table that drains sideways; the latter needs a soil start "
+                             "file made with it.")
     parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
                         choices=("sellers", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
@@ -4434,6 +4441,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
         land_soil_water_scheme=args.land_soil_water_scheme,
+        land_soil_column=args.land_soil_column,
         land_plant_water_stress=args.land_plant_water_stress,
         land_rain_snow_split=args.land_rain_snow_split,
         land_snow_ground_heat=args.land_snow_ground_heat,

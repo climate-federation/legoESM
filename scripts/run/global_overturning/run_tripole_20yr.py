@@ -48,6 +48,9 @@ def main():
                    choices=["auto", "n_lon-1-i", "(n_lon-i)%n_lon"],
                    help="Tripole T-fold seam origin (default auto; auto raises "
                         "on a genuinely ambiguous near-constant fold row).")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction, default=True,
+                   help="Vertical part of Redi mixing in the implicit vertical solve; "
+                        "--no-gm-implicit-k33 = explicit, as before #3468.")
     args = p.parse_args()
 
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -90,7 +93,8 @@ def main():
         implicit_vertical_mixing=True, tracer_advection="tvd",
         eos="wright", freshwater_closure="virtual_salt_flux", S_ref=35.0,
         gm_redi=GMRediConfig(kappa_GM=2400.0, kappa_Redi=2400.0, S_max=0.01,
-            visbeck=VisbeckConfig(enabled=False), slope_scheme="centered"),
+            visbeck=VisbeckConfig(enabled=False), slope_scheme="centered",
+            implicit_K33=args.gm_implicit_k33),
         physics=physics)
     if oc.lateral_viscosity.A_h is None:
         from legoesm.grids.tripole import DEFAULT_MIN_DX_M

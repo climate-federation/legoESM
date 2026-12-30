@@ -104,8 +104,8 @@ def run_control(mode, out, sigma_record=None):
         return jax.jvp(lambda x: sp.speedy_total_energy(x, grid, sigma, scfg),
                        (st,), (tangent,))[1]
 
-    def entry(st, g, s, ps):
-        tend, new = base.with_phys_state(st, g, s, unwrap(ps))
+    def entry(st, g, s, ps, **forcing):
+        tend, new = base.with_phys_state(st, g, s, unwrap(ps), **forcing)
         # Independent ledger of the declared dq/dt, not a read-back of the
         # helper that advances the model's inventories.
         ps_lag = jnp.exp(sh_synthesis(g, st.lnps_hat.data))[..., None]
@@ -125,6 +125,7 @@ def run_control(mode, out, sigma_record=None):
         return tend, Ledger(*new, src, ps.budget_calls+1, energy)
 
     physics.with_phys_state = entry
+    physics._wants_forcing = getattr(base, '_wants_forcing', False)
     physics.init_phys_state = lambda nc, nl: wrap(base.init_phys_state(nc, nl))
     if hasattr(base, 'seed_phys_state'):
         physics.seed_phys_state = lambda st, g, s: wrap(base.seed_phys_state(st, g, s))

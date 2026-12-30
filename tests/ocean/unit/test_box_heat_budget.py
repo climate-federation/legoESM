@@ -464,7 +464,7 @@ def config_k33():
     the geometric-vs-insitu K33 difference is expected to survive into the
     realized bucket."""
     gm = GMRediConfig(kappa_GM=50.0, kappa_Redi=2000.0, slope_scheme="nemo_iso_lap",
-                      implicit_K33=True)
+                      slope_positions="nemo_native", implicit_K33=True)
     return LatLonCGridOceanConfig.from_flat(
         A_h=1.0e3, A_v=1.0e-3, K_h=0.0, K_v=1.0e-4,
         bottom_drag_r=1.0e-3, gm_redi=gm,
