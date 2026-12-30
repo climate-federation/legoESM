@@ -7,11 +7,14 @@ column-physics inputs each scheme expects.
 
 from __future__ import annotations
 
+import math
+
 import jax
 import jax.numpy as jnp
 from legoesm.core.operators_3d import fv_flux_divergence_3d
 from legoesm.core.operators_fv_latlon_3d import fv_flux_divergence_latlon_3d
 from legoesm.core.profile_metrics import safe_sqrt
+from legoesm.core.smooth import positive_part_c1
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
 from legoesm.grids.voronoi import reconstruct_cell_velocity
@@ -388,6 +391,33 @@ def mpas_midpoint_work_heating(u_edge, du_cell, dv_cell, du_edge, mesh, dt):
     """
     um, vm = reconstruct_cell_velocity(u_edge + 0.5 * dt * du_edge, mesh)
     return -(um * du_cell + vm * dv_cell) / constants.c_pd
+
+
+def falling_rain_heating(T, dp, capacity, zero_width_K):
+    """Heat that rain takes from the layers it falls through: ``(below, dT_dt)``.
+
+    Rain that enters ground or sea at the lowest layer's temperature took
+    ``capacity * (T_low - T_freeze)`` from the air, ``capacity`` = its heat capacity flux
+    ``c_w * rain`` [W/m2/K].  Counted as leaving the 0 degC level at 0 degC and each layer
+    at that layer's temperature, layer k (from the top) gives
+    ``capacity * (warm_k - warm_(k-1))``, ``warm = max(T - T_freeze, 0)``; a layer colder
+    than the one above gets heat.  ``dT_dt`` [K/s] holds this for all layers but the
+    lowest, ``below`` [W/m2] its sum: the part of the total that the surface flux, which
+    books the total, must NOT take from the lowest layer.  The sum telescopes, so what the
+    column loses does not depend on the profile, the smoothing or the rain's own path.
+
+    ``T`` [K] and ``dp`` [Pa] with the level axis last, top first.  ``zero_width_K`` rounds
+    the kink at 0 degC (RULE 5; 0 = hard): each layer's share moves by at most
+    ``4/27 zero_width_K capacity``, to its neighbours.
+
+    APPROXIMATION: rain that forms below the 0 degC level is treated as if it had come from
+    there; that shifts where the heat is taken, never how much.
+    """
+    warm = positive_part_c1(T - constants.T_freeze,
+                            math.inf if zero_width_K == 0.0 else 1.0 / zero_width_K)
+    gain = jnp.diff(warm[..., :-1], axis=-1, prepend=0.0)
+    dT = -capacity[..., None] * gain * constants.g / (constants.c_pd * dp[..., :-1])
+    return capacity * warm[..., -2], jnp.concatenate([dT, jnp.zeros_like(dT[..., :1])], axis=-1)
 
 
 def column_energy_fixer_heating(residual, layer_mass, weight):

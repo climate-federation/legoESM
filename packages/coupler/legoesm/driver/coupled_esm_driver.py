@@ -323,7 +323,7 @@ class CoupledESMDriver:
         self._owned_to_ocean = None
         # Water heat the atmosphere still owes or is owed for the last 3-D
         # ocean step [W/m2, + up, atm grid] (set by _add_water_heat).
-        self._atm_water_heat = None
+        self._atm_water_heat = self._atm_rain_capacity = None
         self._coupled_diag = []
         self._sst_mean_init = None  # set on first diag — SST-drift reference
         # F2 water-conservation tripwire state (diagnostics-only, host-side).
@@ -2571,18 +2571,20 @@ class CoupledESMDriver:
             total = fw.precip
             frozen = self._owned_exports_to_ocean(
                 aux["seg_precip_frozen_ow"] + aux["seg_precip_frozen_ice"])
+        c_sw = ocean_heat_capacity(getattr(getattr(self, "_ocean_model", None), "config", None))
         q_water, q_dilution, q_fusion = surface_water_heat(
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
-            ocean_sst_K=self._ocean_surface_KuvC()[0],
-            c_sw=ocean_heat_capacity(getattr(getattr(self, "_ocean_model", None), "config", None)))
+            ocean_sst_K=self._ocean_surface_KuvC()[0], c_sw=c_sw)
         if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
             return sf._replace(q_net=sf.q_net + q_fusion)
         up = q_fusion - q_water
+        rain = c_sw * (fw.precip + q_fusion / constants.L_f)  # latent-ok: q_fusion = -L_f snow
         wet = getattr(self, "_ocean_land_mask", None)
         if wet is not None:        # the ocean takes no flux on its dry cells
-            up = jnp.where(wet > 0.0, up, 0.0)
-        self._atm_water_heat = self._ocean_flux_to_atm(up)
+            up, rain = (jnp.where(wet > 0.0, x, 0.0) for x in (up, rain))
+        self._atm_water_heat, self._atm_rain_capacity = (
+            self._ocean_flux_to_atm(x) for x in (up, rain))
         return sf._replace(q_net=sf.q_net + q_water,
                            q_water_dilution=q_dilution)
 
@@ -3307,7 +3309,7 @@ class CoupledESMDriver:
             dt=dt_segment, doy=float(doy), owned_forcing=owned)
         if getattr(self, "_atm_water_heat", None) is not None:
             self._surface_handback = self._surface_handback._replace(
-                water_heat=self._atm_water_heat)
+                water_heat=self._atm_water_heat, rain_capacity=self._atm_rain_capacity)
         self._log_coupled_diag(day, dt_segment)
 
     def _segment_hook(self, driver, day, dt_segment):

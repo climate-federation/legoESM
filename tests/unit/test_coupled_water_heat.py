@@ -281,10 +281,11 @@ def test_the_owned_window_hands_the_charge_back():
     d._atm_water_heat = None
 
     def step(forcing, dt, q_flux=None):
-        d._atm_water_heat = owed
+        d._atm_water_heat, d._atm_rain_capacity = owed, 2.0 * owed
     d._step_ocean = step
     CoupledESMDriver._segment_hook(d, None, 1.0, 1800.0)
     np.testing.assert_array_equal(np.asarray(d._surface_handback.water_heat), np.asarray(owed))
+    np.testing.assert_array_equal(np.asarray(d._surface_handback.rain_capacity), 2.0 * np.asarray(owed))
     assert float(d._surface_handback.shflx[0]) == 7.0
 
 

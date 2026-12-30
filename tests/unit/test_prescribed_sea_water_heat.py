@@ -66,17 +66,19 @@ def _columns(air, f_land, T_air, q_air, rain, snow, times, sic=0.0,
     if sic:
         forcing.update(sea_ice_frac=jnp.full(n, sic), T_sfc_ice=skin, T_sfc_water=sst)
 
-    def run_turb(state, coord, heat):
-        out = turb(state, mesh, coord, carry, forcing=dict(forcing, water_heat_hb=heat))
+    def run_turb(state, coord, heat, capacity=None):
+        out = turb(state, mesh, coord, carry, forcing=dict(
+            forcing, water_heat_hb=heat, **({} if capacity is None else {"rain_heat_capacity": capacity})))
         return out[0] if isinstance(out, tuple) else out
     flux = run_turb(s0, sigma, jnp.zeros(n))
     sea = 1.0 - f_land
     heat = prescribed_sea_water_heat(jnp.full(n, sea * P), jnp.full(n, sea * snow),
                                      flux.evap_ow.data, s0.T.data[:, -1], sst)
+    capacity = jnp.full(n, sea * rain * CSW) + (f_land * d.rain_heat_capacity[at] if f_land else 0.0)
 
     def physics(on):
         def fn(state, mesh, coord, phys_state=None, forcing=None):
-            out = run_turb(state, coord, times * heat)
+            out = run_turb(state, coord, times * heat, capacity)
             fall = constants.g / coord.layer_thickness_dp(state.p_s.data)[:, 3]
             raw = lambda x: getattr(x, "data", x) if not isinstance(x, jax.Array) else x  # noqa: E731
             dT = raw(out.dT_dt).at[:, 3].add((L_V * P + L_F * snow) / constants.c_pd * fall)
@@ -144,6 +146,8 @@ def test_the_air_gets_the_same_from_a_prescribed_sea_a_slab_and_the_3d_ocean():
     sst = d._ocean_surface_KuvC()[0]
     CoupledESMDriver._step_ocean(d, forcing, DT_O)
     ocean = np.asarray(d._atm_water_heat)
+    np.testing.assert_allclose(np.asarray(d._atm_rain_capacity), CSW * wet * np.asarray(f["rain"]),
+                               rtol=1e-12, atol=1e-15)      # the rain's share, told the air beside it
     alone = prescribed_sea_water_heat(
         wet * forcing.precip_total, wet * f["snow"], aux["seg_evap_ow"], f["T"], sst)
     np.testing.assert_allclose(np.asarray(alone), ocean, rtol=1e-12, atol=1e-12)
@@ -237,6 +241,11 @@ def test_the_driver_hands_on_the_last_steps_heat_and_restarts_bit_for_bit(monkey
     np.testing.assert_allclose(precip, 0.5 * np.asarray(diag[2].data), rtol=1e-14)   # half land
     np.testing.assert_array_equal(T_air, np.asarray(whole.state.T.data[:, -1]))
     assert np.abs(out).max() > 1e-3 and np.abs(evap).max() > 0.0       # a calm, dry start
+
+    # the turbulence is told the rain's heat capacity flux, sea and land
+    window = whole._land_window
+    np.testing.assert_allclose(np.asarray(window["land_held_sea_rain"]), CSW * (precip - snow), rtol=1e-12)
+    assert "land_held_rain" in window
 
     run("a", TWO_STEPS_DAYS)
     ckpt = sorted(glob.glob(os.path.join(str(tmp_path / "a"), "checkpoint_day_*.npz")))[-1]

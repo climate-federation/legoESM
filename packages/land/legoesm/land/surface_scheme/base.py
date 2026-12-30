@@ -270,3 +270,6 @@ class SurfaceFluxOutput(NamedTuple):
     # ocean takes it in at its own surface temperature.  Layered snow with freeze/thaw,
     # else None.  Filled in by the land step (appended last, same positional reason).
     runoff_heat: jax.Array | None = None
+    # Heat capacity flux c_w x rain [W/m2/K] of this step's rain that entered the soil and
+    # whose heat, counted from T_freeze, ``shflx`` charges to the air.  As ``runoff_heat``.
+    rain_heat_capacity: jax.Array | None = None

@@ -29,6 +29,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
 )
 from legoesm.atmosphere.physics._shared import (
     diagnose_grid_w_from_omega,
+    falling_rain_heating,
     ke_dissipation_heating,
     mpas_midpoint_work_heating,
 )
@@ -1754,7 +1755,7 @@ def _make_mpas_turbulence(
         icon_tiles = []
         icon_glacier_exchange = None
         _ow_flux = None
-        _hb_wh, _ev_open = 0.0, None
+        _hb_wh, _ev_open, _rain_above, _rain_dT = 0.0, None, 0.0, None
         _ice_flux = None
         # Cover [-] of the non-land share whose tile charges its water L_s.
         _ice_charged_Ls = None
@@ -2020,6 +2021,15 @@ def _make_mpas_turbulence(
                     raise ValueError("icon_vdiff cannot take forcing['water_heat_hb']: it solves "
                                      "its surface fluxes from conductances")
                 _hb_wh = jnp.asarray(_wh, dtype=q_sfc.dtype).reshape(nCells)
+            # c_w x rain [W/m2/K of the cell] of the rain whose heat the land's flux and
+            # ``water_heat_hb`` charge: taken from the layers it falls through (after the
+            # solve), so only the lowest layer's own share stays in the heat boundary.
+            _rain_c = forcing.get("rain_heat_capacity")
+            if _rain_c is not None:
+                _rain_above, _rain_dT = falling_rain_heating(
+                    T_col, p_half_col[:, 1:] - p_half_col[:, :-1],
+                    jnp.asarray(_rain_c, dtype=q_sfc.dtype).reshape(nCells),
+                    _surf.rain_zero_width_K)
             _ev_blend = _w_bulk * _ev_bulk + _fl * _ev_land + _hb_ev
             _sh_bulk = _sh   # the "ts_lh" land share keeps the unlimited value
             if getattr(_surf, "cam_dew_limiter", False):
@@ -2121,7 +2131,7 @@ def _make_mpas_turbulence(
                 # evaporates from it, which the atmosphere's energy has no
                 # store for: into the heat lower
                 # boundary, taken out of the reported flux again below.
-                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh,
+                _w_bulk * _sh + _fl * _sh_land + _hb_sh + _hb_wh + _rain_above,
                 _w_bulk * _lh + _fl * _lh_land + _hb_lh,
                 _us,
             )
@@ -2400,6 +2410,8 @@ def _make_mpas_turbulence(
                 f"turbulence scheme {scheme_name!r} accepted the liquid "
                 "partition but returned no dq_c_dt, so the liquid removed from "
                 "vapour would vanish. This is a scheme bug, not a config one.")
+        if _rain_dT is not None:
+            turb_out = turb_out._replace(dT_dt=turb_out.dT_dt + _rain_dT)
         # ZM's detrained condensate handed over by the combined macmic loop
         # (CAM6 clubb_intr.F90:2345-2376): booked on state1 AFTER the CLUBB
         # update (:2251), so everything below -- the PBL height included
@@ -2524,7 +2536,7 @@ def _make_mpas_turbulence(
         # unset, byte-identical to the pre-export tendency.
         _shf = getattr(turb_out, "shflx", None)
         if _shf is not None:
-            _shf = _shf - _hb_wh
+            _shf = _shf - _hb_wh - _rain_above
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         _evp_frozen = getattr(getattr(step_config, "surface", None),

@@ -2330,7 +2330,10 @@ def _step_multilayer_land_impl(
             _air_heat = (_moved_sensible + _drained) / dt
             shflx = shflx - _air_heat
             snow_ground_heat_applied = snow_ground_heat_applied + _air_heat
-            surface_out = surface_out._replace(runoff_heat=(
+            surface_out = surface_out._replace(rain_heat_capacity=(
+                config.thermal.C_water_vol / rho_w * jnp.maximum(_water_in, 0.0)
+                * jnp.maximum(infil_rain, 0.0) / jnp.maximum(_on_top, 1.0e-12)
+            ), runoff_heat=(
                 _drained + snow_drainage_heat
                 - constants.L_f * snow_drainage  # latent-ok: reference energy definition
                 - snow_drain_sensible) / dt)
@@ -2808,8 +2811,9 @@ def _step_multilayer_land_impl(
                 if snow_drain_sensible is None else
                 snow_advected_heat - snow_drainage_heat + snow_drain_sensible
                 - _drained)),
-            runoff_heat=None if snow_drain_sensible is None else jnp.where(
-                _held_mask, 0.0, surface_out.runoff_heat),
+            **({} if snow_drain_sensible is None else {k: jnp.where(
+                _held_mask, 0.0, getattr(surface_out, k))
+                for k in ("runoff_heat", "rain_heat_capacity")}),
             snow_ground_heat_applied=jnp.where(
                 _held_mask, -config.thermal.Q_geothermal, snow_ground_heat_applied))
 
