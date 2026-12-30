@@ -1949,6 +1949,11 @@ def _step_multilayer_land_impl(
         # pack top as liquid at max(T_air, T_freeze), carrying its enthalpy
         # (it refreezes into a cold pack, releasing L_f); the rest infiltrates.
         rain_pack = f_pack * jnp.maximum(infil_rain, 0.0) * dt
+        # Share of this water that is rain of this step; the rest, dew and older drip off
+        # the leaves, did not fall through the air.
+        _fresh = jnp.maximum(jnp.minimum(infil_rain, precip_rain), 0.0) / jnp.maximum(
+            infil_rain, 1.0e-30)
+        _rain_capacity = _fresh * rain_pack * constants.c_pw / dt                   # W/m2/K
         # The atmosphere counts its water from 0 degC.  What snowfall, rain and
         # sublimated ice (all booked above) bring relative to T_freeze is therefore
         # paid by the sensible heat, in this step.  Sign: + = into the pack, SH + = up.
@@ -2330,12 +2335,10 @@ def _step_multilayer_land_impl(
             _air_heat = (_moved_sensible + _drained) / dt
             shflx = shflx - _air_heat
             snow_ground_heat_applied = snow_ground_heat_applied + _air_heat
-            surface_out = surface_out._replace(rain_heat_capacity=(
+            _rain_capacity = _rain_capacity + (
                 config.thermal.C_water_vol / rho_w * jnp.maximum(_water_in, 0.0)
-                * jnp.maximum(
-                    # not dew or old drip off the leaves: they did not fall through the air
-                    jnp.minimum(infil_rain, precip_rain), 0.0) / jnp.maximum(_on_top, 1.0e-12)
-            ), runoff_heat=(
+                * _fresh * jnp.maximum(infil_rain, 0.0) / jnp.maximum(_on_top, 1.0e-12))
+            surface_out = surface_out._replace(runoff_heat=(
                 _drained + snow_drainage_heat
                 - constants.L_f * snow_drainage  # latent-ok: reference energy definition
                 - snow_drain_sensible) / dt)
@@ -2813,9 +2816,9 @@ def _step_multilayer_land_impl(
                 if snow_drain_sensible is None else
                 snow_advected_heat - snow_drainage_heat + snow_drain_sensible
                 - _drained)),
-            **({} if snow_drain_sensible is None else {k: jnp.where(
-                _held_mask, 0.0, getattr(surface_out, k))
-                for k in ("runoff_heat", "rain_heat_capacity")}),
+            runoff_heat=None if snow_drain_sensible is None else jnp.where(
+                _held_mask, 0.0, surface_out.runoff_heat),
+            rain_heat_capacity=jnp.where(_held_mask, 0.0, _rain_capacity),
             snow_ground_heat_applied=jnp.where(
                 _held_mask, -config.thermal.Q_geothermal, snow_ground_heat_applied))
 
