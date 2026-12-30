@@ -15,10 +15,11 @@ CONFIG=$(tool next --root "$ROOT" --run "$RUN" --years "$YEARS")
 [ -n "$CONFIG" ] || { echo "$RUN is complete"; exit 0; }
 echo "$RUN: $CONFIG"; export CONFIG ROOT RUN
 # Whole solver loops as one function save 15 % (the last flag).
-export XLA_FLAGS="--xla_force_host_platform_device_count=8 --xla_cpu_multi_thread_eigen=false --xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=1000000000000000000"
-# Eight cores share a cache: one process for each such group, 16 on a node, kept on its cores.
+export XLA_FLAGS="--xla_force_host_platform_device_count=16 --xla_cpu_multi_thread_eigen=false --xla_backend_extra_options=xla_cpu_small_while_loop_byte_threshold=1000000000000000000"
+# Eight cores share a cache: one process for each such group, 16 on a node, with a device for each of its 16 hardware
+# threads (thread 128 + n belongs to core n; with the second threads a node does a third more).
 srun --ntasks-per-node=16 --cpu-bind=none --kill-on-bad-exit=1 bash -c '
-  first=$((8 * SLURM_LOCALID)); exec taskset -c $first-$((first + 7)) \
-  "$PY" -u scripts/run/run_lmip_biophys.py --multicontroller --n-devices 8 --config "$CONFIG" --output-dir "$ROOT/$RUN"' \
+  first=$((8 * SLURM_LOCALID)); exec taskset -c $first-$((first + 7)),$((first + 128))-$((first + 135)) \
+  "$PY" -u scripts/run/run_lmip_biophys.py --multicontroller --n-devices 16 --config "$CONFIG" --output-dir "$ROOT/$RUN"' \
   > "${CONFIG%.yaml}.$SLURM_JOB_ID.log" 2>&1
 tool check --root "$ROOT" --run "$RUN" --finished

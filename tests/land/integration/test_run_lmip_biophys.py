@@ -1209,7 +1209,7 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
 def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
     forest cleared at New Year, harvest, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the
-    state the run started from, also when that came from a file.  Three processes with two devices each give the same files."""
+    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one."""
     import netCDF4
     import xarray as xr
     mod = _load_driver()
@@ -1257,15 +1257,22 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
         np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
     assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
 
-    assert land.sum() % 6 and not list((tmp_path / "cache").glob("columns_*"))
+    # Both started as programs of their own: pytest builds the grid in double precision, the driver by itself in single.
+    kept = lambda: len(list((tmp_path / "cache").glob("columns_190[23]_*.npz")))
+    _run_in_processes(tmp_path / "land" / "config.yaml", tmp_path / "one", 1, 1)
+    assert land.sum() % 6 and kept() == 0
     logs = _run_in_processes(tmp_path / "land" / "config.yaml", tmp_path / "many", 3, 2)
     assert "in 3 processes with 2 devices" in logs[0] and "stepping" not in logs[1] + logs[2]
-    assert len(list((tmp_path / "cache").glob("columns_190[23]_*.npz"))) == 2           # the weather came from the kept files
-    many, _, file = read(tmp_path / "many")
-    for k in names:
-        np.testing.assert_allclose(many[k], tapes[k], rtol=1e-11, err_msg=k)
-    d = np.load(file)
-    assert set(d.files) == set(b.files)
-    for k in b.files:
-        if b[k].dtype.kind == "f":
-            np.testing.assert_allclose(d[k], b[k], rtol=1e-9, atol=1e-12, err_msg=k)
+    assert kept() == 2                                                                  # these read their weather from the kept files
+    (one, _, a), (many, _, b) = read(tmp_path / "one"), read(tmp_path / "many")
+    a, b = np.load(a), np.load(b)
+    assert set(a.files) == set(b.files)
+    # Equal to rounding, but for a column whose solver stops a pass earlier or later at the edge of its tolerance
+    # (measured: one of 20, by 2e-8 K and 1e-8 mm a day).
+    parted = set()
+    for k, x, y in [(k, one[k].T, many[k].T) for k in names] + [(k, a[k], b[k]) for k in a.files if a[k].dtype.kind == "f"]:
+        largest = np.nanmax(np.abs(x))
+        np.testing.assert_allclose(y, x, rtol=0, atol=1e-7 * largest, err_msg=k)
+        if x.shape[:1] == land.shape:
+            parted |= set(np.flatnonzero((np.abs(y - x) > 1e-11 * largest).reshape(land.size, -1).any(axis=1)))
+    assert len(parted) <= 3, parted

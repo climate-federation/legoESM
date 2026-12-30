@@ -1019,20 +1019,22 @@ def run(args) -> int:
         raise SystemExit(
             f"no model times fall within years [{year_start}, {year_end}]")
 
+    def weather_of(year, times, **kw):
+        """The weather at ``times`` [s] of a year.  Several processes take it from a file that the first one makes:
+        if each regridded the globe, a node would run out of memory."""
+        source = dict(year=weather_year_of(args, year), data_dir=None if synthetic else args.forcing_dir, k_neighbors=args.k_neighbors)
+        if jax.process_count() > 1 and _src == CRUJRA_V4_SOURCE and not synthetic:
+            if jax.process_index() == 0:
+                keep_forcing_columns(lat_rad, lon_rad, cache_dir=args.forcing_cache_dir, **source)
+            sync_global_devices(f"weather {year}")
+        return stage_forcing(lat_rad, lon_rad, times, prefix=args.prefix, suffix=args.suffix, allow_synthetic=synthetic,
+                             **source, **_co2_kw(year), **_stage_kw, **kw)
+
     # T0 seed for cold-start soil temperature: stage just the first year's
     # first step (one AtmToSurface slice, ~100 KB) and extract T_lowest[0].
     # --restart-from overrides this anyway.
-    allow_syn = synthetic
     _first_year, _first_mask = year_masks[0]
-    _tq0_local = tq[_first_mask][:1]                          # already relative to year_start
-    _seed_forcing = stage_forcing(
-        lat_rad, lon_rad, _tq0_local,
-        year=weather_year_of(args, _first_year), data_dir=(None if synthetic else args.forcing_dir),
-        prefix=args.prefix, suffix=args.suffix,
-        k_neighbors=args.k_neighbors, allow_synthetic=allow_syn, **_co2_kw(_first_year),
-        **_stage_kw)
-    T0 = _seed_forcing.T_lowest[0]
-    del _seed_forcing                                          # free before real staging
+    T0 = weather_of(_first_year, tq[_first_mask][:1]).T_lowest[0]     # times are already relative to year_start
     # Prognostic-carbon state carried out of a restart, bound on EVERY path
     # (slab mode and cold start included) so the carbon block below cannot hit
     # an UnboundLocalError.  None = no resumed pools.
@@ -1580,17 +1582,7 @@ def run(args) -> int:
         tq_year = tq[mask]
         n_step_year = tq_year.size
         tq_local = tq_year - k * _SEC_PER_YEAR
-        if ranks > 1 and _src == CRUJRA_V4_SOURCE and not synthetic:
-            if rank == 0:
-                keep_forcing_columns(lat_rad, lon_rad, year=weather_year_of(args, year), data_dir=args.forcing_dir,
-                                     cache_dir=args.forcing_cache_dir, k_neighbors=args.k_neighbors)
-            sync_global_devices(f"weather {year}")
-        forcing_year = stage_forcing(
-            lat_rad, lon_rad, tq_local,
-            year=weather_year_of(args, year), data_dir=(None if synthetic else args.forcing_dir),
-            prefix=args.prefix, suffix=args.suffix,
-            k_neighbors=args.k_neighbors, allow_synthetic=allow_syn, **_co2_kw(year),
-            columns=stepped, **_stage_kw)
+        forcing_year = weather_of(year, tq_local, columns=stepped)
         # Day of THIS year: the leaf phenology repeats every 365.25 days, so a day count that
         # runs on over the years would move the leaf flush by a quarter day per year.
         doy_year = jnp.asarray(tq_local / _SEC_PER_DAY)
