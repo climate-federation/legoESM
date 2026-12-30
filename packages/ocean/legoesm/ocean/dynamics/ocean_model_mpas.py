@@ -1330,6 +1330,7 @@ class MPASOceanModel(IntegrationMixin):
             else:
                 S_corrected = tr_new
 
+        _fw_gain = (0.0, 0.0)
         if freshwater is not None and F_slow_eta is not None:
             # Surface dilution of the volume closure (2026-09-05): the eta
             # channel above spread the surface water uniformly over the
@@ -1346,6 +1347,8 @@ class MPASOceanModel(IntegrationMixin):
                 F_entry=_F_entry, entry_heat=_entry_heat)
             S_corrected = S_corrected + (dt * _dS_dil).astype(S_corrected.dtype)
             T_corrected = T_corrected + (dt * _dT_dil).astype(T_corrected.dtype)
+            # what the water brought, for the conservation fixer's target
+            _fw_gain = (_dT_dil * h_k_new, _dS_dil * h_k_new)
 
         # Final state construction with explicit land masking
         T_final = T_corrected
@@ -1415,10 +1418,12 @@ class MPASOceanModel(IntegrationMixin):
                 eff_mask = mask * owned_mask.astype(mask.dtype)
             wa = eff_mask.astype(_f64)[:, jnp.newaxis] * mesh.areaCell.astype(_f64)[:, jnp.newaxis]
             expected_dHeat_local = jnp.sum(
-                tend.dT_dt.data.astype(_f64) * h_k_old.astype(_f64) * wa
+                (tend.dT_dt.data.astype(_f64) * h_k_old.astype(_f64)
+                 + _fw_gain[0]) * wa
             ) * dt
             expected_dSalt_local = jnp.sum(
-                tend.dS_dt.data.astype(_f64) * h_k_old.astype(_f64) * wa
+                (tend.dS_dt.data.astype(_f64) * h_k_old.astype(_f64)
+                 + _fw_gain[1]) * wa
             ) * dt
             # Globally sum the locally-masked expected forcing so the
             # comparison against the globally-summed ``heat_old`` /

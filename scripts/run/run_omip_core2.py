@@ -8834,26 +8834,9 @@ def main() -> int:
             "nn_sssr=2 form (divided by the LIVE surface salinity), whereas "
             "the default 's_target' is the virtual-salt conversion and would "
             "move water at the wrong rate.")
-    # The default `virtual_salt_flux` closure builds its net INTERNALLY from
-    # the FreshwaterForcing (`virtual_salt_flux(freshwater, ...)`,
-    # ocean_model_latlon_cgrid.py:5044), and that net INCLUDES `restoring`.
-    # So under that closure a populated `fw.restoring` would reach the ocean
-    # TWICE: once as volume through eta / z-star, and again as the closure's
-    # virtual-salt tendency.  (codex 9387241 RED, verified.)
-    if (args.sss_restore_channel == "water_flux"
-            and args.freshwater_closure != "real_freshwater"
-            # FESOM exemption (B4): the fesom lane has NO virtual-salt
-            # closure at all — freshwater is REAL by construction (z-star
-            # ALE + the translator's water_flux channel), so the
-            # double-application this guard prevents cannot occur, and
-            # --freshwater-closure does not reach the fesom core.
-            and args.grid != "fesom"):
-        raise SystemExit(
-            "--sss-restore-channel water_flux requires --freshwater-closure "
-            "real_freshwater: the default virtual_salt_flux closure derives "
-            "its salt tendency from the NET freshwater, which already "
-            "includes fw.restoring, so routing restoring as water would apply "
-            "it twice (volume AND virtual salt).")
+    if args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none":
+        raise SystemExit("--sss-restore-channel water_flux needs a freshwater "
+                         "closure; 'none' ignores all water.")
     if (args.gm_bolus_advection == "through_fct"
             and args.gm_slope_scheme != "nemo_iso_lap"):
         raise SystemExit(

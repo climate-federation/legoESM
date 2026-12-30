@@ -227,16 +227,18 @@ def surface_water_heat_flux(
     )
 
 
-def volume_is_fixed(config) -> bool:
+def volume_is_fixed(config, z_coord=None) -> bool:
     """True when water through the surface changes no layer thickness.
 
-    A rigid lid has no sea surface and a prescribed flow resets it, so only a
-    virtual salt flux can represent the water.  Everywhere else the z-star step
+    A rigid lid has no sea surface, a prescribed flow resets it and layers of a
+    linear free surface do not follow it, so only a virtual salt flux can
+    represent the water.  Everywhere else the z-star step
     keeps ``h*S`` and ``h*T`` while the water stretches the column, and a
     virtual flux on top would count the same water twice.
     """
     return (config.barotropic.barotropic_solver == "rigid_lid"
-            or config.prescribed_flow is not None)
+            or config.prescribed_flow is not None
+            or bool(getattr(z_coord, "linear_free_surface", False)))
 
 
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):
@@ -479,8 +481,8 @@ def _global_weighted_sums(num_field, den_field, w, owned_mask=None):
     is exactly how the salt correction silently lost the lat-SPMD ``psum`` and
     would have applied a different lambda per latitude band.
 
-    ``owned_mask=None`` keeps the legacy serial/lat-SPMD arm (bit-identical);
-    passing it takes the MPI owned-cell arm via ``global_sum_if_distributed``
+    ``owned_mask=None`` means that every stored cell is this rank's own (serial,
+    latitude bands).  MPI ranks reduce via ``global_sum_if_distributed``
     (allreduce SUM, full VJP -> AD-safe).
     """
     from legoesm.parallel.reductions import (
@@ -498,10 +500,8 @@ def _global_weighted_sums(num_field, den_field, w, owned_mask=None):
         import jax
         num_g, den_g = jax.lax.psum(jnp.stack([num_local, den_local]), _ax)
         return num_g, den_g
-    if owned_mask is None:
-        return num_local, den_local
-    # MPI owned-cell arm: the MPAS-aware reduction (keyed on the armed
-    # partition layout via ``is_multi_process``), identity on one rank.
+    # MPI: the MPAS-aware reduction (keyed on the armed partition layout via
+    # ``is_multi_process``), identity on one rank.
     return global_sum_if_distributed(jnp.stack([num_local, den_local]))
 
 

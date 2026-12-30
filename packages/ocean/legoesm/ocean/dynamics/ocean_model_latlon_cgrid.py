@@ -4793,6 +4793,8 @@ class LatLonCGridOceanModel:
         # C-grid was missed, and it is reachable on either barotropic solver
         # with any explicit filter. fix_volume=False is safe for VOLUME (the
         # fixer mutates eta only inside that branch), so that stays allowed.
+        # virtual_salt_flux keeps this pair and the next one: such a run asks for
+        # a held volume (or a regional one), as before; its salt and heat close.
         if (config.freshwater_closure == "real_freshwater"
                 and getattr(config, "use_conservation_fixer", False)
                 and getattr(config, "fix_volume", True)):
@@ -8309,7 +8311,7 @@ class LatLonCGridOceanModel:
                 freshwater, _cfg_b.rho_0,
             ) * state.land_mask.data
             if (bool(getattr(_cfg_b, "normalize_freshwater", False))
-                    and not volume_is_fixed(_cfg_b)):
+                    and not volume_is_fixed(_cfg_b, _zc)):
                 # The virtual-salt block normalizes only its own salt flux; here
                 # the water itself is normalized.
                 #
@@ -12014,7 +12016,7 @@ class LatLonCGridOceanModel:
         # The virtual flux stays where the volume is fixed.
         if (freshwater is not None
                 and _cfg_b.freshwater_closure == "virtual_salt_flux"
-                and volume_is_fixed(_cfg_b)):
+                and volume_is_fixed(_cfg_b, _zc)):
             dz_0 = h_k_new[..., 0]
             _S_dtype = state_new.S.data.dtype
             # Salinity entering the virtual-salt closure: the fixed scalar

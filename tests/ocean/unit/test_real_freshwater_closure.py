@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import inspect
 
+import numpy as np
 import pytest
 
 from legoesm.ocean.state import LatLonCGridOceanConfig
@@ -280,6 +281,57 @@ class TestSaltMassConservation:
         old = self._run("virtual_salt_flux", heat=True)
         assert abs(old[1] - old[0]) > 0.9 * signal
         assert abs(old[6] - old[7]) > got[7]
+
+
+    def test_linear_free_surface_still_dilutes(self):
+        """Layers that do not follow the sea surface need the virtual flux."""
+        import jax.numpy as jnp
+        from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+        from legoesm.ocean.freshwater import FreshwaterForcing, volume_is_fixed
+        g, z, st, _, cfg = self._setup("virtual_salt_flux")
+        fixed = z._replace(linear_free_surface=True)
+        assert volume_is_fixed(cfg, fixed) and not volume_is_fixed(cfg, z)
+        shp = st.eta.data.shape
+        o = jnp.zeros(shp)
+        s1 = LatLonCGridOceanModel(g, fixed, cfg).step(
+            st, 300.0, freshwater=FreshwaterForcing(jnp.full(shp, 4.0e-5), o, o, o))
+        top = np.asarray(s1.S.data - st.S.data)[2:-2, 2:-2, 0]
+        want = -cfg.S_ref * 4.0e-5 * 300.0 / cfg.rho_0 / float(fixed.dz_ref[0])
+        np.testing.assert_allclose(top, want, rtol=1e-3)
+
+
+@pytest.mark.parametrize("fixer", [False, True])
+@pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
+def test_mpas_keeps_salt_and_the_heat_of_the_rivers(closure, fixer):
+    """Rain brings nothing (its heat is in q_net), river water its temperature;
+    the conservation fixer must not take that heat away again."""
+    import jax.numpy as jnp
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp64())
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.freshwater import FreshwaterForcing
+    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+    from legoesm.ocean.mpas_config import MPASOceanConfig
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+    mesh, z = create_voronoi_mesh(2), create_ocean_z_star(4, H_max=400.0)
+    st = rest_state_mpas_ocean(mesh, z)
+    cfg = MPASOceanConfig(freshwater_closure=closure, use_conservation_fixer=fixer,
+                          fix_volume=False)
+    o = jnp.zeros(mesh.nCells)
+    fw = FreshwaterForcing(precip=o + 4.0e-5, evap=o + 1.0e-5, runoff=o + 2.0e-5, ice_fw=o)
+    s1 = MPASOceanModel(mesh, z, cfg).step(st, 300.0, freshwater=fw)
+    w = np.asarray(mesh.areaCell * st.land_mask.data)[:, None]
+
+    def total(x, name):
+        h = compute_layer_thickness(x.eta.data, x.H_bathy.data, z,
+                                    min_water_column_m=cfg.min_water_column_m)
+        return float(np.sum(w * np.asarray(h * getattr(x, name).data)))
+
+    volume = 300.0 / cfg.rho_0 * float(w.sum())
+    rivers = 2.0e-5 * volume * float((w[:, 0] * np.asarray(st.T.data[:, 0])).sum() / w.sum())
+    assert rivers > 0
+    np.testing.assert_allclose(total(s1, "T") - total(st, "T"), rivers, rtol=1e-3)
+    assert abs(total(s1, "S") - total(st, "S")) < 1e-5 * cfg.S_ref * 5.0e-5 * volume
 
 
 def test_mpas_tendency_entrypoint_refuses_an_unknown_closure():
