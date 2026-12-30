@@ -86,7 +86,7 @@ def leaf_crowding(gpp, lai, gpp_dense, lai_dense):
     """
     thin, dense = _light(lai), _light(lai_dense)
     tells = (gpp > _IDLE) & (dense > thin) & (lai > _BARE)
-    thin, dense, gpp = (jnp.where(tells, a, b) for a, b in ((thin, 0.5), (dense, 0.75), (gpp, 1.0)))
+    thin, dense, gpp = (jnp.where(tells, a, b) for a, b in ((thin, 0.25), (dense, 0.5), (gpp, 1.0)))
     kept = jnp.maximum(gpp_dense / gpp * thin / dense, (thin + _LEAST_GAIN * (dense - thin)) / dense)
     return jnp.where(tells, jnp.maximum((1.0 - kept) / (kept * dense - thin), _LEAST_CROWDING), 0.0)
 
