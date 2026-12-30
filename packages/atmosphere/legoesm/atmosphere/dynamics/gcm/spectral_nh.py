@@ -761,6 +761,40 @@ def _moist_acoustic_terms(rho_p, theta_p, theta_total, water, height_coord, conf
             moist[1], theta_p + (moist[1] - theta_total))
 
 
+def _theta_interface_flux(theta, rho_w, coef, height_coord, config):
+    """MPAS-A theta flux at the interfaces, positive DOWNWARD [K kg/m^2/s]."""
+    nlev = theta.shape[-1]
+    pad = (*((0, 0),) * (rho_w.ndim - 1), (1, 1))
+    size = jnp.pad(rest_exact_abs(rho_w[..., 1:-1], config.theta_upwind_width_flux), pad)
+    return mpas_vertical_flux_ho(
+        theta.reshape(-1, nlev, 1), -rho_w.reshape(-1, nlev + 1, 1),
+        size.reshape(-1, nlev + 1, 1),
+        SimpleNamespace(dsigma=height_coord.dz),   # it only reads the widths
+        coef).reshape(rho_w.shape)
+
+
+def theta_upwind_energy_rate(theta, rho, omega, height_coord, config):
+    """Internal energy the upwind part of ``"upwind3"`` adds [W/m2 per column].
+
+    Positive = gained.  With ``F`` the upward upwind part of the theta flux at
+    an interface and ``U = cv rho theta pi`` (``dU/d(rho theta) = cp pi``),
+    the column gains ``sum cp F (pi_above - pi_below)``.  Nothing returns it as
+    heat: rho*theta stays in flux form, total energy does not.  It removes
+    energy where it mixes a saw-tooth at one pressure and adds energy where it
+    carries theta down through stable stratification.  ``theta``, ``rho`` at
+    levels (top first), ``omega`` the upward velocity through the interfaces.
+    """
+    rho_w = jnp.pad(0.5 * (rho[..., :-1] + rho[..., 1:]) * omega[..., 1:-1],
+                    (*((0, 0),) * (rho.ndim - 1), (1, 1)))
+    upward = -(_theta_interface_flux(
+        theta, rho_w, config.theta_coef_3rd_order, height_coord, config)
+        - _theta_interface_flux(theta, rho_w, 0.0, height_coord, config))
+    exner = (constants.R_d * rho * theta / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+    return constants.c_pd * (
+        upward[..., 1:-1] * (exner[..., :-1] - exner[..., 1:])).sum(-1)
+
+
 def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
                            height_coord, J, config):
     """``theta'`` after one sound substep of vertical transport by ``omega``.
@@ -792,14 +826,8 @@ def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
             dtheta_dz = jnp.zeros_like(theta_total)
         w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
         return theta_p - dt_s * w_full / J[..., None] * dtheta_dz
-    nlev = theta_total.shape[-1]
-    pad = (*((0, 0),) * (rho_w.ndim - 1), (1, 1))
-    size = jnp.pad(rest_exact_abs(rho_w[..., 1:-1], config.theta_upwind_width_flux), pad)
-    g = mpas_vertical_flux_ho(                     # theta flux, positive DOWNWARD
-        theta_total.reshape(-1, nlev, 1), -rho_w.reshape(-1, nlev + 1, 1),
-        size.reshape(-1, nlev + 1, 1),
-        SimpleNamespace(dsigma=height_coord.dz),   # it only reads the widths
-        config.theta_coef_3rd_order).reshape(rho_w.shape)
+    g = _theta_interface_flux(
+        theta_total, rho_w, config.theta_coef_3rd_order, height_coord, config)
     # d(J rho theta) - theta d(J rho), per unit time and height, with a minus sign
     excess = ((g[..., 1:] - g[..., :-1])
               + theta_total * (rho_w[..., 1:] - rho_w[..., :-1])) / height_coord.dz

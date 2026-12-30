@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
 from legoesm.grids.gaussian import sh_synthesis_3d
 from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
@@ -241,3 +242,20 @@ def test_levels_that_cannot_be_checked_are_refused():
 
     with pytest.raises(ValueError, match="uniform"):     # raised before the warning
         build(core.hc.dz)
+
+
+def test_the_upwind_energy_rate_is_what_the_update_does():
+    """Internal energy after one short step, upwind minus no upwinding."""
+    theta, omega, rho, J = _random_column()
+
+    def energy(config, dt):
+        t, r = _update(config, theta, omega, rho, J, dt=dt)
+        exner = (constants.R_d * r * t / constants.p_ref) ** (
+            constants.R_d / constants.c_vd)
+        return (constants.c_vd * r * t * exner * _Heights.dz).sum(-1) * J
+
+    dt = 1e-4     # second order: the column sum of the first-order part nearly cancels
+    measured = (energy(UP, dt) - energy(UP._replace(theta_coef_3rd_order=0.0), dt)) / dt
+    rate = nh.theta_upwind_energy_rate(theta, rho, omega, _Heights(), UP)
+    assert np.abs(rate).min() > 0.0
+    np.testing.assert_allclose(rate, measured, rtol=1e-4)
