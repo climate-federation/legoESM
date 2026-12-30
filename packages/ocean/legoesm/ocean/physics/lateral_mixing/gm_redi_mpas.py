@@ -644,6 +644,10 @@ def gm_redi_tracer_tendency_mpas(
     if cfg.redi_coefficient != "constant" or cfg.redi_f_f is not None:
         raise ValueError("MPAS does not support the selected redi_coefficient")
     _validate_slope_density(cfg)
+    if cfg.implicit_K33:
+        raise NotImplementedError(
+            "GMRediConfig.implicit_K33 is implemented on the lat-lon C-grid only; the MPAS "
+            "GM/Redi applies the vertical diagonal explicitly and would silently ignore it.")
     if getattr(cfg, "slope_limit", "dm95_taper") != "dm95_taper":
         raise NotImplementedError(
             f"GMRediConfig.slope_limit={cfg.slope_limit!r} is implemented "
