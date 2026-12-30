@@ -929,7 +929,8 @@ def solve_snow_soil_thermal(
         f_air, under = f_snow, 0.0         # snow and water that meet the air; none once it is frozen
         if pond is not None and _to_air is not None:
             under = pond_cover * smoothstep_cubic(left / _nearly_gone)
-            f_air = smooth_min_c1(f_snow, 1.0 - under, _width * under)
+            # rounded nowhere below zero, also where water covers all of the ground
+            f_air = smooth_min_c1(f_snow, 1.0 - under, _width * under * (1.0 - under))
         G_split = jnp.zeros_like(rhs).at[:, 0].set(f_snow).at[:, ns].set(1.0 - f_snow)
         if own_light is not None:
             rhs = rhs.at[:, :ns + 1].add(own_light)

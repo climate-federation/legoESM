@@ -303,6 +303,29 @@ def test_what_the_water_loses_to_the_air_does_not_reach_the_soil():
     assert (T[:, 0] < TF).all() and (Ts[:, 0] < TF).all() and (cover * to_air > 1.0).all()
 
 
+@pytest.mark.parametrize("soil", [TF - 1.0, TF + 1.0])
+def test_water_over_all_of_the_ground_leaves_the_snow_no_negative_surface(soil):
+    """A last crumb of snow beside water over almost all of the ground, smooth switches: the rounded
+    minimum of snow and free ground went below zero, and where that cancelled the crumb's heat
+    capacity it cooled without end (-19000 K, Alaska in July)."""
+    grid, _, theta, hc, tc = _column_inputs()
+    swe, cover = (x.reshape(-1) for x in jnp.meshgrid(jnp.logspace(-5.0, 0.0, 41), 1.0 - jnp.logspace(-5.0, -1.0, 9)))
+    n = swe.size
+    f = jnp.tanh(swe / 15.0)
+    T, theta = jnp.full((n, theta.shape[1]), soil), jnp.full((n, theta.shape[1]), 0.3)
+    pack = seed_snow_state(swe, jnp.full(n, TF - 2.0))
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref, G, water = jnp.full(n, 15.0), jnp.full(n, TF - 9.0), jnp.full(n, 20.0), jnp.full(n, 0.05)
+    Ts, Tg, robin, left = solve_snow_soil_thermal(
+        pack.T, C, coeff, rb, f, T, theta, grid, hc, tc, G, 1800.0, linear=True, surface_conductance=lam, n_substeps=4,
+        return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((n, pack.T.shape[1] + 1)),
+        pond=(water, cover, 0.1, lam * (TF - ref) - G))
+    # between the air's side (ref + G / lam) and the warmest of water, soil and pack
+    assert ((Ts > TF - 9.0) & (Ts < TF + 1.1)).all() and ((Tg > TF - 9.0) & (Tg < TF + 1.1)).all()
+    gained = jnp.sum(C * (Ts - pack.T), -1) + jnp.sum(compute_heat_capacity(theta, hc, tc) * grid.dz * (Tg - T), -1)
+    np.testing.assert_allclose(gained, 1800.0 * (G - robin + tc.Q_geothermal) + RHO_W * constants.L_f * (water - left), atol=1e-3)
+
+
 def test_the_area_of_the_water_goes_with_the_water():
     """Water that is all frozen in the first of four sub-steps: the others are those of ground
     without water; where it lasts, those of ground with it."""
