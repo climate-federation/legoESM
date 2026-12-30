@@ -288,6 +288,7 @@ def _next_stress(fluxes, stress, sunlit, LAI, leaf_share, lam, leaf_stress_fn):
     share = 1.0 if leaf_share is None else leaf_share
     ratio, demand = [], []
     for part, s in zip(("Sun", "Sh"), stress):
+        # Rb is that of leaves and stems; the leaves alone have Rb / share, as in the solver.
         r = fluxes["gs_" + part] * fluxes["Rb_" + part] / share
         E = (fluxes["LE_" + part] - fluxes["LE_wet_" + part]) / lam
         s = jnp.where(s > 0.0, s, 1.0)
