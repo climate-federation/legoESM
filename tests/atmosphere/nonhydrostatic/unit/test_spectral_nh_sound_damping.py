@@ -138,7 +138,7 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     core, cfg = _rest(sound_damping=ALPHA)
     limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
     a = _shortest_vertical_wave(ALPHA, 0.95 * limit)
-    assert a.max() - a[0] < 2.0
+    assert a[-1] < a[0]
     a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20)
     assert a[-1] - a[0] > 5.0
     model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
@@ -167,10 +167,13 @@ def _stiff_column_radius(x2, d):
         [[-x2, x], [-x + d * x + d / x, 1.0 - d]]))).max()
 
 
-def test_the_semi_implicit_limit_holds_in_a_stiff_column():
+@pytest.mark.parametrize("factor", [1.0, 3000.0])
+def test_the_semi_implicit_limit_holds_in_a_stiff_column(factor):
+    """The horizontal wave alone sets it, at any size of the planet: no
+    vertical limit is left."""
     core, cfg = _rest(semi_implicit=True, sound_damping=ALPHA)
     model = nh.SpectralCompressibleEulerModel(
-        core.grid, core.hc, core.tm, cfg._replace(small_earth_factor=3000.0))
+        core.grid, core.hc, core.tm, cfg._replace(small_earth_factor=factor))
     n_t = int(np.floor(cfg.dealiasing_fraction * core.grid.n_max))
     a_p = float(model.grid.radius)
     k2, width = n_t * (n_t + 1) / a_p ** 2, np.pi * a_p / n_t
@@ -246,6 +249,7 @@ def test_the_filter_barely_moves_a_balanced_flow():
     divergent = float(jnp.abs(sh_synthesis_3d(
         core.grid, out[1].div_hat.data - out[0].div_hat.data)).max())
     print("filter: relative vorticity change", moved, "divergence change", divergent)
+    assert divergent > 1e-10                             # the filter did act
     assert moved < 1e-4
     assert divergent < 1e-7                              # 1/s
 
