@@ -45,6 +45,7 @@ from legoesm.ocean.eos import compute_ocean_rho, make_eos_fn
 from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     gm_redi_tracer_tendency_latlon,
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
 )
 from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import (
@@ -303,6 +304,7 @@ def probe_latlon_cgrid(
                 K33 = K33 * z_coord.is_active[..., 1:].astype(K33.dtype)
             dz_cell = z_coord.dz_ref * J[:, :, jnp.newaxis]
             dz_half = build_dz_half(dz_cell)
+            K33 = redi_k33_for_solve(K33, dz_half, J, z_coord, config.gm_redi)
             mask3 = state.land_mask.data[:, :, jnp.newaxis]
             T_imp = implicit_vertical_diffusion_ocean(T_iso, K33, dz_cell, dz_half, dt_tr)
             S_imp = implicit_vertical_diffusion_ocean(S_iso, K33, dz_cell, dz_half, dt_tr)

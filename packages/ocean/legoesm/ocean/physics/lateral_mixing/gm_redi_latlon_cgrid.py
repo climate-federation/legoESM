@@ -2236,16 +2236,17 @@ def _tracer_storage_geometry(z_coord, jacobian, mask, u_mask, v_mask,
 # Tracer tendency (single tracer)
 # =====================================================================
 
-def _for_true_spacing(K33, z_coord):
-    """``K33`` for a vertical solve that divides by the true distance of the cell centres.
+def redi_k33_for_solve(K33, dz_half, jacobian, z_coord, cfg: GMRediConfig):
+    """``K33`` of :func:`compute_isoneutral_K33_latlon` for a vertical solve over ``dz_half``.
 
-    Slopes and gradients of the operator divide by ``dz_half_ref``, which is longer above a
-    partial bottom cell and need not be the mean of the two layers.  Scaled so, the solve
-    moves the operator's flux; unscaled it would break the balance with the off-diagonal part.
+    Slopes and gradients of the triad and centred operators divide by ``dz_half_ref * J``.
+    A solve may divide by the distance of the actual cell centres, which is shorter above a
+    partial bottom cell.  Scaled so, it moves the operator's flux; unscaled it would break
+    the balance with the off-diagonal part.  NEMO's a33 is made for its own ``e3w``.
     """
-    h = getattr(z_coord, "h_partial", z_coord.dz_ref)
-    ratio = 0.5 * (h[..., :-1] + h[..., 1:]) / z_coord.dz_half_ref
-    return K33 * jnp.where(getattr(z_coord, "is_active", h > 0.0)[..., 1:], ratio, 1.0)
+    if cfg.slope_scheme == "nemo_iso_lap":
+        return K33
+    return K33 * (dz_half / (z_coord.dz_half_ref * jacobian[..., jnp.newaxis]))
 
 
 def centred_redi_k33(S_x: jnp.ndarray, S_y: jnp.ndarray, kappa_Redi) -> jnp.ndarray:
@@ -5485,7 +5486,6 @@ def compute_isoneutral_K33_latlon(
     v_mask: jnp.ndarray | None = None,
     dt: float | None = None,
     eos_depth: str = "insitu",
-    true_spacing: bool = False,
 ) -> jnp.ndarray:
     """Vertical isoneutral diffusivity K_33 at w-faces, for the implicit solve.
 
@@ -5506,9 +5506,8 @@ def compute_isoneutral_K33_latlon(
     vertical isoneutral diffusion backward-Euler-implicitly as in Veros rather than
     explicitly.  Density-independent of the tracer, so one call serves both T and S.
 
-    The diffusivity is for gradients over the distance of the reference levels, as the
-    explicit operator takes them.  ``true_spacing=True``: for a solve that divides by the
-    true distance instead (:func:`_for_true_spacing`; not for NEMO's a33, which has its own).
+    It is for gradients over ``dz_half_ref * J``, as the explicit operator takes them; a
+    solve over another distance goes through :func:`redi_k33_for_solve`.
     """
     validate_redi_coefficient(cfg)
     if cfg.redi_coefficient == "nemo21" and (
@@ -5686,7 +5685,6 @@ def compute_isoneutral_K33_latlon(
             rho, mask, z_coord, jacobian, grid, cfg,
             T=T, S=S, eos_fn=eos_fn, rho_0=rho_0, g=g, eos=eos)
         K_33 = centred_redi_k33(S_x, S_y, kappa_Redi)
-        K_33 = _for_true_spacing(K_33, z_coord) if true_spacing else K_33
         return K_33 * mask[:, :, jnp.newaxis]
     nlev = T.shape[-1]
     # K_33 is evaluated at the nlev-1 w-faces, so kappa_Redi is needed there.
@@ -5714,7 +5712,6 @@ def compute_isoneutral_K33_latlon(
     K_33 = 0.25 * kappa_Redi_w * (
         tWx1 * S_Wx1 ** 2 + tWx2 * S_Wx2 ** 2 + tWx3 * S_Wx3 ** 2 + tWx4 * S_Wx4 ** 2
         + tWy1 * S_Wy1 ** 2 + tWy2 * S_Wy2 ** 2 + tWy3 * S_Wy3 ** 2 + tWy4 * S_Wy4 ** 2)
-    K_33 = _for_true_spacing(K_33, z_coord) if true_spacing else K_33
     return K_33 * mask[:, :, jnp.newaxis]
 
 

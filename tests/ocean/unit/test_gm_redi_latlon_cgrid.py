@@ -1514,13 +1514,15 @@ class TestImplicitK33AndKisoSteep:
         z_coord = z_coord._replace(dz_half_ref=z_coord.dz_half_ref.at[0].multiply(0.5))
         zc = create_partial_cell_coordinate(z_coord, H)
         cfg = cfg._replace(slope_scheme=scheme, implicit_K33=True)
-        solve, operator = (compute_isoneutral_K33_latlon(
-            T, S, eta, H, grid, zc, cfg, mask=mask, true_spacing=f) for f in (True, False))
-        true = 0.5 * (zc.h_partial[..., :-1] + zc.h_partial[..., 1:])
+        operator = compute_isoneutral_K33_latlon(T, S, eta, H, grid, zc, cfg, mask=mask)
+        J = compute_ocean_jacobian(eta, H, zc)
+        h = compute_layer_thickness(eta, H, zc)
+        true = 0.5 * (h[..., :-1] + h[..., 1:])
+        solve = gm_module.redi_k33_for_solve(operator, true, J, zc, cfg)
         wet = np.asarray(zc.is_active[..., 1:])
         assert np.abs(np.asarray(solve - operator))[wet].max() > 0.1 * float(operator.max())
-        np.testing.assert_allclose(np.asarray(solve / true)[wet],
-                                   np.asarray(operator / zc.dz_half_ref)[wet], rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(solve / true)[wet], np.asarray(
+            operator / (zc.dz_half_ref * J[..., None]))[wet], rtol=1e-12)
 
     def test_nemo_operator_with_mode_b_slopes_has_no_matching_diagonal(self):
         (grid, z_coord, mask, _, _, eta, H_bathy,

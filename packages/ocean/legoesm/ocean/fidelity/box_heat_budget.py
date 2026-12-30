@@ -185,6 +185,7 @@ from legoesm.ocean.experiments.dino import (
 )
 from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
     gm_redi_tracer_tendency_latlon,
 )
 from legoesm.ocean.physics.shortwave_penetration import (
@@ -201,6 +202,7 @@ from legoesm.ocean.physics.surface_forcing.restoring import (
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     compute_layer_thickness,
+    compute_ocean_jacobian,
     diagnose_w_from_flux_div,
 )
 
@@ -359,7 +361,6 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             K33 = compute_isoneutral_K33_latlon(
                 state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
                 grid, z_coord, config.gm_redi,
-                true_spacing=True,                      # the solve below takes h_k
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, rho_0=config.constants.rho_0, g=config.constants.g,
                 omega=config.constants.Omega,
@@ -389,6 +390,8 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             # z_coord.dz_ref * J[..., None] amounts to; this function
             # already carries the true thickness in h_k).
             dz_half = build_dz_half(h_k)
+            K33 = redi_k33_for_solve(K33, dz_half, compute_ocean_jacobian(
+                state.eta.data, state.H_bathy.data, z_coord), z_coord, config.gm_redi)
             T_k33 = implicit_vertical_diffusion_ocean(
                 state.T.data, K33, h_k, dz_half, dt_model)
             dT_k33 = (T_k33 - state.T.data) / dt_model * mask[:, :, jnp.newaxis]

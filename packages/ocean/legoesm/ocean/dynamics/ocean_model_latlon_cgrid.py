@@ -183,6 +183,7 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_eke_step_kappa,
     compute_geometric_step_kappa,
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
     compute_realized_gm_skew_conversion,
     compute_realized_signed_conversions,
     eke_3d_horizontal_transport,
@@ -11258,7 +11259,6 @@ class LatLonCGridOceanModel:
                     _T_gm_in, _S_gm_in, _eta_gm_in,
                     state_new.H_bathy.data,
                     _grid, _zc, gm_cfg,
-                    true_spacing=not _cfg_b.implicit_vmix_dzw_slot,
                     eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos,
                     mask=state.land_mask.data,
@@ -14804,6 +14804,8 @@ class LatLonCGridOceanModel:
                     _zc, e3t_now, _tracer_stretch_now).astype(dz_cell.dtype)
         else:
             dz_half_cell = build_dz_half(dz_cell)
+        if K33_iso is not None and not _dzw_slot:
+            K33_iso = redi_k33_for_solve(K33_iso, dz_half_cell, J_cell, _zc, _cfg_b.gm_redi)
 
         mask_3d = state.land_mask.data[..., jnp.newaxis]
 
@@ -18340,8 +18342,7 @@ class LatLonCGridOceanModel:
             if gm_cfg.implicit_K33:
                 k33_iso = compute_isoneutral_K33_latlon(
                     state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
-                    _grid, _zc, gm_cfg, true_spacing=not _cfg_b.implicit_vmix_dzw_slot,
-                    eos=_cfg_b.eos,
+                    _grid, _zc, gm_cfg, eos=_cfg_b.eos,
                     eos_linear=_cfg_b.eos_linear,
                     eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,
                     rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,
