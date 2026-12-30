@@ -1,0 +1,6 @@
+Hand-set parameters on the 32 held-out dates (written 30 Dec before the runs; the set was chosen on the 4 training dates only)
+Set "hand" = trained set with K_h 1000, C_smag 0.15, A_v 1e-3 (untrained values) and K_v 3.3e-5 (half way in log between trained and untrained).
+Training dates, day 6 against trained: surface T -4.3 %, 97 m T -1.0 %, surface salinity -5.3 %, current -2.8 %, sea level -0.8 %, top-50 m T -0.9 %, each 4 of 4; present score 0.9607 against 0.9748.
+Runs: one 10-day forecast per date, as in surf_prereg.txt. Paired by date against trained, 95 % bootstrap interval.
+HOLDS if surface T error on day 6 is lower with the interval below zero AND lower on at least 22 of 32 dates, AND none of the other four fields is worse with its interval above zero.
+This says that the training stopped short of its optimum and that a better compromise exists. It does not make "hand" the recommended set (that needs the held-out score) and starts no training.

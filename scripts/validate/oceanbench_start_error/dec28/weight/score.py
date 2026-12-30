@@ -3,8 +3,8 @@ import json, sys
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 R = "/scratch/b/b381103/ob_weight"; T = "/work/bb1596/b381103/diffESM/oceanbench_retrain/abd92b3274/train"
-DATES = json.load(open(f"{T}/run_meta.json"))["dates"]; STD = json.load(open(f"{T}/run_meta.json"))["normalizers"]; F = ("T", "S", "u", "v", "eta")
-ARMS = list(dict.fromkeys(l.split()[0] for l in open("list.txt")))
+DATES = json.load(open(f"{T}/run_meta.json"))["dates"]; STD = json.load(open(f"{T}/run_meta.json"))["normalizers"]; F = ("T", "S", "u", "v", "eta"); OUT = "score2.json" if len(sys.argv) > 1 else "score.json"
+ARMS = list(dict.fromkeys(l.split()[0] for l in open(sys.argv[1] if len(sys.argv) > 1 else "list.txt")))
 
 
 def one(job):
@@ -46,7 +46,7 @@ if __name__ == "__main__":
         e = {f: np.sqrt(sum(x[f][0] for x in a) / np.maximum(sum(x[f][1] for x in a), 1e-30)) for f in F}
         e["eta"] = float(np.sqrt(a and sum(x["eta"][0].sum() for x in a) / sum(x["eta"][1].sum() for x in a))); e = {f: np.where(v > 0, v, 1.0) if f != "eta" else v for f, v in e.items()}
         res = dict(zip(DATES, ex.map(one, [(d, e) for d in DATES])))
-    json.dump(res, open("score.json", "w"), default=float)
+    json.dump(res, open(OUT, "w"), default=float)
     h = {json.loads(l)["epoch"]: json.loads(l)["stat_terms_by_step"] for l in open(f"{T}/training_history.jsonl")}
     for arm, ep in (("start", 35), ("trained", 42)):
         for i, d in enumerate(DATES):
@@ -54,11 +54,12 @@ if __name__ == "__main__":
     m = lambda arm, *k: np.array([(res[d][arm][k[0]] if len(k) == 1 else res[d][arm][k[0]][k[1]]) for d in DATES], float)
     for arm in ("untrained", "start", "trained"):
         s = {k: m(arm, "share", k).mean() for k in F + ("T50",)}; tot = sum(s[f] for f in F); print("SHARE of squared distance", arm, {k: f"{100 * v / tot:.2f} %" for k, v in s.items()})
-    print("%-30s" % "arm (day-6 change vs trained)", *("%16s" % q for q in ("T", "T100", "S", "uv", "eta")), "   bias")
-    for arm in ARMS: print("%-30s" % arm, *("%+8.2f %% %2d/4" % (100 * (m(arm, "day6", q).mean() / m("trained", "day6", q).mean() - 1), (m(arm, "day6", q) < m("trained", "day6", q)).sum()) for q in ("T", "T100", "S", "uv", "eta")), "%+.3f" % m(arm, "day6", "bias").mean())
-    n = lambda arm, k: m(arm, k).mean() / m("start", k).mean()
+    print("%-50s" % "arm (day-6 change vs trained)", *("%16s" % q for q in ("T", "T100", "S", "uv", "eta")), "   bias")
+    for arm in ARMS: print("%-50s" % arm, *("%+8.2f %% %2d/4" % (100 * (m(arm, "day6", q).mean() / m("trained", "day6", q).mean() - 1), (m(arm, "day6", q) < m("trained", "day6", q)).sum()) for q in ("T", "T100", "S", "uv", "eta")), "%+.3f" % m(arm, "day6", "bias").mean())
+    SC = json.load(open(f"{T}/energy_scales.json"))["scales"]   # the training's own scales; new terms: their start value here
+    n = lambda arm, k: m(arm, k).mean() / SC.get(k, m("start", k).mean())
     C = {"now": lambda a: (n(a, "mean") + n(a, "var") + n(a, "spec")) / 3, "half top50": lambda a: (n(a, "mean_half") + n(a, "var_half") + n(a, "spec")) / 3, "+ surface T 1/4": lambda a: (n(a, "mean") + n(a, "var") + n(a, "spec") + n(a, "sst")) / 4,
          "+ top-50m T 1/4": lambda a: (n(a, "mean") + n(a, "var") + n(a, "spec") + n(a, "t50")) / 4, "error-scaled": lambda a: (n(a, "mean_err") + n(a, "var") + n(a, "spec")) / 3, "surface T only": lambda a: n(a, "sst"), "top-50m T only": lambda a: n(a, "t50"), "mean only": lambda a: n(a, "mean"), "var only": lambda a: n(a, "var"), "spec only": lambda a: n(a, "spec")}
-    print("LOSS relative to start (start = 1)\n%-30s" % "arm", *("%16s" % c for c in C))
-    for arm in ARMS: print("%-30s" % arm, *("%16.4f" % C[c](arm) for c in C))
+    print("LOSS (mean, var, spec over the training scales, new terms over their start value)\n%-50s" % "arm", *("%16s" % c for c in C))
+    for arm in ARMS: print("%-50s" % arm, *("%16.4f" % C[c](arm) for c in C))
     print("SCORE_DONE")

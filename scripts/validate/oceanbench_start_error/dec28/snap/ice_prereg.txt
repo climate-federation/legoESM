@@ -1,0 +1,6 @@
+SEA ICE AND THE SURFACE TEMPERATURE ERROR, written 2026-12-30 before the split was computed. Saved forecasts only, 32 unseen dates, day 6.
+KNOWN: the model never forms ice (README 28 Dec); surface water falls to -9.7 C (trained), -6.6 C (untrained). Trained is +10.3 % worse than untrained at the surface over all water (surf.py).
+SPLIT: ice = ORAS5 ice cover above 15 % on the day scored; open = all other water. FLOOR = model temperature raised to the freezing point of its own surface salinity (scoring only: it shows how much the too-cold water costs; it is no physics and puts no heat into the budget).
+CLAIM "the missing ice is the main cause of the harm from training" HOLDS if, trained against untrained, the change of the error over open water is below half of the change over all water, AND the floor removes at least half of the added squared error. REFUTED if open water carries at least 75 % of the added squared error. Else MIXED.
+SAME SPLIT for hand against trained: if most of the gain sits in ice cells below freezing, more background mixing only hides the missing ice, and the hand set must not be proposed as a better surface.
+No rule here changes hand_prereg.txt.

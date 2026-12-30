@@ -15,6 +15,8 @@ tr = last("training_history.jsonl"); assert tr["epoch"] == 42; p = dict(tr["para
 if arm == "start": p = dict(last("start_ema.jsonl")["params"])
 elif arm == "untrained": p = None
 elif arm.startswith("back_"): p[arm[5:]] = {**UN}[arm[5:]]
+elif arm.startswith("mix_"):
+    new = {k: float(v) for k, v in (x.split("=") for x in arm[4:].split(","))}; assert set(new) <= set(p); p.update(new)
 else: assert arm == "trained"
 json.dump({"epoch": 0, "params": p, "ema_params": None}, open(out, "w"))
 P

@@ -1,0 +1,3 @@
+OFFICIAL HELD-OUT SCORE OF THE HAND-SET PARAMETERS, written 2026-12-30 before the run. Same 32 dates, 4 members, 10-day windows, scales and code (abd92b3274) as the "final" arm of the 28 Dec training; only the parameters differ.
+THE HAND SET IS PROPOSED as the recommended set if, paired by date against the trained set: the energy score (own scale) is lower with a 95 % bootstrap interval below zero, AND the 6-day error is not higher on average, AND no blow-up.
+Anything else: not proposed. Passing does not adopt it: the owner decides. The values were picked on the 4 training dates; the 32 dates were seen once by the surface check (hand_prereg.txt).

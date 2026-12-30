@@ -652,3 +652,23 @@ Other fields, trained against untrained, day 6: 97 m temperature -26.9 %, surfac
 Where: 60-90 N 46 % of the squared-error change, 30-60 N 21 %, 60-90 S 17 %. It is scatter more than mean bias (60-90 N bias stays near zero).
 Loss code read: levels count by thickness (top metre about 0.03 % of a deep column); T errors are divided by 4.50 K, u and v by 0.045 and 0.033 m/s.
 Next (dec28/weight, training dates only): one-parameter-back forecasts and candidate weightings scored offline; jobs 30345534 30345535 30345536 30345537 30345538 30345539, score 30345543.
+
+## 30 Dec 2026 16:22 weighting test, two rounds on the 4 training dates (dec28/weight/prereg.txt; numbers in logs/ob28_wscore2_30346826.out)
+Background mixing K_v alone explains the surface loss (back at 1e-4: -9.1 %, all back -9.0 %), but it helps only the top 6 m and harms 6-100 m (+15 % at 23 m).
+Temperature is 0.08 % of the squared distance in the mean term; currents 97 %.
+Surface term (3/4 present + 1/4 surface T) prefers K_v 1e-4 (0.9632) to 3.3e-5 (0.9652): it would overshoot. Not proposed.
+Hand set (K_h 1000, C_smag 0.15, A_v 1e-3, K_v 3.3e-5; others trained): surface T -4.3 %, top 50 m -0.9 %, 97 m -1.0 %, S -5.3 %, current -2.8 %, sea level -0.8 %, 4 of 4 dates each; present score 0.9748 -> 0.9607.
+The training stopped short: 32 updates, learning rate decays to zero while A_v, C_smag rise and K_h falls every epoch. Cost was 28 GPU-hours for 8 epochs.
+Held-out check of the hand set: dec28/snap/hand_prereg.txt, jobs 30347612 30347613 30347614 30347615.
+
+2026-12-30 18:41 COLD WATER CHECK (asked by the levante-PRs session, issue 3468)
+They saw water of -15 to -40 C within 30 steps from the ORAS5 start in lat-lon runs with GM/Redi whose vertical Redi diagonal is stepped explicitly (config default).
+Our training model takes run_omip's production GM/Redi config, which has implicit_K33=True (resolved run_config.json: ocean_config.gm_redi implicit_K33 True, slope_scheme triads, slope_positions mode_b; the same config object feeds the explicit part and the implicit diagonal).
+So that cause does not act here by configuration. The saved fields are searched for cold water as an independent check: dec28/cold/cold.py, output logs/ob28_cold_30350511.out.
+Lat-lon repairs on main: tracer diffusion merged as PR 3470; polar filter still open. The trainer stays off main until both are in.
+
+2026-12-30 19:19 COLD WATER SEARCH DONE (logs/ob28_cold_30350511.out): no runaway cold water in 68 full-depth window means and 128 forecasts; the coldest daily surface value is -9.7 C (trained), -9.3 (start), -8.5 (hand), -6.6 (untrained), all in the polar top layer, 97 m never below -2.6 C. Cause: no ice formation (known 28 Dec).
+HAND SET ON 32 UNSEEN DATES: RULE HOLDS (hand_prereg.txt, logs/ob28_handplot_30350739.out). Day 6 against trained: surface T -5.1 % [-6.1, -4.1] 32/32, 97 m T -0.9 %, surface S -2.5 %, sea level -0.8 %, current -2.5 %. Against untrained: surface T +4.8 % [3.5, 6.0], 97 m T -27.6 %, S -10.5 %, sea level -15.0 %, current -15.5 %.
+ICE SPLIT: MIXED (ice_prereg.txt, logs/ob28_ice_30350737.out). Ice (ORAS5 cover > 15 %) is 5.1 % of the area and holds 45 % of the squared surface-T error added by training; open water 55 % (RMS +6.5 % [5.0, 8.0]). Holding the model at freezing in the scoring removes 31 %. Of the hand set's gain 66 % lies in open water, the floor removes 21 %: it does not merely hide the missing ice.
+OFFICIAL SCORE OF THE HAND SET submitted: job 30351087, rule dec28/handscore_prereg.txt, output abd92b3274/handset/final. No training started.
+GLM: no training now, one longer training after the move to main; mask surface T under observed ice in that loss, narrowly.

@@ -11,6 +11,10 @@ case $ARM in
   untrained) echo '{"epoch": 0, "params": null, "ema_params": null}' > "$OUT/history.jsonl";;
   start)     cp "$P/start_ema.jsonl" "$OUT/history.jsonl";;
   trained)   test -e "$P/TRAIN_DONE"; tail -1 "$P/training_history.jsonl" | grep -q '"epoch": 42,'; cp "$P/training_history.jsonl" "$OUT/history.jsonl";;
+  hand)      /work/bb1596/b381103/legoesm_venv_2026-12-25/bin/python -c "
+import json; p = dict(json.loads(open('$P/training_history.jsonl').read().strip().split(chr(10))[-1])['params'])
+n = dict(K_h=1000.0, C_smag_lap=0.15, A_v=1e-3, K_v=3.3e-5); assert set(n) <= set(p); p.update(n)
+print(json.dumps(dict(epoch=0, params=p, ema_params=None)))" > "$OUT/history.jsonl";;
   *) exit 2;;
 esac
 export OWB_ENSEMBLE=3 OWB_ENS_DATE=$DATE OWB_ENS_DAYS=10 OWB_ENS_MEMBERS=0-0
