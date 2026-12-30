@@ -761,13 +761,14 @@ def daily_world(tmp_path):
     for year in (2002, 2001):
         run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
                    respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
-        xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()}, coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
-                   attrs=dict(year_label=str(year), carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
+        xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()} | dict(n_steps=('time', np.full(365, 24.))), coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
+                   attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
     pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
 
 def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path):
+    import xarray as xr
     ex, place, run, _ = daily_world(tmp_path)
     potential, light, ground, rain = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
@@ -779,9 +780,11 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     with open(tmp_path / 'run.npz', 'ab') as f: f.write(b' ')
     with pytest.raises(ValueError, match='not the one that the run of 2001 used'):
         ex.forcing(2001, place)
-    (tmp_path / 'lmip_biophys.daily.2003.nc').write_bytes((tmp_path / 'lmip_biophys.daily.2002.nc').read_bytes())
-    with pytest.raises(ValueError, match='not all of 2003'):
-        ex.forcing(2003, place)
+    other = xr.load_dataset(tmp_path / 'lmip_biophys.daily.2002.nc')
+    for wrong in (dict(), dict(year_label='2003', tape_average='inst'), dict(year_label='2003', dt=1800.)):          # another year, moments, half of the hours
+        other.assign_attrs(wrong).to_netcdf(tmp_path / 'lmip_biophys.daily.2003.nc')
+        with pytest.raises(ValueError, match='not the means of all of 2003'):
+            ex.forcing(2003, place)
     ex.lon = ex.lon[::-1]
     with pytest.raises(ValueError, match='on the grid of the fit'):
         ex.forcing(2001, place)
@@ -794,8 +797,8 @@ def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(t
     ex.lat, ex.lon = jnp.deg2rad(np.repeat([-20., 60.], 4)), jnp.deg2rad(np.tile([0., 90., 180., 270.], 2))
     air, rain = np.random.default_rng(1).uniform(260., 300., (2, 12, 2, 4)), np.random.default_rng(2).uniform(1e-6, 1e-4, (2, 12, 2, 4))
     for y in (2001, 2002):
-        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001])), coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
-                   attrs=dict(year_label=str(y), carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
+        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001]), n_steps=('time', 24. * np.asarray(T.observations.DAYS_IN_MONTH))), coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+                   attrs=dict(year_label=str(y), tape_average='mean', dt=3600., carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
     warmth, water = ex.weather_months()
     np.testing.assert_array_equal(warmth, air.reshape(2, 12, 8))
     np.testing.assert_allclose(water, 86400. * rain.reshape(2, 12, 8), rtol=1e-12)                                  # mm a day

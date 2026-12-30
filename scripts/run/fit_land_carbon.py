@@ -126,8 +126,8 @@ def static_predictors(lat, lon, pft, n_pft):
 
 
 def climate_predictors(warmth, rain, vegetated):
-    """(column, 6), standardised over the ``vegetated`` ones: temperature of the year, of the coldest and of the warmest month, rain
-    of the year and of the driest month (as logarithms), and the share of months above 5 deg C.  Air temperature [K] and rain [mm/day]: (year, month, column)."""
+    """(column, 6), standardised over the ``vegetated`` ones: mean, lowest and highest monthly temperature, mean and lowest monthly
+    rain (as logarithms), and the share of months above 5 deg C.  Air temperature [K] and rain [mm/day]: (year, month, column)."""
     season, wet = warmth.mean(0), rain.mean(0)
     x = np.stack([season.mean(0), season.min(0), season.max(0), np.log(wet.mean(0) + LEAST_RAIN), np.log(wet.min(0) + LEAST_RAIN),
                   (warmth > constants.T_freeze + LEAST_WARMTH).mean((0, 1))], axis=1)
@@ -537,9 +537,11 @@ class Experiment:
         path = run_file(self.cfg, tape, year)
         with xr.open_dataset(path, decode_times=False) as run:
             lat, lon = np.meshgrid(run.lat, run.lon, indexing='ij')
-            if (run.attrs['year_label'], len(run.time)) != (str(year), {'monthly': 12, 'daily': DAYS_PER_YEAR}[tape]) or not (
+            whole = (len(run.time) == {'monthly': 12, 'daily': DAYS_PER_YEAR}[tape] and np.all(np.diff(run.time) > 0)
+                     and float(run.n_steps.sum()) * run.attrs['dt'] == DAYS_PER_YEAR * SECONDS_PER_DAY)
+            if (run.attrs['year_label'], run.attrs['tape_average']) != (str(year), 'mean') or not whole or not (
                     np.allclose(lat.ravel(), np.rad2deg(self.lat)) and np.allclose(lon.ravel(), np.rad2deg(self.lon))):
-                raise ValueError(f'{path}: not all of {year} on the grid of the fit')
+                raise ValueError(f'{path}: not the means of all of {year} on the grid of the fit')
             return [np.asarray(run[k].transpose('time', 'lat', 'lon'), float).reshape(-1, self.n) for k in names], run.attrs['carbon_parameters']
 
     def weather_months(self):
