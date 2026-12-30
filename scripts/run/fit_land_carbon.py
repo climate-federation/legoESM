@@ -517,7 +517,7 @@ def load_observed(cfg, ex, years, places):
     fluorescence per photosynthesis (year, month, place), 0 where TROPOMI saw nothing.
 
     Biomass is the mean of the training years, NaN where one is missing.  Leaf area before BOTH_SENSORS does not count: until May
-    2002 it is 9 to 15 % less than in the same months of 2003 to 2019, and by August it is at their level, while the leaf area
+    2002 it is 9 to 16 % less than in the same months of 2003 to 2019, and by August it is at their level, while the leaf area
     of Copernicus in the same file stays level.  So the record steps, not the plants, most likely with the second satellite: the
     file does not name its product, NASA's from both satellites (MCD15) begins on 4 July 2002.
     """
