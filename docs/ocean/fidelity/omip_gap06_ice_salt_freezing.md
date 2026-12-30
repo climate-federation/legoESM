@@ -26,7 +26,8 @@ every other script takes the default or already names `unesco`.
   (`git grep -l -- "--ice-freeze-scheme constant" scripts/cluster`).
 - `unesco` named (7): `orca1_faithful_card`, `_mpas_orca1faithtint_d30`,
   `_fesom_orca1faithtint_d30` (the production card on three grids; FESOM could not take the
-  option before), `_mpas_gmtreguier_d30`, `_mpas_mixing_harm_d30`, `_nan_bisect`,
+  option before), `_mpas_gmtreguier_d30`, `_mpas_mixing_harm_d30`, `_nan_bisect` (its arm
+  `freeze` names `constant`),
   `_nan_cpu_steps`.
 - default (6), quarter-degree runs still to be made: `_e025_fullcard_smoke_4gpu`,
   `_e025_fullcard_smoke_4gpu_fp32`, `_e025_fullcard_smoke_8gpu`,
