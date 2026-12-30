@@ -227,9 +227,24 @@ def surface_water_heat_flux(
     )
 
 
+def volume_is_fixed(config) -> bool:
+    """True when water through the surface changes no layer thickness.
+
+    A rigid lid has no sea surface and a prescribed flow resets it, so only a
+    virtual salt flux can represent the water.  Everywhere else the z-star step
+    keeps ``h*S`` and ``h*T`` while the water stretches the column, and a
+    virtual flux on top would count the same water twice.
+    """
+    return (config.barotropic.barotropic_solver == "rigid_lid"
+            or config.prescribed_flow is not None)
+
+
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):
     """Top-cell temperature tendency [K/s] that the virtual-salt closure owes
     for the water whose HEAT CONTENT the surface heat flux already carries.
+
+    Only for a fixed volume (:func:`volume_is_fixed`): where the water stretches
+    the layers, this term makes heat, ``-(P - E) cp SST`` of the global mean.
 
     Our OMIP heat flux is NEMO ``blk_oce_2``: ``-evap*cp*SST + rain*cp*theta_air``
     (+ snow terms), and the SSS-restoring channel adds ``F*cp*SST``

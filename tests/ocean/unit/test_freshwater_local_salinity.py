@@ -127,21 +127,14 @@ class TestDispatchHardening:
         LatLonCGridOceanModel._validate_config(
             LatLonCGridOceanConfig(normalize_freshwater=True))
 
-    def test_mpas_gate_source_tripwire(self):
-        # The MPAS raise lives inside mpas_ocean_freshwater_salt_sources,
-        # called by both the shared-core and the outside-core paths (a
-        # full Voronoi mesh is integration-suite territory).  Source-level
-        # tripwire in the dispatch-hardening style: the gate, its
-        # normalize-incompatibility branch, and the local-S selection must
-        # all be present — deleting any of them goes red here even though
-        # the numeric path is not executed.
-        import inspect
-        from legoesm.ocean.dynamics import ocean_pe_mpas
-        src = inspect.getsource(ocean_pe_mpas.mpas_ocean_freshwater_salt_sources)
-        assert 'getattr(config, "freshwater_salinity", "s_ref")' in src
-        assert "incompatible with" in src            # normalize+local raise
-        assert "freshwater_salinity must be" in src  # unknown-selection raise
-        assert "S_3d[:, 0]" in src                   # local top-cell S source
+    def test_mpas_rejects_unknown(self):
+        from legoesm.grids.voronoi import create_voronoi_mesh
+        from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+        from legoesm.ocean.mpas_config import MPASOceanConfig
+        from legoesm.ocean.vertical import create_ocean_z_star
+        with pytest.raises(ValueError, match="freshwater_salinity"):
+            MPASOceanModel(create_voronoi_mesh(2), create_ocean_z_star(3),
+                           MPASOceanConfig(freshwater_salinity="sss_typo"))
 
 
 def test_runner_prescribed_sic_handoff_tripwire():

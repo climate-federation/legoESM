@@ -8125,16 +8125,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "own aeiu_2d maxes at exactly 900). Default 900.")
     p.add_argument("--freshwater-closure", type=str, default=None,
                    choices=["none", "virtual_salt_flux", "real_freshwater"],
-                   help="Ocean freshwater closure. 'virtual_salt_flux' "
-                        "(current default) applies a virtual salt flux "
-                        "-S_ref*F_fw/(rho0*dz0) ON TOP OF the z-star eta "
-                        "channel, which already conserves h*S while the "
-                        "column stretches -- a spurious salt source NEMO "
-                        "does not have under variable volume (measured at "
-                        "+10.109 psu.m of excess Arctic salt over 60 d). "
-                        "'real_freshwater' keeps the eta/volume channel and "
-                        "drops ONLY that virtual-salt term; the genuine "
-                        "sea-ice salt flux pathway is unaffected. See "
+                   help="Ocean freshwater closure. The grids of this driver "
+                        "have a free surface: the water changes the volume, "
+                        "which dilutes salt and heat, under 'real_freshwater' "
+                        "and 'virtual_salt_flux' (default) alike; a virtual "
+                        "salt flux needs a fixed volume. 'none' ignores the "
+                        "water. See "
                         "docs/dev-notes/ocean_real_freshwater_design.md.")
     p.add_argument("--freshwater-salinity", type=str, default="s_ref",
                    choices=["s_ref", "local"],

@@ -164,6 +164,7 @@ from legoesm.ocean.freshwater import (
     runoff_spread_virtual_salt_tendency_3d,
     virtual_closure_temperature_twin,
     virtual_salt_flux,
+    volume_is_fixed,
 )
 from legoesm.ocean.physics.combined import make_ocean_physics
 
@@ -4743,7 +4744,9 @@ class LatLonCGridOceanModel:
                 f"{config.min_water_column_m!r}",
             )
         _valid_fw = {"none", "virtual_salt_flux", "real_freshwater"}
-        if config.freshwater_closure == "real_freshwater":
+        _takes_water = (config.freshwater_closure != "none"
+                        and not volume_is_fixed(config))
+        if config.freshwater_closure == "real_freshwater" or _takes_water:
             if (bool(getattr(config, "normalize_freshwater", False))
                     and bool(getattr(config, "barotropic_forcing_centred",
                                      False))):
@@ -4756,7 +4759,7 @@ class LatLonCGridOceanModel:
                 # (it is also seeded on the restart paths, so this is not a
                 # one-line change).
                 raise ValueError(
-                    "freshwater_closure='real_freshwater' with "
+                    f"freshwater_closure={config.freshwater_closure!r} with "
                     "normalize_freshwater=True is not yet supported together "
                     "with barotropic_forcing_centred=True: the centred carry "
                     "(freshwater_eta_prev) stores the UN-normalized flux, so "
@@ -8305,16 +8308,10 @@ class LatLonCGridOceanModel:
             F_slow_eta = freshwater_eta_tendency(
                 freshwater, _cfg_b.rho_0,
             ) * state.land_mask.data
-            if (_cfg_b.freshwater_closure == "real_freshwater"
-                    and bool(getattr(_cfg_b, "normalize_freshwater",
-                                     False))):
-                # codex RED: lat-lon's ONLY freshwater normalizer lives inside
-                # the virtual-salt block, which `real_freshwater` skips -- so
-                # without this, normalize_freshwater=True silently became a
-                # no-op in the new mode.  Normalize the eta/VOLUME forcing
-                # instead, which is what the flag must mean once there is no
-                # virtual-salt channel to normalize.  Scoped to real mode ONLY,
-                # so virtual-mode runs stay bit-identical.
+            if (bool(getattr(_cfg_b, "normalize_freshwater", False))
+                    and not volume_is_fixed(_cfg_b)):
+                # The virtual-salt block normalizes only its own salt flux; here
+                # the water itself is normalized.
                 #
                 # REUSE the shared normalizer rather than a hand-rolled mean
                 # (codex RED round 2): it already carries the lat-band SPMD
@@ -12009,17 +12006,15 @@ class LatLonCGridOceanModel:
         # the barotropic continuity equation (via F_slow_eta), so no
         # post-hoc eta correction is needed.  Only the virtual salt
         # flux remains here, applied to the top layer of S.
-        # `real_freshwater` (NEMO variable-volume convention): the eta/volume
-        # channel above ALREADY represents dilution -- the z-star tracer step
-        # hS_new = h_old*S - dt*div  then  S_new = hS_new/h_new preserves h*S
-        # while the column stretches.  Adding a virtual salt flux on top of
-        # that is a SEPARATE salt-content source that NEMO does not have; it
-        # was measured at +10.109 psu.m of spurious Arctic salt over 60 days
-        # (docs/dev-notes/ocean_real_freshwater_design.md).  So skip ONLY this
-        # block; the genuine surface_forcing.salt_flux pathway is untouched.
+        # On a free surface the eta channel above ALREADY represents dilution:
+        # the z-star tracer step hS_new = h_old*S - dt*div, S_new = hS_new/h_new
+        # preserves h*S and h*T while the column stretches.  A virtual salt flux
+        # and its temperature twin on top of that are a second source of salt
+        # and heat, so both closures take the water through the volume there.
+        # The virtual flux stays where the volume is fixed.
         if (freshwater is not None
-                and _cfg_b.freshwater_closure
-                not in ("none", "real_freshwater")):
+                and _cfg_b.freshwater_closure == "virtual_salt_flux"
+                and volume_is_fixed(_cfg_b)):
             dz_0 = h_k_new[..., 0]
             _S_dtype = state_new.S.data.dtype
             # Salinity entering the virtual-salt closure: the fixed scalar
@@ -12086,9 +12081,7 @@ class LatLonCGridOceanModel:
                 T=state_new.T.replace(data=state_new.T.data.at[..., 0].add(
                     (dt * _dT_twin).astype(state_new.T.data.dtype))),
             )
-        elif (freshwater is not None
-                and _cfg_b.freshwater_closure == "real_freshwater"
-                and _F_fw_rate_now is not None):
+        elif _F_fw_rate_now is not None:
             # 8-real. Surface dilution of the volume closure (2026-09-05):
             # the water entered the TOP cell, the z-star step spread it over
             # the column; pair that with the downward transport of the

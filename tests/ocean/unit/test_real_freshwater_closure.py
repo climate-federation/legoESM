@@ -83,48 +83,6 @@ class TestMPASDispatch:
         _ = MPASOceanConfig  # imported to prove the config module loads
 
 
-class TestVSFGateIsWhereItRuns:
-    """Source tripwires anchored to the functions that ACTUALLY EXECUTE.
-
-    Repo rule, from a real failure: an `inspect.getsource(X)` assertion where
-    X is a delegating wrapper passes while proving nothing.  The lat-lon VSF
-    lives in `_step_impl` (NOT `.step`); the MPAS VSF lives in
-    `mpas_ocean_baroclinic_tendencies`.  Each assertion below is paired with a
-    NON-VACUITY check that the same assertion FAILS on source with the gate
-    removed -- so the test provably cannot pass by construction.
-    """
-
-    LL_GATE = 'not in ("none", "real_freshwater")'
-
-    def test_latlon_gate_present_in_step_impl(self):
-        src = inspect.getsource(LatLonCGridOceanModel._step_impl)
-        assert self.LL_GATE in src, (
-            "the lat-lon VSF block must be skipped for real_freshwater, in "
-            "_step_impl (the function that runs), not a wrapper")
-
-    def test_latlon_gate_nonvacuous(self):
-        # Simulate deleting the feature: the assertion must go red.
-        src = inspect.getsource(LatLonCGridOceanModel._step_impl)
-        mutated = src.replace(self.LL_GATE, '!= "none"')
-        assert self.LL_GATE not in mutated, (
-            "mutation did not remove the gate; the tripwire would be vacuous")
-
-    def test_mpas_gate_present_in_tendencies(self):
-        from legoesm.ocean.dynamics import ocean_pe_mpas
-        src = inspect.getsource(
-            ocean_pe_mpas.mpas_ocean_freshwater_salt_sources)
-        assert self.LL_GATE in src, (
-            "the MPAS VSF block must be skipped for real_freshwater, in "
-            "mpas_ocean_freshwater_salt_sources")
-
-    def test_mpas_gate_nonvacuous(self):
-        from legoesm.ocean.dynamics import ocean_pe_mpas
-        src = inspect.getsource(
-            ocean_pe_mpas.mpas_ocean_freshwater_salt_sources)
-        mutated = src.replace(self.LL_GATE, '!= "none"')
-        assert self.LL_GATE not in mutated
-
-
 class TestVolumeChannelUntouched:
     def test_eta_channel_still_gated_only_on_none(self):
         # real_freshwater must KEEP the eta/volume channel -- that channel is
@@ -161,7 +119,7 @@ class TestSaltMassConservation:
     With pure-water P/E/R forcing and no real salt flux, M_s must be INVARIANT:
     freshwater changes volume (eta -> h), and the z-star tracer step already
     preserves h*S.  Under `real_freshwater` that holds.  Under
-    `virtual_salt_flux` the VSF adds -1e-3*S_ref*dt*sum(A*F) of salt, so the
+    a virtual flux on top the VSF adds -1e-3*S_ref*dt*sum(A*F) of salt, so the
     SAME assertion FAILS -- which is what makes this non-vacuous.
 
     ANTI-VACUITY CONDITIONS (codex: this test can pass trivially without them):
@@ -217,7 +175,7 @@ class TestSaltMassConservation:
         return float(cfg.rho_0 * 1e-3 * jnp.sum(
             (g.area_T * m)[..., None] * h * state.S.data))
 
-    def _run(self, closure, fix_eta_drift=True):
+    def _run(self, closure, fix_eta_drift=True, heat=False):
         import jax.numpy as jnp
         from legoesm.ocean.freshwater import FreshwaterForcing
         g, z, st, model, cfg = self._setup(closure, fix_eta_drift)
@@ -236,7 +194,17 @@ class TestSaltMassConservation:
         # channel cannot masquerade as "conserves salt" (codex YELLOW).
         dV = float(jnp.sum(g.area_T * st.land_mask.data
                            * (s1.eta.data - st.eta.data)))
-        return m0, m1, F_int, dt, cfg, dV
+        if not heat:
+            return m0, m1, F_int, dt, cfg, dV
+        # h*T gained [K m3] and the part the river water brings (at 0 degC or above)
+        from legoesm.ocean.vertical import compute_layer_thickness
+        c0, c1 = (float(jnp.sum((g.area_T * x.land_mask.data)[..., None] * x.T.data
+                  * compute_layer_thickness(x.eta.data, x.H_bathy.data, z,
+                                            min_water_column_m=cfg.min_water_column_m)))
+                  for x in (st, s1))
+        rivers = float(jnp.sum(g.area_T * st.land_mask.data * fw.runoff
+                               * st.T.data[..., 0])) * dt / cfg.rho_0
+        return m0, m1, F_int, dt, cfg, dV, c1 - c0, rivers
 
     def test_real_freshwater_conserves_salt_mass(self):
         m0, m1, F_int, dt, cfg, dV = self._run("real_freshwater")
@@ -293,14 +261,25 @@ class TestSaltMassConservation:
         assert cfg.barotropic.barotropic_continuity_evaluation == "nemo_literal"
         assert model is not None
 
-    def test_virtual_salt_flux_does_NOT_conserve(self):
-        # The non-vacuity proof: the SAME assertion fails on the old closure.
-        m0, m1, F_int, dt, cfg, _dV = self._run("virtual_salt_flux")
-        expected_vsf = -1e-3 * cfg.S_ref * dt * F_int
-        assert abs(m1 - m0) > 0.1 * abs(expected_vsf), (
-            "virtual_salt_flux should CHANGE salt mass by ~"
-            f"{expected_vsf:.6e} kg; measured {m1 - m0:.6e}. If this fails the "
-            "conservation test above proves nothing.")
+    def test_virtual_salt_flux_keeps_salt_and_heat_on_a_free_surface(self, monkeypatch):
+        """The water stretches the layers, which keeps h*S and h*T; the virtual
+        flux and its temperature twin on top made salt and heat."""
+        from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as core
+        ref = self._run("real_freshwater", heat=True)
+        got = self._run("virtual_salt_flux", heat=True)
+        m0, m1, F_int, dt, cfg, dV = got[:6]
+        signal = 1e-3 * cfg.S_ref * dt * F_int
+        assert abs(m1 - m0) < 1e-6 * signal
+        assert abs(dV * cfg.rho_0 / (dt * F_int) - 1.0) < 1e-6
+        # rain and evaporation carry their heat in q_net (none here); the river
+        # water enters at the surface temperature
+        assert abs(got[6] - got[7]) < 1e-6 * got[7]
+        assert got == ref
+        # what it did before
+        monkeypatch.setattr(core, "volume_is_fixed", lambda config: True)
+        old = self._run("virtual_salt_flux", heat=True)
+        assert abs(old[1] - old[0]) > 0.9 * signal
+        assert abs(old[6] - old[7]) > got[7]
 
 
 def test_mpas_tendency_entrypoint_refuses_an_unknown_closure():

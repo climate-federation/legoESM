@@ -362,6 +362,9 @@ class MPASOceanModel(IntegrationMixin):
                 f"{self.config.freshwater_closure!r} (the MPAS path implements "
                 "virtual_salt_flux and real_freshwater)"
             )
+        if self.config.freshwater_salinity not in ("s_ref", "local"):
+            raise ValueError("freshwater_salinity must be 's_ref' or 'local', "
+                             f"got {self.config.freshwater_salinity!r}")
         # NEMO ln_rnf_depth_ini per-cell runoff spread-depth map [m]: fail fast
         # on a bad map (mirrors LatLonCGridOceanConfig validation).  A zero/
         # negative or non-finite cell would silently drop the runoff dilution
@@ -1069,18 +1072,7 @@ class MPASOceanModel(IntegrationMixin):
             # Global freshwater normalization: subtract the area-weighted
             # mean so the global integral of F_slow_eta is exactly zero.
             # This prevents global volume drift from unbalanced P-E+R
-            # (standard OMIP practice for runs without sea ice).  Local
-            # ``jnp.sum`` (exact single-rank, matching the salt virtual-salt
-            # normalization which removes the same area-mean).
-            #
-            # MPI: this eta mean is rank-local (no owned-cell mask), as is the
-            # sibling top-layer-salt mean in ``mpas_ocean_baroclinic_tendencies``
-            # (ocean_pe_mpas).  A multi-rank MPAS run with normalize_freshwater is
-            # refused by the SINGLE fail-fast guard at that tendency reduction
-            # SOURCE (codex round-3) — which ``self.tendencies(...)`` above (step
-            # 1) hits FIRST, so this eta block is never reached under MPI.  Keep
-            # this local sum (single-rank-correct) until owned-mask plumbing
-            # (``owned_mask`` + ``global_sum_if_distributed``) lands on both paths.
+            # (standard OMIP practice for runs without sea ice).
             if config.normalize_freshwater:
                 # Distributed context from the refresh object (MPI layout or
                 # SPMD lane): owned-masked partial sums + its cross-rank SUM.
@@ -1088,12 +1080,7 @@ class MPASOceanModel(IntegrationMixin):
                 # the multi-rank refusal.
                 _hr_owned_eta = getattr(halo_refresh, "owned_mask_cells", None)
                 _hr_gsum_eta = getattr(halo_refresh, "global_sum", None)
-                if (config.freshwater_closure == "real_freshwater"
-                        and _hr_owned_eta is None):
-                    # codex RED: the multi-rank refusal for freshwater
-                    # normalization lives inside the virtual-salt block,
-                    # which real_freshwater skips -- but this eta mean is
-                    # still RANK-LOCAL, so guard it here too.
+                if _hr_owned_eta is None:      # the mean below is rank-local
                     refuse_multiprocess_eta_normalization("MPASOceanModel")
                 area = mesh.areaCell
                 _w_eta = area * mask
@@ -1343,8 +1330,7 @@ class MPASOceanModel(IntegrationMixin):
             else:
                 S_corrected = tr_new
 
-        if (freshwater is not None and F_slow_eta is not None
-                and config.freshwater_closure == "real_freshwater"):
+        if freshwater is not None and F_slow_eta is not None:
             # Surface dilution of the volume closure (2026-09-05): the eta
             # channel above spread the surface water uniformly over the
             # column; add the downward transport of the resident water so the
@@ -1364,13 +1350,8 @@ class MPASOceanModel(IntegrationMixin):
         # Final state construction with explicit land masking
         T_final = T_corrected
         # Keep salinity >= 0 without adding salt: the column's other cells pay
-        # for the clip (a column with net negative salt is still zeroed).  Two
-        # things undershoot: the smooth upwind side (#2994), and the
-        # virtual_salt_flux closure, which uses a constant S_ref (not local S)
-        # and can overshoot to negative values in shallow cells with large
-        # freshwater input (e.g. Hudson Bay).  The real_freshwater closure
-        # would avoid the latter, but virtual_salt_flux is the standard
-        # Boussinesq approach.
+        # for the clip (a column with net negative salt is still zeroed); the
+        # smooth upwind side (#2994) undershoots.
         S_final, _ = conservative_positive_clip(S_corrected, h_k_new)
 
         # Padding edges (dvEdge = 0) see wind stress and vertical mixing but
