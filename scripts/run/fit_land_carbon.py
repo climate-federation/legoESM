@@ -104,9 +104,6 @@ WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants) 
 PARAMETERS = ('half_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
-# Leaf area of MODIS by main plant type (CLM5's 17): mean of the months of 2001-2019 with a value (none below 0 deg C) at the training
-# places, by area.  Bare ground and evergreen shrubs are the main type of no place: 1.
-SEEN_LEAF_AREA = np.array([1., 3.1, 2.6, 2.4, 4.6, 3.3, 2.1, 2.7, 2.7, 1., .46, 1.06, 1.05, 1.25, 1.7, 1.45, 1.24])
 SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
 
 # A place-year that fails or breaks one of the first three is left out of the update and logged;
@@ -144,9 +141,20 @@ def init_network(n_input, width, *, key):
     return init_dense_mlp(n_input, len(PARAMETERS) + len(INITIAL_POOLS), width, 3, key=key)
 
 
-def plant_defaults(pft):
+def leaf_area_of_types(lai, pft, area, n_pft):
+    """Mean observed leaf area (year, month, place) at the places of every main plant type, by area; of all places for a type without any."""
+    seen = np.isfinite(lai)
+    place = np.where(seen, lai, 0.).sum((0, 1)) / np.maximum(seen.sum((0, 1)), 1)
+    weight = area * seen.any((0, 1)) * (pft == np.arange(n_pft)[:, None])
+    none = weight.sum(1) == 0
+    weight[none] = weight.sum(0)
+    return weight @ place / weight.sum(1)
+
+
+def plant_defaults(pft, leaf_area):
     """Where the fit starts at places with these main plant types, and what its prior holds it to: the defaults of CarbonConfig,
-    CLM5's table for the leaves, and as much growth for leaves and reserve as the fixed shares give at the leaf area seen.
+    CLM5's table for the leaves, and as much growth for leaves and reserve as the fixed shares give at the ``leaf_area`` of the type
+    (:func:`leaf_area_of_types`, of the training places).
 
     What a leaf area costs in a year is its carbon over its life, and the satellites see little more than this ratio: from one
     default for all plants the fit gave conifers needles of a quarter of their weight and shed them every year.
@@ -154,7 +162,7 @@ def plant_defaults(pft):
     default = CarbonConfig()
     fixed = default.f_fol + (1. - default.f_fol) * default.f_lab
     return {name: getattr(default, name) for name in PARAMETERS} | dict(
-        half_share_lai=SEEN_LEAF_AREA[pft] * fixed / (1. - fixed),
+        half_share_lai=leaf_area[pft] * fixed / (1. - fixed),
         leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
 
 
@@ -756,7 +764,7 @@ def predictors(ex, climate, places, pft):
     return jnp.concatenate((static_predictors(ex.lat[places], ex.lon[places], jnp.asarray(pft), ex.n_pft), climate[places]), axis=1)
 
 
-def save_parameters(path, ex, climate, network, reference, update, stamp):
+def save_parameters(path, ex, climate, network, reference, leaf_area, update, stamp):
     """Fitted values for every vegetated place, held-out ones included; pools as log-factors.
 
     ``by_type_*`` (land place, plant type), places in ``by_type_place``: the values under every main
@@ -764,7 +772,7 @@ def save_parameters(path, ex, climate, network, reference, update, stamp):
     """
     places, land = np.flatnonzero(ex.vegetated), np.flatnonzero(ex.land)
     def fitted(places, pft):
-        return place_values(network, reference, predictors(ex, climate, places, pft), plant_defaults(pft))
+        return place_values(network, reference, predictors(ex, climate, places, pft), plant_defaults(pft, leaf_area))
     values = fitted(places, ex.pft[places])
     by_type = [fitted(land, np.full(len(land), k))['parameters'] for k in range(ex.n_pft)]
     part = path.with_suffix('.part.npz')
@@ -785,6 +793,7 @@ def train(cfg, out, stop_at=np.inf):
     layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
+    leaf_area = leaf_area_of_types(observed['LAI'], ex.pft[places], ex.area[places], ex.n_pft)
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
@@ -792,14 +801,14 @@ def train(cfg, out, stop_at=np.inf):
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     climate = ex.climate()
-    known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places])
+    known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places], leaf_area)
     network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
-    # What a network has been trained with and what its outputs mean, kept in its file.
-    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int)]
+    # What a network has been trained with, and what its outputs are and are counted from: kept in its file.
+    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int), leaf_area]
     if cfg['start_network']:
         network, reference, before = load_checkpoint((reference, reference, seen), Path(cfg['start_network']))
-        if not np.array_equal(before, seen):
-            raise ValueError(f"{cfg['start_network']} was trained for other parameters, in other years or at other places: some would count as held out here")
+        if not np.allclose(before, seen, rtol=1e-9, atol=0.):
+            raise ValueError(f"{cfg['start_network']} was trained for other parameters, with another leaf area, in other years or at other places: some would count as held out here")
     adam = optax.chain(optax.clip_by_global_norm(cfg['clip_norm']),
                        optax.adam(optax.cosine_decay_schedule(cfg['learning_rate'], cfg['updates']), b1=cfg['adam_b1']))
     opt, first = adam.init(eqx.filter(network, eqx.is_array)), 0
@@ -854,7 +863,7 @@ def train(cfg, out, stop_at=np.inf):
         with log.open('a') as f:
             f.write(json.dumps(line) + '\n')
         # The checkpoint comes last: a kill before it repeats this update and rewrites the same files.
-        save_parameters(out / 'parameters.npz', ex, climate, network, reference, update + 1, stamp)
+        save_parameters(out / 'parameters.npz', ex, climate, network, reference, leaf_area, update + 1, stamp)
         save_checkpoint((network, reference, seen), out / 'network.eqx')
         save_checkpoint((network, opt, starts, np.asarray(update + 1), stamp), last)
         print(json.dumps(line), flush=True)
