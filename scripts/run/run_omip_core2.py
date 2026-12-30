@@ -11949,7 +11949,8 @@ def main() -> int:
             from legoesm.ocean.physics.bbl_adv_mpas import BBLGeometryMPAS
             from legoesm.ocean.vertical import compute_layer_thickness
             _h_bbl = compute_layer_thickness(
-                state.eta.data, jnp.asarray(H_bathy), z_coord)
+                state.eta.data, jnp.asarray(H_bathy), z_coord,
+                min_water_column_m=model.config.min_water_column_m)
             if isinstance(bbl_geom, BBLGeometryMPAS):
                 from legoesm.ocean.physics.bbl_adv_mpas import (
                     apply_bbl_adv_step_mpas,
