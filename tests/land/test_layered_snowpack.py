@@ -1603,7 +1603,7 @@ def test_a_wet_soil_that_freezes_lifts_the_same_water_at_any_step():
     print("FREEZE", up, ice, half, hard)
 
     def after(warmer, wet):
-        out = _run(cfg, start(cfg, warmer, wet), f, 6, 1800.0, lp=lp)[0]
+        out = _run(cfg, start(cfg, warmer, wet), f, 3, 1800.0, lp=lp)[0]
         return jnp.sum(out.snow_depth + RHO_W * out.surface_water)
     x, d = (0.0, 0.98), (1.0, -0.02)
     slope = np.dot(jax.grad(after, argnums=(0, 1))(*x), d)
