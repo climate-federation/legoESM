@@ -130,8 +130,8 @@ def test_a_pond_enters_the_soil_at_the_airs_temperature():
 
 
 def test_dew_brings_the_heat_of_the_ground_it_falls_on():
-    """A humid night on bare soil of 17 degC: the air pays c_w x dew x the temperature of the
-    top layer [degC], and the budget closes."""
+    """A humid night of 20 degC over soil of 17 degC: the air pays c_w x dew x its temperature,
+    that of the top layer for dew on the ground, the air's for what drips from the leaves."""
     o = jnp.ones(_N)
     night = dict(sw_down=0 * o, cos_zenith=0 * o, lw_down=300.0 * o,
                  q_lowest=saturation_specific_humidity(293.0 * o, 1e5 * o), T_lowest=293.0 * o)
@@ -148,9 +148,8 @@ def test_dew_brings_the_heat_of_the_ground_it_falls_on():
     dew, c_w = np.asarray(seen["water_in"]), _CFG.thermal.C_water_vol / _RHO
     assert (dew > 1e-3).all(), dew
     np.testing.assert_allclose(left, 0.0, atol=1e-3)
-    # 5 % for what the leaves draw at night, 10 J/m2 for the smoothed onset
-    assert (seen["top"] > 17.0).all()
-    np.testing.assert_allclose(seen["moved"], c_w * dew * seen["top"], rtol=0.05, atol=10.0)
+    mean = np.asarray(seen["moved"]) / (c_w * dew)
+    assert (mean > seen["top"]).all() and (seen["top"] > 17.0).all() and (mean < 293.0 - _TF).all(), mean
 
 
 def test_sensible_heat_is_differentiable_in_the_rain():
