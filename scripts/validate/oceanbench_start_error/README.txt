@@ -696,3 +696,6 @@ HEAT OF RAIN AND RIVERS (#3434) DOES NOT REACH US: it concerns the option virtua
 WAIT FOR #3482 BEFORE NEW BASELINES: it changes triads with implicit_K33 slightly above partial bottom cells (their word that this is our set-up; not measured).
 SIZE OF THE MOVE: the trainer, its loss and its ERA5 forcing are not on main; the branch has 183 commits since 18 Nov and touches 143 files, many of which main has changed since. Port the needed parts onto a new branch from main, do not merge the old branch.
 COST OF NEW BASELINES: 1.84 GPU-hours per score (32 dates), so start + trained 3.7, one-year run 0.7, checks on top: about 6.
+
+2026-12-30 22:57 PR 3482 IS ON MAIN (e014c0558d, contains 3470 and 3477): BASE FOR THE MOVE AND THE NEW BASELINES, once the owner says yes.
+CONDITION FOR THE MOVE: the trainer must set implicit_K33=True itself. Until now it comes only from our branch's run_omip.py (_DEFAULT_BATHY_GM_REDI); main's run_omip.py does not set it and the default on main is False until PR 3484 merges. Without it our setup steps the vertical Redi part explicitly, which on the ~1 m top layers at 1800 s overshoots by +102 C in one step (comment in our branch's run_omip.py). Compare ALL resolved settings before and after the move, not only this one.
