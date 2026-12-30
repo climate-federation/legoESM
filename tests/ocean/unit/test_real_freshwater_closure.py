@@ -205,7 +205,7 @@ class TestSaltMassConservation:
                   for x in (st, s1))
         rivers = float(jnp.sum(g.area_T * st.land_mask.data * fw.runoff
                                * st.T.data[..., 0])) * dt / cfg.rho_0
-        return m0, m1, F_int, dt, cfg, dV, c1 - c0, rivers
+        return m0, m1, F_int, dt, cfg, dV, c1 - c0, rivers, c0
 
     def test_real_freshwater_conserves_salt_mass(self):
         m0, m1, F_int, dt, cfg, dV = self._run("real_freshwater")
@@ -273,8 +273,8 @@ class TestSaltMassConservation:
         assert abs(m1 - m0) < 1e-6 * signal
         assert abs(dV * cfg.rho_0 / (dt * F_int) - 1.0) < 1e-6
         # rain and evaporation carry their heat in q_net (none here); the river
-        # water enters at the surface temperature
-        assert abs(got[6] - got[7]) < 1e-6 * got[7]
+        # water enters at the surface temperature; round-off of the total
+        assert abs(got[6] - got[7]) < 1e-14 * got[8] < 1e-4 * got[7]
         assert got[:4] + got[5:] == ref[:4] + ref[5:]
         # what it did before
         monkeypatch.setattr(core, "volume_is_fixed", lambda *a: True)
@@ -297,9 +297,11 @@ class TestSaltMassConservation:
         o = jnp.zeros(shp)
         s1 = LatLonCGridOceanModel(g, fixed, cfg).step(
             st, 300.0, freshwater=FreshwaterForcing(jnp.full(shp, 4.0e-5), o, o, o))
-        top = np.asarray(s1.S.data - st.S.data)[2:-2, 2:-2, 0]
-        want = -cfg.S_ref * 4.0e-5 * 300.0 / cfg.rho_0 / float(fixed.dz_ref[0])
-        np.testing.assert_allclose(top, want, rtol=1e-3)
+        from legoesm.ocean.vertical import compute_layer_thickness
+        h = compute_layer_thickness(st.eta.data, st.H_bathy.data, fixed)
+        column = np.sum(np.asarray((s1.S.data - st.S.data) * h), axis=-1)[2:-2, 2:-2]
+        want = -cfg.S_ref * 4.0e-5 * 300.0 / cfg.rho_0      # mixing spreads it below the top cell
+        np.testing.assert_allclose(column, want, rtol=1e-3)
 
 
 @pytest.mark.parametrize("fixer", [False, True])
@@ -311,6 +313,7 @@ def test_mpas_keeps_salt_and_the_heat_of_the_rivers(closure, fixer):
     from legoesm.core.precision import PrecisionPolicy, set_policy
     set_policy(PrecisionPolicy.fp64())
     from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
     from legoesm.ocean.freshwater import FreshwaterForcing
     from legoesm.ocean.init_mpas import rest_state_mpas_ocean
     from legoesm.ocean.mpas_config import MPASOceanConfig
