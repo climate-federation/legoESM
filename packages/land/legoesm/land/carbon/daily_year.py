@@ -45,7 +45,7 @@ __physics_contract__ = {
     "sign_convention": "gpp positive into the plants, co2 positive to the atmosphere",
     "conserves": "carbon: end - start = -co2, in carbon",
     "differentiable": True,
-    "reference": "fitted to hourly free runs of this land model with five parameter sets, 2016-2019",
+    "reference": "response of photosynthesis measured in hourly runs of this land model with the leaf area held, 74 places, 2001",
     "idealized_test": "tests/land/unit/test_daily_year.py",
 }
 
