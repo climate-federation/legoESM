@@ -52,12 +52,17 @@ class FreshwaterForcing(NamedTuple):
         :func:`legoesm.ocean.forcing.sss_restoring.compute_sss_restoring_flux`.
         Zero by default for backward compatibility with the
         legacy 4-component constructor.
+    ice_mass_rate : jax.Array or None
+        Change of the sea-ice, snow and pond mass [kg/m²/s], positive = growth
+        (NEMO ``snwice_fmass``).  No water of the ocean; only
+        :func:`remove_global_water_mean` reads it.
     """
     precip: jnp.ndarray
     evap: jnp.ndarray
     runoff: jnp.ndarray
     ice_fw: jnp.ndarray
     restoring: jnp.ndarray = None  # type: ignore[assignment]
+    ice_mass_rate: jnp.ndarray | None = None
 
 
 class NemoRunoffSurface(NamedTuple):
@@ -446,6 +451,55 @@ def normalize_freshwater_net(
     num, den = _global_weighted_sums(F_fw, jnp.ones_like(w), w, owned_mask=owned_mask)
     F_mean = num / jnp.maximum(den, 1.0e-10)
     return F_fw - F_mean * mask
+
+
+def remove_global_water_mean(F_eta, fw, rho_0: float, normalize, closure: str):
+    """``normalize_freshwater``: ``F_eta`` [m/s] minus the area mean of the water
+    that ocean AND ice receive together.
+
+    ``virtual_salt_flux`` keeps the mean of its own salt flux
+    (:func:`normalized_virtual_salt_flux`): ice water in, restoring out (#3434).
+    All below is for ``real_freshwater``.
+
+    This is NEMO 5.0.1 with ``nn_fwb = 1`` and the shipped ``nn_fwb_voltype = 1``.
+    ``src/OCE/SBC/sbcmod.F90:513`` and ``:515``, in this order::
+
+        IF( ln_ssr         )   CALL sbc_ssr( kt )                        ! add SST/SSS damping term
+
+        IF( nn_fwb    /= 0 )   CALL sbc_fwb( kt, nn_fwb, nn_fsbc, Kmm )  ! control the freshwater budget
+
+    ``src/OCE/SBC/sbcfwb.F90:234-238``::
+
+                                   zemp(A2D(0)) =                emp(A2D(0))
+        IF( ln_rnf )               zemp(A2D(0)) = zemp(A2D(0)) - rnf(A2D(0))
+        IF( ln_isf )               zemp(A2D(0)) = zemp(A2D(0)) - fwfisf_cav(A2D(0)) - fwfisf_par(A2D(0))
+        IF(  nn_fwb_voltype == 1 ) zemp(A2D(0)) = zemp(A2D(0)) - snwice_fmass(A2D(0))
+        emp_corr = emp_ext - glob_2Dsum( 'sbcfwb', e1e2t(A2D(0)) * zemp(A2D(0)), cdelay = 'fwb1') / area
+
+    ICE OUT OF THE MEAN.  ``emp`` (positive out of the ocean) holds the exchange
+    with the ice (``iceupdate.F90:178``) and ``snwice_fmass`` the growth of ice,
+    snow and ponds (``:191-193``).  Water that freezes cancels, and the sea level falls by the
+    mass the ice gains.
+
+    RESTORING IN THE MEAN.  An earlier version (2821822937) kept it out, from
+    ``sbcssr.F90:137``, ``emp(ji,jj) = emp(ji,jj) + erp(ji,jj)``.  That line shows
+    only that the restoring enters ``emp``; ``sbc_fwb`` runs after it and takes the
+    mean of that same ``emp``.  The earlier version protected a restoring that also
+    acts on the global mean.  NEMO's ``nn_fwb = 1`` gives that up on purpose:
+    ocean plus ice keep their volume at each time step, so the restoring only
+    moves water from one place to another.
+
+    Without ``fw.ice_mass_rate`` the ocean alone is balanced.  ``normalize``
+    removes the area mean of its argument (the core's own reduction).
+    """
+    if closure == "real_freshwater":
+        extra, sign = getattr(fw, "ice_mass_rate", None), 1.0
+    else:
+        extra, sign = getattr(fw, "restoring", None), -1.0
+    if extra is None:
+        return normalize(F_eta)
+    extra = sign * jnp.asarray(extra) / rho_0
+    return normalize(F_eta + extra) - extra
 
 
 _DEN_FLOOR = 1.0e-10   # empty-domain denominator floor [shared by both means]
