@@ -254,6 +254,32 @@ def area_weighted_afcrps(
     return jnp.mean(crps * w) * n_lat / jnp.sum(weights)
 
 
+def energy_score(obs_distance: jnp.ndarray, pairwise: jnp.ndarray) -> jnp.ndarray:
+    """Energy score of a finite ensemble from precomputed distances (Gneiting & Raftery 2007).
+
+    ``ES = mean_m ||x_m - y|| - sum_{m != m'} ||x_m - x_m'|| / (2 M (M - 1))`` with the
+    unbiased (fair) pair term.  The caller builds the vector norm, so the score is
+    multivariate over whatever that norm spans (fields, levels, wavenumbers).
+
+    Parameters
+    ----------
+    obs_distance : array, shape (n_members, ...)
+        Member-to-truth distances.
+    pairwise : array, shape (n_members, n_members, ...)
+        Member-to-member distances, zero on the diagonal.
+
+    Returns
+    -------
+    array, shape (...)
+        The energy score per remaining dimension (e.g. per column or lead).
+    """
+    n_members = obs_distance.shape[0]
+    if n_members < 2:
+        raise ValueError("energy_score requires at least two ensemble members")
+    return (jnp.mean(obs_distance, axis=0)
+            - jnp.sum(pairwise, axis=(0, 1)) / (2.0 * n_members * (n_members - 1)))
+
+
 def spectral_loss(
     pred_hat: jnp.ndarray,
     target_hat: jnp.ndarray,
