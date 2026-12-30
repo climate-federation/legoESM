@@ -105,7 +105,8 @@ smoothing - differentiability cannot be traded off!"*
   function whose sharpness/width is a config field; the hard limit is
   reachable only by setting that field, never as the default.
 - **A smooth form must give a useful gradient for a change of realistic size,
-  not only a finite one** (owner, 2026-12-30). Check it against finite
+  not only a finite one** (vote of codex, GLM and Claude at the owner's
+  request, 2026-12-30). Check it against finite
   differences of realistic size (e.g. 0.1 K, a parameter by 10 %) before
   proposing it. Example: the smooth parcel exit of CLUBB (#3374) was exact for
   1e-7 K, but at 0.1 K its median error rose from 0.16 to 2.5.
