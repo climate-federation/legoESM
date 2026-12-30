@@ -6370,6 +6370,7 @@ class LatLonCGridOceanModel:
                 "or implicit_vmix_dzw_slot=False to keep the midpoint slot.")
 
         if (config.implicit_vmix_dzw_slot and config.gm_redi is not None
+                and config.gm_redi.implicit_K33
                 and config.gm_redi.slope_scheme == "nemo_iso_lap"):
             raise ValueError(
                 "implicit_vmix_dzw_slot=True does not go with slope_scheme='nemo_iso_lap': "
