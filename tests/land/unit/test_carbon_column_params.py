@@ -20,13 +20,15 @@ FIELDS = (
     'tor_som_passive', 'Q10_het_exp', 'moisture_factor', 'LCMA', 'Bday',
     'Fday', 'clab_release_period', 'leaf_fall_period',
 )
+# They act instead of f_fol and f_lab where the share of the leaves follows the leaf area.
+BY_LEAF_AREA = ('half_share_lai', 'reserve_share')
 NCOL = 3
 DT = 3600.0
 
 
 def test_every_field_offered_per_column_is_tested_here():
     # The two leaf traits act in the canopy, not in the carbon step: test_leaf_trait_scales.py.
-    assert set(PER_COLUMN_FIELDS) == {*FIELDS, 'leaf_capacity_scale', 'stomatal_slope_scale'}
+    assert set(PER_COLUMN_FIELDS) == {*FIELDS, *BY_LEAF_AREA, 'leaf_capacity_scale', 'stomatal_slope_scale'}
 
 
 def column_values(name):
@@ -130,10 +132,10 @@ def test_heterogeneous_budget():
           f'scalar_column_max_scaled_error={np.max(column_error)}', flush=True)
 
 
-@pytest.mark.parametrize('name', FIELDS)
-def test_active_parameter_gradient(name):
+@pytest.mark.parametrize('name, allocation', [(n, 'fixed') for n in FIELDS] + [(n, 'by_leaf_area') for n in (*BY_LEAF_AREA, 'LCMA', 'f_root')])
+def test_active_parameter_gradient(name, allocation):
     """Both AD modes, default x64 check_grads tolerance, every column active."""
-    cfg = CarbonConfig(scheme='differland')
+    cfg = CarbonConfig(scheme='differland', leaf_allocation=allocation)
     state = _make_carbon_state((NCOL,))
     values = column_values(name)
     # Put all columns near a seasonal pulse, rather than in Gaussian tails.
@@ -160,10 +162,10 @@ def test_active_parameter_gradient(name):
     print(f'GRAD parameter={name} max_abs_per_input_column={norm}', flush=True)
 
 
-@pytest.mark.parametrize('kind', ['numpy', 'jax'])
-def test_concrete_target_arrays(kind):
-    cfg = CarbonConfig(scheme='differland')
-    values = {n: column_values(n) for n in FIELDS}
+@pytest.mark.parametrize('kind, allocation', [('numpy', 'fixed'), ('jax', 'fixed'), ('jax', 'by_leaf_area')])
+def test_concrete_target_arrays(kind, allocation):
+    cfg = CarbonConfig(scheme='differland', leaf_allocation=allocation)
+    values = {n: column_values(n) for n in FIELDS + BY_LEAF_AREA}
     if kind == 'numpy':
         values = {n: np.asarray(v) for n, v in values.items()}
     state = _make_carbon_state((NCOL,))

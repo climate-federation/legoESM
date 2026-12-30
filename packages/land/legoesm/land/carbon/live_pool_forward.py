@@ -214,6 +214,8 @@ def compute_live_pools(npp_annual, is_woody, is_evergreen, config):
     (C_fol, C_root, C_wood) : each array (n_arch,) [gC/m2]
         Annual-mean equilibrium live-pool carbon, differentiable in the config leaves.
     """
+    if config.leaf_allocation != "fixed":
+        raise ValueError(f"the closed form knows fixed shares of the leaves only, not leaf_allocation={config.leaf_allocation!r}")
     npp = jnp.asarray(npp_annual)
     woody = jnp.asarray(is_woody)
     evergreen = jnp.asarray(is_evergreen)
