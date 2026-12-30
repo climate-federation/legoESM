@@ -82,6 +82,8 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 
+from legoesm.core.smooth import max_rel
+
 # Fixed hydraulic-fit coefficients (not tunable).
 _GAMMA_VAL_OFFSET = 0.75   # macroscopic capillary gamma offset
 _B0_LOG10_COEFF = 0.1      # Campbell b-exponent log10 slope
@@ -212,6 +214,33 @@ def clapp_hornberger_C(theta: jnp.ndarray, config: SoilHydraulicsConfig) -> jnp.
     """Specific moisture capacity dtheta/dpsi."""
     Se = jnp.clip(theta / config.theta_sat, 1e-6, 1.0)
     return -config.theta_sat / (config.b_ch * config.psi_sat) * Se ** (config.b_ch + 1.0)
+
+
+# --- pores beside ice (CLM5 SoilHydrologyMod) ---
+ICE_FREE_PORES_MIN = 0.01
+_DRIEST_LIQUID_PSI_M = -1.0e5         # CLM5's smpmin: water held tighter does not freeze
+
+
+def least_liquid(config: SoilHydraulicsConfig):
+    """Water [m3/m3] that stays liquid at any temperature of a soil."""
+    return clapp_hornberger_theta(jnp.asarray(_DRIEST_LIQUID_PSI_M), config)
+
+
+def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: float):
+    """The curves of the LIQUID water in the pores that ``ice_volume`` (volume of ice per volume of
+    soil, fixed in the step) leaves.  Suction and conductivity follow the liquid's share of ALL
+    pores, as in CLM5 (SoilWaterMovementMod compute_hydraulic_properties): the same
+    Clapp-Hornberger soil with smaller pores.  At least 1 % of the soil stays open, and what
+    liquid holds at -1e5 m.  ``smoothing``: relative width of that floor (0 = hard)."""
+    if config.retention_curve != "clapp_hornberger":
+        raise ValueError("hydraulics_beside_ice: only for retention_curve='clapp_hornberger', got "
+                         f"{config.retention_curve!r}")
+    pores = max_rel(config.theta_sat - ice_volume,
+                    jnp.maximum(least_liquid(config), ICE_FREE_PORES_MIN), smoothing)
+    share = pores / config.theta_sat
+    drier = share ** config.b_ch
+    return config._replace(theta_sat=pores, psi_sat=config.psi_sat / drier,
+                           K_sat=config.K_sat * share ** (2.0 * config.b_ch + 3.0), S_s=config.S_s * drier)
 
 
 # ==========================================================================

@@ -36,7 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
-from legoesm.core.smooth import smooth_max_c1, smooth_min_c1
+from legoesm.core.smooth import positive_part_c1, smooth_max_c1, smooth_min_c1
 from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.land.carbon.carbon_cycle import step_carbon
 from legoesm.land.carbon.config import CarbonState
@@ -58,7 +58,14 @@ from legoesm.land.snow_column import (
     total_water,
 )
 from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
-from legoesm.land.soil_hydraulics import hydraulic_conductivity, psi_from_theta, theta_from_psi
+from legoesm.land.soil_hydraulics import (
+    hydraulic_conductivity,
+    ICE_FREE_PORES_MIN,
+    hydraulics_beside_ice,
+    least_liquid,
+    psi_from_theta,
+    theta_from_psi,
+)
 from legoesm.land.soil_thermal import (
     add_moved_water_heat,
     liquid_water_content,
@@ -2161,9 +2168,6 @@ def _step_multilayer_land_impl(
     # At start-of-step T and water, held for the step.  Off -> original Richards path.
     _log_imped = (soil_ice_log_impedance(T_soil, theta, config)
                   if config.thermal.enable_freeze_thaw else None)
-    _log_liquid = (soil_log_liquid_conduction(T_soil, theta, config)
-                   if config.thermal.enable_freeze_thaw
-                   and config.thermal.supercooled is not None else None)
 
     # --- Richards equation (+ coupled surface ponding cell, #671) ---
     _pond, _richards = state.surface_water, config.richards
@@ -2178,14 +2182,31 @@ def _step_multilayer_land_impl(
             land_params.saturated_area, land_params.topographic_slope_deg, _w_ground_snow, dt,
             config.surface_water_smoothing)
         _pond, _richards = jnp.zeros_like(_store), _richards._replace(pond_max=jnp.inf)
+    _ice = None
+    if config.thermal.enable_freeze_thaw and config.thermal.supercooled is not None:
+        # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
+        # Evaporation takes ice in the share it has of the top layer's water.
+        _liquid = jnp.minimum(theta, jnp.maximum(
+            liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
+        _drawn = -flux_top * dt / (jnp.maximum(theta[:, 0], 1e-6) * dz[0])   # share of the layer's water
+        _from_ice = (theta - _liquid)[:, 0] * jnp.minimum(positive_part_c1(
+            _drawn, 1.0 / (_DRAW_ONSET * _richards.ice_smoothing) if _richards.ice_smoothing else jnp.inf), 1.0)
+        _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
+        _ice_volume = _ice * (constants.rho_water / constants.rho_ice)
+        psi, theta_moves = psi_from_theta(_liquid, hydraulics_beside_ice(
+            config.hydraulics, _ice_volume, _richards.ice_smoothing)), _liquid
     richards_out = solve_richards(
-        psi, theta, grid,
+        psi, theta if _ice is None else theta_moves, grid,
         config.hydraulics, _richards,
-        flux_top, sink, dt,
+        flux_top if _ice is None else flux_top + _from_ice * dz[0] / dt, sink, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
-        log_liquid_conduction=_log_liquid,
+        ice_volume=None if _ice is None else _ice_volume,
     )
+    if _ice is not None:
+        _wet = richards_out.theta_new + _ice
+        richards_out = richards_out._replace(
+            theta_new=_wet, psi_new=psi_from_theta(_wet, config.hydraulics))
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
         flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
@@ -3048,7 +3069,6 @@ _DRY_LAYER_DEPTH_M = 0.02
 # Matric potential of air-dry soil in CLM5's dry surface layer [m].
 _AIR_DRY_PSI_M = -1.0e4
 # Floor of the ice-free pore space there [-].
-_ICE_FREE_PORES_MIN = 0.01
 
 
 def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
@@ -3072,7 +3092,7 @@ def dry_layer_evap_resistance(theta, theta_liq, T_soil, grid, hydraulics,
     ice = (top(theta) - liquid) * constants.rho_water / constants.rho_ice
     return soil_resistance_sl14(
         liquid * _DRY_LAYER_DEPTH_M * constants.rho_water, _DRY_LAYER_DEPTH_M,
-        smooth_max_c1(pores - ice, _ICE_FREE_PORES_MIN, width["w_num"]), pores,
+        smooth_max_c1(pores - ice, ICE_FREE_PORES_MIN, width["w_num"]), pores,
         top(theta_from_psi(jnp.full_like(theta, _AIR_DRY_PSI_M), hydraulics)),
         top(hydraulics.b_ch), top(T_soil), **width)[1]
 
@@ -3098,23 +3118,7 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
-def soil_log_liquid_conduction(
-    T_soil: jnp.ndarray,
-    theta: jnp.ndarray,
-    config: MultiLayerLandConfig,
-) -> jnp.ndarray:
-    """ln(K of the liquid water alone / K of all water) per layer of frozen soil.
-
-    ``(2 b + 3) ln(theta_liq / theta)`` after Clapp and Hornberger, as CLM5
-    (SoilWaterMovementMod.F90), where ice does not count as water that conducts.
-    KNOWN DIFFERENCES: CLM5 takes the suction from the liquid alone too, which draws
-    water towards freezing soil; here the suction is that of all water.  Between layers
-    CLM5 takes K at the mean saturation, the solver here the geometric mean of both K.
-    The ratio is that of the start of the step, as the ice is in CLM5.
-    """
-    liq, _ = liquid_water_content(T_soil, theta, config.thermal)
-    return ((2.0 * config.hydraulics.b_ch + 3.0)
-            * jnp.log(jnp.maximum(liq, 1e-6) / jnp.maximum(theta, 1e-6)))
+_DRAW_ONSET = 1e-3      # numerics: band of the onset of evaporation out of ice, per ice_smoothing
 
 
 def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
