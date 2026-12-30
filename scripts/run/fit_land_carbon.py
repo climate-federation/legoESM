@@ -7,10 +7,10 @@ network by one Adam step. No observation drives the model, so the fitted model c
 
 An hourly update takes a graphics card two hours, too long for the some hundred that tell the plant
 types apart. So the network is fitted in daily steps first (``steps: daily``, seconds per update on a
-few processor cores): the carbon pools alone, with photosynthesis scaled from an hourly run
-(``legoesm.land.carbon.daily_year``), against all streams but evaporation and water storage. An hourly
-run with the result shows how good that was and drives the next daily fit. A few hourly updates with
-all streams, begun from the daily fit's network (``start_network``), come last.
+few processor cores): the carbon pools alone, with photosynthesis, evaporation and water storage of an
+hourly run, scaled as leaves and stomata change them (``legoesm.land.carbon.daily_year``). An hourly
+run with the result shows how good that was and drives the next daily fit. Hourly updates can begin from
+the daily fit's network (``start_network``).
 
 Observed, as monthly means (``COMPARED``): leaf area, live biomass, fluorescence, photosynthesis and
 evaporation at flux towers, and changes of water storage. Each counts as a share of its variance,
@@ -79,8 +79,8 @@ from legoesm.land.boundary_data import (
     apply_canopy_updater, cover_fracs, dominant_pft_index, glacier_mask, precompute_canopy_updater, slice_canopy_updater,
 )
 from legoesm.land.canopy.plant_hydraulics import LEAF_AREA_PER_CARBON, LEAF_LIFE_YEARS
-from legoesm.land.carbon.config import CarbonConfig, __param_spec__
-from legoesm.land.carbon.daily_year import daily_year, leaf_crowding, potential_photosynthesis
+from legoesm.land.carbon.config import CarbonConfig, PER_COLUMN_FIELDS, __param_spec__
+from legoesm.land.carbon.daily_year import WaterRuns, daily_year, leaf_crowding, potential_photosynthesis, water_of_year, water_runs
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon.global_init import with_fitted_parameters
 from legoesm.land.forcing import cru_jra, load_annual_co2, load_burned_area, load_dead_trees, solar, stage_forcing
@@ -280,6 +280,7 @@ class DailyBatch(NamedTuple):
     light: jax.Array                     # share of the day with the sun up
     temperature: jax.Array               # of the ground in the light and in the dark [K], (day, 2, place-years)
     precipitation: jax.Array             # [kg/m2/s]
+    water: WaterRuns                     # evaporation and water storage in hourly runs, (month, place-years)
     crowding: jax.Array                  # what leaves take from each other besides light, (month, place-years)
     carbon: Any                          # CarbonConfig
     lat: jax.Array
@@ -293,13 +294,14 @@ def with_first_pools(carbon, values):
 
 
 def forward_days(values, batch, start):
-    """:func:`forward_year` for the carbon pools alone: no evaporation, no water, and no hour that could stay unsolved."""
+    """:func:`forward_year` for the carbon pools alone, with the water of hourly runs, and no hour that could stay unsolved."""
     config, carbon, n = batch.carbon._replace(**values['parameters']), with_first_pools(start[1], values), len(batch.lat)
     (leaf, gpp, _), end = daily_year(carbon, config, batch.potential, batch.crowding, batch.light, batch.temperature, batch.precipitation, batch.lat, batch.burned_area)
-    monthly = dict(LAI=observations.lai_grid_mean(leaf, config.LCMA, batch.cover), GPP=gpp,
+    evaporation, storage = water_of_year(batch.water, leaf / config.LCMA, config.stomatal_slope_scale)
+    monthly = dict(LAI=observations.lai_grid_mean(leaf, config.LCMA, batch.cover), GPP=gpp, ET=evaporation, TWS=storage,
                    biomass=wood_at_rest(carbon.C_wood, end.C_wood, config.tor_wood, DAYS_PER_YEAR, batch.harvest)[None])
     never = jnp.zeros(n)
-    return monthly, dict(failed=bad_places((leaf.T, gpp.T, end), n) + never, unsolved=never, undone=never), (None, end)
+    return monthly, dict(failed=bad_places((leaf.T, gpp.T, evaporation.T, storage.T, end), n) + never, unsolved=never, undone=never), (None, end)
 
 
 def forward_year(values, batch, start):
@@ -357,7 +359,6 @@ def forward_year(values, batch, start):
 # Observed stream (of ``load_driver_month``) -> what the model has for it.  The configuration says which ones the
 # fit uses, with what weight; the others are only scored.
 COMPARED = {'LAI': 'LAI', 'biomass': 'biomass', 'TROPOMI': 'GPP', 'gpp_fluxnet': 'GPP', 'et_fluxnet': 'ET', 'GRACE': 'TWS', 'ET': 'ET'}
-DAILY = {'LAI', 'GPP', 'biomass'}          # what :func:`forward_days` gives
 TOWERS = ('gpp_fluxnet', 'et_fluxnet')
 STORAGE_TREND = 10.                      # [mm/year]
 STORAGE_MONTHS = 6                       # of a year that must be seen, on average and in the year itself
@@ -366,6 +367,7 @@ MOST_RAIN = 1500.                        # [mm/year]
 MOST_ICE = .01                           # share of glaciers in the column or in one next to it
 LEAST_WARMTH = 5.                        # mean temperature of the year, and of a month that counts as warm [deg C]
 LEAST_RAIN = .05                         # [mm/day], so that a month without any has a logarithm
+SAME_LEAVES = .01                        # leaf area that two hourly runs which were given the same may differ by (5e-4 found: it is set once a day)
 MOST_NEEDLES = .3                        # share of evergreen conifers in the column above which leaf area counts only
 NEEDLE_WARMTH = 10.                      # in months warmer than this [deg C]
 
@@ -657,23 +659,51 @@ class DailyExperiment(Experiment):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
         return np.asarray(leaf_crowding(gpp, leaves(lai, self.cover), gpp_dense, leaves(lai_dense, self.cover)))
 
-    def forcing(self, year, places):
-        """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
-        (gpp, lai, light, warmth, in_light, rain), source = self.run_means(
-            'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
+    def parameters_of(self, source, year):
+        """The carbon configuration of the hourly run with the settings ``source``; the fit reads only its leaf traits, so the leaves may have had either rule."""
         file, _, stamp = source['carbon_parameters'].rpartition(' md5 ')
         used = CarbonConfig(leaf_allocation=source.get('leaf_allocation', 'fixed'))      # older runs do not name it: their leaves had a fixed share
-        if file:                                               # only its two leaf traits are used: a run of either kind will do
+        if file:
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
+        return used
+
+    def water(self, year, places):
+        """Evaporation and water storage of ``year`` in the run that gives the potential, and what more leaves (``leaf_area_runs``)
+        and another stomatal slope (``stomata_run``) did to them."""
+        runs, weather, settings, others, foliage = [], [], [], [], []
+        for folder in (None, *self.cfg['leaf_area_runs'], self.cfg['stomata_run']):
+            (evaporation, storage, lai, *air), source = self.run_means('monthly', year, 'ET', 'water_storage', 'LAI', 'T_air', 'precip', folder=folder)
+            used = self.parameters_of(source, year)
+            slope = np.broadcast_to(used.stomatal_slope_scale, self.n)
+            runs.append((evaporation[:, places], storage[:, places], leaves(lai, self.cover)[:, places], slope[places]))
+            weather.append(air)
+            settings.append({k: v for k, v in source.items() if k != 'carbon_parameters'})
+            others.append(air + [getattr(used, k) for k in PER_COLUMN_FIELDS if k != 'stomatal_slope_scale'])
+            foliage.append(lai[:, places])
+        run, once, dense, wide = runs
+        if not all(np.allclose(a, b, rtol=1e-5, atol=0., equal_nan=True) for a, b in zip(weather[0], weather[1], strict=True)):
+            raise ValueError(f'restart_dir: its run had other weather in {year} than those of leaf_area_runs')
+        if (settings[3] != settings[1] or not all(np.array_equal(a, b, equal_nan=True) for a, b in zip(others[3], others[1], strict=True))
+                or not np.allclose(foliage[3], foliage[1], rtol=0., atol=SAME_LEAVES) or not np.all(wide[3] > once[3])):
+            raise ValueError(f'stomata_run: it must differ from the first of leaf_area_runs in a larger stomatal slope alone in {year}')
+        if not all(np.isfinite(a).all() for r in runs for a in r):
+            raise ValueError(f'evaporation, water storage and leaf area of every place in {year} are needed from each hourly run')
+        return jax.tree.map(np.asarray, water_runs(run, once, dense, wide))
+
+    def forcing(self, year, places):
+        """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation; and :meth:`water`."""
+        (gpp, lai, light, warmth, in_light, rain), source = self.run_means(
+            'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
+        used = self.parameters_of(source, year)
         crowding = np.repeat(self.crowding, observations.DAYS_IN_MONTH, axis=0)
         potential = potential_photosynthesis(gpp, leaves(lai, self.cover), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
         light, warmth, in_light = (a[:, places] for a in (light, warmth, in_light))
         part = lambda total, share: np.where(share > 0., total / np.where(share > 0., share, 1.), warmth)
         kelvin = lambda factor: self.model.carbon.T_ref_ra + np.log(factor) / self.model.carbon.Q10_exp
         ground = np.stack([kelvin(part(in_light, light)), kelvin(part(warmth - in_light, 1. - light))], axis=1)
-        return np.asarray(potential)[:, places], light, ground, rain[:, places]
+        return np.asarray(potential)[:, places], light, ground, rain[:, places], self.water(year, places)
 
     def january(self, year, places):
         ((_, carbon), _) = super().january(year, places)
@@ -681,7 +711,7 @@ class DailyExperiment(Experiment):
 
     def batch(self, years, forcings, places, frozen_fraction):
         index = np.tile(places, len(years))
-        return DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), self.crowding[:, index], select_places(self.model.carbon, index, self.n),
+        return DailyBatch(*jax.tree.map(lambda *a: np.concatenate(a, axis=-1), *forcings), self.crowding[:, index], select_places(self.model.carbon, index, self.n),
                           self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
 
 
@@ -736,7 +766,7 @@ def identity(cfg):
              *([cfg['start_network']] if cfg['start_network'] else []),
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in start_years(cfg)),
              *(run_file(folder, tape, y) for y in range(cfg['first_year'], cfg['held_out_from'])
-               for folder, tape in ((cfg['restart_dir'], 'monthly'), *([(cfg['restart_dir'], 'daily'), *((r, 'monthly') for r in cfg['leaf_area_runs'])] if cfg['steps'] == 'daily' else []))),
+               for folder, tape in ((cfg['restart_dir'], 'monthly'), *([(cfg['restart_dir'], 'daily'), *((r, 'monthly') for r in (*cfg['leaf_area_runs'], cfg['stomata_run']))] if cfg['steps'] == 'daily' else []))),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
     total = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode())
     for f in map(Path, files):
@@ -953,7 +983,7 @@ def evaluate(cfg, out, stop_at=np.inf):
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'leaf_area_runs', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'leaf_area_runs', 'stomata_run', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
         'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 
@@ -966,8 +996,6 @@ def load_fit_config(path):
         raise ValueError(f'streams must be among {sorted(COMPARED)}')
     if cfg['steps'] not in STEPS:
         raise ValueError(f'steps must be one of {sorted(STEPS)}')
-    if cfg['steps'] == 'daily' and not {COMPARED[k] for k in cfg['streams']} <= DAILY:
-        raise ValueError(f'daily steps give only {sorted(DAILY)}: evaporation and water storage need the hourly model')
     if not 1 <= cfg['series'] <= cfg['held_out_from'] - cfg['first_year']:
         raise ValueError('series must be between 1 and the number of training years')
     if cfg['steps'] == 'daily' and cfg['series'] != 1:

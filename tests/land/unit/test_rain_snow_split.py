@@ -72,14 +72,14 @@ def test_as_delivered_by_default_and_unknown_refused():
         resort_precipitation(f, cfg._replace(rain_snow_split="clm4"))
 
 
-@pytest.mark.parametrize("max_iters", [60, 1])
-def test_the_step_takes_the_sorted_snow_and_gives_the_fusion_heat_to_the_air(max_iters):
+@pytest.mark.parametrize("max_iters, heat_of", [(60, "shared"), (1, "shared"), (1, "own")])
+def test_the_step_takes_the_sorted_snow_and_gives_the_fusion_heat_to_the_air(max_iters, heat_of):
     """Spruce at 0.5 K with little snow in its rain, bare ground at 1.5 K, and a column whose
     wind is broken (held).  The step is that with the sorted snow as forcing, and the air gets
     the heat of fusion of the change on top: nothing else differs.  So the budgets of the step
     (test_plant_types.py: solved, fallback) hold here too.  With one iteration the canopies are
     not solved and take the fallback."""
-    on = _snowy(2)._replace(rain_snow_split="clm5")
+    on = _snowy(2)._replace(rain_snow_split="clm5", snow_ground_heat=heat_of)
     on = on._replace(surface_scheme=on.surface_scheme._replace(max_iters=max_iters))
     lp = _lp(2, _surface(({_SPRUCE: 1.0}, {_BARE: 1.0}, {_BARE: 1.0})))
     s = seed_snow_layers(_start(on, 272.0, snow=20.0), on)

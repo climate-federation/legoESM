@@ -458,8 +458,7 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     assert cfg['held_out_from'] == 2020 and cfg['series'] == 5
     assert set(cfg['streams']) == set(T.COMPARED) - {'ET'}                       # the GLEAM product is for scores only
     daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
-    assert set(daily['streams']) == {'LAI', 'biomass', 'TROPOMI', 'gpp_fluxnet'}
-    differ = {'steps', 'streams', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
+    differ = {'steps', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
     assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
     for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
@@ -760,7 +759,7 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc',
-             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc')
+             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc', 'wide/lmip_biophys.monthly.2001.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -771,13 +770,24 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
                harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002,
-               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')])
+               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')], stomata_run=str(tmp_path / 'wide'))
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')
         seen.append(T.identity(cfg).tobytes())
     assert len(set(seen)) == len(names) + 1
     assert T.identity(cfg).tobytes() == seen[-1]
+
+
+def monthly_file(folder, year, parameters, rule={}, **fields):
+    """Monthly means of a run with the file ``parameters`` on the grid of two by four columns, in the same weather whatever the run."""
+    import hashlib
+    import xarray as xr
+    fields = dict(T_air=np.full((12, 8), 270. + year - 2000), precip=np.full((12, 8), 2e-5)) | fields
+    xr.Dataset({k: (('time', 'lat', 'lon'), v.reshape(12, 2, 4)) for k, v in fields.items()} | dict(n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
+               coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+               attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f'{parameters} md5 {hashlib.md5(parameters.read_bytes()).hexdigest()}', **rule)
+               ).to_netcdf(folder / f'lmip_biophys.monthly.{year}.nc')
 
 
 def daily_world(tmp_path, share='half_share_lai'):
@@ -801,12 +811,23 @@ def daily_world(tmp_path, share='half_share_lai'):
     light = np.full(shape, .6)
     light[0, 0, 1], light[1, 0, 1] = 0., 1.                                  # a day without sun and one without night
     stamp = hashlib.md5((tmp_path / 'run.npz').read_bytes()).hexdigest()
+    rule = {} if share == 'f_fol' else dict(leaf_allocation='by_leaf_area')
     for year in (2002, 2001):
         run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
                    respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
         xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()} | dict(n_steps=('time', np.full(365, 24.))), coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
                    attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}",
-                              **({} if share == 'f_fol' else dict(leaf_allocation='by_leaf_area')))).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
+                              **rule)).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
+    # Water of the same run and of three others: few leaves, more leaves, few leaves with a larger stomatal slope.
+    few = rng.uniform(.5, 2., (12, 8)) * ex.cover
+    for folder, lai, slope in (('.', 1.3 * few, None), ('few', few, 1.), ('more', 2 * few, 1.), ('wide', few, 1.5)):
+        (tmp_path / folder).mkdir(exist_ok=True)
+        file = tmp_path / folder / ('run.npz' if slope is None else 'fit.npz')
+        if slope is not None:
+            np.savez(file, place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.full(5, 1.1), stomatal_slope_scale=slope * np.linspace(.8, 1.2, 5))
+        for year in (2001, 2002):
+            monthly_file(tmp_path / folder, year, file, rule=rule if folder == '.' else {}, LAI=lai, ET=rng.uniform(1., 3., (12, 8)), water_storage=rng.uniform(400., 500., (12, 8)))
+    ex.cfg |= dict(leaf_area_runs=[str(tmp_path / 'few'), str(tmp_path / 'more')], stomata_run=str(tmp_path / 'wide'))
     pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
@@ -815,7 +836,7 @@ def daily_world(tmp_path, share='half_share_lai'):
 def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path, share):
     import xarray as xr
     ex, place, run, _ = daily_world(tmp_path, share)
-    potential, light, ground, rain = ex.forcing(2001, place)
+    potential, light, ground, rain, _ = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
     absorbed, crowding = -np.expm1(-.5 * run['LAI']), np.repeat(ex.crowding[:, place], T.observations.DAYS_IN_MONTH, axis=0)
     np.testing.assert_allclose(potential * absorbed / (1 + crowding * absorbed) * capacity ** .65 * slope ** .08, run['GPP'], rtol=1e-6)
@@ -834,6 +855,46 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     ex.lon = ex.lon[::-1]
     with pytest.raises(ValueError, match='on the grid of the fit'):
         ex.forcing(2001, place)
+
+
+def test_evaporation_and_water_storage_answer_leaves_and_stomata_as_in_the_hourly_runs(tmp_path):
+    import xarray as xr
+    ex, place = daily_world(tmp_path)[:2]
+    run, few, more, wide = ({k: v[:, place] for k, v in zip(('ET', 'water_storage', 'LAI'), ex.run_means('monthly', 2002, 'ET', 'water_storage', 'LAI', folder=f)[0])}
+                            for f in (None, *ex.cfg['leaf_area_runs'], ex.cfg['stomata_run']))
+    slope = np.linspace(1.3, .7, 5)                                          # of the run that gives the potential
+    def moved(lai, slope):
+        return T.water_of_year(ex.water(2002, place), jnp.asarray(lai), jnp.asarray(slope))
+    for a, b in zip(moved(run['LAI'], slope), (run['ET'], run['water_storage']), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-12)
+    ex.cfg['restart_dir'] = ex.cfg['leaf_area_runs'][0]                      # exact at the three runs that tell the answers
+    plants = np.arange(5) != 3                                               # the fourth place has no plants: nothing answers leaves
+    for lai, factor, want in ((more['LAI'], 1., more), (few['LAI'], 1.5, wide)):
+        for a, k in zip(moved(lai, factor * np.linspace(.8, 1.2, 5)), ('ET', 'water_storage'), strict=True):
+            np.testing.assert_allclose(np.asarray(a)[:, plants], want[k][:, plants], rtol=1e-12)
+            assert np.all(np.isfinite(a))
+    path = tmp_path / 'wide/lmip_biophys.monthly.2002.nc'
+    whole = xr.load_dataset(path)
+    for other in (whole.assign_attrs(burned_area='none'), whole.assign(T_air=whole.T_air + 1.), whole.assign(LAI=1.1 * whole.LAI)):
+        other.to_netcdf(path)
+        with pytest.raises(ValueError, match='larger stomatal slope alone in 2002'):
+            ex.water(2002, place)
+    whole.assign(ET=whole.ET.where((whole.lat > 0) | (whole.lon != 90.))).to_netcdf(path)
+    with pytest.raises(ValueError, match='of every place in 2002 are needed'):
+        ex.water(2002, place)
+    for name, factor in (('leaf_capacity_scale', 1.01), ('stomatal_slope_scale', .5)):                               # another trait as well, or a smaller slope
+        with np.load(tmp_path / 'wide/fit.npz') as f:
+            fit = {**f, name: factor * f[name]}
+        np.savez(tmp_path / 'wide/other.npz', **fit)
+        monthly_file(tmp_path / 'wide', 2002, tmp_path / 'wide/other.npz', **{k: np.asarray(whole[k]).reshape(12, 8) for k in ('LAI', 'ET', 'water_storage')})
+        with pytest.raises(ValueError, match='larger stomatal slope alone in 2002'):
+            ex.water(2002, place)
+    path = tmp_path / 'lmip_biophys.monthly.2002.nc'
+    ex.cfg['restart_dir'] = str(tmp_path)
+    run = xr.load_dataset(path)
+    run.assign(precip=1.1 * run.precip).to_netcdf(path)
+    with pytest.raises(ValueError, match='restart_dir: its run had other weather in 2002'):
+        ex.water(2002, place)
 
 
 def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(tmp_path):
@@ -895,7 +956,7 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     values = dict(parameters={k: jnp.full(10, float(getattr(T.CarbonConfig(), k))) for k in T.PARAMETERS},
                   initial={k: jnp.where(jnp.arange(10) < 5, .2, 0.) for k in T.INITIAL_POOLS})
     monthly, shares, (state, end) = T.run_year(values, batch, start)
-    assert state is None and set(monthly) == T.DAILY and monthly['LAI'].shape == monthly['GPP'].shape == (12, 10) and monthly['biomass'].shape == (1, 10)
+    assert state is None and set(monthly) == set(T.COMPARED.values()) and monthly['LAI'].shape == monthly['GPP'].shape == (12, 10) and monthly['biomass'].shape == (1, 10)
     assert all(np.all(np.asarray(v) == 0) for v in shares.values())
     assert np.all(monthly['LAI'][0, [0, 1, 2, 4]] > monthly['LAI'][0, [5, 6, 7, 9]]) and np.all(np.asarray(monthly['LAI'])[:, [3, 8]] == 0)
     one = T.run_year(jax.tree.map(lambda v: v[5:], values), ex.batch([2002], [ex.forcing(2002, place)], place, None), jax.tree.map(lambda a: a[5:], start))
@@ -903,8 +964,9 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     config = T.CarbonConfig()
     before, after = start[1].C_wood[5:], end.C_wood[5:]
     np.testing.assert_allclose(monthly['biomass'][0, 5:], T.wood_at_rest(before, after, config.tor_wood, 365., .02), rtol=1e-12)
-    observed = dict(LAI=1.3 * monthly['LAI'], biomass=.8 * monthly['biomass'], TROPOMI=.05 * monthly['GPP'].at[:6].set(jnp.nan))
-    weight, light = {k: jnp.full(10, w) for k, w in dict(LAI=1., biomass=1e-7, TROPOMI=30.).items()}, jnp.full((12, 10), .06)
+    observed = dict(LAI=1.3 * monthly['LAI'], biomass=.8 * monthly['biomass'], TROPOMI=.05 * monthly['GPP'].at[:6].set(jnp.nan),
+                    et_fluxnet=1.1 * monthly['ET'], GRACE=.7 * (monthly['TWS'] - monthly['TWS'].mean(0)).at[3].set(jnp.nan))
+    weight, light = {k: jnp.full(10, w) for k, w in dict(LAI=1., biomass=1e-7, TROPOMI=30., et_fluxnet=1., GRACE=1e-3).items()}, jnp.full((12, 10), .06)
     # Two years in a row: the second begins where the first ended, and with those pools as they are.
     rows = [(batch, observed, weight, light), (ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
     misfit = eqx.filter_jit(T.misfit_in_a_row)
@@ -913,7 +975,8 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     assert all(e.shape == (2, 10) for e in each.values())
     second = T.run_year({**values, 'initial': {k: jnp.zeros(10) for k in T.INITIAL_POOLS}}, rows[1][0], (state, end))[2]
     np.testing.assert_allclose(ends[1][1].C_wood, second[1].C_wood, rtol=1e-12)
-    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'half_share_lai'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
+    assert all(e.min() > 0 for k, e in each.items() if k in ('et_fluxnet', 'GRACE'))
+    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'half_share_lai'), ('parameters', 'leaf_capacity_scale'), ('parameters', 'stomatal_slope_scale'), ('initial', 'C_fol')):
         moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023
         error = lambda h: float(misfit(moved(h), rows, start)[0])  # noqa: B023
         slope = T.misfit_gradient(values, rows, start)[1][group][name]

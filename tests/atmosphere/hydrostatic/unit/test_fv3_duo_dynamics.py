@@ -1489,7 +1489,9 @@ def test_wall_default_surface_is_frozen():
 # 2026-12-30: + land_plant_water_stress (land switch, default "soil" = as before).
 # 2026-12-30: + land_rain_snow_split (land switch, default "air" = as before); without it the
 # digest before (a9488055...).
-_WALL_SURFACE_SHA256 = "c60546d45696f616888941a3bc837d7f03c00ca356a7c3f6dd6c889cd4622687"
+# 2026-12-30: + land_snow_ground_heat (land switch, default "shared" = as before); without it
+# the digest before (c60546d4...).
+_WALL_SURFACE_SHA256 = "2357d4789790336713e574290c01c3eb78656811ebaaa70c1ac7307719b8f654"
 
 
 def test_wall_leaf_types_are_scalar():
