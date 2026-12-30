@@ -16699,21 +16699,20 @@ class LatLonCGridOceanModel:
         r, narrow = implicit_row_number(cfg, grid, dt)[rows], row_weight[rows] == 0.0
         T_lo, S_lo = tracer_remainder.remainders(state)
         eta, bathy, T, S = (q.data for q in (state.eta, state.H_bathy, state.T, state.S))
-        if T_lo is not None:
-            f64 = jnp.result_type(float)
-            eta, bathy, T, S = (q.astype(f64) for q in (eta, bathy, T, S))
-            if f64 == jnp.float64:
-                T, S = T + T_lo, S + S_lo
+        wide = T_lo is not None and jnp.result_type(float) == jnp.float64
+        if wide:
+            eta, bathy, T, S = (q.astype(jnp.float64) for q in (eta, bathy, T, S))
+            T, S = T + T_lo, S + S_lo
         wet = state.land_mask.data[..., None] * getattr(zc, "is_active", 1.0)
         h = wet * compute_layer_thickness(
             eta, bathy, zc, min_water_column_m=cfg.min_water_column_m)
         h_u = min_cell_to_uface(h) * state.u_mask.data[..., None]
         T_new, S_new = (q.at[rows].set(implicit_zonal_mixing(q[rows], h[rows], h_u[rows], r, narrow))
                         for q in (T, S))
-        if T_lo is None:
-            out = state._replace(T=state.T.replace(data=T_new), S=state.S.replace(data=S_new))
-        else:
+        if wide:
             out = tracer_remainder.step(state, T_new - T, S_new - S)
+        else:       # without 64 bits the remainders stay in their cells
+            out = state._replace(T=state.T.replace(data=T_new), S=state.S.replace(data=S_new))
         if not resolve_frictional_heating(cfg):
             return out
         depth = layer_depth(h, eta)

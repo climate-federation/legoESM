@@ -1170,10 +1170,10 @@ diagnostics; see "Known debt"):
   steps).  Since main's #3477 it filters the currents only, so water, heat and salt are
   not touched; in rows too narrow for the explicit lateral mixing the tracers mix along
   the row implicitly, in flux form.  The kinetic energy the filter takes is heat of
-  the row, and the implicit mixing pays for the water it lifts: heat plus mechanical
-  energy change by 5e-10 W/m2 in the same run.  What it changes within the step counts as
-  friction, 4e-6 W/m2 there (`.physics-validator/ocean_polar_filter/budget.py`,
-  `tests/ocean/unit/test_polar_filter_ocean.py`).  Over an uneven floor the filter keeps
+  the row: the filter at the end of the step alone changes heat plus mechanical energy
+  by 5e-10 W/m2 in the same run (`.physics-validator/ocean_polar_filter/budget.py`).
+  What it changes within the step counts as friction, and the implicit mixing pays for
+  the water it lifts (`tests/ocean/unit/test_polar_filter_ocean.py`).  Over an uneven floor the filter keeps
   the mean velocity of a row, not its transport, as a drag of the floor would.
   The lat-lon atmosphere's filter
   was conservative already (mass 3e-15, energy 1.5e-13 with waves cut at 120 s).

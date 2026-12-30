@@ -728,6 +728,26 @@ def test_implicit_mixing_moves_the_fp32_remainders_and_keeps_the_rows():
                 getattr(out, slot).data[~narrow], getattr(s, slot).data[~narrow])
 
 
+def test_without_64_bit_numbers_the_solved_values_are_stored():
+    """``T + (T_new - T)`` rounds in fp32: 16 + (0.1 - 16) is not 0.1."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+        implicit_zonal_mixing, min_cell_to_uface)
+    from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight, implicit_row_number
+    with jax.enable_x64(False):
+        model, s, h = _uneven(jnp.float32, K_h=2.0e7, frictional_heating=False)
+        wave = jnp.where(jnp.arange(s.T.data.shape[1]) % 3 == 0, 16.0, 0.1)[None, :, None]
+        s = _with(s, "T", (wave * s.land_mask.data[..., None] + 0 * s.T.data).astype(jnp.float32))
+        out = model._mix_tracers_in_narrow_rows(s, 900.0)
+        solved = implicit_zonal_mixing(
+            s.T.data, h, min_cell_to_uface(h) * s.u_mask.data[..., None],
+            implicit_row_number(model.config, model.grid, 900.0),
+            explicit_row_weight(model.config, model.grid, 900.0) == 0.0)
+        assert out.T.data.dtype == jnp.float32
+        assert float(jnp.max(jnp.abs(out.T.data - s.T.data))) > 1.0
+        np.testing.assert_array_equal(out.T.data, solved)
+        np.testing.assert_array_equal(out.T_lo.data, s.T_lo.data)
+
+
 def test_row_mean_of_u_is_kept_and_land_is_unchanged():
     _, state, model = _model()
     wet = np.asarray(state.u_mask.data)[:, :-1] > 0.5
