@@ -279,7 +279,7 @@
     "mass_rel_max": 2.566258028382856e-16,
     "energy_rel_max": 4.429947450068455e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=66790d3dcd",
+    "variant": "ico3L8 cfg=7b3e91ed4e",
     "energy_component_rel_max": [
      9.950436158267973e-13,
      4.429947450068455e-08,

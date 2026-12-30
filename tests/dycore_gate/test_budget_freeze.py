@@ -66,7 +66,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         (3e-12, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=66790d3dcd",
+        "ico3L8 cfg=7b3e91ed4e",
         (3e-12, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",

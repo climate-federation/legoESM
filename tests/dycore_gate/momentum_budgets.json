@@ -538,7 +538,7 @@
   },
   "ocean_mpas.fp32": {
    "deck": {
-    "variant": "ico3L8 cfg=56acaafce5",
+    "variant": "ico3L8 cfg=b5df9e9dc0",
     "mass0": 1.9951228311211292e+18,
     "energy0": [
      -3.468606054973542e+23,
