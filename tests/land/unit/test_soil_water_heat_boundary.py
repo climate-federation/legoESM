@@ -14,6 +14,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.config import MultiLayerLandConfig
+from legoesm.land import multilayer_land as land
 from legoesm.land.multilayer_land import (
     init_multilayer_land_state, seed_snow_layers, step_multilayer_land_with_diagnostics)
 from legoesm.land.snow_column import SnowColumnState, column_enthalpy
@@ -126,6 +127,30 @@ def test_a_pond_enters_the_soil_at_the_airs_temperature():
     assert (wet.surface_water < 4e-3).all()                                 # it soaks in
     np.testing.assert_allclose(left, 0.0, atol=1e-3)
     assert float(jnp.abs(wet.T_soil - dry.T_soil).max()) < 0.3
+
+
+def test_dew_brings_the_heat_of_the_ground_it_falls_on():
+    """A humid night on bare soil of 17 degC: the air pays c_w x dew x the temperature of the
+    top layer [degC], and the budget closes."""
+    o = jnp.ones(_N)
+    night = dict(sw_down=0 * o, cos_zenith=0 * o, lw_down=300.0 * o,
+                 q_lowest=saturation_specific_humidity(293.0 * o, 1e5 * o), T_lowest=293.0 * o)
+    s = seed_snow_layers(init_multilayer_land_state(_N, _CFG, T_init=290.0, theta_init=0.25), _CFG)
+    seen, real = {}, land.add_moved_water_heat
+
+    def spy(*args, **kw):
+        out = real(*args, **kw)
+        seen.update(water_in=args[3], moved=out[1] + out[2], top=args[0][:, 0] - _TF)
+        return out
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(land, "add_moved_water_heat", spy)
+        _, (left, *_) = _step(s, 0.0, **night)
+    dew, c_w = np.asarray(seen["water_in"]), _CFG.thermal.C_water_vol / _RHO
+    assert (dew > 1e-3).all(), dew
+    np.testing.assert_allclose(left, 0.0, atol=1e-3)
+    # 5 % for what the leaves draw at night, 10 J/m2 for the smoothed onset
+    assert (seen["top"] > 17.0).all()
+    np.testing.assert_allclose(seen["moved"], c_w * dew * seen["top"], rtol=0.05, atol=10.0)
 
 
 def test_sensible_heat_is_differentiable_in_the_rain():

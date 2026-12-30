@@ -2212,11 +2212,14 @@ def _step_multilayer_land_impl(
             # the water goes into the soil), melt water at 0 degC; the ground's evaporation
             # and the roots take water at the temperature of its layer, drainage at that of
             # the lowest.  Water the dry floor supplied (refill) went through no surface.
+            # Dew has the temperature of the top layer, on which it falls.
             # Only what crosses the surface on balance counts: water that evaporates from a
             # pond or from this step's rain was never in the soil and takes no heat from it.
-            _as_air = jnp.maximum(infil_rain, 0.0) * dt + state.surface_water * rho_w
-            _on_top = _as_air + melt_rate * dt
-            _top_heat = _as_air * (
+            _as_air = jnp.maximum(infil_rain, 0.0) * dt + rho_w * (
+                _standing_water if _water_store else state.surface_water)      # liquid alone
+            _dew = jnp.maximum(-evap_bare, 0.0) * dt
+            _on_top = _as_air + melt_rate * dt + _dew
+            _top_heat = _dew * (T_soil_new[:, 0] - constants.T_freeze) + _as_air * (
                 jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)
             _drawn = rho_w * (dt * sink * dz - richards_out.refill_roots)           # kg/m2
             T_soil_new, _moved_sensible, _drained = add_moved_water_heat(
