@@ -10906,15 +10906,15 @@ def main() -> int:
         # (a pure momentum/heat tripole perf run, issue #354).
         if (args.emp_freshwater or args.runoff or args.sss_restore
                 or args.ice_albedo or args.ice_thermo or args.geothermal
-                or args.dm2dc or args.isf):
+                or args.dm2dc or args.isf or args.bbl_adv):
             raise SystemExit(
                 "[scan] --scan-block applies no surface salinity/albedo/ice forcing "
                 "or geothermal BC or diurnal SW (P - E / runoff / SSS restoring / "
-                "ice-albedo / ice-thermo / geothermal / dm2dc are host-loop only), "
+                "ice-albedo / ice-thermo / geothermal / dm2dc / bbl-adv are host-loop only), "
                 "so it cannot run a faithful integration.  Use the host Python "
                 "loop (omit --scan-block), or drop "
                 "--runoff/--sss-restore/--ice-albedo/--ice-thermo/--geothermal/"
-                "--dm2dc and pass --no-emp for the momentum/heat-only scan path.")
+                "--dm2dc/--bbl-adv and pass --no-emp for the momentum/heat-only scan path.")
         if args.restart_save or args.restart_from:
             # UNCONDITIONAL refusal (codex r2 HIGH).  The scan body calls
             # model._step_impl DIRECTLY and never calls seed_scan_carry, so it
@@ -11947,12 +11947,16 @@ def main() -> int:
             # descends the slope. Host post-step exchange, exactly tracer-
             # conserving; transports recomputed from current bottom T/S.
             from legoesm.ocean.physics.bbl_adv_mpas import BBLGeometryMPAS
+            from legoesm.ocean.vertical import compute_layer_thickness
+            _h_bbl = compute_layer_thickness(
+                state.eta.data, jnp.asarray(H_bathy), z_coord,
+                min_water_column_m=model.config.min_water_column_m)
             if isinstance(bbl_geom, BBLGeometryMPAS):
                 from legoesm.ocean.physics.bbl_adv_mpas import (
                     apply_bbl_adv_step_mpas,
                 )
                 state = apply_bbl_adv_step_mpas(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area=jnp.asarray(grid.areaCell),
@@ -11961,7 +11965,7 @@ def main() -> int:
             else:
                 from legoesm.ocean.physics.bbl_adv import apply_bbl_adv_step
                 state = apply_bbl_adv_step(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area_2d=jnp.asarray(grid.area),
