@@ -83,7 +83,6 @@ from legoesm.ocean.advection import (
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     apply_north_fold,
     biharmonic_scaling_factor,
-    bilaplacian_cgrid,
     compute_face_masks_3d,
     compute_vertex_mask,
     coriolis_cgrid,
@@ -100,7 +99,6 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     interp_cell_to_uface,
     interp_cell_to_vface,
     is_tripolar,
-    laplacian_cgrid,
     laplacian_scaling_factor,
     leith_biharmonic_tendency_cgrid,
     min_cell_to_uface,
@@ -145,6 +143,7 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
     ocean_baroclinic_tendencies,
+    thickness_weighted_laplacian,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     apply_sponge_tracer_relaxation,
@@ -2451,7 +2450,7 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
-def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
+def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_2d):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
     dS_dt)`` (advection + physics are added by the caller / step function)."""
@@ -2463,8 +2462,7 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     #
     # The tendency here includes only: diffusion and physics.
     # Stack T, S along a trailing tracer axis and fold it into the level
-    # axis so ``laplacian_cgrid`` (and ``bilaplacian_cgrid`` which is two
-    # laplacian calls) runs ONCE on the thicker
+    # axis so the Laplacian runs ONCE on the thicker
     # ``(n_lat, n_lon, nlev*2)`` field — the prior vmap-over-(T,S)
     # pattern issued separate halo pads + 5-point stencils per tracer.
     # Vertical diffusion stays per-tracer because it hard-codes the
@@ -2473,26 +2471,32 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord):
     n_lat_t, n_lon_t, nlev_t, n_tracers = tracer_stack.shape
     tracer_flat = tracer_stack.reshape(n_lat_t, n_lon_t, nlev_t * n_tracers)
 
+    # Flux form, thickness-weighted: div(h_face * mask_face * grad q) / h, so
+    # sum(area * h * tendency) telescopes to zero.  The thickness is that of the
+    # water: 0 on land and below the sea floor, so the min-rule face thickness, which
+    # sees the neighbours across the seam and a band cut, closes every face next to
+    # rock.  ``face_masks_2d`` (the state's) add the walls between two wet cells and
+    # keep the tripolar fold closed, as for the currents and in the shared core.
+    # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
+    def _rep(a):  # flat column index is n_tracers * k + tracer
+        return a if a.shape[-1] == 1 else jnp.repeat(a, n_tracers, axis=-1)
+
+    _gops = latlon_sw_grid_operators(grid)
+    _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
+    _h = _rep(h_k * _wet)
+    _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
+    _fm, _cm = tuple(m[..., jnp.newaxis] for m in face_masks_2d), _rep(_wet)
+
+    def _lap(q):
+        return thickness_weighted_laplacian(q, _gops, _hf, _fm, _h, _cm)
+
     horiz_flat = jnp.zeros_like(tracer_flat)
-    if config.K_h > 0 and config.K_bih > 0:
-        # Both Laplacian and biharmonic active: bilaplacian's *inner*
-        # ∇² is identical to the K_h Laplacian, so compute ∇²(tracer_flat)
-        # ONCE and feed it to both branches.  Saves one full
-        # laplacian_cgrid call (2 gradients + 1 divergence + masking)
-        # per RHS evaluation.
-        _lap_tr = laplacian_cgrid(tracer_flat, grid, mask=mask)
-        horiz_flat = horiz_flat + config.K_h * _lap_tr
-        horiz_flat = horiz_flat - config.K_bih * laplacian_cgrid(
-            _lap_tr, grid, mask=mask,
-        )
-    elif config.K_h > 0:
-        horiz_flat = horiz_flat + config.K_h * laplacian_cgrid(
-            tracer_flat, grid, mask=mask,
-        )
-    elif config.K_bih > 0:
-        horiz_flat = horiz_flat - config.K_bih * bilaplacian_cgrid(
-            tracer_flat, grid, mask=mask,
-        )
+    if is_active(config.K_h) or is_active(config.K_bih):
+        _lap_tr = _lap(tracer_flat)
+        if is_active(config.K_h):
+            horiz_flat = horiz_flat + config.K_h * _lap_tr
+        if is_active(config.K_bih):
+            horiz_flat = horiz_flat - config.K_bih * _lap(_lap_tr)
     horiz_stack = horiz_flat.reshape(n_lat_t, n_lon_t, nlev_t, n_tracers)
 
     # Vertical tracer diffusion (per-tracer; axis -1 of ``tr`` is nlev).
@@ -5891,11 +5895,9 @@ def latlon_cgrid_ocean_baroclinic_tendencies(
     ``diagnose_momentum``, WENO / flux-form momentum, non-linear drag, implicit
     surface or sponge placement -- runs the original code
     (:func:`_latlon_tendencies_outside_core`; see its docstring for the
-    arguments).  KNOWN DEFECT: that original code's lateral tracer diffusion is
-    not thickness weighted and leaks heat and salt where the layer thickness
-    varies (1.6e-6 of the gross on the shared-core test fixture); routing the
-    NEMO lanes through the shared core needs the NEMO reference data, which
-    lives on another machine.
+    arguments) with the same lateral tracer diffusion; routing the NEMO lanes
+    through the shared core needs the NEMO reference data, which lives on
+    another machine.
     """
     extra = {k: v for k, v in locals().items()
              if k not in ("state", "grid", "z_coord", "config")}
@@ -6501,7 +6503,8 @@ def _latlon_tendencies_outside_core(
         _T_ldf_local = T if ldf_state is None else ldf_state[0]
         _S_ldf_local = S if ldf_state is None else ldf_state[1]
         dT_dt, dS_dt = _bc_tracer_tendencies(
-            _T_ldf_local, _S_ldf_local, config, grid, mask, J, z_coord)
+            _T_ldf_local, _S_ldf_local, config, grid, mask, J, z_coord, h_k,
+            (u_mask, v_mask))
     # AB2 "advective" scope: snapshot the LATERAL tracer-diffusion tendency
     # (computed from the pre-step tracer T^n/S^n, exactly Veros's
     # ``tr[tau]``-evaluated ``hor_diffusion``) BEFORE surface forcing / sponge /

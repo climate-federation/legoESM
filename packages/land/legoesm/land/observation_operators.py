@@ -33,6 +33,7 @@ TOWER_MIN_VALID_FRACTION = 0.8
 # fraction to be put on a land basis; ET, which rises with open water, needs more.
 MIN_LAND_FRACTION = 0.5
 MIN_LAND_FRACTION_ET = 0.95
+LEAST_OVERLAP = 1e-6                     # share of a column from which a native cell lies in it; 1/64 for cells of .25 in columns of 2 degrees
 # Monthly tower means outside these are processing errors, not fluxes: photosynthesis of -31 to 40 gC/m2/day occurs
 # (14 of 10,844 months), as does its evaporation [mm/day].
 TOWER_RANGE = {'gpp_fluxnet': (-1.0, 30.0), 'et_fluxnet': (-1.0, 15.0)}
@@ -79,8 +80,13 @@ def per_land_area(values, land_fraction):
 
 
 def spatial_weights(src_lat, src_lon, tgt_lat, tgt_lon):
-    """Use exactly the forcing regrid's conservative overlap builder [degrees]."""
-    return conservative_latlon_regrid_weights(src_lat, src_lon, tgt_lat, tgt_lon)
+    """Use exactly the forcing regrid's conservative overlap builder [degrees], without the cells next to a column.
+
+    Those overlap it by a rounding error of the coordinates, on graphics cards more often than on processors, and one of
+    them alone gives the column its full value: a flux tower would count in two columns.
+    """
+    weights = conservative_latlon_regrid_weights(src_lat, src_lon, tgt_lat, tgt_lon)
+    return weights._replace(weights=jnp.where(weights.weights > LEAST_OVERLAP, weights.weights, 0.))
 
 
 def aggregate_observations(values, weights, eligible, *, min_coverage,
