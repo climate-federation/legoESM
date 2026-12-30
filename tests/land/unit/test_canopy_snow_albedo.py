@@ -215,8 +215,8 @@ from legoesm.land.canopy.radiative_transfer import canopy_masked_snow_albedo  # 
 def _masked(alb_sf, alb_sn, **kw):
     a = dict(band=0, LAI=np.array([1.51]), SAI=np.array([0.44]),
              htop=np.array([16.4]), hbot=np.array([8.2]),
-             pft_index=np.array([2.0]), f_snow=np.array([1.0]),
-             snow_thickness=np.array([0.3]), cosz=np.array([0.3]),
+             pft_index=np.array([2.0]),
+             snow_depth=np.array([0.3]), cosz=np.array([0.3]),
              f_diffuse=np.array([1.0]))
     a.update(kw)
     return float(canopy_masked_snow_albedo(np.array([alb_sf]), np.array([alb_sn]), **a)[0])
@@ -224,7 +224,7 @@ def _masked(alb_sf, alb_sn, **kw):
 
 def test_delta_form_limits_are_exact():
     # no snow: the snow-free albedo, bit for bit
-    assert _masked(0.11, 0.11, f_snow=np.array([0.0])) == 0.11
+    assert _masked(0.11, 0.11, snow_depth=np.array([0.0])) == 0.11
     # no plant area (bare / glacier / fully buried): the unmasked snowy value
     assert _masked(0.11, 0.74, LAI=np.array([0.0]), SAI=np.array([0.0])) == 0.74
     # grass (PFT 13, 0.5 m) under 0.5 m of snow is buried -> unmasked
@@ -232,12 +232,12 @@ def test_delta_form_limits_are_exact():
     # left, so the column is the plain snowy ground (CTSM non-vegetated filter)
     v = _masked(0.11, 0.74, pft_index=np.array([13.0]), htop=np.array([0.5]),
                 hbot=np.array([0.0]), LAI=np.array([0.3]), SAI=np.array([0.4]),
-                snow_thickness=np.array([0.5]))
+                snow_depth=np.array([0.5]))
     assert v == 0.74
     # half-buried grass (0.1 m of snow): masked, darker than the bare snow
     h = _masked(0.11, 0.74, pft_index=np.array([13.0]), htop=np.array([0.5]),
                 hbot=np.array([0.0]), LAI=np.array([0.3]), SAI=np.array([0.4]),
-                snow_thickness=np.array([0.1]))
+                snow_depth=np.array([0.1]))
     assert 0.3 < h < 0.74, h
 
 
@@ -252,14 +252,14 @@ def test_column_albedo_is_the_two_stream_over_the_ground():
     """The value of the function checked above against CTSM's Fortran, for the
     step's mix of light; no plants, or plants under the snow: the ground bit for
     bit; finite at night."""
-    def col(ground, band=0, lai=1.51, sai=0.44, top=16.4, bot=8.2, pft=2, f_snow=0.0, depth=0.0, cz=0.3):
+    def col(ground, band=0, lai=1.51, sai=0.44, top=16.4, bot=8.2, pft=2, depth=0.0, cz=0.3):
         return float(rt.canopy_column_albedo(*(np.array([v]) for v in (ground,)), band, *(
-            np.array([float(v)]) for v in (lai, sai, top, bot, pft, f_snow, depth, cz, 0.25)))[0])
+            np.array([float(v)]) for v in (lai, sai, top, bot, pft, depth, cz, 0.25)))[0])
     for band, soil in ((0, 0.11), (1, 0.22)):
         np.testing.assert_allclose(col(soil, band), _two_stream(2, 1.51, 0.44, soil, band, 0.3, 0.25),
                                    rtol=1e-13)
     assert col(0.17, lai=0.0, sai=0.0) == 0.17
-    assert col(0.74, lai=0.3, sai=0.4, top=0.5, bot=0.0, pft=13, f_snow=1.0, depth=0.5) == 0.74
+    assert col(0.74, lai=0.3, sai=0.4, top=0.5, bot=0.0, pft=13, depth=0.5) == 0.74
     assert np.isfinite(col(0.11, cz=0.0))
 
 
@@ -457,7 +457,7 @@ def _pre_step_masked():
         snowy = compute_land_albedo(jnp.full(NCOL, 1.1), swe, age, la, base_albedo=base)
         out.append(canopy_masked_snow_albedo(
             base, snowy, ib, lai, sai, jnp.full(NCOL, 16.0), jnp.full(NCOL, 8.0),
-            pft, snow_cover_fraction(swe, la), swe / constants.rho_snow_land,
+            pft, swe / constants.rho_snow_land / jnp.maximum(snow_cover_fraction(swe, la), 1e-9),
             cz, f_dif[ib]))
     return np.asarray(rt.broadband_albedo(*out))
 
@@ -504,7 +504,7 @@ def test_gradients_finite_including_no_canopy_and_night(column):
     (where() branch) and at night (cosz = 0, diffuse only)."""
     def f(lai, sai, snowy, depth, cz):
         rest = (0, lai, sai, jnp.full(4, 16.0), jnp.full(4, 8.0),
-                jnp.asarray([2.0, 2.0, 13.0, 3.0]), jnp.full(4, 0.9), depth, cz,
+                jnp.asarray([2.0, 2.0, 13.0, 3.0]), depth, cz,
                 jnp.asarray([0.3, 1.0, 0.5, 0.0]))
         return jnp.sum(rt.canopy_column_albedo(snowy, *rest) if column else
                        canopy_masked_snow_albedo(jnp.full(4, 0.06), snowy, *rest))
@@ -600,7 +600,7 @@ def test_optics_cache_is_safe_under_jit():
     f = jax.jit(lambda a, s: canopy_masked_snow_albedo(
         a, s, 1, jnp.full(a.shape, 1.5), jnp.full(a.shape, 0.44),
         jnp.full(a.shape, 16.0), jnp.full(a.shape, 8.0), jnp.full(a.shape, 2.0),
-        jnp.full(a.shape, 0.9), jnp.full(a.shape, 0.3), jnp.full(a.shape, 0.3),
+        jnp.full(a.shape, 0.3), jnp.full(a.shape, 0.3),
         jnp.full(a.shape, 0.5)))
     v1 = f(jnp.full(2, 0.12), jnp.full(2, 0.7))
     v2 = f(jnp.full(3, 0.12), jnp.full(3, 0.7))
@@ -620,47 +620,58 @@ def test_switch_without_land_params_raises():
 
 
 
-# Reference values from EXECUTING the verbatim SatellitePhenologyMod.F90 of CESM 2.1
-# (release-clm5.0), burial lines 408-420 (gfortran; scripts/validate/ctsm_burial_oracle.F90
-# + ..._cases.txt).  (pft, htop, hbot, snow_depth, frac_sno, tlai, tsai) -> (elai, esai)
+# Reference values from EXECUTING the verbatim CNVegStructUpdateMod.F90 of CESM 2.1
+# (release-clm5.0), burial lines 283-292 (gfortran; scripts/validate/ctsm_burial_oracle.F90
+# + ..._cases.txt).  (pft, htop, hbot, snow_depth, tlai, tsai) -> (elai, esai); before them the
+# snow [kg/m2] the test puts there (covers from 0.01 to 1); after them what the smooth default
+# leaves of leaves + stems above the snow in excess.
 BURIAL = [
-    ((2, 16.4, 8.2, 0.30, 1.0, 1.51, 0.44), (1.5100000000000000E+00, 4.4000000000000000E-01)),
-    ((2, 16.4, 8.2, 9.00, 0.8, 1.51, 0.44), (1.3921463414634143E+00, 4.0565853658536583E-01)),
-    ((11, 0.5, 0.1, 0.30, 0.9, 0.00, 0.31), (0.0000000000000000E+00, 1.7050000000000001E-01)),
-    ((11, 0.5, 0.1, 0.60, 1.0, 0.20, 0.31), (0.0000000000000000E+00, 0.0000000000000000E+00)),
-    ((12, 0.5, 0.0, 0.20, 1.0, 0.02, 0.30), (0.0000000000000000E+00, 0.0000000000000000E+00)),
-    ((13, 0.5, 0.0, 0.50, 1.0, 0.30, 0.40), (0.0000000000000000E+00, 0.0000000000000000E+00)),
-    ((15, 0.1, 0.0, 0.0908, 0.6, 0.40, 0.10), (2.9104000000000008E-01, 7.2760000000000019E-02)),
-    ((13, 0.5, 0.0, 0.10, 0.3, 0.30, 0.40), (2.5500000000000000E-01, 3.3999999999999997E-01)),
-    ((0, 0.0, 0.0, 0.30, 1.0, 0.00, 0.00), (0.0000000000000000E+00, 0.0000000000000000E+00)),
+    (200.0, (2, 16.4, 8.2, 0.30, 1.51, 0.44), (1.5100000000000000E+00, 4.4000000000000000E-01), 0.0),
+    (100.0, (2, 16.4, 8.2, 9.00, 1.51, 0.44), (1.3626829268292682E+00, 3.9707317073170728E-01), 0.0),
+    (0.6, (11, 0.5, 0.1, 0.30, 0.00, 0.31), (0.0000000000000000E+00, 1.5500000000000000E-01), 0.058198269929244845),
+    (3.0, (11, 0.5, 0.1, 0.60, 0.20, 0.31), (0.0000000000000000E+00, 0.0000000000000000E+00), 0.0),
+    (50.0, (12, 0.5, 0.0, 0.20, 0.02, 0.30), (0.0000000000000000E+00, 0.0000000000000000E+00), 0.0),
+    (0.05, (13, 0.5, 0.0, 0.50, 0.30, 0.40), (0.0000000000000000E+00, 0.0000000000000000E+00), 0.5863640356576589),
+    (0.2, (15, 0.1, 0.0, 0.0908, 0.40, 0.10), (2.1840000000000004E-01, 5.4600000000000010E-02), 0.1680422756542096),
+    (0.9, (13, 0.5, 0.0, 0.10, 0.30, 0.40), (1.4999999999999999E-01, 2.0000000000000001E-01), 0.015822209317825187),
+    (0.15, (1, 0.01, 0.0, 0.30, 0.50, 0.20), (0.0000000000000000E+00, 0.0000000000000000E+00), 0.0),
+    (1.0, (0, 0.0, 0.0, 0.30, 0.00, 0.00), (0.0000000000000000E+00, 0.0000000000000000E+00), 0.0),
 ]
 
 
-@pytest.mark.parametrize("inp,ref", BURIAL)
-def test_burial_matches_executed_ctsm_fortran(inp, ref):
-    from legoesm.land.canopy.radiative_transfer import clm5_exposed_area
-    pft, ht, hb, sd, fs, tl, ts = inp
-    a = lambda v: np.array([float(v)])
-    elai, esai = clm5_exposed_area(a(tl), a(ts), a(ht), a(hb), a(pft), a(fs), a(sd * fs))
-    np.testing.assert_allclose([float(elai[0]), float(esai[0])], ref, rtol=1e-12, atol=0)
+def _above(swe, case, **onset):
+    """Leaf and stem area above ``swe`` of snow that lies the case's depth over what it covers."""
+    from legoesm.land.multilayer_land import _depth_over_cover
+    from legoesm.surface_albedo import LandAlbedoConfig, snow_cover_fraction
+    pft, top, bot, deep, lai, sai = case
+    cfg = MultiLayerLandConfig(land_albedo=LandAlbedoConfig(snow_depth_crit=15.4, **onset))
+    swe = jnp.asarray([float(swe)])
+    depth = _depth_over_cover(swe, cfg, deep * snow_cover_fraction(swe, cfg.land_albedo))
+    return jnp.stack(rt.clm5_exposed_area(lai, sai, top, bot, pft, depth))[:, 0]
 
 
-@pytest.mark.parametrize("pft, top, bot", [(2, 1.5, 0.2), (11, 0.5, 0.1), (13, 0.5, 0.0)])
-def test_the_same_snow_on_less_ground_buries_deeper(pft, top, bot):
-    """Snow over the whole ground lies twice as deep on a half that is covered: the plants
-    there stand in that depth, the others in none; finite slopes, also without snow.  By hand:
-    a tree from 0.2 to 1.5 m in 0.6 m, a shrub from 0.1 to 0.5 m in 0.3 m, grass in 0.12 m."""
-    from legoesm.land.canopy.radiative_transfer import clm5_exposed_area
-    leaves = lambda thick, f: clm5_exposed_area(2.0, 1.0, top, bot, pft, f, thick)[0]
-    thick, buried = {2: (0.3, 0.4 / 1.3), 11: (0.15, 0.2 / 0.4), 13: (0.06, 0.12 / 0.2)}[pft]
-    np.testing.assert_allclose(leaves(thick, 0.5), 2.0 * (1.0 - 0.5 * buried), rtol=1e-12)
-    np.testing.assert_allclose(leaves(2.0 * thick, 1.0), 2.0 * (1.0 - buried), rtol=1e-12)
-    assert np.all(np.isfinite(jax.grad(leaves, argnums=(0, 1))(0.0, 0.0)))
-    g = jax.grad(leaves, argnums=(0, 1))(thick, 0.45)
-    assert abs(g[0]) > 0.1 and (abs(g[1]) > 0.01) == (pft != 13)     # grass: from the ground up
-    for k, h in ((0, 1e-7), (1, 1e-7)):
-        up, dn = ([thick, 0.45] for _ in "ab"); up[k] += h; dn[k] -= h
-        np.testing.assert_allclose(g[k], (leaves(*up) - leaves(*dn)) / (2 * h), rtol=1e-6, atol=1e-9)
+@pytest.mark.parametrize("swe,case,ref,excess", BURIAL)
+def test_burial_matches_executed_ctsm_fortran(swe, case, ref, excess):
+    np.testing.assert_allclose(_above(swe, case, burial_onset_cover=0.0), ref, rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(jnp.sum(_above(swe, case)) - sum(ref), excess, rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("pft, top, bot, thick", [(2, 1.5, 0.2, 0.02), (11, 0.5, 0.1, 0.01), (13, 0.5, 0.0, 0.004)])
+def test_burial_fades_with_the_last_snow(pft, top, bot, thick):
+    """Slopes through the onset agree with finite differences; without snow all stands and the
+    slope is finite; the hard form has no slope there but stays finite too."""
+    from jax.test_util import check_grads
+    from legoesm.land.multilayer_land import _depth_over_cover
+    from legoesm.surface_albedo import LandAlbedoConfig
+    def leaves(swe, thickness, **onset):
+        cfg = MultiLayerLandConfig(land_albedo=LandAlbedoConfig(snow_depth_crit=15.4, **onset))
+        return rt.clm5_exposed_area(2.0, 1.0, top, bot, pft, _depth_over_cover(swe, cfg, thickness))[0]
+    for swe in (0.5, 0.9, 5.0):                                       # below, in and above the onset
+        check_grads(leaves, (swe, thick * max(swe, 1.0)), order=1, eps=1e-6, rtol=1e-5)
+        assert abs(jax.grad(leaves, argnums=1)(swe, thick * max(swe, 1.0))) > 0.1
+    for onset in ({}, {"burial_onset_cover": 0.0}):
+        assert leaves(0.0, 0.0, **onset) == 2.0
+        assert np.all(np.isfinite(jax.grad(lambda s, t: leaves(s, t, **onset), argnums=(0, 1))(0.0, 0.0)))
 
 
 def test_tower_override_refused_even_after_cache_fill(monkeypatch):
@@ -682,13 +693,12 @@ def test_finite_and_bounded_over_all_plants_and_light():
     grd = np.array([0.05, 0.5, 0.95])
     fd = np.array([0.0, 0.5, 1.0])
     depth = np.array([0.0, 0.3, 1.0, 3.0])   # reaches short plants AND hbot = 2 m
-    fsn = np.array([0.3, 1.0])
-    P, C, V, G, F, D, S = (x.ravel() for x in np.meshgrid(
-        pft, cz, vai, grd, fd, depth, fsn, indexing="ij"))
+    P, C, V, G, F, D = (x.ravel() for x in np.meshgrid(
+        pft, cz, vai, grd, fd, depth, indexing="ij"))
     for band in (0, 1):
         out = np.asarray(canopy_masked_snow_albedo(
             np.minimum(G, 0.3), G, band, 0.7 * V, 0.3 * V, np.full_like(V, 10.0),
-            np.full_like(V, 2.0), P, S, D, C, F))
+            np.full_like(V, 2.0), P, D, C, F))
         assert np.all(np.isfinite(out)), band
         assert np.all((out > 0.0) & (out < 1.0)), (out.min(), out.max())
 
@@ -754,8 +764,8 @@ def test_masking_uses_clm5_optics_of_the_band():
 
 def test_burial_takes_the_depth_of_the_snow_layers():
     """40 kg/m2 on short grass (CLM5 buries it at 0.2 m): layers at the bulk density bury
-    as the bulk pack does, at 400 kg/m3 (0.1 m over the cell) half of the grass stays above
-    the snow, and the step exports a darker cell."""
+    as the bulk pack does, at 400 kg/m3 (0.1 m over the cell, 0.15 m over the two thirds it
+    covers) a quarter of the grass stays above the snow, and the step exports a darker cell."""
     from legoesm import constants
     from legoesm.land.multilayer_land import (
         _canopy_exposed_vai, _pack_depth, seed_snow_layers)
@@ -773,7 +783,7 @@ def test_burial_takes_the_depth_of_the_snow_layers():
         np.testing.assert_allclose(_pack_depth(s, cfg), 40.0 / rho, rtol=1e-12)
         got = _canopy_exposed_vai(lp, lp.LAI, swe, cfg, depth=_pack_depth(s, cfg))
         if rho == 400.0:
-            np.testing.assert_allclose(got, 2.0 * 0.5, rtol=1e-12)      # 0.1 / f of 0.2 m on the share f
+            np.testing.assert_allclose(got, 2.0 * (1.0 - 0.1 / math.tanh(40.0 / 50.0) / 0.2), rtol=1e-12)
         else:
             np.testing.assert_allclose(got, _canopy_exposed_vai(lp, lp.LAI, swe, bulk), rtol=1e-12)
         albedo[rho] = np.asarray(step_multilayer_land_with_diagnostics(
