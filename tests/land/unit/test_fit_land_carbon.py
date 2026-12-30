@@ -484,6 +484,7 @@ def test_free_run_scores_default_and_fitted_and_survives_an_interruption(cfg, tm
         with pytest.raises(ValueError, match='other vegetated places or plant types'):
             T.evaluate(cfg, tmp_path)
     # The places of a fold did not train: they count as held out.
+    np.savez(tmp_path / 'parameters.npz', **fitted)
     fold, training = {**cfg, 'fold': [1, 5]}, T.training_places(cfg, world)
     T.evaluate(fold, tmp_path)
     np.testing.assert_array_equal(places[np.load(tmp_path / 'free_run.npz')['trained']], training[~T.places_of_fold(fold, world.pft[training])])
