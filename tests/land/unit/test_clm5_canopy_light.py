@@ -58,7 +58,7 @@ def _own(sw, cosz, ground, elai, esai, kind, snow=0.0):
         light = s_dir + s_dif
         f_dif = jnp.where(light > 0.0, s_dif / jnp.where(light > 0.0, light, 1.0), 1.0)
         out.append((light + (uv if band == 0 else 0.0), jnp.stack([canopy_column_albedo(
-            ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free, free,
+            ground[band], band, elai[:, k], esai[:, k], tall, 0.5 * tall, kind[:, k], free,
             cosz, f_dif, snow) for k in range(3)], 1)))
     return out
 
