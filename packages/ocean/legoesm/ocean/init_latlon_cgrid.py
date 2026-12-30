@@ -496,16 +496,18 @@ def apply_balanced_init(state, grid, z_coord, config,
     u_face = u_face.at[:, -1].set(u_face[:, 0])            # periodic wrap column
     v_face = v_face * state.v_mask.data[..., None]
 
+    # The pressure is fp64 under x64 whatever the policy; the state keeps its own
+    # types, or the first scanned ocean step refuses it (#3423).
     repl = dict(
-        u=state.u.replace(data=u_face),
-        v=state.v.replace(data=v_face),
+        u=state.u.replace(data=u_face.astype(state.u.data.dtype)),
+        v=state.v.replace(data=v_face.astype(state.v.data.dtype)),
     )
     if with_ssh:
         eta = -p_at_ref[..., 0] / (rho_0 * g_val)          # (n_lat, n_lon)
         area = grid.area * mask   # grid-agnostic (both grids expose .area)
         eta_mean = jnp.sum(eta * area) / jnp.maximum(jnp.sum(area), 1.0)
         eta = jnp.clip(eta - eta_mean, -5.0, 5.0) * mask   # physical SSH bound
-        repl["eta"] = state.eta.replace(data=eta)
+        repl["eta"] = state.eta.replace(data=eta.astype(state.eta.data.dtype))
     return state._replace(**repl)
 
 
