@@ -122,10 +122,8 @@ def mpas_ocean_baroclinic_tendencies(
     (:func:`mpas_ocean_pe_tendencies`, thickness-weighted lateral tracer
     diffusion); partial cells, ``pgf_scheme="zero"``, non-linear / BBL /
     background-velocity bottom drag and ``term_diagnostics`` run the original
-    code (:func:`_mpas_tendencies_outside_core`).  KNOWN DEFECT: that original
-    code's lateral tracer diffusion is not thickness weighted and leaks heat
-    and salt where the layer thickness varies (5.3e-6 of the gross on the
-    shared-core test fixture).
+    code (:func:`_mpas_tendencies_outside_core`) with the same lateral tracer
+    diffusion.
     """
     # Dispatch hardening (#1484 codex): this is a PUBLIC entrypoint, so a typo
     # must not fall through the "not in (none, real_freshwater)" test and
@@ -389,7 +387,7 @@ def _mpas_tendencies_outside_core(
     # *and* for the inner gradient of the K_bih biharmonic, so the
     # batched gradient must include the (T, S) channels when *either*
     # coefficient is non-zero.
-    _need_tracer_grad = config.K_h > 0 or config.K_bih > 0
+    _need_tracer_grad = is_active(config.K_h) or is_active(config.K_bih)
     if _need_tracer_grad:
         _tracer_flat_pre = jnp.stack([T_3d, S_3d], axis=-1).reshape(
             T_3d.shape[0], nlev_B * 2,
@@ -683,14 +681,14 @@ def _mpas_tendencies_outside_core(
     # block above) is (nEdges, nlev*n_tracers), interleaved [gradT_0, gradS_0, ...];
     # K_bih reuses the K_h Laplacian as its inner one.
     diff_flat = jnp.zeros((nCells_t, nlev_t * n_tracers), dtype=tracer_stack.dtype)
-    if config.K_h > 0 or config.K_bih > 0:
+    if _need_tracer_grad:
         _h_edge = jnp.repeat(h_e_3d * edge_mask_3d, n_tracers, axis=1)
         _h_cell = jnp.repeat(h_safe, n_tracers, axis=1)
         _lap_flat = (divergence_cell_3d(_tracer_grad_flat_pre * _h_edge, mesh)
                      / _h_cell * mask[:, jnp.newaxis])
-        if config.K_h > 0:
+        if is_active(config.K_h):
             diff_flat = diff_flat + config.K_h * _lap_flat
-        if config.K_bih > 0:
+        if is_active(config.K_bih):
             # [stage-halo T2] the inner div(grad) already consumed 2 hops; the
             # outer grad->div pair needs a fresh ring.
             if halo_refresh is not None:

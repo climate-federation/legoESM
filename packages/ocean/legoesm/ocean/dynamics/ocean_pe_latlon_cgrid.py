@@ -2450,8 +2450,7 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
-def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks,
-                          face_masks_2d):
+def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_2d):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
     dS_dt)`` (advection + physics are added by the caller / step function)."""
@@ -2473,22 +2472,22 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks,
     tracer_flat = tracer_stack.reshape(n_lat_t, n_lon_t, nlev_t * n_tracers)
 
     # Flux form, thickness-weighted: div(h_face * mask_face * grad q) / h, so
-    # sum(area * h * tendency) telescopes to zero.  The min-rule face thickness is
-    # zero where either neighbour's level is below its sea floor, so no flux crosses
-    # a closed face.
+    # sum(area * h * tendency) telescopes to zero.  The thickness is that of the
+    # water: 0 on land and below the sea floor, so the min-rule face thickness, which
+    # sees the neighbours across the seam, the fold and a band cut, closes every face
+    # next to rock.  ``face_masks_2d`` (the state's) add walls between two wet cells;
+    # they hold the tripolar fold closed for the currents, tracer diffuses across it.
     # Budget: in - out - d(storage) = 0 for sum(area * h * T) and sum(area * h * S).
     def _rep(a):  # flat column index is n_tracers * k + tracer
         return a if a.shape[-1] == 1 else jnp.repeat(a, n_tracers, axis=-1)
 
     _gops = latlon_sw_grid_operators(grid)
-    _hf = (_rep(min_cell_to_uface(h_k)), _rep(min_cell_to_vface(h_k, grid)))
-    # A face next to land is closed whatever the level masks say (land columns can
-    # be level-active): otherwise tracer drains into land cells, whose tendency is
-    # masked.  ``face_masks_2d`` are the STATE's 2-D face masks (halo-correct under
-    # MPI / sharding), not rebuilt from the cell mask.
-    _fm = tuple(_rep(m) * m2[..., jnp.newaxis]
-                for m, m2 in zip(face_masks, face_masks_2d))
-    _h, _cm = _rep(h_k), mask[..., jnp.newaxis]
+    _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
+    _h = _rep(h_k * _wet)
+    _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
+    _um, _vm = face_masks_2d
+    _vm = apply_north_fold(_vm, jnp.ones_like(_vm[-1:]), grid)
+    _fm, _cm = (_um[..., jnp.newaxis], _vm[..., jnp.newaxis]), _rep(_wet)
 
     def _lap(q):
         return thickness_weighted_laplacian(q, _gops, _hf, _fm, _h, _cm)
@@ -5898,11 +5897,9 @@ def latlon_cgrid_ocean_baroclinic_tendencies(
     ``diagnose_momentum``, WENO / flux-form momentum, non-linear drag, implicit
     surface or sponge placement -- runs the original code
     (:func:`_latlon_tendencies_outside_core`; see its docstring for the
-    arguments).  KNOWN DEFECT: that original code's lateral tracer diffusion is
-    not thickness weighted and leaks heat and salt where the layer thickness
-    varies (1.6e-6 of the gross on the shared-core test fixture); routing the
-    NEMO lanes through the shared core needs the NEMO reference data, which
-    lives on another machine.
+    arguments) with the same lateral tracer diffusion; routing the NEMO lanes
+    through the shared core needs the NEMO reference data, which lives on
+    another machine.
     """
     extra = {k: v for k, v in locals().items()
              if k not in ("state", "grid", "z_coord", "config")}
@@ -6509,7 +6506,7 @@ def _latlon_tendencies_outside_core(
         _S_ldf_local = S if ldf_state is None else ldf_state[1]
         dT_dt, dS_dt = _bc_tracer_tendencies(
             _T_ldf_local, _S_ldf_local, config, grid, mask, J, z_coord, h_k,
-            (u_mask_3d, v_mask_3d), (u_mask, v_mask))
+            (u_mask, v_mask))
     # AB2 "advective" scope: snapshot the LATERAL tracer-diffusion tendency
     # (computed from the pre-step tracer T^n/S^n, exactly Veros's
     # ``tr[tau]``-evaluated ``hor_diffusion``) BEFORE surface forcing / sponge /
