@@ -101,11 +101,12 @@ WEATHER_CODE = (cru_jra, solar, regridding, coupling_fields, thermo, constants) 
 
 # Parameters the observations respond to. Litter and soil-carbon rates have no feedback on them:
 # they stay at their defaults until a soil-carbon observation is assimilated.
-PARAMETERS = ('leaf_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
+PARAMETERS = ('half_share_lai', 'f_root', 'reserve_share', 'leaf_lifespan', 'tor_wood', 'tor_root', 'LCMA',
               'Bday', 'Fday', 'clab_release_period', 'leaf_fall_period', 'leaf_capacity_scale', 'stomatal_slope_scale')
 INITIAL_POOLS = ('C_fol', 'C_lab', 'C_root', 'C_wood')
-# MODIS leaf area 2001-2019, mean over the places of every main plant type (CLM5's 17; bare ground and crops without a place: 1).
-SEEN_LEAF_AREA = np.array([1., 2.9, 2.4, 1.7, 4.6, 3.3, 2.2, 2.3, 2.4, 1., .5, .7, .75, 1.2, 1.7, 1.4, 1.3])
+# Leaf area of MODIS by main plant type (CLM5's 17): mean of the months of 2001-2019 with a value (none below 0 deg C) at the training
+# places, by area.  Bare ground and evergreen shrubs are the main type of no place: 1.
+SEEN_LEAF_AREA = np.array([1., 3.1, 2.6, 2.4, 4.6, 3.3, 2.1, 2.7, 2.7, 1., .46, 1.06, 1.05, 1.25, 1.7, 1.45, 1.24])
 SHED_EVERY_YEAR = 1.1                    # leaf life [yr] of plants that drop their leaves every year: the leaf fall of DALEC990 needs more than 1
 
 # A place-year that fails or breaks one of the first three is left out of the update and logged;
@@ -153,7 +154,7 @@ def plant_defaults(pft):
     default = CarbonConfig()
     fixed = default.f_fol + (1. - default.f_fol) * default.f_lab
     return {name: getattr(default, name) for name in PARAMETERS} | dict(
-        leaf_share_lai=SEEN_LEAF_AREA[pft] * fixed / (1. - fixed),
+        half_share_lai=SEEN_LEAF_AREA[pft] * fixed / (1. - fixed),
         leaf_lifespan=np.maximum(LEAF_LIFE_YEARS, SHED_EVERY_YEAR)[pft], LCMA=1. / np.asarray(LEAF_AREA_PER_CARBON)[pft])
 
 
@@ -640,7 +641,7 @@ class DailyExperiment(Experiment):
                 raise ValueError(f'leaf_area_runs: the two runs must have the same weather, settings and carbon parameters in {year}')
             means.append(thin[:2] + dense[:2])
         gpp, lai, gpp_dense, lai_dense = means = np.mean(means, axis=0)
-        if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated])):
+        if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated & (self.cover > 0.)])):
             raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
         return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
 
@@ -650,7 +651,7 @@ class DailyExperiment(Experiment):
             'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
         used, (file, _, stamp) = CarbonConfig(), source['carbon_parameters'].rpartition(' md5 ')
         if file:                                               # only its two leaf traits are used: a run whose leaves had a fixed share will do
-            used = used._replace(leaf_allocation='by_leaf_area' if 'leaf_share_lai' in np.load(file) else 'fixed')
+            used = used._replace(leaf_allocation='by_leaf_area' if 'half_share_lai' in np.load(file) else 'fixed')
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
@@ -793,11 +794,12 @@ def train(cfg, out, stop_at=np.inf):
     climate = ex.climate()
     known, default = predictors(ex, climate, places, ex.pft[places]), plant_defaults(ex.pft[places])
     network = reference = init_network(known.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
-    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places)]             # what a network has been trained with, kept in its file
+    # What a network has been trained with and what its outputs mean, kept in its file.
+    seen = np.r_[years[0], years[-1], np.isin(np.arange(ex.n), places), np.frombuffer(' '.join(PARAMETERS + INITIAL_POOLS).encode(), np.uint8).astype(int)]
     if cfg['start_network']:
         network, reference, before = load_checkpoint((reference, reference, seen), Path(cfg['start_network']))
         if not np.array_equal(before, seen):
-            raise ValueError(f"{cfg['start_network']} was trained in other years or at other places: some would count as held out here")
+            raise ValueError(f"{cfg['start_network']} was trained for other parameters, in other years or at other places: some would count as held out here")
     adam = optax.chain(optax.clip_by_global_norm(cfg['clip_norm']),
                        optax.adam(optax.cosine_decay_schedule(cfg['learning_rate'], cfg['updates']), b1=cfg['adam_b1']))
     opt, first = adam.init(eqx.filter(network, eqx.is_array)), 0

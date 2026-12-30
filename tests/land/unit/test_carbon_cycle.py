@@ -1658,7 +1658,7 @@ class TestAllocationByLeafArea(unittest.TestCase):
     def test_the_step_uses_it_and_closes_the_carbon(self):
         state = _make_carbon_state((3,))._replace(C_fol=jnp.asarray([1.0, 50.0, 300.0]))
         def step(gpp, **kw):
-            cfg = CarbonConfig(scheme="differland", leaf_allocation="by_leaf_area", LCMA=50.0, leaf_share_lai=1.0, reserve_share=0.3, **kw)
+            cfg = CarbonConfig(scheme="differland", leaf_allocation="by_leaf_area", LCMA=50.0, half_share_lai=1.0, reserve_share=0.3, **kw)
             return step_carbon(state, jnp.full(3, 400.0), jnp.full(3, 295.0), jnp.full(3, 400.0), jnp.ones(3), jnp.full(3, 0.7), 180.0,
                                jnp.full(3, 3e-5), cfg, 3600.0, gpp_override=jnp.full(3, gpp / _SPD), return_diagnostics=True)
         for woody in (True, False):

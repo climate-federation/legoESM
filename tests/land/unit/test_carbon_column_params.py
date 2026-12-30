@@ -21,7 +21,7 @@ FIELDS = (
     'Fday', 'clab_release_period', 'leaf_fall_period',
 )
 # They act instead of f_fol and f_lab where the share of the leaves follows the leaf area.
-BY_LEAF_AREA = ('leaf_share_lai', 'reserve_share')
+BY_LEAF_AREA = ('half_share_lai', 'reserve_share')
 NCOL = 3
 DT = 3600.0
 

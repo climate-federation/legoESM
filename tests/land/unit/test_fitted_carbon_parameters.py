@@ -47,7 +47,7 @@ def test_yearly_plant_cover_takes_the_values_of_the_type_of_every_year(tmp_path)
 
 
 def test_shares_that_do_nothing_are_refused(tmp_path):
-    for allocation, idle, active in (("fixed", "leaf_share_lai", "f_fol"), ("by_leaf_area", "f_fol", "leaf_share_lai")):
+    for allocation, idle, active in (("fixed", "half_share_lai", "f_fol"), ("by_leaf_area", "f_fol", "half_share_lai")):
         config = CarbonConfig(scheme="differland", leaf_allocation=allocation)
         for name in (active, idle):
             np.savez(tmp_path / "fit.npz", place=PLACE, lat=LAT[PLACE], lon=LON[PLACE], **{name: np.array([0.1, 0.2, 0.3])})

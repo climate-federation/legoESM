@@ -110,7 +110,7 @@ def test_network_starts_at_the_defaults_and_stays_inside_bounds():
     net, default = T.init_network(x.shape[1], 16, key=jax.random.PRNGKey(4)), T.plant_defaults(kind)
     values = T.place_values(net, net, x, default)
     leaves = dict(leaf_lifespan=[3.3092, 1.4025, 1.1, 1.3233, 1.1, 1.1, 1.1, 1.1, 1.1], LCMA=1 / np.array([.01, .019, .0308, .01798, .04024, .03846, .035, .05, .02018]),      # leaf_long and slatop of clm5_params.c171117
-                  leaf_share_lai=np.array([2.4, 4.6, 2.3, 1., .75, 1.7, 1.4, 1.3, 1.7]) * .235 / .765)                 # .235: what f_fol and f_lab take together
+                  half_share_lai=np.array([2.6, 4.6, 2.7, 1., 1.05, 1.7, 1.45, 1.24, 2.4]) * .235 / .765)                 # .235: what f_fol and f_lab take together
     for name, v in values['parameters'].items():
         np.testing.assert_allclose(v, leaves.get(name, getattr(T.CarbonConfig(), name)), rtol=1e-13)
     assert all(np.all(np.asarray(v) == 0) for v in values['initial'].values()) and float(T.prior(values, default)) < 1e-25
@@ -763,7 +763,7 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     assert T.identity(cfg).tobytes() == seen[-1]
 
 
-def daily_world(tmp_path, share='leaf_share_lai'):
+def daily_world(tmp_path, share='half_share_lai'):
     """An experiment in daily steps at five of eight columns (one without plants), whose hourly run used other leaf traits than the default
     and the rule for the share of the leaves that ``share`` belongs to."""
     import hashlib
@@ -793,7 +793,7 @@ def daily_world(tmp_path, share='leaf_share_lai'):
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
 
-@pytest.mark.parametrize('share', ['leaf_share_lai', 'f_fol'])
+@pytest.mark.parametrize('share', ['half_share_lai', 'f_fol'])
 def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path, share):
     import xarray as xr
     ex, place, run, _ = daily_world(tmp_path, share)
@@ -823,7 +823,7 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     import xarray as xr
     from legoesm.land.carbon.daily_year import leaf_crowding
     ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
-    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 6))
+    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 5, 6))                       # 5: a main plant type that covers nothing
     lai, gpp = rng.uniform(.3, 3., shape[1:]) * ex.cover, rng.uniform(1., 5., shape)
     runs = {'once': (gpp, lai), 'twice': (gpp * rng.uniform(1., 1.6, shape), 2 * lai)}
     for name, (g, a) in runs.items():
@@ -895,7 +895,7 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     assert all(e.shape == (2, 10) for e in each.values())
     second = T.run_year({**values, 'initial': {k: jnp.zeros(10) for k in T.INITIAL_POOLS}}, rows[1][0], (state, end))[2]
     np.testing.assert_allclose(ends[1][1].C_wood, second[1].C_wood, rtol=1e-12)
-    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_share_lai'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
+    for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'half_share_lai'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
         moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023
         error = lambda h: float(misfit(moved(h), rows, start)[0])  # noqa: B023
         slope = T.misfit_gradient(values, rows, start)[1][group][name]
@@ -903,18 +903,21 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
         np.testing.assert_allclose(slope.sum(), (error(1e-5) - error(-1e-5)) / 2e-5, rtol=1e-5)
 
 
-def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path):
-    """But not from one trained in other years or at other places, some of which would count as held out."""
+def test_a_fit_starts_from_the_network_of_another_one(cfg, tmp_path, monkeypatch):
+    """But not from one whose outputs were other parameters, or that was trained in other years or at other places, some of which would count as held out."""
     T.train({**cfg, 'learning_rate': .03}, tmp_path / 'first')
     again = {**cfg, 'updates': 1, 'learning_rate': 1e-12, 'start_network': str(tmp_path / 'first/network.eqx')}
     T.train(again, tmp_path / 'second')
     for other in (dict(seed=9), dict(held_out_from=2005)):
-        with pytest.raises(ValueError, match='trained in other years or at other places'):
+        with pytest.raises(ValueError, match='in other years or at other places'):
             T.train({**again, **other}, tmp_path / 'third')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in ('first', 'second'))
     for k in T.PARAMETERS:
         np.testing.assert_allclose(b[k], a[k], rtol=1e-7, err_msg=k)
         assert np.abs(a[k] / getattr(T.CarbonConfig(), k) - 1).max() > 1e-3
+    monkeypatch.setattr(T, 'PARAMETERS', T.PARAMETERS[::-1])
+    with pytest.raises(ValueError, match='trained for other parameters'):
+        T.train(again, tmp_path / 'third')
 
 
 def test_climate_predictors_are_standardised_over_the_vegetated_columns():
