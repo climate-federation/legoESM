@@ -303,6 +303,33 @@ def test_what_the_water_loses_to_the_air_does_not_reach_the_soil():
     assert (T[:, 0] < TF).all() and (Ts[:, 0] < TF).all() and (cover * to_air > 1.0).all()
 
 
+def test_the_area_of_the_water_goes_with_the_water():
+    """Water that is all frozen in the first of four sub-steps: the others are those of ground
+    without water; where it lasts, those of ground with it."""
+    grid, T, theta, hc, tc = _column_inputs()
+    T, theta = jnp.tile(T[1], (3, 1)), jnp.full((3, theta.shape[1]), 0.3)
+    swe = jnp.array([0.0, 8.0, 400.0])
+    pack = seed_snow_state(swe, T[:, 0] - 2.0)
+    f, cover = snow_cover_fraction(swe, MultiLayerLandConfig().land_albedo).at[2].set(1.0), jnp.array([0.3, 0.2, 0.01])
+    C, coeff, rb = snow_thermal_props(pack, SnowColumnConfig(), f, _CRIT)
+    lam, ref, G = jnp.full(3, 15.0), jnp.full(3, TF - 9.0), jnp.full(3, 20.0)
+    run = lambda Ts, Tg, n, pond: solve_snow_soil_thermal(                     # noqa: E731
+        Ts, C, coeff, rb, f, Tg, theta, grid, hc, tc, G, 450.0 * n, linear=True, surface_conductance=lam, n_substeps=n,
+        return_robin_flux=True, skin_ref=ref, own_light=jnp.zeros((3, pack.T.shape[1] + 1)), pond=pond)
+    to_air = lam * (TF - ref) - G
+    for water in (jnp.full(3, 1e-6), jnp.full(3, 2e-2)):
+        Ts, Tg, robin, left = run(pack.T, T, 4, (water, cover, 0.0, to_air))
+        gone = float(water[0]) < 1e-3
+        assert (left == 0.0).all() if gone else (left > 0.0).all()
+        s, g, mean, now = pack.T, T, 0.0, water
+        for k in range(4):
+            out = run(s, g, 1, (now, cover, 0.0, to_air) if k == 0 or not gone else None)
+            s, g, mean, now = out[0], out[1], mean + out[2] / 4.0, out[3] if len(out) > 3 else now
+        np.testing.assert_allclose(Ts, s, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(Tg, g, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(robin, mean, rtol=1e-9)
+
+
 def test_ice_joins_the_base_of_the_pack_with_its_mass_heat_and_thickness():
     pack = seed_snow_state(jnp.array([0.0, 40.0]), jnp.full(2, TF - 6.0))
     got = snow_add_base_ice(pack, jnp.array([2.0, 2.0]))
