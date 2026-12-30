@@ -534,8 +534,13 @@ class Experiment:
     def run_means(self, tape, year, *names):
         """((month or day, column) of every name, its carbon parameters) of the run that wrote the January-1 states."""
         import xarray as xr
-        with xr.open_dataset(run_file(self.cfg, tape, year), decode_times=False) as run:
-            return [np.asarray(run[k], float).reshape(-1, self.n) for k in names], run.attrs['carbon_parameters']
+        path = run_file(self.cfg, tape, year)
+        with xr.open_dataset(path, decode_times=False) as run:
+            lat, lon = np.meshgrid(run.lat, run.lon, indexing='ij')
+            if (run.attrs['year_label'], len(run.time)) != (str(year), {'monthly': 12, 'daily': DAYS_PER_YEAR}[tape]) or not (
+                    np.allclose(lat.ravel(), np.rad2deg(self.lat)) and np.allclose(lon.ravel(), np.rad2deg(self.lon))):
+                raise ValueError(f'{path}: not all of {year} on the grid of the fit')
+            return [np.asarray(run[k].transpose('time', 'lat', 'lon'), float).reshape(-1, self.n) for k in names], run.attrs['carbon_parameters']
 
     def weather_months(self):
         """Air temperature [K] and precipitation [mm/day] of the years of the fit, (year, month, column)."""

@@ -747,19 +747,22 @@ def daily_world(tmp_path):
     from legoesm.land.carbon.fire import clm5_fire_params
     rng, n, place = np.random.default_rng(0), 8, np.array([1, 2, 4, 5, 6])
     ex = object.__new__(T.DailyExperiment)
-    ex.n, ex.lat, ex.lon = n, jnp.linspace(-.3, 1.1, n), jnp.linspace(0., 5., n)
+    south_north, west_east = np.array([-20., 60.]), np.array([0., 90., 180., 270.])
+    ex.n, ex.lat, ex.lon = n, jnp.deg2rad(np.repeat(south_north, 4)), jnp.deg2rad(np.tile(west_east, 2))
     ex.vegetated, ex.cover = np.isin(np.arange(n), place), np.where(np.arange(n) == 5, 0., 1.)
-    ex.cfg = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2002)
+    ex.cfg = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003)
     fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
-    ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', fire=fire)), np.full(n, .02), {2001: np.where(np.arange(12)[:, None] == 6, .1, 0.) * np.ones(n)}
+    ex.model, ex.harvest, ex.burned_area = NS(carbon=CarbonConfig(scheme='differland', fire=fire)), np.full(n, .02), {y: np.where(np.arange(12)[:, None] == y - 1995, .1, 0.) * np.ones(n) for y in (2001, 2002)}
     np.savez(tmp_path / 'run.npz', place=place, lat=np.rad2deg(ex.lat[place]), lon=np.rad2deg(ex.lon[place]), leaf_capacity_scale=np.linspace(.6, 1.4, 5), stomatal_slope_scale=np.linspace(1.3, .7, 5))
     shape, factor = (365, 2, 4), lambda kelvin: np.exp(CarbonConfig().Q10_exp * (kelvin - CarbonConfig().T_ref_ra))
     light = np.full(shape, .6)
     light[0, 0, 1], light[1, 0, 1] = 0., 1.                                  # a day without sun and one without night
-    run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
-               respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
     stamp = hashlib.md5((tmp_path / 'run.npz').read_bytes()).hexdigest()
-    xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()}, attrs=dict(carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / 'lmip_biophys.daily.2001.nc')
+    for year in (2002, 2001):
+        run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
+                   respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
+        xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()}, coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
+                   attrs=dict(year_label=str(year), carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
     pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
@@ -776,15 +779,23 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     with open(tmp_path / 'run.npz', 'ab') as f: f.write(b' ')
     with pytest.raises(ValueError, match='not the one that the run of 2001 used'):
         ex.forcing(2001, place)
+    (tmp_path / 'lmip_biophys.daily.2003.nc').write_bytes((tmp_path / 'lmip_biophys.daily.2002.nc').read_bytes())
+    with pytest.raises(ValueError, match='not all of 2003'):
+        ex.forcing(2003, place)
+    ex.lon = ex.lon[::-1]
+    with pytest.raises(ValueError, match='on the grid of the fit'):
+        ex.forcing(2001, place)
 
 
 def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(tmp_path):
     import xarray as xr
     ex = object.__new__(T.Experiment)
     ex.cfg, ex.n, ex.vegetated = dict(restart_dir=str(tmp_path), first_year=2001, held_out_from=2003), 8, np.arange(8) != 3
+    ex.lat, ex.lon = jnp.deg2rad(np.repeat([-20., 60.], 4)), jnp.deg2rad(np.tile([0., 90., 180., 270.], 2))
     air, rain = np.random.default_rng(1).uniform(260., 300., (2, 12, 2, 4)), np.random.default_rng(2).uniform(1e-6, 1e-4, (2, 12, 2, 4))
     for y in (2001, 2002):
-        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001])), attrs=dict(carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
+        xr.Dataset(dict(T_air=(('time', 'lat', 'lon'), air[y - 2001]), precip=(('time', 'lat', 'lon'), rain[y - 2001])), coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+                   attrs=dict(year_label=str(y), carbon_parameters='default')).to_netcdf(tmp_path / f'lmip_biophys.monthly.{y}.nc')
     warmth, water = ex.weather_months()
     np.testing.assert_array_equal(warmth, air.reshape(2, 12, 8))
     np.testing.assert_allclose(water, 86400. * rain.reshape(2, 12, 8), rtol=1e-12)                                  # mm a day
@@ -793,7 +804,7 @@ def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(t
 
 def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     ex, place, _, start = daily_world(tmp_path)
-    batch = ex.batch([2001, 2001], [ex.forcing(2001, place)] * 2, place, None)
+    batch = ex.batch([2001, 2002], [ex.forcing(y, place) for y in (2001, 2002)], place, None)
     start = jax.tree.map(lambda a: jnp.concatenate((a, a)), start)
     values = dict(parameters={k: jnp.full(10, float(getattr(T.CarbonConfig(), k))) for k in T.PARAMETERS},
                   initial={k: jnp.where(jnp.arange(10) < 5, .2, 0.) for k in T.INITIAL_POOLS})
@@ -801,7 +812,7 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     assert state is None and set(monthly) == T.DAILY and monthly['LAI'].shape == monthly['GPP'].shape == (12, 10) and monthly['biomass'].shape == (1, 10)
     assert all(np.all(np.asarray(v) == 0) for v in shares.values())
     assert np.all(monthly['LAI'][0, [0, 1, 2, 4]] > monthly['LAI'][0, [5, 6, 7, 9]]) and np.all(np.asarray(monthly['LAI'])[:, [3, 8]] == 0)
-    one = T.run_year(jax.tree.map(lambda v: v[5:], values), ex.batch([2001], [ex.forcing(2001, place)], place, None), jax.tree.map(lambda a: a[5:], start))
+    one = T.run_year(jax.tree.map(lambda v: v[5:], values), ex.batch([2002], [ex.forcing(2002, place)], place, None), jax.tree.map(lambda a: a[5:], start))
     np.testing.assert_allclose(one[0]['GPP'], monthly['GPP'][:, 5:], rtol=1e-12)                                    # years side by side do not touch each other
     config = T.CarbonConfig()
     before, after = start[1].C_wood[5:], end.C_wood[5:]

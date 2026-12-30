@@ -54,7 +54,7 @@ _EXTINCTION = 0.5                 # of light in the leaves, per LAI [1]
 _CAPACITY_POWER = 0.45            # with the slope's: .5 along the move of both that the runs share
 _SLOPE_POWER = 0.15
 # --- numerics ---
-_SHORTEST_PART = 0.05             # of a day that counts as light or as dark, so that polar days and nights keep both steps
+_SHORTEST_PART = 1e-6             # of a day, so that the light of a polar night and the dark of a polar day last no time but divide nothing by zero
 _BARE = 1e-3                      # LAI below which a run says nothing about the potential
 
 
