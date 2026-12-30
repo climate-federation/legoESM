@@ -379,11 +379,17 @@ def test_the_forced_latlon_ocean_asks_for_the_implicit_solve_at_set_up(monkeypat
         run_omip_core2.build_latlon_bathy(75, 5900.0, "unused.nc")
 
 
-def test_the_nemo_operator_needs_its_own_slopes():
+@pytest.mark.parametrize("positions", [None, "mode_b", "nemo_native"])
+def test_the_nemo_operator_needs_its_own_slopes(positions):
     from scripts.run.run_omip_core2 import _validate_omip_redi_selection as check
-    common = (None, "nemo_iso_lap", False, None, False, None)
-    with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
-        check(common[0], None, *common[1:])
-    with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
-        check(common[0], "mode_b", *common[1:])
-    check(common[0], "nemo_native", *common[1:])
+    kw = dict(redi_coefficient=None, gm_slope_positions=positions,
+              gm_slope_scheme="nemo_iso_lap", gm_treguier=False, gm_kappa_min=None,
+              redi_aht0=None)
+    if positions == "nemo_native":
+        check(**kw, no_gm_redi=False, grid="tripole")
+    else:
+        with pytest.raises(ValueError, match="needs gm_slope_positions='nemo_native'"):
+            check(**kw, no_gm_redi=False, grid="tripole")
+    if positions is None:           # refused by their own checks, not by this one
+        check(**kw, no_gm_redi=True, grid="tripole")
+        check(**kw, no_gm_redi=False, grid="mpas")
