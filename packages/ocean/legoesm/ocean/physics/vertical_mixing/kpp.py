@@ -60,6 +60,24 @@ DEPARTURES (documented, canaried in the test):
 - AD-safety floors/caps (d_eff cap, w >= 1e-10, N^2 >= 0, base clips) and the
   optional Langmuir-turbulence enhancement (off by default).
 
+KNOWN DIFFERENCE (RULE 5, smooth switches, all OFF by default): LMD94 uses hard
+switches on model state.  ``KPPConfig`` fields replace them by C2 forms
+(``_smooth_step``: quintic ramp of half-width w, exactly the hard switch outside
+the band); 0.0 is the hard scheme exactly:
+``conv_n2_width`` (N^2 < Ri_conv), ``bl_edge_width`` (sigma < 1),
+``nonlocal_gate_width`` (B_f > 0 gate of the non-local term),
+``stability_branch_width`` (stable/unstable velocity scales on the sign of B_f;
+the two branches weigh 1/2 each at B_f = 0) and ``zeta_join_width``
+(weak-unstable/convective join at zeta_m, zeta_s).  Two more condition the
+gradient of the "legacy" depth search: ``n2_floor_width`` (smooth positive part
+of N^2 in the V_t^2 N, bounding dN/dN^2) and ``crossing_weight_floor`` (additive
+floor of the crossing-weight normaliser); ``crossing_linear_interp`` is LMD94's
+own interpolated crossing depth.  The gap to the hard scheme is pinned per
+column in ``tests/ocean/unit/test_kpp_smooth_switches.py``.  The non-local term
+sums to zero over each column for any width.  The gradient surrogates
+(``gradient_surrogates``) treat two of the same switches in the backward pass
+only and are refused together with the width of the same switch.
+
 References
 ----------
 - Large, W. G., McWilliams, J. C., & Doney, S. C. (1994). Oceanic
@@ -71,7 +89,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
-from legoesm.core.smooth import smooth_max_c1, validate_smoothing_width
+from legoesm.core.smooth import smooth_max_c1, smoothstep_quintic, validate_smoothing_width
 from legoesm.ocean.eos import (
     compute_buoyancy_frequency,
     compute_buoyancy_frequency_adiabatic,
@@ -197,6 +215,33 @@ def _surrogate_for(cfg, which):
     return _make_surrogate_gate(float(width))
 
 
+def _smooth_step(x, width):
+    """Smooth form of the hard switch ``x > 0`` (RULE 5): C2 quintic ramp over
+    ``|x| < width``, exactly 0 below ``-width`` and exactly 1 above ``width``
+    (0.5 at ``x = 0``).  Callers keep the hard ``where`` for ``width == 0``."""
+    return smoothstep_quintic((x + width) / (2.0 * width))
+
+
+def _validate_smooth_switches(cfg):
+    """Refuse smooth-switch settings that are out of range or would be ignored."""
+    for name in ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width",
+                 "stability_branch_width", "zeta_join_width", "n2_floor_width",
+                 "crossing_weight_floor"):
+        validate_smoothing_width(f"KPPConfig.{name}", getattr(cfg, name))
+    if not isinstance(cfg.crossing_linear_interp, bool):
+        raise ValueError(
+            f"KPPConfig.crossing_linear_interp must be a bool, got {cfg.crossing_linear_interp!r}")
+    if cfg.bld_structure == "cvmix":
+        unused = [n for n in ("n2_floor_width", "crossing_weight_floor", "crossing_linear_interp")
+                  if getattr(cfg, n)]
+        if unused:
+            raise ValueError(f"KPPConfig.bld_structure='cvmix' does not read {unused}")
+    for name, switch in (("conv_n2_width", "convective"), ("bl_edge_width", "bl_base")):
+        if getattr(cfg, name) and _surrogate_for(cfg, switch) is not None:
+            raise ValueError(
+                f"KPPConfig.{name} and the gradient surrogate {switch!r} act on the same switch")
+
+
 def _kpp_ice_attenuation(ice_frac, eice):
     """Under-ice attenuation factor ``(1 - eff)`` for the KPP velocity scales.
 
@@ -303,14 +348,31 @@ def _kpp_velocity_scales(u_star, B_f, d, h_bl_col, cfg, eps, ice_frac=None):
         jnp.maximum(cfg.a_s * ustar_e ** 3 + cfg.c_s * kappa * Bf_pos * d_eff, 1e-30),
         1.0 / 3.0,
     )
-    w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
-    w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
+    if cfg.zeta_join_width > 0.0:
+        # The LMD94 constants leave a small jump at the join (w_m 1.43156 vs
+        # 1.43175 at |zeta| = 0.2).
+        s_m = _smooth_step(abs_zeta - cfg.zeta_m_abs, cfg.zeta_join_width)
+        s_s = _smooth_step(abs_zeta - cfg.zeta_s_abs, cfg.zeta_join_width)
+        w_m_unstable = s_m * w_m_conv + (1.0 - s_m) * w_m_weak
+        w_s_unstable = s_s * w_s_conv + (1.0 - s_s) * w_s_weak
+    else:
+        w_m_unstable = jnp.where(abs_zeta <= cfg.zeta_m_abs, w_m_weak, w_m_conv)
+        w_s_unstable = jnp.where(abs_zeta <= cfg.zeta_s_abs, w_s_weak, w_s_conv)
     # Shared stable suppression: zeta < 0 for stable forcing under this sign
     # convention, so max(-zeta, 0) drives the suppression.
     w_stable = (kappa * ustar_e
                 / jnp.maximum(1.0 + cfg.businger_stable_coeff * jnp.maximum(-zeta, 0.0), 1.0))
-    w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
-    w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
+    if cfg.stability_branch_width > 0.0:
+        # The stable form is taken on |zeta|, so it stays the stable one on the
+        # B_f > 0 side of the band, and no jump is left at B_f = 0 when the
+        # legacy floor (actual_buoyancy_flux=False) flips the sign of zeta there.
+        s_un = _smooth_step(B_f_e, cfg.stability_branch_width)
+        w_stable_even = kappa * ustar_e / (1.0 + cfg.businger_stable_coeff * abs_zeta)
+        w_m = jnp.maximum(s_un * w_m_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
+        w_s = jnp.maximum(s_un * w_s_unstable + (1.0 - s_un) * w_stable_even, 1e-10)
+    else:
+        w_m = jnp.maximum(jnp.where(is_unstable, w_m_unstable, w_stable), 1e-10)
+        w_s = jnp.maximum(jnp.where(is_unstable, w_s_unstable, w_stable), 1e-10)
     # Under-ice attenuation (NEMO nn_eice; KPPConfig.eice) — applied to the
     # final scales so it flows into BOTH V_t^2 (BL depth) and the K profiles.
     # The 1e-10 floors above are re-imposed so a full-ice factor of 0 does not
@@ -610,6 +672,7 @@ def _boundary_layer_depth(
         raise ValueError(
             "KPPConfig.bld_structure='cvmix' requires vt2_velocity_scale='candidate', "
             f"got {cfg.vt2_velocity_scale!r}.")
+    _validate_smooth_switches(cfg)
     # Buoyancy (density) and velocity differences from the surface for the
     # bulk Richardson number.  LMD94 Eq. 21 requires density referenced to a
     # COMMON pressure: the previous ``rho - rho[..., :1]`` differenced two
@@ -680,7 +743,16 @@ def _boundary_layer_depth(
     # N = sqrt(max(N^2, 0)): only STABLE stratification (N^2 > 0) contributes to
     # the unresolved-shear variance (LMD94 / CVMix); convective layers (N^2 < 0)
     # give V_t^2 = 0 there.  (Floored at 1e-30 for an AD-safe gradient.)
-    N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
+    if cfg.n2_floor_width > 0.0:
+        # Smooth positive part 0.5*(N2 + r): bounds dN/dN^2 in near-neutral
+        # layers; written without cancellation for N2 < 0.
+        _w = cfg.n2_floor_width
+        _r = jnp.sqrt(N2_full * N2_full + _w * _w)
+        _neg = N2_full < 0.0
+        _den = jnp.where(_neg, _r - N2_full, 1.0)   # safe in the unselected branch
+        N_full = jnp.sqrt(jnp.where(_neg, 0.5 * _w * _w / _den, 0.5 * (N2_full + _r)))
+    else:
+        N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
     _vt2_scale = getattr(cfg, "vt2_velocity_scale", "column")
     if _vt2_scale == "candidate":
         # CVMix / MOM6: every candidate depth is its own boundary-layer depth, so
@@ -729,10 +801,26 @@ def _boundary_layer_depth(
     _stack_pair = jnp.sum(jnp.stack([w_cross, sig], axis=-1), axis=-2)
     w_sum = _stack_pair[..., 0:1]  # keepdims=True equivalent
     column_stability = _stack_pair[..., 1] / _nlev  # mean = sum / nlev
-    w_norm = w_cross / jnp.maximum(w_sum, eps)
+    if cfg.crossing_weight_floor > 0.0:
+        # Bounded normalisation when no level crosses (w_sum -> 0).
+        w_norm = w_cross / (w_sum + cfg.crossing_weight_floor)
+    else:
+        w_norm = w_cross / jnp.maximum(w_sum, eps)
 
     # Crossing-based depth estimate
-    h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
+    if cfg.crossing_linear_interp:
+        # LMD94: linear interpolation of Ri_b = Ri_crit inside bracket (k-1, k).
+        # Adjacent brackets share z_k, so the depth is continuous in the state.
+        # Level 0 keeps z_0.
+        Ri_prev = jnp.pad(Ri_b[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        z_prev = jnp.pad(z_depth[..., :-1], (*pad_axes, (1, 0)), mode="edge")
+        dRi = Ri_b - Ri_prev
+        ok = jnp.abs(dRi) > eps
+        frac = jnp.clip((cfg.Ri_crit - Ri_prev) / jnp.where(ok, dRi, 1.0), 0.0, 1.0)
+        z_cross = z_prev + jnp.where(ok, frac, 1.0) * (z_depth - z_prev)
+        h_crossing = jnp.sum(w_norm * z_cross, axis=-1)
+    else:
+        h_crossing = jnp.sum(w_norm * z_depth, axis=-1)  # (...)
 
     # Fallback for columns where Ri_b never crosses Ri_crit:
     # - If column is mostly unstable (sig ≈ 0): BL extends to full depth
@@ -968,7 +1056,9 @@ def kpp_vertical_mixing(
 
     # Interior static instability: enhanced mixing where N2 < 0
     _conv = _surrogate_for(cfg, "convective")
-    if _conv is None:
+    if cfg.conv_n2_width > 0.0:
+        K_conv = cfg.K_conv * _smooth_step(cfg.Ri_conv - N2, cfg.conv_n2_width)
+    elif _conv is None:
         K_conv = jnp.where(N2 < cfg.Ri_conv, cfg.K_conv, 0.0)
     else:
         # (N2 < Ri_conv) as x = Ri_conv - N2 > 0 (the same decisions), surrogate backward pass
@@ -1013,7 +1103,11 @@ def kpp_vertical_mixing(
     # honors the configured background levels in BOTH the BL and the
     # interior.
     _bl = _surrogate_for(cfg, "bl_base")
-    if _bl is None:
+    if cfg.bl_edge_width > 0.0:
+        w_bl = _smooth_step(1.0 - sigma_half, cfg.bl_edge_width)
+        K_v = w_bl * (K_bl_s_half + cfg.K_bg) + (1.0 - w_bl) * K_interior
+        A_v = w_bl * (K_bl_m_half + cfg.A_bg) + (1.0 - w_bl) * A_interior
+    elif _bl is None:
         K_v = jnp.where(in_bl, K_bl_s_half + cfg.K_bg, K_interior)   # scalar  ← w_s
         A_v = jnp.where(in_bl, K_bl_m_half + cfg.A_bg, A_interior)   # momentum ← w_m
     else:
@@ -1093,6 +1187,13 @@ def kpp_vertical_mixing(
     # Only apply non-local transport for unstable (convective) columns.
     is_unstable_col = B_f > 0.0
 
+    def gate_nonlocal(tend):
+        if cfg.nonlocal_gate_width > 0.0:
+            # one weight per column, so the term still sums to zero over it
+            return jnp.where(dz_nl > 0.0, _smooth_step(
+                B_f, cfg.nonlocal_gate_width)[..., jnp.newaxis] * tend, 0.0)
+        return jnp.where(is_unstable_col[..., jnp.newaxis] & (dz_nl > 0.0), tend, 0.0)
+
     # G(sigma) at interior interfaces (half levels between full levels)
     sigma_half_full = z_half_depth / jnp.maximum(h_bl[..., jnp.newaxis], eps)
     sigma_half_clip = jnp.clip(sigma_half_full, 0.0, 1.0)
@@ -1129,10 +1230,7 @@ def kpp_vertical_mixing(
     dT_nonlocal = jnp.concatenate(
         [dT_nonlocal_top, dT_nonlocal_int, dT_nonlocal_bot], axis=-1
     )  # (..., nlev)  [K/s]
-    dT_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_nl > 0.0),
-        dT_nonlocal, 0.0,
-    )
+    dT_nonlocal = gate_nonlocal(dT_nonlocal)
 
     # --- Salinity non-local tendency ---
     F_S = cfg.gamma_S * Q_S[..., jnp.newaxis] * G_half  # (..., nlev-1)
@@ -1142,10 +1240,7 @@ def kpp_vertical_mixing(
     dS_nonlocal = jnp.concatenate(
         [dS_nonlocal_top, dS_nonlocal_int, dS_nonlocal_bot], axis=-1
     )  # (..., nlev)  [psu/s]
-    dS_nonlocal = jnp.where(
-        is_unstable_col[..., jnp.newaxis] & (dz_nl > 0.0),
-        dS_nonlocal, 0.0,
-    )
+    dS_nonlocal = gate_nonlocal(dS_nonlocal)
 
     return VerticalMixingOutput(
         du_dt=vel_tend[0],

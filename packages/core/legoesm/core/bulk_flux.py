@@ -1682,6 +1682,14 @@ NCAR_DTHV_WIDTH = 1.0e-2
 # Width [m/s] of the one-sided quintic blend of the LY09 polynomial into the
 # 2.34e-3 plateau over [33 - w, 33] m/s (the plateau stays exact from 33 m/s).
 NCAR_CD_CUTOFF_WIDTH = 0.5
+# Wider stability-switch widths [K] / [-] for ocean-only runs that are
+# differentiated through the flux; no config selects them by default.  At the
+# shared 1e-2 K / 1e-3 the forced OceanBench adjoint disagreed with finite
+# differences (AD/FD of the background diffusivity -0.35); this is the narrowest
+# scanned pair that passes, and it moves the open-ocean mean SH + LH by -0.03 to
+# -0.07 W/m2 (ERA5, three dates, 2026-11-20).
+NCAR_OCEAN_DTHV_WIDTH = 0.3
+NCAR_OCEAN_NEUTRAL_WIDTH = 0.03
 # Config-field name -> default of the three widths above (#2241).
 LARGE_YEAGER_WIDTH_DEFAULTS = {
     "large_yeager_neutral_width": NCAR_NEUTRAL_WIDTH,
