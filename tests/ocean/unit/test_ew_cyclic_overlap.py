@@ -272,6 +272,15 @@ def test_grid_without_copies_is_refused():
             LatLonCGridOceanConfig.from_flat(ew_cyclic_overlap=True))
 
 
+def test_mpi_halo_is_refused(monkeypatch):
+    from legoesm.ocean.dynamics import cyclic_overlap
+    real, model, s, _ = _case()
+    monkeypatch.setattr(cyclic_overlap, "get_halo_backend", lambda: "mpi")
+    for call in (model.step, model._step_impl):
+        with pytest.raises(NotImplementedError, match="MPI halo"):
+            call(_stored(s), DT)
+
+
 def test_in_step_boundary_layer_advection_is_refused():
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
         LatLonCGridOceanModel)

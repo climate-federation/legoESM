@@ -51,7 +51,8 @@ from legoesm.ocean.advection_som import som_advect_tracers
 from legoesm.ocean.conservation import ocean_conservation_fixer, ocean_global_sum
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
 from legoesm.ocean.dynamics.cyclic_overlap import (
-    check_copies, drop_copies, drop_geometry_copies, fill_copies)
+    check_copies, drop_copies, drop_geometry_copies, fill_copies,
+    refuse_mpi_halo)
 from legoesm.ocean.dynamics.barotropic_common import (
     ascending_level_sum,
     coriolis_at_faces,
@@ -4325,6 +4326,8 @@ class LatLonCGridOceanModel:
         warms are tracer-guarded.  A cold rigid-lid cache then left to a
         traced first ``_step_impl`` step raises an actionable error.
         """
+        if self._real_columns is not None:
+            refuse_mpi_halo()
         before = self._vertex_mask, self.rigid_lid_data
         self._ensure_vertex_mask(state)
         # Warm the rigid-lid island cache only when EVERY build input is
@@ -19190,6 +19193,7 @@ def _on_real_columns(body):
         real = self._real_columns
         if real is None:
             return body(self, state, *args, **kwargs)
+        refuse_mpi_halo()
         shape = state.T.data.shape[:2]
         if self.config is not self._built_config:
             # a clone with other parameters (``da.control_vector.ParamModel``)

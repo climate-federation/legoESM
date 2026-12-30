@@ -16,6 +16,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.grids.halo import get_halo_backend
+
 
 def _on_columns(tree, n_lat, n_lon, index):
     """Reindex axis 1 of every ``(n_lat | n_lat+1, n_lon | n_lon+1, ...)`` leaf."""
@@ -63,6 +65,16 @@ def drop_geometry_copies(geom, total_area=None):
         total_area=jnp.sum(out.area_T) if total_area is None else total_area,
         fold=fold._replace(**{k: perm(getattr(fold, k)) for k in
                               ("perm_T", "perm_v", "perm_u", "perm_f")}))
+
+
+def refuse_mpi_halo():
+    """The MPI halo keeps its own layout, with the fold of the stored columns."""
+    if get_halo_backend() == "mpi":
+        raise NotImplementedError(
+            "ew_cyclic_overlap=True does not run on the MPI halo: its layout "
+            "holds the north fold of the stored columns, the step runs on the "
+            "real ones. Use latitude bands on devices (make_sharded_ocean_step)"
+            " or one process.")
 
 
 def check_copies(geom):
