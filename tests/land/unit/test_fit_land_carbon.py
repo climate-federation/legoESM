@@ -168,7 +168,7 @@ def test_hand_on_gives_the_end_to_the_next_year_but_not_from_a_left_out_place():
 @pytest.mark.parametrize('steps, series, pieces', [('hourly', 2, [[0], [2]]), ('daily', 1, [[0, 1, 2, 3, 4]])])
 def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, monkeypatch, steps, series, pieces):
     """Chain rule through network, years in a row, repetition over series and first-year pools, against one direct gradient;
-    and every end of a year becomes the next one's start."""
+    and in hourly steps every end of a year becomes the next one's start."""
     world, seen = cfg['world'], {}
     class Spy:
         def __init__(self, tx): self.tx = tx
@@ -188,7 +188,7 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     streams = dict(LAI=1., biomass=1., TROPOMI=.5, gpp_fluxnet=2., et_fluxnet=1., GRACE=3.)
     T.train({**cfg, 'updates': 1, 'streams': streams, 'steps': steps, 'series': series}, tmp_path)
     places = T.training_places(cfg, world); n = len(places)
-    handed_on = T.load_checkpoint(_template(cfg, places), tmp_path / 'latest.eqx')[2]
+    handed_on = T.load_checkpoint(_template({**cfg, 'steps': steps}, places), tmp_path / 'latest.eqx')[2]
     x, default = T.predictors(world, world.climate(), places, world.pft[places]), T.plant_defaults(world.pft[places])
     ref = init(x.shape[1], 32, key=jax.random.PRNGKey(3)); assert len(calls) == 2                     # the fit's and the template's
     assert float(T.prior(T.place_values(ref, ref, x, default), default)) > 1e-4
@@ -224,7 +224,8 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     for a, b in zip(jax.tree.leaves(seen['g']), jax.tree.leaves(want), strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-13)
     direct(ref, ends := {})
-    for y in set(ends) - {4}:
+    assert len(handed_on) == (5 if steps == 'hourly' else 1)
+    for y in ends if steps == 'hourly' else ():
         for a, b in zip(handed_on[y + 1], ends[y], strict=True):
             np.testing.assert_allclose(a, b, rtol=1e-12)
 
@@ -340,7 +341,7 @@ def _template(cfg, places):
     x = T.predictors(cfg['world'], cfg['world'].climate(), places, cfg['world'].pft[places])
     net = T.init_network(x.shape[1], cfg['network_width'], key=jax.random.PRNGKey(cfg['seed']))
     adam = T.optax.chain(T.optax.clip_by_global_norm(1.), T.optax.adam(T.optax.cosine_decay_schedule(.01, 6), b1=.5))
-    return (net, adam.init(eqx.filter(net, eqx.is_array)), [cfg['world'].january(y, places)[0] for y in range(2001, 2006)],
+    return (net, adam.init(eqx.filter(net, eqx.is_array)), [cfg['world'].january(y, places)[0] for y in T.start_years(cfg)],
             np.asarray(0), np.arange(32, dtype=np.uint8))
 
 
@@ -769,7 +770,7 @@ def daily_world(tmp_path):
     from legoesm.land.carbon.fire import clm5_fire_params
     rng, n, place = np.random.default_rng(0), 8, np.array([1, 2, 4, 5, 6])
     ex = object.__new__(T.DailyExperiment)
-    ex.batches, ex.crowding = {}, rng.uniform(-.4, 1.5, (12, n))
+    ex.crowding = rng.uniform(-.4, 1.5, (12, n))
     south_north, west_east = np.array([-20., 60.]), np.array([0., 90., 180., 270.])
     ex.n, ex.lat, ex.lon = n, jnp.deg2rad(np.repeat(south_north, 4)), jnp.deg2rad(np.tile(west_east, 2))
     ex.vegetated, ex.cover = np.isin(np.arange(n), place), np.where(np.arange(n) == 5, 0., 1.)
@@ -819,7 +820,7 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     import xarray as xr
     from legoesm.land.carbon.daily_year import leaf_crowding
     ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
-    ex.cover = np.where(np.arange(8) == 5, 0., .8)
+    ex.cover, ex.vegetated = np.where(np.arange(8) == 5, 0., .8), np.isin(np.arange(8), (1, 2, 4, 6))
     lai, gpp = rng.uniform(.3, 3., shape[1:]) * ex.cover, rng.uniform(1., 5., shape)
     runs = {'once': (gpp, lai), 'twice': (gpp * rng.uniform(1., 1.6, shape), 2 * lai)}
     for name, (g, a) in runs.items():
@@ -833,8 +834,18 @@ def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(t
     want = leaf_crowding(gpp.mean(0), lai / .8, runs['twice'][0].mean(0), 2 * lai / .8)
     np.testing.assert_allclose(found[:, plants], np.asarray(want)[:, plants], rtol=1e-12)
     assert found.shape == (12, 8) and np.all(found[:, 5] == 0) and (abs(found) > .1).mean() > .5
-    ex.cfg['held_out_from'] = 2004
-    with pytest.raises(FileNotFoundError):
+    once, twice = ex.cfg['leaf_area_runs']
+    ex.cfg['leaf_area_runs'] = [twice, once]
+    with pytest.raises(ValueError, match='first of the run with fewer leaves'):
+        ex.leaf_crowding()
+    ex.cfg['leaf_area_runs'] = [once, twice]
+    path = tmp_path / 'twice/lmip_biophys.monthly.2002.nc'
+    whole = xr.load_dataset(path)
+    whole.assign_attrs(carbon_parameters='others').to_netcdf(path)
+    with pytest.raises(ValueError, match='same carbon parameters'):
+        ex.leaf_crowding()
+    whole.assign(GPP=whole.GPP.where((whole.lat > 0) | (whole.lon != 90.))).to_netcdf(path)                                    # nothing at a place with plants
+    with pytest.raises(ValueError, match='of every place are needed'):
         ex.leaf_crowding()
 
 

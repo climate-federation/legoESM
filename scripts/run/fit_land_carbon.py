@@ -616,7 +616,6 @@ class DailyExperiment(Experiment):
 
     def __init__(self, cfg):
         super().__init__(cfg)
-        self.batches = {}
         self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
         self.crowding = self.leaf_crowding()
 
@@ -626,9 +625,14 @@ class DailyExperiment(Experiment):
 
     def leaf_crowding(self):
         """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
-        means = [np.mean([self.run_means('monthly', y, 'GPP', 'LAI', folder=folder)[0] for y in range(self.cfg['first_year'], self.cfg['held_out_from'])], axis=0)
-                 for folder in self.cfg['leaf_area_runs']]
-        return np.asarray(leaf_crowding(*(a for gpp, lai in means for a in (gpp, self.leaves(lai)))))
+        years = range(self.cfg['first_year'], self.cfg['held_out_from'])
+        runs = [[self.run_means('monthly', y, 'GPP', 'LAI', folder=folder) for y in years] for folder in self.cfg['leaf_area_runs']]
+        (gpp, lai), (gpp_dense, lai_dense) = means = np.array([np.mean([year for year, _ in run], axis=0) for run in runs])
+        if len({parameters for run in runs for _, parameters in run}) != 1:
+            raise ValueError('leaf_area_runs: the two runs must have the same carbon parameters')
+        if not (np.isfinite(means[..., self.vegetated]).all() and np.all((lai_dense > lai)[:, self.vegetated])):
+            raise ValueError('leaf_area_runs: photosynthesis and leaf area of every place are needed, first of the run with fewer leaves')
+        return np.asarray(leaf_crowding(gpp, self.leaves(lai), gpp_dense, self.leaves(lai_dense)))
 
     def forcing(self, year, places):
         """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
@@ -652,16 +656,17 @@ class DailyExperiment(Experiment):
         return (None, carbon), None
 
     def batch(self, years, forcings, places, frozen_fraction):
-        """Kept on the device: a fit asks for the same years side by side again and again, and putting them together takes longer than an update."""
-        index, key = np.tile(places, len(years)), (tuple(years), places.tobytes())
-        if key not in self.batches:
-            batch = DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), self.crowding[:, index], select_places(self.model.carbon, index, self.n),
-                               self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
-            self.batches[key] = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, batch)
-        return self.batches[key]
+        index = np.tile(places, len(years))
+        return DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), self.crowding[:, index], select_places(self.model.carbon, index, self.n),
+                          self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
 
 
 STEPS = {'hourly': Experiment, 'daily': DailyExperiment}
+
+
+def start_years(cfg):
+    """Years whose January-1 state the fit reads: all that a series can begin with, in daily steps the first."""
+    return range(cfg['first_year'], cfg['held_out_from'] if cfg['steps'] == 'hourly' else cfg['first_year'] + 1)
 
 
 def run_file(folder, tape, year):
@@ -705,7 +710,7 @@ def identity(cfg):
              cfg['fluorescence_file'], cfg['fluorescence_network'], lmip.surfdata['path'], lmip.forcing['co2_file'], lmip.forcing['burned_area_file'], __file__,
              build_land_model.__code__.co_filename,
              *([cfg['start_network']] if cfg['start_network'] else []),
-             *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
+             *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in start_years(cfg)),
              *(run_file(folder, tape, y) for y in range(cfg['first_year'], cfg['held_out_from'])
                for folder, tape in ((cfg['restart_dir'], 'monthly'), *([(cfg['restart_dir'], 'daily'), *((r, 'monthly') for r in cfg['leaf_area_runs'])] if cfg['steps'] == 'daily' else []))),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
@@ -771,7 +776,7 @@ def train(cfg, out, stop_at=np.inf):
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
     weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
-    january = [ex.january(y, places) for y in years]
+    january = [ex.january(y, places) for y in start_years(cfg)]
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
     forcing = [ex.forcing(y, places) for y in years]
     climate = ex.climate()
@@ -790,7 +795,7 @@ def train(cfg, out, stop_at=np.inf):
         first = int(first)
     if log.exists():                       # drop a line written without its checkpoint
         log.write_text(''.join(line + '\n' for line in log.read_text().splitlines()[:first]))
-    slowest = 0.
+    slowest, rows = 0., None
     for update in range(first, cfg['updates']):
         begin = time.time()
         if begin + 1.1 * slowest > stop_at:
@@ -802,7 +807,9 @@ def train(cfg, out, stop_at=np.inf):
         def row(one):
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
             return (ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction), *jax.tree.map(beside, (observed, weight, light)))
-        (_, (each, shares, ends)), g = misfit_gradient(values, [row(one) for one in ys], jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0])))
+        if rows is None or cfg['steps'] == 'hourly':           # in daily steps the same years every time: they stay on the device
+            rows = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, [row(one) for one in ys])
+        (_, (each, shares, ends)), g = misfit_gradient(values, rows, jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0])))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
         bad, total = broken(shares).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)

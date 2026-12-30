@@ -32,7 +32,7 @@ seed: 42
 series: 1                      # all training years in a row
 updates: 300
 learning_rate: 0.01
-adam_b1: 0.5                   # short memory: states lag the parameters by a year, 0.9 overshoots
+adam_b1: 0.5                   # as in the hourly fit
 clip_norm: 1.0
 prior_weight: 0.01
 remat_chunk_steps: 24
