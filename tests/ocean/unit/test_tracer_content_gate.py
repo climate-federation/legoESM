@@ -128,7 +128,9 @@ def _advection_only(core):
 def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
     case = _Case(core, name)
     s0, s1 = case.run()
-    assert np.abs(np.asarray(s1.eta.data - s0.eta.data)).max() > 1e-3    # water moves
+    for x in ("T", "S"):                                                 # tracer moves
+        moved = np.abs(np.asarray(getattr(s1, x).data - getattr(s0, x).data))
+        assert moved[case.active].max() > 1e-6
     if name != "advection only":
         assert np.abs(np.asarray(s1.T.data) - _advection_only(core))[case.active].max() > 1e-6
     for a, b in ((1.0, 1.0), (s0.T.data, s1.T.data), (s0.S.data, s1.S.data)):
