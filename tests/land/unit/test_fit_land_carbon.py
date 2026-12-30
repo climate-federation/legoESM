@@ -339,31 +339,35 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
 
 @pytest.mark.parametrize('steps', ['hourly', 'daily'])
 def test_a_fold_does_not_train_and_its_misfit_is_told(cfg, tmp_path, monkeypatch, steps):
-    """A fit without a fold ends where a fit ends in which the places of the fold fail in every year."""
-    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1, 'prior_weight': 0.}
+    """Other observations at the places of the fold change their misfit and nothing else."""
+    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1}
     world = cfg['world']; places = T.training_places(cfg, world)
     folds = np.array([T.places_of_fold({**cfg, 'fold': [k, 5]}, world.pft[places]) for k in range(5)])
     assert np.all(folds.sum(0) == 1) and not T.places_of_fold(cfg, world.pft[places]).any()
     for kind in (0, 1):
         assert np.ptp(folds[:, world.pft[places] == kind].sum(1)) <= 1
-    prior, held = T.prior, []
-    monkeypatch.setattr(T, 'prior', lambda values, default: held.append(len(values['parameters']['LCMA'])) or prior(values, default))
+    prior, asked = T.prior, []
+    monkeypatch.setattr(T, 'prior', lambda values, default: asked.append(len(values['parameters']['LCMA'])) or prior(values, default))
     T.train({**cfg, 'fold': [1, 5]}, tmp_path / 'fold')
-    assert set(held) == {np.sum(~folds[1])}                          # nor does the prior ask for anything there
+    assert set(asked) == {np.sum(~folds[1])}
     T.train(cfg, tmp_path / 'all')
-    world.failing = {(float(x), 0): 1. for y in range(2001, 2006) for x in world.forcing(y, places[folds[1]])[0]}
-    T.train({**cfg, 'fold': [1, 5], 'updates': 1}, tmp_path / 'both')          # a fold that fails stops no fit
-    monkeypatch.setattr(T, 'FAILED_SHARE', .5)
-    T.train(cfg, tmp_path / 'failing')
-    fold, all_places, failing = (np.load(tmp_path / k / 'parameters.npz') for k in ('fold', 'all', 'failing'))
+    def others(cfg, ex, years, places):
+        seen, towers_ok, light = observations(cfg, ex, years, places)
+        return {name: np.where(folds[1], 1.7 * v, v) for name, v in seen.items()}, towers_ok, light
+    monkeypatch.setattr(T, 'load_observed', others)
+    T.train({**cfg, 'fold': [1, 5]}, tmp_path / 'others')
+    fold, all_places, changed = (np.load(tmp_path / k / 'parameters.npz') for k in ('fold', 'all', 'others'))
     for k in T.PARAMETERS:
-        np.testing.assert_allclose(fold[k], failing[k], rtol=1e-12, err_msg=k)
+        np.testing.assert_allclose(changed[k], fold[k], rtol=1e-12, err_msg=k)
     assert not np.allclose(fold['LCMA'], all_places['LCMA'], rtol=1e-6)
-    # Before the first step all networks are the same: the misfits of the five folds add up to that of the fit with all places.
-    first, whole = rows(tmp_path / 'fold')[0], rows(tmp_path / 'all')[0]
-    for k, v in whole['misfit_by_stream'].items():
-        np.testing.assert_allclose(first['misfit_by_stream'][k] + first['misfit_of_fold'][k], v, rtol=1e-12)
-        assert first['misfit_of_fold'][k] > 0 == whole['misfit_of_fold'][k]
+    a, b, whole = (rows(tmp_path / k) for k in ('fold', 'others', 'all'))
+    for name in cfg['streams']:
+        assert all(x['misfit_of_fold'][name] > 0 for x in a) and not np.isclose(a[-1]['misfit_of_fold'][name], b[-1]['misfit_of_fold'][name], rtol=1e-3)
+        assert whole[0]['misfit_of_fold'][name] == 0
+    # A fold that fails stops no fit, and has no misfit that could look good.
+    world.failing = {(float(x), 0): 1. for y in range(2001, 2006) for x in world.forcing(y, places[folds[1]])[0]}
+    T.train({**cfg, 'fold': [1, 5], 'updates': 1}, tmp_path / 'failing')
+    assert all(np.isnan(v) for v in rows(tmp_path / 'failing')[0]['misfit_of_fold'].values())
 
 
 def test_a_run_takes_the_mean_of_fits_that_began_with_other_networks(cfg, tmp_path):

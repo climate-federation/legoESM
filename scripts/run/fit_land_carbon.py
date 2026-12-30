@@ -871,10 +871,11 @@ def train(cfg, out, stop_at=np.inf):
     layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
-    leaf_area = leaf_area_of_types(leaves(observed['LAI'], ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
-    observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
-    weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
     fold = places_of_fold(cfg, ex.pft[places])
+    trains = lambda a: np.where(fold, np.nan, a)
+    leaf_area = leaf_area_of_types(leaves(trains(observed['LAI']), ex.cover[places]), ex.pft[places], ex.area[places] * (ex.cover[places] > 0.), ex.n_pft)
+    observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
+    weight = {name: w * stream_weight(name, trains(observed[name]), ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
     january = [ex.january(y, places) for y in start_years(cfg)]
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
@@ -930,8 +931,8 @@ def train(cfg, out, stop_at=np.inf):
         unsolved = float(shares['unsolved'][:, well].mean()) if well.any() else 1.
         if bad[~outside].mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
+        misfit_of_fold = {name: float(np.where(bad, np.nan, e)[:, outside].sum()) for name, e in each.items()}      # NaN: a place failed
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
-        misfit_of_fold = {name: float(e[:, outside].sum()) for name, e in each.items()}
         g, each = jax.tree.map(lambda a: np.where(outside, 0., a), (g, each))
         p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, trained, their_default), their_default))(network)
         gradient = jax.tree.map(lambda a, b: a + cfg['prior_weight'] * b, chain(g)[0], slope)
