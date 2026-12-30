@@ -28,7 +28,7 @@ last_year: 2023
 held_out_places: 0.1           # share of every plant type
 seed: 42
 series: 5                      # years side by side in one update
-updates: 12                    # 50 minutes each on one card
+updates: 12                    # 2.3 hours each on one card
 learning_rate: 0.002           # small steps: the network begins near its end
 adam_b1: 0.5                   # short memory: states lag the parameters by a year, 0.9 overshoots
 clip_norm: 1.0
