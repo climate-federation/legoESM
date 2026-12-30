@@ -303,6 +303,13 @@ def _v4_time_s(ds, year: int) -> np.ndarray:
             - (year - epoch_year) * _DAYS_PER_YEAR_NOLEAP * _SEC_PER_DAY)
 
 
+def _v4_files(data_dir, year: int) -> dict[str, Path]:
+    """Variable -> file of one year."""
+    return {**{v: Path(data_dir) / _V4_MET_PATTERN.format(var=v, year=year)
+               for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")},
+            "tswrf": Path(data_dir) / _V4_SW_PATTERN.format(year=year)}
+
+
 def read_crujra_v4_year(
     data_dir,
     year: int,
@@ -327,9 +334,7 @@ def read_crujra_v4_year(
 
     data_dir, cache_dir = Path(data_dir), Path(cache_dir)
     sel = None if time_indices is None else np.asarray(time_indices, dtype=int)
-    paths = {v: data_dir / _V4_MET_PATTERN.format(var=v, year=year)
-             for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")}
-    paths["tswrf"] = data_dir / _V4_SW_PATTERN.format(year=year)
+    paths = _v4_files(data_dir, year)
     missing = [str(p) for p in paths.values() if not p.exists()]
     if missing:
         raise FileNotFoundError(f"CRU-JRA v4.10 files missing for {year}: {missing}")
@@ -828,10 +833,8 @@ def disaggregate_forcing(
 
 def _kept_columns_file(lat_rad, lon_rad, *, year, data_dir, cache_dir, k_neighbors) -> Path:
     """Name of the file of :func:`keep_forcing_columns`: it changes with the grid, the source files and this code."""
-    sources = [Path(data_dir) / _V4_MET_PATTERN.format(var=v, year=year)
-               for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")] + [Path(data_dir) / _V4_SW_PATTERN.format(year=year)]
     key = hashlib.sha256(b"".join(np.asarray(a, np.float64).tobytes() for a in (lat_rad, lon_rad)) + str(k_neighbors).encode())
-    for f in sources:
+    for f in _v4_files(data_dir, year).values():
         key.update(f"{f} {f.stat().st_size} {f.stat().st_mtime_ns}".encode())
     for module in (__file__, regridding.__file__):
         key.update(Path(module).read_bytes())
