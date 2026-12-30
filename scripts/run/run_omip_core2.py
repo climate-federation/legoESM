@@ -336,7 +336,8 @@ def _validate_omip_redi_selection(redi_coefficient, gm_slope_positions,
             raise ValueError("Redi/native slope selections require enabled tripole GM/Redi")
     if gm_slope_positions is not None and gm_slope_scheme != "nemo_iso_lap":
         raise ValueError("gm_slope_positions requires gm_slope_scheme='nemo_iso_lap'")
-    if gm_slope_scheme == "nemo_iso_lap" and gm_slope_positions != "nemo_native":
+    if (gm_slope_scheme == "nemo_iso_lap" and gm_slope_positions != "nemo_native"
+            and grid == "tripole" and not no_gm_redi):          # else refused below, by name
         raise ValueError(
             "gm_slope_scheme='nemo_iso_lap' needs gm_slope_positions='nemo_native': this "
             "operator leaves the vertical part of Redi to the implicit vertical solve, which "
