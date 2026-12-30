@@ -444,6 +444,13 @@ def _step_with(model, state, config, dt=_DT):
     return step(state, dt, config=config)
 
 
+def _built_with(model, config):
+    """``model`` as if made with ``config``, which may be traced."""
+    own = LatLonCGridOceanModel.__new__(LatLonCGridOceanModel)
+    own.__dict__.update(model.__dict__, config=config)
+    return own
+
+
 def _coefficients(config, K_h, kappa_Redi):
     return config.replace_flat(K_h=K_h, gm_redi=GM._replace(
         kappa_GM=0.0, kappa_Redi=kappa_Redi, implicit_K33=True))
@@ -463,8 +470,7 @@ def test_coefficients_handed_to_the_step_act_like_those_of_the_model(stepper, ji
             weak, state, _coefficients(weak.config, K_h, kappa), 2.0 * _DT).T.data
 
     def built(K_h, kappa):
-        own = LatLonCGridOceanModel.__new__(LatLonCGridOceanModel)
-        own.__dict__.update(weak.__dict__, config=_coefficients(weak.config, K_h, kappa))
+        own = _built_with(weak, _coefficients(weak.config, K_h, kappa))
         return _step_with(own, state, None, 2.0 * _DT).T.data
 
     wrap = jax.jit if jit else (lambda f: f)
@@ -476,22 +482,28 @@ def test_coefficients_handed_to_the_step_act_like_those_of_the_model(stepper, ji
 
 @pytest.mark.parametrize("stepper", _STEPPERS)
 def test_gradient_to_coefficients_handed_to_the_step(stepper):
-    """Through ``config=`` against finite differences, in the narrow rows."""
+    """Through ``config=``, against finite differences of models built with the
+    coefficients: one that does not act has no gradient here but a difference there."""
     model, state, active, _ = _stepped(
         gm_redi=GM, implicit_vertical_mixing=True, **_STEPPERS[stepper])
     wet = jnp.asarray(active[-1])
 
-    @jax.jit
+    def heat(T):
+        return jnp.sum(jnp.where(wet, T.data[-1], 0.0) ** 2)
+
     def loss(x):
-        T = _step_with(
-            model, state, _coefficients(model.config, x[0], x[1]), 2.0 * _DT).T.data[-1]
-        return jnp.sum(jnp.where(wet, T, 0.0) ** 2)
+        return heat(_step_with(
+            model, state, _coefficients(model.config, x[0], x[1]), 2.0 * _DT).T)
+
+    def built(x):
+        return heat(_step_with(_built_with(
+            model, _coefficients(model.config, x[0], x[1])), state, None, 2.0 * _DT).T)
 
     x = jnp.array([2.0e3, 1.5e3])
-    grad = np.asarray(jax.grad(loss)(x))
+    grad, built = np.asarray(jax.jit(jax.grad(loss))(x)), jax.jit(built)
     for i in range(2):
         e = jnp.zeros(2).at[i].set(1.0)
-        np.testing.assert_allclose(grad[i], (loss(x + e) - loss(x - e)) / 2.0, rtol=1e-4)
+        np.testing.assert_allclose(grad[i], (built(x + e) - built(x - e)) / 2.0, rtol=1e-4)
         assert abs(grad[i]) > 1e-6
 
 
