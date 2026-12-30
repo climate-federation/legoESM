@@ -1800,10 +1800,12 @@ def morrison_microphysics(
     # droplet number becomes ice number, and L_f is released. Smooth sigmoid
     # threshold for AD (SAM uses a hard T≤233.15 switch). The rain analog is
     # the steep Bigg rate (iter-24). Gated by ``do_homogeneous_freezing``.
-    # Under prognostic_droplet_number MG2's instant homogeneous freezing runs
-    # after sedimentation instead, whatever do_homogeneous_freezing says (user
-    # decision 2026-10-20, 3b).
-    if config.do_homogeneous_freezing and not mg2_snow:
+    # In the CAM6 MG2 mode (warm_rain_incloud) droplets freeze after
+    # sedimentation instead, so this step's frozen droplets do not fall in it
+    # (micro_mg2_0.F90:2206-2209 sediments, :2650-2672 freezes).  With a snow
+    # number it does so whatever do_homogeneous_freezing says (user decision
+    # 2026-10-20, 3b).
+    if config.do_homogeneous_freezing and not config.warm_rain_incloud:
         homo_frac = jax.nn.sigmoid(
             config.homogeneous_freeze_sharpness
             * (config.homogeneous_freeze_T - T))
@@ -2903,17 +2905,23 @@ def morrison_microphysics(
         dq_s_dt = dq_s_dt + _postfrz_snow / dt
         dN_s_mg2 = dN_s_mg2 + (_fr_n_dest - _postfrz_N_ice) / dt
         dT_dt = dT_dt + L_f * _postfrz / dt / c_pd
-    if mg2_snow:
+    if config.warm_rain_incloud and (mg2_snow or config.do_homogeneous_freezing):
         # MG2 instant ice melt -> droplets and homogeneous freezing on the
         # post-sedimentation state (micro_mg2_0.F90:2503-2685; decisions 4b, 1a,
         # 2a, 2026-10-20 smooth switch-on of width 4/sharpness), in every CAM6
         # run (2026-10-22, 2a).  The droplet number moves only where it is
-        # prognostic; elsewhere N_c is not evolved.
+        # prognostic; elsewhere N_c is not evolved.  Without a snow number only
+        # the freezing runs (cloud ice melts kinetically above): the melt is
+        # given no ice, and what comes back is the frozen mass and crystals.
         _q_c_raw = q_c + dq_c_dt * dt
+        _q_i_in = q_i + dq_i_dt * dt
+        _N_i_in = N_i + dN_i_dt * dt
+        if not mg2_snow:
+            _q_i_in, _N_i_in = jnp.zeros_like(_q_i_in), jnp.zeros_like(_N_i_in)
         (_q_c_end, _N_c_end, _q_i_end, _N_i_end, _T_end, _melt, _frz,
          _chg) = mg2_instant_ice_melt_homog_freeze(
-            _q_c_raw, (N_c + dN_c_dt * dt) / rho, q_i + dq_i_dt * dt,
-            N_i + dN_i_dt * dt, T + dT_dt * dt, config.homogeneous_freeze_T,
+            _q_c_raw, (N_c + dN_c_dt * dt) / rho, _q_i_in,
+            _N_i_in, T + dT_dt * dt, config.homogeneous_freeze_T,
             RAMP_WIDTH_PER_SHARPNESS / config.melt_sharpness,
             RAMP_WIDTH_PER_SHARPNESS / config.homogeneous_freeze_sharpness,
             presence_top=config.mg2_presence_ramp_top)
@@ -2928,15 +2936,16 @@ def morrison_microphysics(
             if _nc_pub:
                 _nc_terms["ice_melt_homog_freeze"] = _dnc_mf
         dq_i_dt = dq_i_dt + jnp.where(
-            _chg, (_q_i_end - (q_i + dq_i_dt * dt)) / dt, 0.0)
+            _chg, (_q_i_end - _q_i_in) / dt, 0.0)
         dN_i_dt = dN_i_dt + jnp.where(
-            _chg, (_N_i_end - (N_i + dN_i_dt * dt)) / dt, 0.0)
+            _chg, (_N_i_end - _N_i_in) / dt, 0.0)
         dT_dt = dT_dt + constants.L_f * (_frz - _melt) / (constants.c_pd * dt)  # latent-ok: Morrison/MG2 oracle constant
         _qc_ice_melt = _melt / dt
         _qc_homog = _dqc - _qc_ice_melt
-        # the cloud-ice share of the rain frozen after sedimentation (above)
-        dq_i_dt = dq_i_dt + _postfrz_ice / dt
-        dN_i_dt = dN_i_dt + _postfrz_N_ice / dt
+        if mg2_snow:
+            # the cloud-ice share of the rain frozen after sedimentation (above)
+            dq_i_dt = dq_i_dt + _postfrz_ice / dt
+            dN_i_dt = dN_i_dt + _postfrz_N_ice / dt
     if _prog_nc:
         # MG2 final droplet mean-size re-adjust (micro_mg2_0.F90:2743-2753,
         # :2812-2830; Q2'a).
@@ -3345,6 +3354,7 @@ def morrison_microphysics(
             out.qc_budget["sedimentation"] = sed_c
         if mg2_snow:
             out.qc_budget["ice_melt"] = _qc_ice_melt
+        if config.warm_rain_incloud and (mg2_snow or config.do_homogeneous_freezing):
             out.qc_budget["homogeneous_freezing"] = _qc_homog
     if _nc_pub:
         # Droplet-number terms [1/(m^3 s)], APPLIED: each later stage is booked

@@ -25,8 +25,8 @@ Contract pinned here, through REAL ``model.step`` calls:
   * inner tracer AB2: a stale nonzero T/S_flux_div_prev carry is neither
               consumed (no ab2_blend leak of pre-lever advection) nor
               re-written (stored carries are zeros under "zero").
-  * ew_cyclic_overlap: slaves TRACERS only under the lever — it runs after
-              the final re-pin and must not mutate the frozen u/v/eta.
+  * ew_cyclic_overlap: fills the copied columns of the TRACERS only under
+              "frozen"; it must not mutate the held u/v/eta.
   * config tail: ``prescribed_flow`` is the appended LAST NamedTuple field,
               so legacy positional construction is unshifted.
   * CLI gates (run_omip_core2.validate_prescribed_flow_args): non-C-grid
@@ -514,14 +514,19 @@ def test_tracer_ab2_no_stale_advection_leak():
 # ------------------------------------------------------- ew_cyclic_overlap
 
 def test_ew_overlap_does_not_unpin_frozen_flow():
-    """config.ew_cyclic_overlap runs AFTER the final re-pin; under the lever
-    it must slave TRACERS only.  Entry u/v/eta halo columns are POISONED so
-    they violate the overlap identity (col0 != col_{nx-2}): the full overlap
-    would rewrite them every step — the exact-hold contract catches any
-    mutation.  (Geometrically the overlap is an ORCA-grid construct; here it
-    is exercised mechanically on the regular grid, which is exactly the
-    mutation path under test.)"""
-    grid, z = _grid_z()
+    """config.ew_cyclic_overlap fills the copied columns AFTER the final
+    re-pin; under the lever it must do so for TRACERS only.  Entry u/v/eta
+    copies are POISONED so they violate the overlap identity (col0 !=
+    col_{nx-2}): filling them would rewrite them every step — the exact-hold
+    contract catches any mutation."""
+    from legoesm.grids.latlon import (
+        _inactive_fold, create_latlon_grid, ensure_geometry)
+    from legoesm.ocean.dynamics.cyclic_overlap import fill_copies
+    _, z = _grid_z()
+    real = ensure_geometry(create_latlon_grid(n_lat=N_LAT, n_lon=N_LON - 2))
+    grid = fill_copies(real._replace(fold=None), N_LAT, N_LON)._replace(
+        n_lon=N_LON, fold=_inactive_fold(N_LON),
+        lon=jnp.concatenate([real.lon[-1:], real.lon, real.lon[:1]]))
     state = _with_flow(_with_T_blob(_rest_state(grid, z)), grid)
     u = np.asarray(state.u.data).copy()
     v = np.asarray(state.v.data).copy()

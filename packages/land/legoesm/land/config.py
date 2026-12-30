@@ -320,6 +320,11 @@ class MultiLayerLandConfig(NamedTuple):
     # ``surface_water_smoothing``: relative band of its switches (0 = CLM5's hard ones).
     surface_water_scheme: str = "pond"
     surface_water_smoothing: float = 0.1
+    # Soil water between which the plants go from no water to enough of it.  "volumetric" =
+    # ``theta_wp`` / ``theta_fc`` of the land parameters, fitted per plant type in one
+    # reference soil.  "suction" = the water each soil layer holds at -150 m and at -3.36 m
+    # (``soil_texture.wilting_field_capacity_of``), for soils that differ by layer.
+    plant_water_limits: str = "volumetric"
 
 
 def resolve_land_config(land_mode: str, land_config=None):

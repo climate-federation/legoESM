@@ -22,8 +22,9 @@ import pytest
 from legoesm import constants
 from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
 from legoesm.ocean.vertical import (
+    compute_layer_thickness,
     create_ocean_z_star, compute_ocean_jacobian, create_partial_cell_coordinate,
-    compute_layer_thickness, create_z_star_from_thicknesses,
+    create_z_star_from_thicknesses,
 )
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
 import legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid as gm_module
@@ -681,6 +682,14 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
         redi_divisor_eta=eta)
     reference = seen[0]
     seen.clear()
+    # Handed-in faces skip default face construction and keep the storage divisor.
+    gm_redi_tracer_tendency_latlon(
+        T, S, eta, H_bathy, grid, z_coord,
+        reference_cfg, mask=mask, u_mask=u_mask, v_mask=v_mask,
+        redi_face_thickness_override=(jnp.ones_like(T), jnp.ones_like(T)))
+    assert seen[0][:2] == (None, None)
+    np.testing.assert_array_equal(seen[0][2], reference[2])
+    seen.clear()
     routed_eta = eta + 0.03125
     gm_redi_tracer_tendency_latlon(
         T, S, eta, H_bathy, grid, z_coord, live_cfg,
@@ -694,24 +703,31 @@ def test_live_redi_divisor_is_independent_of_face_thickness_selector(
         redi_flux_eta=eta, redi_divisor_eta=routed_eta)
     explicit = seen[0]
 
-    # The live arm keeps the T-point/Jacobian face construction.  Without a live
-    # mode, cut cells exchange and divide by their own thickness.
+    # The explicit live divisor keeps the T-point/Jacobian face construction.
     assert live[0] is None and live[1] is None
-    h = np.asarray(compute_layer_thickness(eta, H_bathy, z_coord))
-    np.testing.assert_array_equal(reference[0], np.minimum(h, np.roll(h, -1, 1)))
-    np.testing.assert_array_equal(reference[1], np.minimum(h, np.roll(h, -1, 0)))
-    np.testing.assert_array_equal(reference[2], np.where(h > 0.0, h, 1.0))
-    # live faces alone still divide by it, or the contents would not add up
+    # The default partial-cell path uses storage thickness and thinner-cell faces.
+    active = np.asarray(z_coord.is_active)
+    stored = np.asarray(compute_layer_thickness(eta, H_bathy, z_coord))
+    np.testing.assert_allclose(
+        np.where(active, reference[2], 0.0), np.where(active, stored, 0.0), rtol=1e-13)
+    wet = np.where(active, reference[2], 0.0)
+    np.testing.assert_array_equal(reference[0][:, :-1], np.minimum(wet[:, :-1], wet[:, 1:]))
+    np.testing.assert_array_equal(reference[1][:-1], np.minimum(wet[:-1], wet[1:]))
+
+    # Live faces still use the caller's storage thickness for the fallback divisor.
     seen.clear()
     faces = (jnp.ones_like(T), 2.0 * jnp.ones_like(T))
+    stage_thickness = 1.25 * jnp.asarray(stored)
     monkeypatch.setattr(gm_module, "nemo_qco_live_face_thicknesses", lambda *a, **k: faces)
     gm_redi_tracer_tendency_latlon(
         T, S, eta, H_bathy, grid, z_coord, GMRediConfig(
             **{**common, "redi_flux_face_thickness_evaluation": "nemo_qco_live"},
             redi_divisor_thickness_evaluation="reference_jacobian"),
-        mask=mask, u_mask=u_mask, v_mask=v_mask)
+        mask=mask, u_mask=u_mask, v_mask=v_mask, layer_thickness=stage_thickness)
     assert seen[0][0] is faces[0] and seen[0][1] is faces[1]
-    np.testing.assert_array_equal(seen[0][2], reference[2])
+    wet_cells = active & (np.asarray(mask)[..., None] > 0)
+    np.testing.assert_array_equal(
+        seen[0][2], np.where(wet_cells, np.asarray(stage_thickness), 1.0))
     assert live[2] is not None
     np.testing.assert_array_equal(live[2], explicit[2])
     with pytest.raises(ValueError, match="redi_divisor_thickness_evaluation"):

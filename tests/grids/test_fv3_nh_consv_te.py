@@ -470,6 +470,32 @@ def test_binding_sim1_floor_closed_by_existing_fixer(
             f.write(json.dumps(row) + "\n")
 
 
+@pytest.mark.parametrize("p_fac", [None, 0.05], ids=["default", "FV3"])
+def test_the_model_s_default_has_no_floor(bundle, monkeypatch, p_fac):
+    """The top layer, stretched 30 times, is solved to 4 % of its hydrostatic pressure: FV3's
+    floor shrinks it and takes energy, the model's default does neither (#2769)."""
+    import legoesm.core.fv3_nh_core as nc
+    from tests.validate.test_sim1_floor_binding_census import m as census
+
+    set_policy(PrecisionPolicy.fp64())
+    seen = []
+    monkeypatch.setattr(nc, "sim1_solver", census.make_wrapper(nc.sim1_solver, seen, None, 1e-9))
+    cfg = FV3DuoConfig(km=KM, n_split=2, k_split=1, hydrostatic=False,
+                       **({} if p_fac is None else {"p_fac": p_fac}))
+    model = FV3DuoDynamicsModel(bundle, cfg, step_face_batched=True)
+    start = model.dcmip16_initial_state()
+    start["state"]["delz"] = start["state"]["delz"].at[..., 0].multiply(30.0)
+    after = model.step(start, 1.0)
+    jax.effects_barrier()
+    lowest, floored, _, _, undefined, net, work = map(np.array, list(zip(*seen))[:7])
+    print("FLOOR_DEFAULT", p_fac, "lowest", lowest.min(), "floored", floored.sum(), "net", net.sum(), "work", work.sum())
+    assert undefined.sum() == 0 and np.isfinite(np.asarray(after["state"]["delz"])).all()
+    if p_fac is None:
+        assert 0.0 < lowest.min() < 0.05 and floored.sum() == 0 and work.sum() == 0.0
+    else:
+        assert floored.sum() > 0 and net.sum() < 0.0
+
+
 @pytest.mark.parametrize("resolution", [24, 48])
 def test_production_duo_resolved_core_is_hydrostatic(resolution):
     """The shipped production duo decks do not select the NH core.
