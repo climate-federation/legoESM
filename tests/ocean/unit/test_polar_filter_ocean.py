@@ -156,7 +156,7 @@ def test_the_shortest_wave_decays_as_the_configured_mixing_says(option):
     flat = _with(_with(state, "eta", np.zeros((48, 96))), "H_bathy", np.full((48, 96), 4000.0))
     T = np.broadcast_to(5.0 + (-1.0) ** np.arange(96)[:, None], state.T.data.shape)
     out = np.asarray(model._mix_tracers_in_narrow_rows(_with(flat, "T", T), _DT).T.data)
-    j = 44                                                             # narrow, no land
+    j = 2                                                              # narrow, no land
     k2 = 4.0 / float(model.grid.radius * model.grid.cos_lat[j] * model.grid.dlon) ** 2
     rate = option["K_h"] * k2 + option.get("K_bih", 0.0) * k2 ** 2
     np.testing.assert_allclose(out[j] - 5.0, (T[j] - 5.0) / (1.0 + rate * _DT), rtol=1e-10)
