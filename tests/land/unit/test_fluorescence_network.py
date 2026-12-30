@@ -126,3 +126,15 @@ def test_held_towers_touch_no_training_record_and_the_file_holds_what_the_fit_ne
         assert set(json.loads(str(got['scores']))) == {'train', 'held_towers', 'held_years'}
     with pytest.raises(FileExistsError):
         F.main(['--config', str(tmp_path / 'c.yaml')])
+
+
+def test_a_tower_at_the_edge_does_not_train_beside_a_held_one():
+    """Two towers in every second column, one at either edge.  One of them is held out, so none may train, though rounding lists some of them in the empty column next door."""
+    lat, lon = np.arange(720) * .25 - 89.875, np.arange(1440) * .25 + .125
+    columns = np.arange(-89., 90., 2.), np.arange(0., 360., 2.) + 1e-14 * np.random.default_rng(0).choice([-1, 1], 180)
+    pair = np.arange(90)
+    cell = 360 * lon.size + np.r_[(16 * pair - 4) % lon.size, 16 * pair + 3]
+    kind, tower = np.full(lat.size * lon.size, -1), np.zeros(lat.size * lon.size, bool)
+    kind[cell], tower[cell] = np.r_[pair, pair], True
+    masks, held = F.split(dict(year=np.full(180, 2019), cell=cell), dict(kind=kind, tower=tower, lat=lat, lon=lon), 2021, columns)
+    assert held.sum() == masks['held_towers'].sum() == 90 and not masks['train'].any()

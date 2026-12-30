@@ -53,6 +53,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
+  `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
+  without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
+  `land_snow_scheme: layered` with `land_snow_layers: clm5` instead of one store of
+  snow without a temperature of its own. New baseline for the runs of these decks;
+  an older checkpoint or start file gets its layers from its snow water.
 - **License: MIT.** legoESM is now released under the MIT License, replacing
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
@@ -91,6 +97,23 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
+  two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
+  top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.
+  `solve_richards` now takes the ground's evaporation at the humidity of the end of the step, together
+  with the water (`evap_slope`, `T_top`, from the canopy's own `E_bare_slope`); the difference in latent
+  heat goes to the sensible heat like any demand the soil does not meet. Water and energy close as
+  before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
+  dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
+
+- **Turbulence schemes `louis`, `clubb_lite` and `smagorinsky` keep the energy of the column (#3384).** They
+  took kinetic energy from the wind and returned no heat, and mixed potential temperature, which makes or
+  loses energy in a column that is not neutral. They now return the heat where the wind loses it and mix dry
+  static energy, as `holtslag_boville` does. No switch. This changes runs with these schemes; production
+  (`clubb`) is not affected. Parameters trained with them were fitted without the heat.
+- **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
+  itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
+  in the same step. The snow itself is unchanged; one store of snow never had the term.
 - **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
   layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
   the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now

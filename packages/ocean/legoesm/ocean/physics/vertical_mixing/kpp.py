@@ -506,7 +506,7 @@ def _cvmix_bracket_offset(f0, fH, m, H, beta):
     return jnp.where(H > 0.0, H * jnp.clip(jnp.where(M > 0.0, r_pos, r_neg), 0.0, 1.0), 0.0)
 
 
-def _cvmix_first_crossing_depth(Ri_b, z_depth, cfg):
+def _cvmix_first_crossing_depth(Ri_b, z_depth, cfg, wet=None, bottom=None):
     """CVMix compute_OBL_depth_low (non-Stokes, quadratic), smoothed (RULE 5).
 
     s_k = sigmoid(crossing_sharpness * (Ri_b_k - Ri_c)) replaces CVMix's
@@ -516,9 +516,12 @@ def _cvmix_first_crossing_depth(Ri_b, z_depth, cfg):
     backward-difference slope at d_{k-1} (zero slope for k = 1); no crossing
     (weight prod_j(1 - s_j)) -> d_{nlev-1}.  The hard limit (sharpness -> inf)
     is CVMix's depth.  The bracket offset is ``_cvmix_bracket_offset``
-    (closed form, continuous in Ri_b).
+    (closed form, continuous in Ri_b).  ``wet`` (..., nlev) and ``bottom`` (...):
+    levels above the sea floor and the deepest of their depths (None: all levels).
     """
     s = jax.nn.sigmoid(cfg.crossing_sharpness * (Ri_b - cfg.Ri_crit))
+    if wet is not None:
+        s = jnp.where(wet, s, 0.0)
     surv = jnp.cumprod(1.0 - s, axis=-1)
     pad_axes = ((0, 0),) * (s.ndim - 1)
     surv_prev = jnp.pad(surv[..., :-1], (*pad_axes, (1, 0)), constant_values=1.0)
@@ -537,7 +540,7 @@ def _cvmix_first_crossing_depth(Ri_b, z_depth, cfg):
 
     return (w[..., 0] * z_depth[..., 0]
             + jnp.sum(w[..., 1:] * h_bracket, axis=-1)
-            + w_none * z_depth[..., -1])
+            + w_none * (z_depth[..., -1] if bottom is None else bottom))
 
 
 def _cvmix_depth_floor(h, dz0, cfg):
@@ -576,6 +579,12 @@ def _boundary_layer_depth(
     several; never interpolated).  ``"cvmix"``: CVMix first-crossing
     quadratic interpolation, smoothed (``_cvmix_first_crossing_depth``).
 
+    Only levels above the sea floor (``z_coord.is_active``, if the coordinate has
+    it) take part: a column gives the depth it would give on a grid that ends at
+    its own deepest cell.  Static geometry, so an exact mask (RULE 5 scope).
+    KNOWN LIMIT: depths are reference depths, so a partial bottom cell counts
+    with its full thickness and its centre lies up to half a cell too deep.
+
     ``N2`` is the interface N^2 from ``_kpp_interface_n2``; if None (direct
     callers) it is computed here with ``cfg.n2_mode`` and eta = 0.
 
@@ -586,6 +595,10 @@ def _boundary_layer_depth(
     dz_actual = z_coord.dz_ref * jacobian[..., jnp.newaxis]
     # Depth of cell centers below surface (positive downward)
     z_depth = jnp.cumsum(dz_actual, axis=-1) - 0.5 * dz_actual
+    # Deepest cell centre above the sea floor; land columns get the top one.
+    wet = getattr(z_coord, "is_active", None)
+    max_depth = (z_depth[..., -1] if wet is None
+                 else jnp.max(jnp.where(wet, z_depth, z_depth[..., :1]), axis=-1))
 
     if cfg.bld_structure not in _BLD_STRUCTURES:
         raise ValueError(
@@ -648,15 +661,17 @@ def _boundary_layer_depth(
         # trial depth as the OBL depth, not at d / h_est.
         _, w_s_vt = _kpp_velocity_scales(u_star, B_f, z_depth, z_depth, cfg, eps,
                                          ice_frac=ice_frac)
-        N_cell = _mom6_cell_n(T, S, dz_actual, eos_fn, g)
+        # N of a cell is taken across its lower interface: 0 at the sea floor.
+        N_cell = _mom6_cell_n(
+            T, S, dz_actual if wet is None else jnp.where(wet, dz_actual, 0.0), eos_fn, g)
         V_t2 = _kpp_unresolved_shear_variance(N_cell, z_depth, w_s_vt, cfg, eps)
         V_t2 = _cvmix_min_vt2(V_t2, cfg)
         Ri_b = _cvmix_bulk_richardson(delta_rho, delta_V2, V_t2, z_depth, cfg, g)
-        h = _cvmix_first_crossing_depth(Ri_b, z_depth, cfg)
+        h = _cvmix_first_crossing_depth(Ri_b, z_depth, cfg, wet, max_depth)
         if cfg.monin_obukhov_limit:
             # CVMix order: crossing, then the stable Monin-Obukhov min; MOM6's
             # top-cell floor comes after the CVMix call.
-            h = _monin_obukhov_limit(h, u_star, B_f, z_depth[..., -1], cfg)
+            h = _monin_obukhov_limit(h, u_star, B_f, max_depth, cfg)
         return _cvmix_depth_floor(h, dz_actual[..., 0], cfg)
 
     if N2 is None:
@@ -666,7 +681,6 @@ def _boundary_layer_depth(
     # the unresolved-shear variance (LMD94 / CVMix); convective layers (N^2 < 0)
     # give V_t^2 = 0 there.  (Floored at 1e-30 for an AD-safe gradient.)
     N_full = jnp.sqrt(jnp.maximum(N2_full, 1e-30))  # [1/s]
-    max_depth = z_depth[..., -1]
     _vt2_scale = getattr(cfg, "vt2_velocity_scale", "column")
     if _vt2_scale == "candidate":
         # CVMix / MOM6: every candidate depth is its own boundary-layer depth, so
@@ -706,10 +720,12 @@ def _boundary_layer_depth(
     sig_prev = jnp.pad(sig[..., :-1], (*pad_axes, (1, 0)))
     w_cross = sig - sig_prev  # (..., nlev), peaks at crossing level
     w_cross = jnp.maximum(w_cross, 0.0)
+    if wet is not None:
+        w_cross, sig = jnp.where(wet, w_cross, 0.0), jnp.where(wet, sig, 0.0)
     # ``w_sum`` and the column-stability mean both reduce over the
     # level axis — fuse into one stacked sum so XLA fires a single
     # column-axis kernel.
-    _nlev = sig.shape[-1]
+    _nlev = sig.shape[-1] if wet is None else jnp.maximum(jnp.sum(wet, axis=-1), 1)
     _stack_pair = jnp.sum(jnp.stack([w_cross, sig], axis=-1), axis=-2)
     w_sum = _stack_pair[..., 0:1]  # keepdims=True equivalent
     column_stability = _stack_pair[..., 1] / _nlev  # mean = sum / nlev
@@ -722,7 +738,6 @@ def _boundary_layer_depth(
     # - If column is mostly unstable (sig ≈ 0): BL extends to full depth
     # - If column is mostly stable (sig ≈ 1): BL is one layer
     # ``column_stability`` already computed above (~0 = all unstable, ~1 = all stable).
-    max_depth = z_depth[..., -1]
     min_depth = dz_actual[..., 0]
     h_fallback = (1.0 - column_stability) * max_depth + column_stability * min_depth
 

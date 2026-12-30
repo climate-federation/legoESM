@@ -25,7 +25,8 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
-from legoesm.land.snow_column import SnowColumnState, column_enthalpy, total_water
+from legoesm.land.snow_column import (
+    SnowColumnState, column_enthalpy, snow_remap_compact, total_water)
 from legoesm.land.soil_grid import make_soil_grid
 from legoesm.surface_albedo import snow_cover_fraction
 from legoesm.land.soil_thermal import compute_heat_capacity
@@ -145,7 +146,9 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     latent demand minus the latent heat reported, and pack enthalpy + soil
     energy change by exactly that (in - out - dStorage = 0).  The snow-covered
     fraction f of the ground is charged L_s inside the solve, so with no canopy
-    dew the excess is ~0 (#1864 booked (L_v - L_s) * E here: < -1 W/m2).  The
+    dew the ground pays no excess (#1864 booked (L_v - L_s) * E here: < -1 W/m2).
+    What the bare ground evaporates less as its pores dry within the step (#3349)
+    goes to the air as sensible heat.  The
     thin pack exercises 0 < f < 1, where the ground charge lies strictly between
     L_v and L_s and only f of the ground vapour leaves the pack."""
     cfg, out = _two_leaf_step("layered", n_steps=6, swe=swe)
@@ -155,7 +158,12 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
     for s, s_new, resp, sfc in out:
         assert int(sfc.n_held) == 0
         excess = sfc.lhflx - resp.lhflx
-        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess,
+        # ... and the cold of the sublimated ice, at the top layer's temperature after the
+        # step's remap (wind 5 m/s), which the air pays
+        T_top = snow_remap_compact(_pack(s), dt, jnp.full(1, 5.0), cfg.snow_column.top_layer_max_m).T[:, 0]
+        cold = -resp.frozen_mass_flux * constants.c_pi * (T_top - constants.T_freeze)
+        to_air = resp.shflx - sfc.shflx + cold
+        np.testing.assert_allclose(sfc.snow_ground_heat_applied, sfc.G_soil + excess - to_air + cold,
                                    rtol=0, atol=1e-6)
         Cg = compute_heat_capacity(s.theta_soil, hc, tc) * grid.dz
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
@@ -163,7 +171,8 @@ def test_layered_pack_plus_soil_energy_closes_without_ground_correction(swe):
         src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat
         np.testing.assert_allclose(dE, src, rtol=1e-9, atol=1e-3)
         assert float(sfc.lhflx[0] - sfc.LE_soil[0]) >= 0.0   # no canopy dew here
-        np.testing.assert_allclose(float(excess[0]), 0.0, atol=1e-9)
+        np.testing.assert_allclose(float(excess[0]), float(to_air[0]), atol=1e-9)
+        assert 0.0 <= float(to_air[0]) < 1e-5                # moist soil: hardly any
     # The solve's ground charge is the cover-weighted blend at the skin (260 K on
     # the seeded first step, pack and soil both at 260 K).
     s0 = out[0][0]

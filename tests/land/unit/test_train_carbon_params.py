@@ -180,13 +180,33 @@ def test_quick_slow_spinup_grad_path_still_runs(tmp_path):
     """The slow grad-through-spin-up forward remains available + monotone (one
     optimizer step on a tiny synthetic world)."""
     outdir = tmp_path / "carbon_calib_slow"
-    rc = tcp.main(["--quick", "--slow-spinup-grad", "--output", str(outdir)])
+    # One archetype (seed 1 picks a tree: on grass the wood-to-soil parameter has
+    # no gradient and the run stops), two spin-up years, a 6 h step (a daily one samples only
+    # midnight, so no sunlight): the cost that is left is
+    # XLA compiling the coupled spin-up, which no smaller problem reduces.
+    rc = tcp.main(["--quick", "--slow-spinup-grad", "--max-archetypes", "1",
+                   "--n-spinup", "2", "--dt", "21600", "--seed", "1",
+                   "--output", str(outdir)])
     assert rc == 0
     tuned = json.loads((outdir / "tuned_carbon_parameters.json").read_text())
     assert tuned["training"]["forward"] == "slow_spinup_grad"
     hist = tuned["loss_history"]
     assert len(hist) >= 1 and all(np.isfinite(x) for x in hist)
     assert hist[-1] <= hist[0] + 1e-9
+
+
+def test_all_carbon_params_slow_path_reaches_the_inert_gate(tmp_path):
+    """The full tier-2 set on the slow path: the first loss call works, and every
+    trained parameter has a gradient except the two soil-moisture limits, which the
+    mild synthetic climate never reaches -- so the run stops and names just those."""
+    with pytest.raises(ValueError) as e:
+        tcp.main(["--dry-run-synthetic", "--slow-spinup-grad", "--all-carbon-params",
+                  "--max-archetypes", "0", "--grad-chunk", "0", "--n-spinup", "2",
+                  "--n-verify", "2", "--dt", "21600", "--n-layers", "6", "--soil-depth", "2",
+                  "--steps", "1",
+                  "--output", str(tmp_path / "carbon_all")])
+    assert ("identically-zero gradient: ['land.carbon.moist_modifier_max', "
+            "'land.carbon.moist_modifier_min'];") in str(e.value)
 
 
 def test_chunk_bounds_partitions_exactly():
@@ -663,7 +683,7 @@ def test_quick_with_sif_sums_registry_and_writes_json(tmp_path):
     assert training["with_sif"] is True
     assert set(training["loss_terms"]) == {"soc", "sif"}
     assert training["sif_weight"] == tcp.DEFAULT_SIF_WEIGHT
-    # At least one SIF fluorescence param survived preflight + is finite/in-bounds.
+    # At least one SIF fluorescence param is in the tuned set + is finite/in-bounds.
     sif_rows = [r for r in tuned["parameters"] if r["scheme_key"] == tcp.SIF_SCHEME_KEY]
     assert sif_rows, "no SIF params in the tuned JSON"
     for r in sif_rows:
@@ -704,13 +724,15 @@ def test_total_loss_sums_soc_biomass_lai_from_bundle():
 
 
 def test_build_carbon_trainables_with_live_pool_streams_includes_fields():
-    """--with-biomass / --with-lai add the seven live-pool allocation/residence/LCMA fields
-    ALONGSIDE the SOM set; OFF (default) -> none of them."""
-    for kw in ({"with_biomass": True}, {"with_lai": True}):
+    """--with-biomass / --with-lai add the live-pool allocation/residence/LCMA fields
+    ALONGSIDE the SOM set, less those one stream alone cannot see (biomass has no
+    LCMA, leaf area depends on the leaf pool only); OFF (default) -> none of them."""
+    for kw, unseen in (({"with_biomass": True, "with_lai": True}, set()),
+                       ({"with_biomass": True}, {"LCMA"}),
+                       ({"with_lai": True}, {"f_root", "tor_root", "tor_wood"})):
         params = tcp.build_carbon_trainables(som_only=True, **kw)
         names = {c.field for c in params.constraints}
-        assert set(tcp.SOM_FIELDS) <= names
-        assert set(tcp.LIVE_POOL_FIELDS) <= names, (kw, names)
+        assert names == set(tcp.SOM_FIELDS) | (set(tcp.LIVE_POOL_FIELDS) - unseen), kw
     off = {c.field for c in tcp.build_carbon_trainables(som_only=True).constraints}
     assert not (set(tcp.LIVE_POOL_FIELDS) & off)   # no live-pool fields when both off
     assert set(off) == set(tcp.SOM_FIELDS)
@@ -788,7 +810,7 @@ def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path):
     training = tuned["training"]
     assert training["with_biomass"] is True and training["with_lai"] is True
     assert set(training["loss_terms"]) == {"soc", "biomass", "lai"}
-    # At least one live-pool allocation/residence/LCMA param survived preflight, finite,
+    # At least one live-pool allocation/residence/LCMA param is in the tuned set, finite,
     # in-bounds.
     live_fields = set(tcp.LIVE_POOL_FIELDS)
     live_rows = [r for r in tuned["parameters"] if r["field"] in live_fields]
@@ -943,7 +965,7 @@ def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path):
     assert training["with_d13c"] is True
     assert set(training["loss_terms"]) == {"soc", "d13c"}
     assert training["d13c_weight"] == tcp.DEFAULT_D13C_WEIGHT
-    # At least one stomata WUE param survived preflight + is finite/in-bounds.
+    # At least one stomata WUE param is in the tuned set + is finite/in-bounds.
     st_rows = [r for r in tuned["parameters"] if r["scheme_key"] == tcp.STOMATA_SCHEME_KEY]
     assert st_rows, "no stomata WUE params in the tuned JSON"
     assert {r["field"] for r in st_rows} <= set(tcp.STOMATA_WUE_FIELDS)

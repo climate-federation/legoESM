@@ -7,11 +7,13 @@ and roughness of the ground).  All depths [m of water], all fluxes [m/s], positi
 
 KNOWN DIFFERENCES.  The switches are smooth over a relative band (``smoothing``; 0 = CLM5's
 hard minima).  The saturated area is given, by month: CLM5 finds it from its water table,
-which lies mostly at bedrock, below our 3 m of soil.  Its store has a temperature and a
-surface balance of its own; ours stands at freezing and freezes by the heat the top soil
-layer draws (``soil_thermal.solve_snow_soil_thermal``).  Under a full snow cover the water keeps
-1 % of the cell; CLM5 takes that from its snow cover, ours stays as it is.  CLM5 drops
-outflows below 1e-8 mm/s and moves stores below 1e-8 mm into the soil.
+which lies mostly at bedrock, below our 3 m of soil.  Its store has a temperature of its own;
+ours stands at freezing and freezes by the heat the top soil layer draws and, with
+``snow_ground_heat = "own"``, by what its own surface loses to the air
+(``soil_thermal.solve_snow_soil_thermal``); it evaporates at the ground's mean rate.  Under a
+full snow cover the water keeps 1 % of the cell; CLM5 takes that from its snow cover, ours from
+the snow's surface only.  CLM5 drops outflows below 1e-8 mm/s and moves stores below 1e-8 mm
+into the soil.
 """
 
 import math

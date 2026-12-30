@@ -3096,6 +3096,14 @@ class ExperimentConfig(NamedTuple):
     # water of the root zone between two limits; "hydraulics" = CLM5's flow of water through
     # roots, stem and leaves.  Needs CLM5's plant constants and more than one plant type.
     land_plant_water_stress: str = "soil"
+    # Rain or snow on the land: "air" = as the atmosphere delivers it; "clm5" = sorted again
+    # by the temperature of the lowest air, all snow at 0 degC, all rain at 2 degC, the heat
+    # of fusion of the change goes to the air (MultiLayerLandConfig.rain_snow_split).
+    land_rain_snow_split: str = "air"
+    # Ground that snow covers in part: "shared" = snow and bare soil get the ground's mean heat
+    # per area; "own" = each its own sunlight and surface flux, as CLM5
+    # (MultiLayerLandConfig.snow_ground_heat).
+    land_snow_ground_heat: str = "shared"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4059,6 +4067,16 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
             errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_snow_ground_heat not in ("shared", "own"):
+            errors.append(f"Unknown land_snow_ground_heat {self.land_snow_ground_heat!r}; "
+                          "expected 'shared' or 'own'.")
+        if self.land_snow_ground_heat == "own" and not self.use_multilayer_land:
+            errors.append("land_snow_ground_heat='own' requires use_multilayer_land.")
+        if self.land_rain_snow_split not in ("air", "clm5"):
+            errors.append(f"Unknown land_rain_snow_split {self.land_rain_snow_split!r}; "
+                          "expected 'air' or 'clm5'.")
+        if self.land_rain_snow_split == "clm5" and not self.use_multilayer_land:
+            errors.append("land_rain_snow_split='clm5' requires use_multilayer_land.")
         if self.land_plant_water_stress not in ("soil", "hydraulics"):
             errors.append(f"Unknown land_plant_water_stress {self.land_plant_water_stress!r}; "
                           "expected 'soil' or 'hydraulics'.")

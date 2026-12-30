@@ -17,7 +17,7 @@ Discretization choices (GLM design review 2026-09-01, pinned by tests):
   * down-slope direction from the STATIC reference bottom depth (mid-cell
     cumulative ``h_ref`` depth), exactly like the structured version — NEMO
     also builds mgrh once in ``tra_bbl_init`` from gdept_0.
-  * alpha/beta at each column's OWN bottom pressure, averaged over the edge
+  * alpha/beta at each column's OWN bottom depth, averaged over the edge
     (thermobaricity preserved — same eos_rab gating as the structured code).
 
 Reference: Campin & Goosse (1999) Tellus; NEMO 5.0.1 TRA/trabbl.F90.
@@ -116,16 +116,12 @@ def bbl_transports_mpas(T: jnp.ndarray, S: jnp.ndarray,
                         gamma_s: float, rho_0: float) -> jnp.ndarray:
     """Campin-Goosse down-slope transport per edge [m^3/s] — the same
     formula and eos_rab gating as :func:`.bbl_adv.bbl_transports`."""
-    from legoesm.ocean.eos import (
-        haline_contraction_coeff, thermal_expansion_coeff,
-    )
+    from legoesm.ocean.eos import nemo_roquet_alpha_beta
     g_gamma = constants.g * gamma_s
 
     Tb = jnp.take_along_axis(T, geom.bot_k[:, None], axis=-1)[:, 0]
     Sb = jnp.take_along_axis(S, geom.bot_k[:, None], axis=-1)[:, 0]
-    p_bot = rho_0 * constants.g * geom.dep_bot
-    alpha = thermal_expansion_coeff(Tb, Sb, p_bot)
-    beta = haline_contraction_coeff(Tb, Sb, p_bot)
+    alpha, beta = nemo_roquet_alpha_beta(Tb, Sb, geom.dep_bot, rho0=rho_0)
 
     c1, c2, mgrh = geom.c1, geom.c2, geom.mgrh
     a_bar = 0.5 * (alpha[c1] + alpha[c2])
