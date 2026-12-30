@@ -588,8 +588,10 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     had with what flows in from above and below at the (new) temperature of the layer it
     comes from, so no flow makes a new extreme and moving water inside the column makes no
     heat; water crosses the column's boundary at the temperature of its layer.
-    With ``offered = (water, heat)`` [kg/m2; K above ``T_freeze`` times kg/m2] on the
-    surface, what enters has the mean temperature of that water and mixes with the top layer.
+    With ``offered = (entered, water, heat)`` the ``entered`` [kg/m2] of ``water_in`` have the
+    mean temperature of the ``water`` [kg/m2] on the surface, which holds ``heat`` [K above
+    ``T_freeze`` times kg/m2], and mix with the top layer; the rest of ``water_in`` (the
+    ground's evaporation, < 0) leaves at the temperature of the top layer.
 
     Then the fusion heat of :func:`moisture_fusion_heat_source` and ``heat_top`` [J/m2, into
     the top layer: heat above liquid at ``T_freeze`` alone, the water that freezes here pays
@@ -620,8 +622,9 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     # What enters at a temperature of its own, J/m2/K; without one at that of the top layer.
     enters, x_in = 0.0, 0.0
     if offered is not None:
-        enters = 0.5 * c_w * (jnp.sqrt(water_in**2 + _FLOW_TURN_KG_M2**2) + water_in)
-        x_in = offered[1] / (offered[0] + _FLOW_TURN_KG_M2)
+        entered, water, heat = offered
+        enters = 0.5 * c_w * (jnp.sqrt(entered**2 + _FLOW_TURN_KG_M2**2) + entered)
+        x_in = heat / (water + _FLOW_TURN_KG_M2)
     moved = thomas_solve(
         jnp.pad(-fall, lower),
         (had + jnp.pad(fall, lower) + jnp.pad(rise, upper)).at[:, 0].add(enters),

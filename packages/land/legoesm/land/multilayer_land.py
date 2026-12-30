@@ -2170,7 +2170,7 @@ def _step_multilayer_land_impl(
                 _water_in + rho_w * richards_out.refill - _root_refill,
                 _drawn * _kept[:, None],
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt,
-                offered=(_on_top, _rain_heat))
+                offered=(_water_in + evap_bare * dt, _on_top, _rain_heat))
             # What came with the rain and left with the vapour the air pays or gets, in this
             # step; what drained goes to the river, with the pack's share of the runoff.
             # Sign: + = into the soil, SH + = up.
