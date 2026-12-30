@@ -160,8 +160,8 @@ def test_both_callers_resolve_it_the_same_way():
         src = inspect.getsource(fn)
         called = {n.func.id for n in ast.walk(ast.parse(src.lstrip()))
                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-        assert "resolve_plant_wilting_point" in called, (
-            f"{fn.__name__} resolves the plant wilting point itself instead "
+        assert "plant_water_limits" in called, (
+            f"{fn.__name__} resolves the plants' water limits itself instead "
             "of through the shared helper, which is how the two paths came "
             "to disagree in the first place")
 
