@@ -227,6 +227,24 @@ def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
     assert np.abs(np.asarray(pairs[1][0])[-4:]).max() == 0.0
 
 
+@pytest.mark.parametrize("solver", [dict(barotropic_solver="implicit_cn"),
+                                    dict(barotropic_solver="implicit_unsplit",
+                                         outer_integrator="ab2")], ids=["split", "unsplit"])
+def test_the_step_hands_the_rows_to_gm_redi_and_its_vertical_part(solver, monkeypatch):
+    """The budget holds with or without it, so the wiring needs a test of its own."""
+    import legoesm.ocean.dynamics.ocean_model_latlon_cgrid as core
+    seen = {}
+    for name in ("gm_redi_tracer_tendency_latlon", "compute_isoneutral_K33_latlon"):
+        def spy(*a, _f=getattr(core, name), _n=name, **kw):
+            seen.setdefault(_n, []).append(kw.get("row_weight") is not None)
+            return _f(*a, **kw)
+        monkeypatch.setattr(core, name, spy)
+    model, state, *_ = _stepped(
+        K_h=0.0, gm_redi=GM._replace(implicit_K33=True), implicit_vertical_mixing=True, **solver)
+    model.step(state, _DT)
+    assert len(seen) == 2 and all(all(v) for v in seen.values()), seen
+
+
 def test_gradient_through_the_implicit_mixing():
     from jax.test_util import check_grads
     model, state, active, h = _stepped()

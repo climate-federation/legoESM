@@ -5526,7 +5526,7 @@ def compute_isoneutral_K33_latlon(
         )
     else:
         rho, jacobian = density_jacobian
-    if getattr(cfg, "slope_positions", "mode_b") == "nemo_native":
+    if cfg.slope_scheme == "nemo_iso_lap" and cfg.slope_positions == "nemo_native":
         # Native ldfslp slopes: K33 = NEMO's ah_wslp2 (traldf_iso_a33,
         # ln_traldf_msc=F => akz = ah_wslp2, the FULL implicit a33):
         #
