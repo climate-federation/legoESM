@@ -291,6 +291,31 @@ def test_in_step_boundary_layer_advection_is_refused():
                 ew_cyclic_overlap=True, bbl_adv_option=2, bbl_gamma_s=10.0))
 
 
+def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
+    """The driver exchanges between neighbouring stored columns after a step.
+    The seam pair is stored twice, once for each of its two real columns."""
+    from legoesm.ocean.physics.bbl_adv import (
+        apply_bbl_adv_step, bbl_static_geometry, bbl_transports)
+    _, model, s, sf = _case(partial=True)
+    s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
+    h, g = model.z_coord.h_partial, model.grid
+    geom = bbl_static_geometry(h, s.land_mask.data)
+    dy, dx = g.dy_u[:, 1:-1], g.dx_v[1:-1]
+    utr, _ = bbl_transports(s.T.data, s.S.data, geom, dy, dx,
+                            gamma_s=10.0, rho_0=1025.0)
+    assert np.abs(np.asarray(utr[:, 0])).max() > 0      # flow through the seam
+    np.testing.assert_array_equal(np.asarray(utr[:, 0]), np.asarray(utr[:, -1]))
+    out = apply_bbl_adv_step(s, geom, DT, gamma_s=10.0, rho_0=1025.0,
+                             area_2d=g.area_T, dy_u_faces=dy, dx_v_faces=dx,
+                             nlev=NLEV)
+    w = (np.asarray(g.area_T) * np.asarray(s.land_mask.data))[..., None] * h
+    for n in ("T", "S"):
+        a, b = (np.asarray(getattr(x, n).data) for x in (s, out))
+        assert np.abs(b - a).max() > 1e-6
+        np.testing.assert_allclose((w * b)[:, 1:-1].sum(), (w * a)[:, 1:-1].sum(),
+                                   rtol=1e-13)
+
+
 def test_setup_helper_fills_as_the_step_does():
     from scripts.run.run_omip_core2 import _ew_overlap_fill
     a = np.random.default_rng(1).random((N_LAT, N_LON, NLEV))
