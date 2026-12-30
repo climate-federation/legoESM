@@ -233,3 +233,66 @@ def test_plants_that_cutoffs_closed_stay_finite(dry):
     for _, s2, _, so in out:
         assert all(np.all(np.isfinite(np.asarray(v))) for v in (so.lhflx, so.shflx, so.LE_canopy, s2.T_soil, s2.theta_soil))
         assert np.all(np.asarray(so.n_held) == 0) and np.all(np.asarray(so.LE_canopy) < 20.0)
+
+
+def test_rock_has_no_roots_as_in_clm5():
+    """Rock at 1, 3 and 50 m: the conductances of PhotosynthesisMod.F90 with the roots of
+    RootBiophysMod.F90 (what would grow in rock is spread evenly over the soil's layers), by hand;
+    the root takes from and gives to rock nothing, day or night."""
+    from legoesm.land.soil_grid import CLM5_GRID, make_soil_grid
+    from legoesm.land.water_table import bedrock_layers
+    grid, r = make_soil_grid(CLM5_GRID), np.random.default_rng(1)
+    z, dz, zi = (np.asarray(x) for x in (grid.z_node, grid.dz, grid.z_interface))
+    kind, n = np.arange(1, 17).repeat(3), 48
+    rock = np.asarray(bedrock_layers(np.tile([1.0, 3.0, 50.0], 16), grid.z_interface))
+    lai, sai = r.uniform(0.5, 6.0, n), r.uniform(0.1, 1.5, n)
+    psi, hk = np.where(rock, ph.LOWEST_POTENTIAL_M, -10.0 ** r.uniform(-1.0, 2.5, rock.shape)), 10.0 ** r.uniform(-14.0, -6.0, rock.shape)
+    k = np.asarray(ph.soil_to_root_conductance(kind, lai, sai, jnp.asarray(psi), hk, zi, CFG, rock))
+    share = np.asarray(ph.root_profile(np.asarray(ph.ROOT_PROFILE_BETA)[kind], zi))
+    alive = np.asarray(ph.vulnerability(psi, np.asarray(ph.PSI50_M)[kind][:, None], CFG.vulnerability_shape))
+    if CFG.clm5_cutoffs:
+        alive = np.where(alive < 0.005, 0.0, alive)
+    want = np.zeros_like(k)
+    for p in range(n):
+        t, last = kind[p], int((~rock[p]).sum())
+        rootfr = np.where(rock[p], 0.0, share[p] + share[p, last:].sum() / last)
+        for j in range(last):
+            carbon = ph.FINE_ROOT_PER_LEAF[t] * lai[p] / ph.LEAF_AREA_PER_CARBON[t]
+            density = max(2.0, 2.0 * carbon * rootfr[j] / dz[j]) / (CFG.fine_root_density_g_m3 * np.pi * CFG.fine_root_radius_m ** 2)
+            soil = max(hk[p, j] / np.sqrt(1.0 / (np.pi * density)), 1e-16)
+            root = max(alive[p, j] * (lai[p] + sai[p]) * ph.FINE_ROOT_PER_LEAF[t] * rootfr[j] * ph.ROOT_CONDUCTANCE[t]
+                       / (CFG.lateral_root_length_m + z[j]), 1e-16)
+            want[p, j] = 1.0 / (1.0 / soil + 1.0 / root) if z[j] >= CFG.rootless_depth_m else 0.0
+    assert rock[:, :20].any() and (k[rock] == 0.0).all()
+    np.testing.assert_allclose(k, want, rtol=1e-12)
+    for asked in (0.0, 1e-5):
+        given = np.asarray(ph.layer_uptake(jnp.full(n, asked), jnp.ones(n), jnp.asarray(k), jnp.asarray(psi), z))
+        assert (given[rock] == 0.0).all()
+        np.testing.assert_allclose(given.sum(1), asked, rtol=0, atol=1e-13 * np.abs(given).max() + 1e-18)
+
+
+def test_rock_stays_dry_under_plants_even_if_the_water_step_does_not_settle():
+    """The whole land step with three plant types on CLM5's column, by day and by night, wet soil on
+    rock at 1, 3 and 50 m, two rounds for the water step: rock keeps its water to round-off."""
+    from legoesm.land.clm_surface_map import with_clm5_bedrock
+    from legoesm.land.multilayer_land import step_multilayer_land_with_diagnostics
+    from legoesm.land.soil_grid import CLM5_GRID
+    from tests.land.test_layered_snowpack import _clm5_soil
+    from tests.land.unit import test_plant_types as tpt
+    cfg = tpt._snowy()._replace(surface_scheme=tpt._cfg(3, plant_water_stress="hydraulics").surface_scheme,
+                                soil_grid=CLM5_GRID, surface_water_scheme="clm5")
+    cfg = with_clm5_bedrock(_clm5_soil(cfg, 3), dict(bedrock_depth=np.array([1.0, 3.0, 50.0])))
+    cfg = cfg._replace(richards=cfg.richards._replace(max_iter=2))
+    rock = cfg.thermal.bedrock
+    s = tpt._start(cfg, 293.0)
+    lp = tpt._lp(3)._replace(saturated_area=jnp.full(3, 0.1), topographic_slope_deg=jnp.array([0.2, 2.0, 5.0]))
+    rain = tpt._DAY._replace(precip_total=jnp.full(3, 2.0e-3))
+    night = tpt._DAY._replace(sw_down=jnp.zeros(3), cos_zenith=jnp.zeros(3), precip_total=jnp.zeros(3))
+    step = jax.jit(lambda s, f: step_multilayer_land_with_diagnostics(
+        s, f, cfg, 1.0, 1800.0, lat=jnp.asarray([1.1, 0.1, 0.7]), land_params=lp))
+    drawn = 0.0
+    for f in (rain, rain, night, night):
+        new, _, _, so = step(s, f)
+        np.testing.assert_allclose(new.theta_soil[rock], s.theta_soil[rock], rtol=1e-12)
+        drawn, s = drawn + jnp.abs(so.LE_canopy).sum(), new
+    assert drawn > 1.0 and (s.theta_soil[~rock] > 0.05).all()

@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.smooth import positive_part_c1
+from legoesm.land.soil_grid import above_bedrock
 
 __physics_contract__ = {
     "summary": "plant water potentials and stress factor from the demand of the leaves (CLM5)",
@@ -118,14 +119,15 @@ def root_profile(beta, z_interface):
     return share / jnp.sum(share, axis=-1, keepdims=True)
 
 
-def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity, z_interface, cfg):
+def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity, z_interface, cfg, bedrock=None):
     """Conductance from every soil layer into the root [1/s] (kg m-2 s-1 per mm of head), ``(n, layers)``.
 
     ``kind``: plant type ``(n,)`` in the order of ``CLM5_PFT_NAMES``; areas [m2/m2]; ``conductivity``: of
-    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``.  Never 0 in the deepest layer."""
+    the soil with its ice [m/s], ``psi_soil`` [m], both ``(n, layers)``.  Never 0 in the deepest layer.
+    ``bedrock`` ``(n, layers)``: True for rock, which takes no part; its roots go to the soil above."""
     of = lambda table: jnp.asarray(table, psi_soil.dtype)[kind]  # noqa: E731
     dz, z_node = z_interface[1:] - z_interface[:-1], 0.5 * (z_interface[1:] + z_interface[:-1])
-    root_frac = root_profile(of(ROOT_PROFILE_BETA), z_interface)
+    root_frac = above_bedrock(root_profile(of(ROOT_PROFILE_BETA), z_interface), bedrock)
     per_leaf = of(FINE_ROOT_PER_LEAF)
     root_carbon = per_leaf * leaf_area / of(LEAF_AREA_PER_CARBON)                    # [gC m-2]
     biomass = jnp.maximum(_BIOMASS_PER_CARBON * root_carbon[:, None] * root_frac / dz,
@@ -141,6 +143,8 @@ def soil_to_root_conductance(kind, leaf_area, stem_area, psi_soil, conductivity,
                 cfg.lateral_root_length_m + z_node)
     soil, root = jnp.maximum(soil, _MIN_CONDUCTANCE), jnp.maximum(root, _MIN_CONDUCTANCE)
     rootless = (z_node < cfg.rootless_depth_m) & (z_node < z_node[-1])
+    if bedrock is not None:
+        rootless = rootless | bedrock
     return jnp.where(rootless, 0.0, soil * root / (soil + root))
 
 

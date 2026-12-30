@@ -1174,7 +1174,8 @@ def _step_multilayer_land_impl(
             _traits = config.surface_scheme.plant_hydraulics
             _k_root = soil_to_root_conductance(
                 _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
-                grid.z_interface, _traits)
+                grid.z_interface, _traits,
+                None if config.thermal.bedrock is None else _soil_of(config.thermal.bedrock))
             _leaf_stress = lambda *leaves: leaf_stress(  # noqa: E731
                 *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
                 _traits)
@@ -2231,7 +2232,7 @@ def _step_multilayer_land_impl(
         surface_water=_pond,
         log_impedance=_log_imped,
         ice_volume=_ice,
-        evap_slope=_evap_slope, T_top=T_soil[:, 0],
+        evap_slope=_evap_slope, T_top=T_soil[:, 0], rock=config.thermal.bedrock,
     )
     _less_evap = richards_out.flux_top - _flux_solve
     evap_bare = evap_bare - _less_evap * rho_w

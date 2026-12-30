@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
-from legoesm.land.richards import RichardsConfig, solve_richards
+from legoesm.land.richards import RichardsConfig, dry_floor, solve_richards
 from legoesm.land.soil_grid import CLM5_GRID, CLM5_SOIL_LAYERS, SoilGridConfig, above_bedrock, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulics_beside_ice, least_liquid, psi_from_theta, theta_from_psi)
@@ -183,6 +183,30 @@ def test_drainage_leaves_hard_frozen_soil_its_last_liquid():
             lost = jnp.sum((liquid - new.theta_new) * GRID.dz, 1) - new.surface_water
             assert (new.refill <= bare.refill).all() and (jnp.sum(out * GRID.dz, 1) > 0.0).any()
             np.testing.assert_allclose(lost, DT * jnp.sum((out + roots) * GRID.dz, 1), rtol=0, atol=1e-15)
+
+
+def test_a_step_that_does_not_settle_puts_no_water_into_rock():
+    """Heavy rain on dry and wet soils, too few rounds: what the solve lost is settled in the soil or on
+    the ground; without the mask some of it lands in rock.  The water adds up either way."""
+    soil, rock, liquid, ice, _ = _case(5, 200)
+    soil = soil._replace(theta_sat=jnp.where(rock, 0.02, soil.theta_sat), b_ch=jnp.where(rock, 1.0, soil.b_ch))
+    dry = dry_floor(soil)[1]
+    start = jnp.where(rock, dry, jnp.clip(liquid + ice, dry, 0.98 * soil.theta_sat))
+    rain, none = jnp.full(200, 5e-3 / DT), jnp.zeros_like(start)
+    unsettled, into_rock = 0, 0.0
+    for rounds in (1, 2, 4):
+        for mask in (None, rock):
+            new = solve_richards(psi_from_theta(start, soil), start, GRID, soil, RichardsConfig(
+                interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=jnp.inf, max_iter=rounds),
+                rain, none, DT, surface_water=jnp.zeros(200), log_impedance=jnp.where(rock, -600.0, 0.0), rock=mask)
+            gain = jnp.where(rock, new.theta_new - start, 0.0) * GRID.dz
+            stored = jnp.sum((new.theta_new - start) * GRID.dz, 1) + new.surface_water
+            np.testing.assert_allclose(stored, rain * DT + new.water_created + new.refill, rtol=0, atol=1e-13)
+            if mask is None:
+                unsettled, into_rock = unsettled + int((~new.converged).sum()), max(into_rock, float(gain.max()))
+            else:
+                assert float(jnp.abs(gain).max()) < 1e-16
+    assert unsettled > 0 and into_rock > 1e-7, (unsettled, into_rock)
 
 
 def test_a_start_file_with_water_in_the_rock_is_refused():
