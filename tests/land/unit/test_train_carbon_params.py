@@ -180,11 +180,13 @@ def test_quick_slow_spinup_grad_path_still_runs(tmp_path):
     """The slow grad-through-spin-up forward remains available + monotone (one
     optimizer step on a tiny synthetic world)."""
     outdir = tmp_path / "carbon_calib_slow"
-    # One archetype, two spin-up years, a 6 h step (a daily one samples only
+    # One archetype (seed 1 picks a tree: on grass the wood-to-soil parameter has
+    # no gradient and the run stops), two spin-up years, a 6 h step (a daily one samples only
     # midnight, so no sunlight): the cost that is left is
     # XLA compiling the coupled spin-up, which no smaller problem reduces.
     rc = tcp.main(["--quick", "--slow-spinup-grad", "--max-archetypes", "1",
-                   "--n-spinup", "2", "--dt", "21600", "--output", str(outdir)])
+                   "--n-spinup", "2", "--dt", "21600", "--seed", "1",
+                   "--output", str(outdir)])
     assert rc == 0
     tuned = json.loads((outdir / "tuned_carbon_parameters.json").read_text())
     assert tuned["training"]["forward"] == "slow_spinup_grad"
