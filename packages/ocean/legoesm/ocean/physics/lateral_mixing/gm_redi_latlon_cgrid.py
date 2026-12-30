@@ -5478,7 +5478,8 @@ def compute_isoneutral_K33_latlon(
 
     ``K_33 = 0.25 · kappa_Redi · Σ_8 taper_W · S_W²``  →  (n_lat, n_lon, nlev-1), ≥ 0
     for ``slope_scheme="triads"``; :func:`centred_redi_k33` for the centred slopes; NEMO's
-    a33 for ``slope_positions="nemo_native"``.
+    a33 for "nemo_iso_lap" with ``slope_positions="nemo_native"`` (the other schemes do not
+    read ``slope_positions``).
 
     This is EXACTLY the coefficient of dq/dz in the explicit triad ``F_z`` diagonal
     term that ``gm_redi_tracer_tendency_triads_latlon_cgrid`` drops when
@@ -5515,7 +5516,7 @@ def compute_isoneutral_K33_latlon(
         )
     else:
         rho, jacobian = density_jacobian
-    if getattr(cfg, "slope_positions", "mode_b") == "nemo_native":
+    if cfg.slope_scheme == "nemo_iso_lap" and cfg.slope_positions == "nemo_native":
         # Native ldfslp slopes: K33 = NEMO's ah_wslp2 (traldf_iso_a33,
         # ln_traldf_msc=F => akz = ah_wslp2, the FULL implicit a33):
         #

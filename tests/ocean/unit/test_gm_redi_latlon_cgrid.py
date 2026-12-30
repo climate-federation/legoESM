@@ -1472,7 +1472,8 @@ class TestImplicitK33AndKisoSteep:
         assert float(jnp.max(jnp.abs(K33))) < 1e-18, "flat isopycnals => K_33 = 0"
 
     @pytest.mark.parametrize("scheme", ["triads", "centered"])
-    def test_implicit_K33_split_consistency(self, scheme):
+    @pytest.mark.parametrize("positions", ["mode_b", "nemo_native"])
+    def test_implicit_K33_split_consistency(self, scheme, positions):
         # The K_33 term DROPPED from the explicit F_z (implicit_K33=True) must,
         # for small dt, equal the implicit K_33 increment — proving the
         # explicit->implicit move is the SAME operator (corr ~ 1).
@@ -1482,7 +1483,7 @@ class TestImplicitK33AndKisoSteep:
         setup = _stratified_with_meridional_tilt(slope=3e-3)
         (grid, z_coord, mask, u_mask, v_mask, eta, H_bathy,
          jacobian, rho, T, S, cfg) = setup
-        cfg = cfg._replace(slope_scheme=scheme)
+        cfg = cfg._replace(slope_scheme=scheme, slope_positions=positions)
         kw = dict(mask=mask, u_mask=u_mask, v_mask=v_mask)
         dT_full, _ = gm_redi_tracer_tendency_latlon(
             T, S, eta, H_bathy, grid, z_coord, cfg._replace(implicit_K33=False), **kw)
@@ -1502,6 +1503,7 @@ class TestImplicitK33AndKisoSteep:
         assert float(jnp.sqrt(jnp.mean(a ** 2))) > 0.0, "no K_33 signal — test is vacuous"
         corr = float(jnp.corrcoef(a, b)[0, 1])
         assert corr > 0.999, f"explicit vs implicit K_33 mismatch (corr={corr:.5f})"
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-2 * float(jnp.abs(a).max()))
 
     def test_centred_vertical_diagonal_is_applied_once(self):
         """Through every interface the flag takes ``kappa S^2 dT/dz`` out of the explicit flux,
