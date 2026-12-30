@@ -24,6 +24,16 @@ def carbon(scale=1.):
     return CarbonState(*(jnp.asarray([v * scale]) for v in (1., 2., 4., 8., 16., 32., 64., 128.)))
 
 
+def test_a_cell_next_to_a_column_has_no_weight_in_it():
+    """The model's coordinates are off by a rounding error, more often on a graphics card; every cell still lies in one column."""
+    lat, lon = np.arange(720) * .25 - 89.875, np.arange(1440) * .25 + .125
+    rng = np.random.default_rng(0)
+    off = lambda x: x + 1e-14 * rng.choice([-1, 1], len(x))  # noqa: E731
+    w = op.spatial_weights(lat, lon, off(np.arange(-89., 90., 2.)), off(np.arange(0., 360., 2.)))
+    np.testing.assert_array_equal(np.bincount(np.asarray(w.src_indices)[np.asarray(w.weights) > 0], minlength=720 * 1440), 1)
+    np.testing.assert_allclose(np.asarray(w.weights).sum(-1), 1., rtol=1e-12)
+
+
 def test_spatial_area_mask_quality_and_gradient():
     # Whole two-row sphere: each target's latitude halves have unequal areas.
     w = op.spatial_weights([-67.5, -22.5, 22.5, 67.5], [0, 90, 180, 270],
@@ -275,8 +285,6 @@ def test_fluxnet_native_holdout_pft_all_years_and_no_coarse_leak():
     assert np.broadcast_to(held,(23,20)).sum()==92
     w=SimpleNamespace(src_indices=jnp.array([[0,1],[2,3]]),weights=jnp.array([[.5,.5],[1.,0.]]))
     close(op.uncontaminated_training_cells(w,[True,False,False,True]),[False,True])
-    beside=SimpleNamespace(src_indices=w.src_indices,weights=jnp.array([[.5,.5],[1.,6e-16]]))   # a held-out cell next to the column
-    close(op.uncontaminated_training_cells(beside,[True,False,False,True]),[False,True])
     no_obs=op.fluxnet_holdout(pft,np.zeros(20,dtype=bool),fraction=.2,seed=20261222)
     assert not no_obs.any()
 
