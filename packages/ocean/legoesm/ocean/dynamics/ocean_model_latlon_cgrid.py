@@ -6313,16 +6313,18 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 f"momentum_time_integrator must be one of {_valid_mom_int}, "
                 f"got {_mom_ti!r}")
+        # NEMO's iso-neutral operator has no such part to leave out, with or without the flag.
+        if (config.gm_redi is not None and config.gm_redi.implicit_K33
+                and config.gm_redi.slope_scheme != "nemo_iso_lap"
+                and not config.implicit_vertical_mixing):
+            raise ValueError(
+                "gm_redi.implicit_K33 requires implicit_vertical_mixing=True: the vertical "
+                "solve applies the part of Redi that the explicit operator leaves out.")
         # Implicit surface-forcing placement (Veros) requires the implicit
         # vertical-mixing solve — that is where the surface TRACER source is
         # added (the backward-Euler RHS).  With explicit vertical mixing there
         # is no implicit solve to host it; reject the combination rather than
         # silently applying the forcing explicitly (dispatch discipline).
-        if (config.gm_redi is not None and config.gm_redi.implicit_K33
-                and not config.implicit_vertical_mixing):
-            raise ValueError(
-                "gm_redi.implicit_K33 requires implicit_vertical_mixing=True: the vertical "
-                "solve applies the part of Redi that the explicit operator leaves out.")
         if config.surface_forcing_implicit and not config.implicit_vertical_mixing:
             raise ValueError(
                 "surface_forcing_implicit=True requires "

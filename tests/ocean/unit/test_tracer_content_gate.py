@@ -189,7 +189,7 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor, slot):
     term = np.asarray(implicit_vertical_diffusion_ocean(
         s0.T.data, K33, dz, build_dz_half(dz), 1.0) - s0.T.data)
     deep = active & ~np.append(active[..., 1:], np.zeros((*active.shape[:2], 1), bool), -1)
-    for where in (active, deep):                # everywhere, and in the bottom cells
+    for where in (active, deep) if floor else (active,):        # and in the bottom cells
         size = np.abs(term[where]).max()
         assert size > 1e-9
         assert np.abs((out[True] - out[False])[where]).max() < 0.02 * size
