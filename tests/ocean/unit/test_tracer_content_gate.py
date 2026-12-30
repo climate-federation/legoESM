@@ -158,6 +158,10 @@ def test_a_step_mixes_the_vertical_redi_part_once(scheme, floor):
         model, _, z, _, _ = _latlon(dict(gm_redi=cfg._replace(implicit_K33=True),
                                          implicit_vertical_mixing=False))
         model(z)
+    with pytest.raises(ValueError, match="does not go with slope_scheme"):  # nor misplaced
+        model, _, z, _, _ = _latlon(dict(implicit_vmix_dzw_slot=True, gm_redi=cfg._replace(
+            slope_scheme="nemo_iso_lap", slope_positions="nemo_native", implicit_K33=True)))
+        model(z)
     out = {}
     for implicit in (False, True):
         model, state, z, _, conf = _latlon(dict(gm_redi=cfg._replace(implicit_K33=implicit)))

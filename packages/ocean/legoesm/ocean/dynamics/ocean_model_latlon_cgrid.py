@@ -6367,6 +6367,13 @@ class LatLonCGridOceanModel:
                 "no implicit solve to host it. Set implicit_vertical_mixing=True, "
                 "or implicit_vmix_dzw_slot=False to keep the midpoint slot.")
 
+        if (config.implicit_vmix_dzw_slot and config.gm_redi is not None
+                and config.gm_redi.slope_scheme == "nemo_iso_lap"):
+            raise ValueError(
+                "implicit_vmix_dzw_slot=True does not go with slope_scheme='nemo_iso_lap': "
+                "NEMO's vertical isoneutral part is made for the actual distance of the cell "
+                "centres, this solve divides by the reference distance.")
+
         # The NEMO e3w(Kmm) divisor is no longer a flag: it belongs to the
         # NEMO identity (zdf_implicit_solver_evaluation="nemo_literal"), which
         # selects the literal dyn_zdf/tra_zdf program it lives in.  The old
