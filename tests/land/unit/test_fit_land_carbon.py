@@ -805,12 +805,13 @@ def daily_world(tmp_path, share='half_share_lai'):
         run = dict(LAI=rng.uniform(.5, 5., shape) * ex.cover.reshape(2, 4), GPP=rng.uniform(1., 9., shape) * ex.cover.reshape(2, 4), sunlit=light, precip=np.full(shape, 2e-5),
                    respiration_warmth=light * factor(300.) + (1 - light) * factor(290.), respiration_warmth_sunlit=light * factor(300.))
         xr.Dataset({k: (('time', 'lat', 'lon'), v) for k, v in run.items()} | dict(n_steps=('time', np.full(365, 24.))), coords=dict(time=np.arange(365.), lat=south_north, lon=west_east),
-                   attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}")).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
+                   attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters=f"{tmp_path / 'run.npz'} md5 {stamp}",
+                              **({} if share == 'f_fol' else dict(leaf_allocation='by_leaf_area')))).to_netcdf(tmp_path / f'lmip_biophys.daily.{year}.nc')
     pools = init_carbon_state((5,), ex.model.carbon)._replace(C_fol=jnp.linspace(60., 200., 5), C_wood=jnp.full(5, 9000.))
     return ex, place, {k: v.reshape(-1, n)[:, place] for k, v in run.items()}, (None, pools)
 
 
-@pytest.mark.parametrize('share', ['half_share_lai', 'f_fol'])
+@pytest.mark.parametrize('share', ['half_share_lai', 'reserve_share', 'f_fol'])
 def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path, share):
     import xarray as xr
     ex, place, run, _ = daily_world(tmp_path, share)

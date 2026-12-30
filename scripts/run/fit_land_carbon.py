@@ -661,9 +661,9 @@ class DailyExperiment(Experiment):
         """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
         (gpp, lai, light, warmth, in_light, rain), source = self.run_means(
             'daily', year, 'GPP', 'LAI', 'sunlit', 'respiration_warmth', 'respiration_warmth_sunlit', 'precip')
-        used, (file, _, stamp) = CarbonConfig(), source['carbon_parameters'].rpartition(' md5 ')
-        if file:                                               # only its two leaf traits are used: a run whose leaves had a fixed share will do
-            used = used._replace(leaf_allocation='by_leaf_area' if 'half_share_lai' in np.load(file) else 'fixed')
+        file, _, stamp = source['carbon_parameters'].rpartition(' md5 ')
+        used = CarbonConfig(leaf_allocation=source.get('leaf_allocation', 'fixed'))      # older runs do not name it: their leaves had a fixed share
+        if file:                                               # only its two leaf traits are used: a run of either kind will do
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
