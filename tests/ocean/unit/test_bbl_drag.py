@@ -312,16 +312,20 @@ def test_latlon_step_damps_a_fast_shallow_current(integrator):
             outer_integrator=integrator)
         model = LatLonCGridOceanModel(grid, z_coord, config)
         state = rest_state_latlon_cgrid_ocean(grid, z_coord, H_max=13.0)
-        # zonally uniform and at the equator, so neither pressure nor Coriolis turns it
-        u0 = 0.8 * jnp.exp(-((jnp.asarray(grid.lat) / 0.2) ** 2))[:, None, None]
+        # zonally uniform and at the equator, so neither pressure nor Coriolis turns it;
+        # sheared, so both the depth mean and the departure from it are damped
+        u0 = (jnp.exp(-((jnp.asarray(grid.lat) / 0.2) ** 2))[:, None, None]
+              * jnp.linspace(1.0, 0.5, 4))
         state = state._replace(u=state.u.replace(data=jnp.broadcast_to(u0, state.u.data.shape)))
         row = int(jnp.argmin(jnp.abs(jnp.asarray(grid.lat))))
-        speed = [float(state.u.data[row].min())]
+        speed = [np.asarray(state.u.data[row, 0])]
         for _ in range(6):
             state = model.step(state, _DT)
-            speed.append(float(state.u.data[row, 0, 0]))
+            speed.append(np.asarray(state.u.data[row, 0]))
     finally:
         set_policy(previous)
     if integrator == "forward_euler":
-        assert all(a > b > 0.0 for a, b in zip(speed, speed[1:]))
-    assert max(abs(x) for x in speed[4:]) < 0.5 * speed[0]
+        assert all(np.all(a > b) and np.all(b > 0.0) for a, b in zip(speed, speed[1:]))
+    assert np.abs(speed[4:]).max() < 0.5 * speed[0].min()
+    shear = [np.ptp(x) for x in speed]
+    assert max(shear[4:]) < 0.5 * shear[0]
