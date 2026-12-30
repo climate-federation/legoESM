@@ -47,6 +47,11 @@ def fill_copies(tree, n_lat, n_lon):
                        lambda n: (np.arange(n + 2) - 1) % real)
 
 
+def refresh_copies(tree, n_lat, n_lon):
+    """The same fields with both copies set from their real columns."""
+    return fill_copies(drop_copies(tree, n_lat, n_lon), n_lat, n_lon)
+
+
 def drop_geometry_copies(geom, total_area=None):
     """``LatLonCGridGeometry`` of the real columns.
 

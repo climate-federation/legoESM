@@ -296,6 +296,7 @@ def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
     The seam pair is stored twice, once for each of its two real columns."""
     from legoesm.ocean.physics.bbl_adv import (
         apply_bbl_adv_step, bbl_static_geometry, bbl_transports)
+    from legoesm.ocean.dynamics.cyclic_overlap import refresh_copies
     _, model, s, sf = _case(partial=True)
     s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
     # flat sea surface: that update uses the thickness at rest, whatever eta is
@@ -310,6 +311,12 @@ def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
     out = apply_bbl_adv_step(s, geom, DT, gamma_s=10.0, rho_0=1025.0,
                              area_2d=g.area_T, dy_u_faces=dy, dx_v_faces=dx,
                              nlev=NLEV)
+    bare, out = out, refresh_copies(out, N_LAT, N_LON + 2)
+    assert np.abs(np.asarray(out.T.data - bare.T.data)[:, [0, -1]]).max() > 0
+    np.testing.assert_array_equal(np.asarray(out.T.data)[:, 1:-1],
+                                  np.asarray(bare.T.data)[:, 1:-1])
+    np.testing.assert_array_equal(np.asarray(out.T.data)[:, [0, -1]],
+                                  np.asarray(out.T.data)[:, [-2, 1]])
     w = (np.asarray(g.area_T) * np.asarray(s.land_mask.data))[..., None] * h
     for n in ("T", "S"):
         a, b = (np.asarray(getattr(x, n).data) for x in (s, out))

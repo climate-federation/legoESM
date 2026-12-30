@@ -11968,6 +11968,13 @@ def main() -> int:
                     dy_u_faces=bbl_face_widths[0],
                     dx_v_faces=bbl_face_widths[1],
                     nlev=int(args.nlev))
+                if args.ew_cyclic_overlap:
+                    # an outer copy has a neighbour on one side only
+                    from legoesm.ocean.dynamics.cyclic_overlap import (
+                        refresh_copies)
+                    _T, _S = refresh_copies(
+                        (state.T, state.S), *state.T.data.shape[:2])
+                    state = state._replace(T=_T, S=_S)
         if nudge_tau_s > 0 and (nudge_release_s <= 0 or step * dt < nudge_release_s):
             a = dt / nudge_tau_s
             if _host_resident_spmd:
