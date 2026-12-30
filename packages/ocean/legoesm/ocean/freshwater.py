@@ -52,12 +52,17 @@ class FreshwaterForcing(NamedTuple):
         :func:`legoesm.ocean.forcing.sss_restoring.compute_sss_restoring_flux`.
         Zero by default for backward compatibility with the
         legacy 4-component constructor.
+    ice_mass_rate : jax.Array or None
+        Change of the sea-ice, snow and pond mass [kg/m²/s], positive = growth
+        (NEMO ``snwice_fmass``).  No water of the ocean; only
+        :func:`remove_global_water_mean` reads it.
     """
     precip: jnp.ndarray
     evap: jnp.ndarray
     runoff: jnp.ndarray
     ice_fw: jnp.ndarray
     restoring: jnp.ndarray = None  # type: ignore[assignment]
+    ice_mass_rate: jnp.ndarray | None = None
 
 
 class NemoRunoffSurface(NamedTuple):
@@ -446,6 +451,33 @@ def normalize_freshwater_net(
     num, den = _global_weighted_sums(F_fw, jnp.ones_like(w), w, owned_mask=owned_mask)
     F_mean = num / jnp.maximum(den, 1.0e-10)
     return F_fw - F_mean * mask
+
+
+def remove_global_water_mean(F_eta, fw, rho_0: float, normalize):
+    """``normalize_freshwater``: ``F_eta`` [m/s] minus the area mean of the water
+    that ocean AND ice receive together.
+
+    NEMO ``nn_fwb = 1`` with ``nn_fwb_voltype = 1``, the shipped default (5.0.1,
+    ``sbcfwb.F90:234-238``)::
+
+        zemp = emp - rnf - fwfisf_cav - fwfisf_par - snwice_fmass
+        emp_corr = emp_ext - glob_2Dsum(e1e2t * zemp) / area
+
+    ``emp`` (positive out of the ocean) holds the ice-ocean exchange
+    (``iceupdate.F90:178``) and ``snwice_fmass`` the growth of ice and snow
+    (``:193``), so water that freezes leaves the mean and the sea level falls by
+    the mass the ice gains.  The restoring water stays in the mean:
+    ``sbc_ssr`` adds ``erp`` to ``emp`` (``sbcssr.F90:137``) before ``sbc_fwb``
+    runs (``sbcmod.F90:513-515``).
+
+    Without ``fw.ice_mass_rate`` the ocean alone is balanced.  ``normalize``
+    removes the area mean of its argument (the core's own reduction).
+    """
+    growth = getattr(fw, "ice_mass_rate", None)
+    if growth is None:
+        return normalize(F_eta)
+    growth = jnp.asarray(growth) / rho_0
+    return normalize(F_eta + growth) - growth
 
 
 _DEN_FLOOR = 1.0e-10   # empty-domain denominator floor [shared by both means]
