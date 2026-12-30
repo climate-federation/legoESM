@@ -1,5 +1,8 @@
 """NEMO-match recipe flag routing: GM/Redi off and the biharmonic / Leith viscosity fields."""
 
+import numpy as np
+import pytest
+
 from legoesm.ocean.fidelity.nemo_match_recipe import (
     NEMOMatchMPASRecipeConfig,
     NEMOMatchTripoleRecipeConfig,
@@ -72,6 +75,174 @@ def test_the_vertical_part_of_redi_is_implicit_where_the_model_can():
     assert not nemo_match_mpas_model_config().gm_redi.implicit_K33
 
 
+def _same_but_the_flag(named, default):
+    assert not named.gm_redi.implicit_K33 and default.gm_redi.implicit_K33
+    assert repr(named) == repr(default._replace(
+        gm_redi=default.gm_redi._replace(implicit_K33=False)))
+
+
+def _old_block(**kw):
+    """The blocks the drivers built before #3468, field by field."""
+    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
+    return GMRediConfig(**{**dict(kappa_GM=600.0, kappa_Redi=600.0, S_max=0.005,
+                                  visbeck=VisbeckConfig(enabled=False),
+                                  slope_scheme="centered"), **kw})
+
+
+def test_run_omip_keeps_the_explicit_form_when_it_is_named(tmp_path):
+    import sys
+    from pathlib import Path
+    from scripts.run import run_omip as R
+
+    latlon = lambda **kw: R._create_setup(          # noqa: E731
+        "latlon", "18x36", 6, 600.0, "none", "II", use_bathymetry=True,
+        implicit_vertical_mixing=True, **kw)[2]
+    named = latlon(gm_implicit_k33=False)
+    _same_but_the_flag(named, latlon())
+    assert named.gm_redi == R._DEFAULT_BATHY_GM_REDI
+    assert latlon(gm_redi=R._DEFAULT_BATHY_GM_REDI).gm_redi == R._DEFAULT_BATHY_GM_REDI
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "grids"))
+    from test_tripole_multifile_mesh import _write_tripole_like_mesh
+    _write_tripole_like_mesh(tmp_path / "mesh.nc", 8, 12, dead_north_row=False)
+    tripole = lambda **kw: R._create_setup(         # noqa: E731
+        "tripole", "eorca1", 3, 1000.0, "none", "II", tripole_mesh=str(tmp_path / "mesh.nc"),
+        tripole_fold_convention="(n_lon-i)%n_lon", **kw)[2]
+    named = tripole(gm_implicit_k33=False)
+    _same_but_the_flag(named, tripole())
+    assert named.gm_redi == _old_block()
+
+    for flags, want in (([], False), (["--implicit-vertical-mixing"], True)):
+        args = R.parse_args(["--grid", "latlon", *flags])
+        assert args.gm_implicit_k33 is None
+        assert R.build_config_from_args(args).gm_redi.implicit_K33 is want
+    assert R.parse_args(["--no-gm-implicit-k33"]).gm_implicit_k33 is False
+
+
+@pytest.mark.parametrize("treguier", [False, True])
+def test_run_omip_core2_keeps_the_explicit_form_when_it_is_named(monkeypatch, treguier):
+    from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as core
+    from legoesm.ocean.physics.lateral_mixing.config import TreguierConfig
+    from scripts.run import run_omip, run_omip_core2 as C
+
+    class Built(Exception):
+        pass
+
+    def stop(grid, z, config, *a, **k):
+        raise Built(config)
+
+    monkeypatch.setattr(core, "LatLonCGridOceanModel", stop)
+    monkeypatch.setattr(run_omip, "_create_setup", lambda *a, **k: (
+        object(), object(), nemo_match_tripole_model_config(), object(), None))
+    mesh = run_omip._parse_resolution("tripole", "eorca1")["mesh_path"]
+
+    def built(**kw):
+        with pytest.raises(Built) as e:
+            C.build_tripole(5, 6000.0, mesh, gm_treguier=treguier, **kw)
+        return e.value.args[0]
+
+    named = built(gm_implicit_k33=False)
+    _same_but_the_flag(named, built())
+    want = dict(treguier=TreguierConfig(enabled=True, aei0=C._GM_AEI0_DEFAULT,
+                                        kappa_min=C._GM_KAPPA_MIN_DEFAULT)) if treguier else {}
+    assert named.gm_redi == _old_block(**want)
+    with pytest.raises(ValueError, match="would drop it"):
+        C.build_tripole(5, 6000.0, mesh, gm_implicit_k33=False, gm_slope_scheme="nemo_iso_lap",
+                        gm_slope_positions="nemo_native")
+
+    def seen(*a, **k):
+        raise Built(k["gm_implicit_k33"])
+
+    monkeypatch.setattr(run_omip, "_create_setup", seen)
+    with pytest.raises(Built, match="False"):
+        C.build_latlon_bathy(75, 5900.0, "unused.nc", gm_implicit_k33=False)
+
+
+def test_the_forced_driver_hands_the_option_to_both_builders():
+    import ast
+    import inspect
+    from scripts.run import run_omip_core2 as C
+    calls = {n.func.id: {k.arg: ast.unparse(k.value) for k in n.keywords}
+             for n in ast.walk(ast.parse(inspect.getsource(C.main)))
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id in ("build_tripole", "build_latlon_bathy")}
+    assert len(calls) == 2
+    assert all(kw["gm_implicit_k33"] == "args.gm_implicit_k33" for kw in calls.values())
+
+
+def test_the_coupled_tripole_ocean_keeps_the_explicit_form_when_it_is_named(monkeypatch):
+    from types import SimpleNamespace
+    from legoesm.driver.coupled_config import CoupledConfig
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver as D
+    from scripts.run.run_coupled import build_parser
+    assert build_parser().parse_args([]).gm_implicit_k33 is None
+    assert build_parser().parse_args(["--no-gm-implicit-k33"]).gm_implicit_k33 is False
+    named = D._build_tripole_ocean_config(None, gm_implicit_k33=False)
+    _same_but_the_flag(named, D._build_tripole_ocean_config(None))
+    assert named.gm_redi == _old_block()
+
+    class Seen(Exception):
+        pass
+
+    def seen(flag):
+        raise Seen(flag)
+
+    for flag in (True, False):
+        cfg = CoupledConfig(tripole_mesh_path="unused.nc", ocean_dt_s=300.0,
+                            **({} if flag else dict(tripole_gm_implicit_k33=False)))
+        with pytest.raises(Seen, match=str(flag)):
+            D._init_tripole_dynamic_ocean(SimpleNamespace(
+                coupled_cfg=cfg, _build_tripole_ocean_config=seen))
+
+
+@pytest.mark.parametrize("script", ["run_tripole_20yr", "run_comparison_latlon"])
+def test_the_overturning_scripts_keep_the_explicit_form_when_it_is_named(
+        script, monkeypatch, tmp_path):
+    import importlib
+    from legoesm.grids.tripole import create_synthetic_tripole
+    M = importlib.import_module(f"scripts.run.global_overturning.{script}")
+
+    class Built(Exception):
+        pass
+
+    def stop(grid, z, config, *a, **k):
+        raise Built(config)
+
+    def sea(grid, cfg):
+        shape = np.shape(np.asarray(grid.area))
+        return np.full(shape, 4000.0), np.ones(shape)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(M, "LatLonCGridOceanModel", stop)
+    monkeypatch.setattr(M, "init_ocean_bathymetry", sea)
+    if script == "run_tripole_20yr":
+        monkeypatch.setattr(M, "create_tripole_grid", lambda *a, **k: create_synthetic_tripole(12, 16))
+        argv = []
+    else:
+        monkeypatch.setattr(M, "OUTPUT_DIR", tmp_path / "out")
+        argv = ["--n-lon", "36"]
+
+    def built(*flags):
+        monkeypatch.setattr("sys.argv", [script, *argv, *flags])
+        with pytest.raises(Built) as e:
+            M.main()
+        return e.value.args[0]
+
+    _same_but_the_flag(built("--no-gm-implicit-k33"), built())
+
+
+@pytest.mark.parametrize("solve", [True, False])
+def test_the_mpas_ocean_still_steps_with_the_drivers_defaults(solve):
+    """It refuses the flag in the step, not at set-up."""
+    from scripts.run import run_omip as R
+    grid, z, config, model, _ = R._create_setup(
+        "mpas", "ico2", 3, 4000.0, "none", "II", forcing_mode="jra55_do_tropical",
+        implicit_vertical_mixing=solve)
+    assert config.gm_redi is not None
+    state = model.step(R._init_rest_state("mpas", grid, z, H_max=4000.0), 300.0)
+    assert np.isfinite(np.asarray(state.T.data)).all()
+
+
 def test_mpas_create_setup_routes_flags():
     from scripts.run import run_omip as R
 
@@ -101,7 +272,6 @@ def test_tripole_refuses_biharmonic_flags(tmp_path):
     import sys
     from pathlib import Path
 
-    import pytest
     from scripts.run import run_omip as R
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "grids"))

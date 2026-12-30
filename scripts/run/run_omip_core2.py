@@ -1320,6 +1320,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   gm_slope_scheme=None, gm_bolus_advection=None,
                   gm_msc_stabilize=None, eos=None,
                   redi_coefficient=None, redi_aht0=None, gm_slope_positions=None,
+                  gm_implicit_k33=None,
                   store_mass_flux=False, store_salt_flux=False):
     """Build the eORCA1 tripole grid + model + initial state with NEMO's mask/bathy.
 
@@ -1338,6 +1339,9 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         gm_kappa_min, no_gm_redi, redi_aht0, n_gpus=n_gpus)
     if gm_treguier and no_gm_redi:
         raise ValueError("gm_treguier and no_gm_redi are mutually exclusive")
+    if gm_implicit_k33 is False and (gm_slope_scheme == "nemo_iso_lap" or gm_msc_stabilize):
+        raise ValueError("the NEMO operator and its stabilisation leave the vertical part "
+                         "of Redi to the implicit solve; gm_implicit_k33=False would drop it")
     # Dispatch hardening at the programmatic surface too (argparse `choices`
     # only guards the CLI): ""/None/typos must not silently run as "none".
     if gm_slope_scheme is not None and gm_slope_scheme not in _GM_SLOPE_SCHEMES:
@@ -1553,6 +1557,9 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
             if redi_aht0 is not None:
                 _gm_kw["redi_aht0"] = redi_aht0
         _ovr["gm_redi"] = _gm_base._replace(**_gm_kw)
+    if gm_implicit_k33 is not None and not no_gm_redi:
+        _ovr["gm_redi"] = _ovr.get("gm_redi", config.flat_get("gm_redi"))._replace(
+            implicit_K33=gm_implicit_k33)
     # IMPLICIT vertical mixing (NEMO ln_zdf*, MOM6 CVMix, MPAS all do this; the
     # config default is True). _create_setup()'s arg default is False (explicit) --
     # at the NEMO 75-level grid the explicit KPP vertical-viscosity CFL blows the
@@ -1886,7 +1893,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   bottom_drag_cdmax=None, bottom_drag_z0=None,
                   bottom_drag_ke0=None, iwm=None, iwm_forcing_file=None,
                   ddm=None, vertical_mixing=None,
-                  prescribed_flow=None, no_gm_redi=False,
+                  prescribed_flow=None, no_gm_redi=False, gm_implicit_k33=None,
                   store_mass_flux=False, store_salt_flux=False):
     """Build a regular lat-lon C-grid with REALISTIC bathymetry + the run_omip
     production config (smc03 PGF, biharmonic, implicit-CN barotropic, GM/Redi,
@@ -1911,6 +1918,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
         # cannot pin, and the model constructor rejects the combination.
         no_gm_redi=no_gm_redi,
         implicit_vertical_mixing=True,      # see below; GM/Redi follows it
+        gm_implicit_k33=gm_implicit_k33,
         dz_ref_override=dz_ref_override,
         # KPP boundary-layer-depth override (Ri_crit / Cv): None reproduces the
         # default KPPConfig byte-for-byte; a custom VerticalMixingConfig shoals
@@ -7657,6 +7665,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "transport is parameterized tracer ADVECTION applied "
                         "outside the pinned mass-flux block, so the model "
                         "constructor rejects prescribed_flow+GM/Redi.")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="Vertical part of Redi mixing in the implicit vertical "
+                        "solve (default where the vertical mixing is implicit); "
+                        "--no-gm-implicit-k33 names the explicit form of runs "
+                        "before #3468, which is unstable in thin top layers.")
     p.add_argument("--scan-block", type=int, default=0,
                    help="Issue #354: wrap the time loop in jax.lax.scan, "
                         "fusing this many steps per block (CORE-II forcing "
@@ -8766,6 +8780,10 @@ def main() -> int:
         raise SystemExit(
             f"--eos is wired for --grid tripole only (the EOS override lives "
             f"in build_tripole); got --grid {args.grid!r}.")
+    if args.gm_implicit_k33 is not None and (
+            args.grid not in ("tripole", "latlon_bathy") or args.no_gm_redi):
+        raise SystemExit("--gm-implicit-k33 needs GM/Redi on --grid tripole or "
+                         "latlon_bathy; it would be silently ignored.")
     if _gm_op_flags and args.grid != "tripole":
         raise SystemExit(
             f"{' and '.join(_gm_op_flags)} is wired for --grid tripole only "
@@ -9044,6 +9062,7 @@ def main() -> int:
             ddm=_ddm_cfg,
             prescribed_flow=args.prescribed_flow,
             no_gm_redi=args.no_gm_redi,
+            gm_implicit_k33=args.gm_implicit_k33,
             tripole_vmix=args.tripole_vmix,
             tke_eice=args.tke_eice,
             tke_surface_bc=args.tke_surface_bc,
@@ -9304,6 +9323,7 @@ def main() -> int:
             vertical_mixing=_kpp_vmix_override(args.kpp_ri_crit, args.kpp_cv, args.kpp_eice),
             prescribed_flow=args.prescribed_flow,
             no_gm_redi=args.no_gm_redi,
+            gm_implicit_k33=args.gm_implicit_k33,
             # #1442: same --gateway-transports override the tripole branch
             # passes.  "latlon" IS in SUPPORTED_APP_GRIDS, so leaving it out
             # made every supported latlon gateway run fall back to the h*u

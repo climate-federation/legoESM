@@ -12,8 +12,11 @@ A new lateral operator or filter gets a line in the tables below.  The overflow
 step (BBL) runs after the model's step and has content tests of its own in
 test_bbl_adv.py and test_bbl_adv_mpas.py.
 """
-from functools import lru_cache
+import sys
+from functools import lru_cache, partial
+from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -49,7 +52,7 @@ def _fp64():
     set_policy(old)
 
 
-def _latlon(option, tripole=None):
+def _latlon(option, tripole=None, driver=None):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids import tripole as synthetic
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
@@ -65,6 +68,9 @@ def _latlon(option, tripole=None):
     cfg = LatLonCGridOceanConfig.from_flat(**{**dict(
         use_conservation_fixer=False, fix_eta_drift=False, implicit_vertical_mixing=True, K_v=0.0,
         barotropic_solver="implicit_cn", enable_runtime_checks=False), **option})
+    if driver is not None:      # the whole configuration of a driver, without its fixers
+        cfg = driver.replace_flat(use_conservation_fixer=False, fix_eta_drift=False,
+                                  enable_runtime_checks=False, **option)
     return lambda zc: LatLonCGridOceanModel(grid, zc, cfg), state, z, grid.area, cfg
 
 
@@ -88,11 +94,31 @@ def _mpas(option):
     return lambda zc: MPASOceanModel(mesh, zc, cfg), state, z, mesh.areaCell, cfg
 
 
+def _driver_config(name, tmp_path):
+    """What the drivers build, external forcing, so that nothing enters a step without it."""
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver
+    from scripts.run.run_omip import _create_setup
+    if name == "coupled tripole":
+        return CoupledESMDriver._build_tripole_ocean_config(None).replace_flat(A_h=1.0e5)
+    kw = dict(forcing_mode="jra55_do_tropical")
+    if name == "lat-lon":
+        return _create_setup("latlon", "18x36", 6, 3000.0, "none", "II", use_bathymetry=True,
+                             implicit_vertical_mixing=True, **kw)[2]
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "grids"))
+    from test_tripole_multifile_mesh import _write_tripole_like_mesh
+    _write_tripole_like_mesh(tmp_path / "mesh.nc", 8, 12, dead_north_row=False)
+    return _create_setup("tripole", "eorca1", 3, 1000.0, "none", "II",
+                         tripole_mesh=str(tmp_path / "mesh.nc"),
+                         tripole_fold_convention="(n_lon-i)%n_lon", **kw)[2]
+
+
 class _Case:
     """One step of ``core`` with the option ``name``, on the same water every time."""
 
     def __init__(self, core, name):
-        model, state, z, area, cfg = core((MPAS if core is _mpas else LATLON)[name])
+        option = name if isinstance(name, dict) else (MPAS if core is _mpas else LATLON)[name]
+        model, state, z, area, self.cfg = core(option)
+        cfg = self.cfg
         rng = np.random.default_rng(0)
         self.wet = wet = np.asarray(state.land_mask.data) > 0.5
         self.H = jnp.asarray(np.where(wet, rng.uniform(300.0, 3000.0, wet.shape), 0.0))
@@ -211,3 +237,32 @@ def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     assert float(jnp.abs(dT[j, i - 1]).min()) > 0.0
     for closed in (i + 1, int(grid.fold.perm_T[i])):
         assert float(jnp.abs(dT[j, closed]).max()) == 0.0
+
+
+@pytest.mark.parametrize("name", ["lat-lon", "tripole", "coupled tripole"])
+def test_the_drivers_own_setup_keeps_heat_and_salt_and_has_a_gradient(name, tmp_path):
+    """With the vertical part of Redi in the implicit solve, their default since #3468."""
+    core = partial(_latlon, driver=_driver_config(name, tmp_path),
+                   tripole=None if name == "lat-lon" else "create_synthetic_tripole")
+    case = _Case(core, {})
+    gm = case.cfg.gm_redi
+    assert gm.implicit_K33 and case.cfg.implicit_vertical_mixing
+    s0, s1 = case.run()
+    explicit = _Case(core, dict(gm_redi=gm._replace(implicit_K33=False))).run()[1]
+    assert np.abs(np.asarray(s1.T.data - explicit.T.data))[case.active].max() > 1e-6
+    for a, b in ((1.0, 1.0), (s0.T.data, s1.T.data), (s0.S.data, s1.S.data)):
+        old, new = case.content(s0, a), case.content(s1, b)
+        assert abs(new.sum() - old.sum()) < 1e-12 * np.abs(old).sum()
+
+    weight = jnp.asarray(case.area * case.active)
+
+    def variance(kappa):
+        cfg = case.cfg._replace(gm_redi=gm._replace(kappa_Redi=kappa))
+        return jnp.sum(weight * case.step(s0, DT, config=cfg).T.data ** 2) / weight.sum()
+
+    k = float(gm.kappa_Redi)
+    slope = float(jax.grad(variance)(k))
+    h = 1e-3 * k
+    assert slope != 0.0
+    np.testing.assert_allclose(slope, float(variance(k + h) - variance(k - h)) / (2 * h),
+                               rtol=1e-5)

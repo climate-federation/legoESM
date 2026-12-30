@@ -1100,6 +1100,12 @@ def build_parser():
                              "coupled via the Phase-2 cross-grid conservative "
                              "remap, using the OMIP-validated cold-start recipe. "
                              "The land mask + bathymetry come from this file.")
+    parser.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="Tripole ocean only. Vertical part of Redi mixing in the implicit vertical "
+                             "solve (default where the vertical mixing is implicit); "
+                             "--no-gm-implicit-k33 names the explicit form of runs "
+                             "before #3468, which is unstable in thin top layers.")
     parser.add_argument(
         "--fold-convention", default="auto",
         choices=["auto", "n_lon-1-i", "(n_lon-i)%n_lon"],
@@ -1417,6 +1423,9 @@ def main(argv=None, *, build_only=False):
                 "  Ocean grid: DISTINCT lat-lon %dx%d; %s atm -> lat-lon ocean "
                 "conservative cross-grid remap",
                 ocean_grid_obj.n_lat, ocean_grid_obj.n_lon, args.grid_type)
+        if args.gm_implicit_k33 is not None and not args.tripole_mesh:
+            raise SystemExit("--gm-implicit-k33 is wired for the tripole ocean "
+                             "(--tripole-mesh) only.")
         if args.tripole_mesh and args.grid_type != "latlon":
             # --tripole-mesh is a lat-lon-atm option (the eORCA tripole ocean
             # couples to a lat-lon atmosphere via the cross-grid remap); reject
@@ -1472,6 +1481,8 @@ def main(argv=None, *, build_only=False):
             ocean_grid_obj = create_tripole_grid(
                 args.tripole_mesh, fold_convention=args.fold_convention)
             overrides["tripole_mesh_path"] = args.tripole_mesh
+            if args.gm_implicit_k33 is not None:
+                overrides["tripole_gm_implicit_k33"] = args.gm_implicit_k33
             logger.info(f"  Ocean grid: TRIPOLE from {args.tripole_mesh} "
                         f"({ocean_grid_obj.n_lat}x{ocean_grid_obj.n_lon}); "
                         f"atm lat-lon -> tripole cross-grid remap")
