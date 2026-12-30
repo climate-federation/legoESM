@@ -763,12 +763,20 @@ def _make_chunked_slow(target_bundle, spin, *, chunk: int):
             return _weighted_sse(preds, cterms, cw)
         return sse
 
+    # One compiled function per chunk, built ONCE: an eager call would rebuild
+    # the spin-up's step closures and recompile them every time.  ``params`` is
+    # the argument; the chunk's table and targets are fixed.
+    compiled = []
+    for spec in chunk_specs:
+        sse = _chunk_sse(*spec)
+        compiled.append((eqx.filter_jit(eqx.filter_value_and_grad(sse)),
+                         eqx.filter_jit(sse)))
+
     def value_and_grad_fn(params: TrainablePhysicsParams):
         total_sse = jnp.asarray(0.0, dtype=cover_weight.dtype)
         total_grad = None
-        for (ctable, cw, cterms, csif, cd13c) in chunk_specs:
-            sse, grad = eqx.filter_value_and_grad(
-                _chunk_sse(ctable, cw, cterms, csif, cd13c))(params)
+        for vg, _ in compiled:
+            sse, grad = vg(params)
             total_sse = total_sse + sse
             total_grad = grad if total_grad is None else jax.tree_util.tree_map(
                 lambda a, b: a + b, total_grad, grad)
@@ -778,8 +786,8 @@ def _make_chunked_slow(target_bundle, spin, *, chunk: int):
 
     def loss_eval_fn(params: TrainablePhysicsParams) -> jax.Array:
         total_sse = jnp.asarray(0.0, dtype=cover_weight.dtype)
-        for (ctable, cw, cterms, csif, cd13c) in chunk_specs:
-            total_sse = total_sse + _chunk_sse(ctable, cw, cterms, csif, cd13c)(params)
+        for _, sse in compiled:
+            total_sse = total_sse + sse(params)
         return total_sse / total_w
 
     return value_and_grad_fn, loss_eval_fn
@@ -799,7 +807,10 @@ def _build_grad_and_loss_fns(args, target_bundle, spin, precomputed):
     if (not args.fast_analytic) and args.grad_chunk > 0 and n_arch > args.grad_chunk:
         return _make_chunked_slow(target_bundle, spin, chunk=args.grad_chunk)
     loss_fn = _build_loss_fn(args, target_bundle, spin, precomputed)
-    return eqx.filter_value_and_grad(loss_fn), loss_fn
+    if args.fast_analytic:
+        return eqx.filter_value_and_grad(loss_fn), loss_fn
+    # Compiled once (see _make_chunked_slow).
+    return eqx.filter_jit(eqx.filter_value_and_grad(loss_fn)), eqx.filter_jit(loss_fn)
 
 
 # ===========================================================================
@@ -1369,9 +1380,10 @@ def _per_pft_soc(pft_id, values, cover_weight) -> dict[str, float]:
     return out
 
 
-def _slow_model_soc(params, target_bundle, spin, *, grad_chunk: int = 0) -> np.ndarray:
-    """Per-archetype modelled SOC [kgC/m2] via the SLOW grad-through-spin-up
-    forward (no grad here -- scorecard evaluation only).
+def _make_slow_model_soc(target_bundle, spin, *, grad_chunk: int = 0):
+    """``params -> (n_arch,)`` modelled SOC [kgC/m2] via the SLOW
+    grad-through-spin-up forward (no grad here -- scorecard evaluation only),
+    compiled once per chunk.
 
     ``grad_chunk > 0`` chunks the forward the SAME way the chunked trainer chunks
     the VJP, so the scorecard never batches more than ``grad_chunk`` archetypes
@@ -1381,13 +1393,17 @@ def _slow_model_soc(params, target_bundle, spin, *, grad_chunk: int = 0) -> np.n
     from legoesm.land.carbon.global_init import equilibrate_archetypes_traced
     table = target_bundle["table"]
     n_arch = int(np.asarray(table.pft_id).shape[0])
-    overrides = _carbon_overrides(params)
-    socs = []
-    for (s, e) in _chunk_bounds(n_arch, grad_chunk):
-        ctable = _slice_table(table, np.arange(s, e))
-        eq = equilibrate_archetypes_traced(ctable, overrides, **spin)
-        socs.append(np.asarray(_soc_extractor({"eq": eq})))
-    return np.concatenate(socs) if len(socs) > 1 else socs[0]
+
+    def chunk_fn(ctable):
+        def soc(params):
+            eq = equilibrate_archetypes_traced(
+                ctable, _carbon_overrides(params), **spin)
+            return _soc_extractor({"eq": eq})
+        return eqx.filter_jit(soc)
+
+    fns = [chunk_fn(_slice_table(table, np.arange(s, e)))
+           for (s, e) in _chunk_bounds(n_arch, grad_chunk)]
+    return lambda params: np.concatenate([np.asarray(f(params)) for f in fns])
 
 
 def _build_model_soc_fn(args, target_bundle, spin, precomputed):
@@ -1397,8 +1413,7 @@ def _build_model_soc_fn(args, target_bundle, spin, precomputed):
     if args.fast_analytic:
         fwd = make_fast_analytic_forward(precomputed)
         return lambda params: np.asarray(fwd(params))
-    return lambda params: _slow_model_soc(
-        params, target_bundle, spin, grad_chunk=args.grad_chunk)
+    return _make_slow_model_soc(target_bundle, spin, grad_chunk=args.grad_chunk)
 
 
 def _precompute_cache_key(table, spin: dict) -> str:

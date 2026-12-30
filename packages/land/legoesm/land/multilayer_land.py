@@ -1039,7 +1039,8 @@ def _step_multilayer_land_impl(
         pack = _state_pack(state)
         # Enthalpy [J/m^2, relative to ice at T_freeze] carried INTO the pack by
         # mass this step (snowfall, frost, rain) minus that leaving it (sublimated
-        # ice, drainage) -- the closure term reported as snow_advected_heat.
+        # ice, drainage).  What the air pays of it moves to the sensible heat below;
+        # the rest is the closure term reported as snow_advected_heat.
         _T_fresh = jnp.where(_firn, constants.T_freeze, forcing.T_lowest)   # heat-free there
         snow_advected_heat = (snow_to_ground * dt * constants.c_pi
                               * (jnp.minimum(_T_fresh, constants.T_freeze)
@@ -1938,11 +1939,14 @@ def _step_multilayer_land_impl(
         # pack top as liquid at max(T_air, T_freeze), carrying its enthalpy
         # (it refreezes into a cold pack, releasing L_f); the rest infiltrates.
         rain_pack = f_pack * jnp.maximum(infil_rain, 0.0) * dt
-        snow_advected_heat = snow_advected_heat + rain_pack * (
-            constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
-                              - constants.T_freeze)
-            # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
-            + constants.L_f)  # latent-ok: reference energy definition
+        # The atmosphere counts its water from 0 degC.  What snowfall, rain and
+        # sublimated ice (all booked above) bring relative to T_freeze is therefore
+        # paid by the sensible heat, in this step.  Sign: + = into the pack, SH + = up.
+        _mass_heat = (snow_advected_heat + rain_pack * constants.c_pw * (
+            jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)) / dt
+        shflx = shflx - _mass_heat
+        # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+        snow_advected_heat = rain_pack * constants.L_f  # latent-ok: reference energy definition
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -2118,7 +2122,7 @@ def _step_multilayer_land_impl(
         # (#2542; see the bulk branch's final solve).  Sign: _robin_flux > 0 = the
         # surface lost more than the explicit balance (less INTO the column, more
         # UP); SH positive up.
-        snow_ground_heat_applied = _G0 - _robin_flux
+        snow_ground_heat_applied = _G0 - _robin_flux + _mass_heat
         shflx = shflx + _robin_flux
         pack = pack._replace(T=T_pack_solved)
         if _water_store:
@@ -2966,7 +2970,7 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
         forcing.precip_total, forcing.q_lowest)]
     # Non-finite values are replaced before any arithmetic: a NaN operand would
     # reach the gradient even where its result is not selected.
-    sw_down, lw_down, snowfall, T_air, precip, q_air = (
+    sw_down, lw_down, snowfall, _, precip, q_air = (
         jnp.where(jnp.isfinite(x), x, 0.0) for x in raw)
     held_state = held_state._replace(
         runoff_surface=jnp.where(bad, precip.astype(held_state.runoff_surface.dtype),
@@ -2989,13 +2993,11 @@ def _hold_unsolved_columns(state, new_state, response, surface_out, forcing,
     # (it omitted the reflected term: 14-20 W/m2 off, tier-5 U11-2).
     lw_up = eps * constants.sigma_sb * T_prev ** 4 + (1.0 - eps) * lw_down
     # Snowfall leaves as water at T_freeze.  Its cold content counts as in the step:
-    # the layered pack takes snow in at the air temperature, the one-node pack at the
-    # node's (a new pack at the top soil's), the plain bulk pack and the heat-free one
-    # of ice sheets at T_freeze.
+    # the one-node pack takes snow in at the node's temperature (a new pack at the top
+    # soil's), all others at T_freeze (the air pays what the layered pack takes beyond).
     melt = constants.L_f                         # latent-ok: reference energy definition
-    if state.snow_T_layers is not None or state.T_snow is not None:
-        T_fall = T_air if state.T_snow is None else jnp.where(
-            state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
+    if state.T_snow is not None:
+        T_fall = jnp.where(state.snow_depth > 0.0, state.T_snow, state.T_soil[:, 0])
         if config.thermal.firn_ground is not None:
             T_fall = jnp.where(config.thermal.firn_ground, constants.T_freeze, T_fall)
         melt = melt + constants.c_pi * jnp.maximum(constants.T_freeze - T_fall, 0.0)

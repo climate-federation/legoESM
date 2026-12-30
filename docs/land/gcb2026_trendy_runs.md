@@ -52,6 +52,21 @@ from the last state in its folder; chain the next job with `--dependency=afterok
 loses the year under way only. Put S1, S5 and S6 in `RUNS` once S2, S3 and S4 have reached 1921; if one
 of those three is run again from an earlier year, so must be the run that branched off it.
 
+### On processors
+```bash
+ROOT=... RUN=S3 YEARS=60 sbatch --nodes=4 scripts/cluster/gcb2026/trendy_run_cores.sbatch
+```
+continues one run on whole nodes. The land step consists of many small operations. A card spends its time
+starting them, so four runs side by side take only 1.4 times as long as one. A processor is fastest with few
+columns, which stay in the cache of their core. So every group of eight cores that share a cache, 16 on a
+Levante node, has a process of its own; it drives their 16 hardware threads as devices, each with its own
+columns and solver loops. Four nodes, with 8 columns a thread, need about 0.1 h a model year.
+
+The first process writes the files. They agree with those of one device to rounding, but for a few columns
+whose solver stops a pass earlier or later at the edge of its tolerance (1 of 20 in the test, by 2e-8 K).
+The first run that needs a year of weather keeps it on the columns of the model in `forcing.cache_dir`
+(1.3 GB); all processes read that file.
+
 ## Checks
 After every job each finished year enters `years.csv` of its run: net uptake, photosynthesis,
 respiration, fire, release from cleared and harvested plants, harvest (PgC a year) and the carbon stocks (PgC). A run stops when

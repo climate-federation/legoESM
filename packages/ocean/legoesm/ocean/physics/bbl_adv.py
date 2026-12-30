@@ -34,8 +34,8 @@ This module implements the lat-lon C-grid family version (regular lat-lon +
 ORCA tripole, array layout ``(n_lat, n_lon, nlev)``) as pure JAX with STATIC
 unrolled level loops — jit/grad safe.  East-west periodicity: faces are built
 for column pairs ``(i, i+1)`` for ``i in 0..n_lon-2`` (interior faces only;
-on the tripole the cyclic halo columns are slaved by ``ew_cyclic_overlap``
-so the seam exchange is represented through the overlap, and on a regular
+after a step on the tripole the two copied columns of ``ew_cyclic_overlap``
+are filled, so the seam exchange is represented through them, and on a regular
 grid the wrap face is omitted — one face of ~360 at 1 deg, negligible and
 safe).  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
 Tellus; NEMO 5.0.2 ``TRA/trabbl.F90``.
@@ -498,9 +498,8 @@ def bbl_transports(T: jnp.ndarray, S: jnp.ndarray, geom: BBLGeometry,
         tr = facewidth * e3_bbl * (g*gamma) * max(0, zgdrho) * mgrh
 
     with the EXACT NEMO trabbl gating (eos_rab form): alpha/beta evaluated
-    per column at ITS OWN bottom pressure (thermobaricity preserved — the
-    canonical Wright-EOS derivatives, ``thermal_expansion_coeff`` /
-    ``haline_contraction_coeff``), AVERAGED across the face, then
+    per column at ITS OWN bottom depth (thermobaricity preserved — NEMO's
+    polynomial, ``nemo_roquet_alpha_beta``), AVERAGED across the face, then
 
         zgdrho = max(0, abar*(T_deep - T_shelf) - bbar*(S_deep - S_shelf))
 
@@ -552,7 +551,8 @@ def apply_bbl_adv_tendency(dT_dt, dS_dt, T, S, h_k, area, geom: BBLGeometry,
     ``nlev`` must be a static Python int (the per-level loop is unrolled).
     All scatter updates use ``.at[].add`` — pure JAX, jit/grad safe.
     """
-    a3 = area[..., None] * jnp.maximum(h_k, 1.0e-3)   # cell volumes — coeff-ok: thickness floor [m]
+    # any thickness will do where there is no water: nothing is exchanged there
+    a3 = area[..., None] * jnp.where(h_k > 0, h_k, 1.0e-3)  # coeff-ok: dry cells
     inv_v = 1.0 / a3
 
     def _apply(dpt, pt, tr, axis):
@@ -630,7 +630,7 @@ __all__ = [
 ]
 
 
-def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
+def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *, h_k,
                        gamma_s: float, rho_0: float,
                        area_2d, dy_u_faces, dx_v_faces, nlev: int):
     """HOST post-step BBL application (the faithful-runner pattern, like the
@@ -643,16 +643,14 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     right-hand side of the step itself (``stprk3_stg.F90:468,498,588`` on the
     RK3 lane, ``stpmlf.F90`` on the MLF lane), reading the BEFORE-level
     tracers; this wrapper applies the SAME operator as a separate forward-
-    Euler update after the step, on the updated tracers and the reference
-    thicknesses.  The arithmetic is shared: ``bbl_transports`` and
-    ``apply_bbl_adv_tendency`` below are the single transcription of
+    Euler update after the step, on the updated tracers.  The arithmetic is
+    shared: ``bbl_transports`` and ``apply_bbl_adv_tendency`` below are the single transcription of
     ``trabbl.F90:243-284``, and this function adds no arithmetic of its own
-    beyond one forward-Euler update.  It does feed them DIFFERENT operands
-    though: the reference ladder ``geom.h_ref`` / ``geom.dep_bot``, where the
-    in-model site passes the live stage thickness and a recomputed live bottom
-    depth (``ocean_model_latlon_cgrid.py:1290-1298``) -- an O(eta/H) ~ 3e-4
-    difference.  So the placement is a host operator split with no NEMO arm,
-    and its operands are the reference ones.  It exists
+    beyond one forward-Euler update.  The volumes are the live ones, as in the
+    model (else heat and salt are not kept); the density gate still reads the
+    depth at rest ``geom.dep_bot``, where the in-model site recomputes a live
+    bottom depth, an O(eta/H) difference.  So the placement is a host operator
+    split with no NEMO arm.  It exists
     because the only in-model BBL site lives in the WS-RK3 tracer lane
     (``ocean_model_latlon_cgrid.py``, ``tracer_time_integrator="rk3_ws"``)
     and the OMIP driver runs the forward-Euler tracer lane, which itself has
@@ -660,7 +658,8 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
 
     Stability -- the criterion, not one example.  ``e3_bbl`` cancels between
     transport and volume (``tr`` ~ ``width*e3_bbl``, ``V`` ~ ``area*e3_bot``,
-    and ``e3_bbl`` is the min of the two bottom thicknesses), so the per-step
+    and ``e3_bbl`` is the min of the two bottom thicknesses; both at rest, the
+    stretch of the sea surface changes ``V`` by eta/H), so the per-step
     exchange fraction reduces to
 
         |tr|*dt/V  =  g * gamma_s * (drho/rho_0) * dt / e1t
@@ -677,6 +676,8 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     ----------
     state : LatLonCGridOceanState-like (T, S Fields with (..., nlev) data)
     geom : BBLGeometry from :func:`bbl_static_geometry` (STATIC, build once)
+    h_k : (n_lat, n_lon, nlev) thickness the model stores tracer content with
+        [m]: ``compute_layer_thickness`` at the sea surface of ``state``
     dy_u_faces : (n_lat, n_lon-1) i-face widths [m] (NEMO e2u at the face)
     dx_v_faces : (n_lat-1, n_lon) j-face widths [m] (NEMO e1v)
     nlev : static Python int.
@@ -685,11 +686,6 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *,
     """
     T = jnp.asarray(state.T.data, dtype=jnp.float64)
     S = jnp.asarray(state.S.data, dtype=jnp.float64)
-    # actual thicknesses for the volume weights: reuse the static reference
-    # h embedded in the geometry via the caller (h_k passed implicitly when
-    # the geometry was built from h_partial; eta-induced J deviation is
-    # O(eta/H) and irrelevant for an exchange tendency).
-    h_k = geom.h_ref
     utr, vtr = bbl_transports(
         T, S, geom, dy_u_faces, dx_v_faces,
         gamma_s=gamma_s, rho_0=rho_0)
