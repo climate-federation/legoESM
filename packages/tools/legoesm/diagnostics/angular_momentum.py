@@ -26,6 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.conservation import aam_column_from_layer_mass
 
 
 def compute_atmospheric_angular_momentum(
@@ -258,24 +259,6 @@ def _aam_column_pe(state, grid, coord) -> jax.Array:
     delp = p_half[..., 1:] - p_half[..., :-1]
     return aam_column_from_layer_mass(u_east, delp, grid.lat, grid.area,
                                       float(grid.radius))
-
-
-def aam_column_from_layer_mass(u_east, delp, lat, area, radius,
-                               g=constants.g, omega=constants.Omega):
-    """Per-column absolute angular momentum [kg m^2/s], FV3 ``compute_aam``
-    (fv_dynamics.F90:1264-1307): ``sum_k (r^2 Omega + r u_east) delp/g *
-    area`` with ``r = radius cos(lat)``.  ``u_east`` and ``delp`` carry the
-    level axis last; ``lat`` [rad] and ``area`` [m^2] the column shape.
-    ``g``/``omega`` default to :mod:`legoesm.constants`; a lane on another
-    constant set (FV3's FMS ``grav``) passes its own."""
-    from legoesm.core.conservation import conservation_accumulator
-    acc = conservation_accumulator()
-    dm = (jnp.asarray(delp, dtype=acc) * jnp.asarray(area, dtype=acc)[..., None]
-          / jnp.asarray(g, dtype=acc))
-    r1 = radius * jnp.cos(jnp.asarray(lat)).astype(acc)
-    aam_cell = ((r1 * r1)[..., None] * jnp.asarray(omega, dtype=acc)
-                + r1[..., None] * jnp.asarray(u_east, dtype=acc)) * dm
-    return jnp.sum(aam_cell, axis=-1)
 
 
 def aam_from_pe_state(state, grid, coord) -> tuple[jax.Array, float]:
