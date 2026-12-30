@@ -124,6 +124,8 @@ _OPTIONAL = ("CWV", "moisture_residual", "days",
              # frozen water to the surface (snowfall minus sublimation), both
              # area means [W/m^2].
              "energy_rad_above_top", "energy_snowfall_fusion",
+             # heat of the sea's rain and evaporation, + into the air (0 where absent)
+             "energy_sea_water_heat",
              # `precip` feeds the frozen-precipitation energy bound. Omitting
              # it here silently disabled that whole block -- the same
              # collected-but-not-delivered failure codex found for the
@@ -143,14 +145,16 @@ def closure_leak(t):
     discarded -- energy that enters the reported TOA but never the column)
     and L_f x the frozen water the surface received (snowfall removes
     -L_f*q_frozen from the column energy with no flux term; ice that sublimates
-    counts L_s in hfls but brings the air L_v).  LEAK_new is None when either term is
+    counts L_s in hfls but brings the air L_v), and the heat that the sea's rain and
+    evaporation bring beyond hfss and hfls.  LEAK_new is None when either term is
     absent (files written before they existed).
     """
     leak = (t["sw_net_sfc"] + t["lw_net_sfc"] - t["hfss"] - t["hfls"]
             - t[TOA_MINUS_DE_DT_KEY])
     if not all(k in t for k in _CLOSURE_TERMS):
         return leak, None
-    return leak, leak + t["energy_rad_above_top"] - t["energy_snowfall_fusion"]
+    return leak, (leak + t["energy_rad_above_top"] - t["energy_snowfall_fusion"]
+                  - np.nan_to_num(t.get("energy_sea_water_heat", 0.0)))
 
 
 def load(path: pathlib.Path) -> dict[str, np.ndarray]:

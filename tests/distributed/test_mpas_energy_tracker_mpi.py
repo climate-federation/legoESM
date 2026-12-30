@@ -128,7 +128,8 @@ def _serial_and_mpi():
 
 
 KEYS = ("energy_toa_net", "sw_net_sfc", "lw_net_sfc", "hfss", "hfls",
-        "evspsbl", "energy_rad_above_top", "energy_snowfall_fusion")
+        "evspsbl", "energy_rad_above_top", "energy_snowfall_fusion",
+        "energy_sea_water_heat")
 
 
 # Area weights are float32 (grid_area), and the serial mean sums them in a

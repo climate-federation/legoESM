@@ -276,6 +276,10 @@ class HydrostaticTendencies(NamedTuple):
     # frost negative].  The column took it as vapour worth L_v; None = the surface
     # told of none.  Appended LAST.
     evap_frozen_sfc: Field | None = None
+    # Heat [W/m^2, +up, into the air] of the water the sea takes and gives, as the heat
+    # lower boundary took it (``forcing["water_heat_hb"]``); not in ``shflx_sfc``; None =
+    # none handed over.  Appended LAST.
+    water_heat_sfc: Field | None = None
 
 
 # Those four fields, in the order of the surface albedo by band.
@@ -347,6 +351,9 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slot 41: the part of slot 13 that left snow or ice, None where the surface
     # tells of none.  Appended at the END.
     "evap_frozen_sfc",
+    # slot 42: the heat of the water the sea takes and gives, + into the air, on
+    # top of slot 6; None where none is handed over.  Appended at the END.
+    "water_heat_sfc",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their

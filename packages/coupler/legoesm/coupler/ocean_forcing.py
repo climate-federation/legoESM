@@ -488,6 +488,26 @@ def surface_water_heat(fw: FreshwaterForcing, *, precip_total, precip_snow,
     return q_water, (fw.precip - fw.evap) * c_sw * sst_C, q_fusion
 
 
+def prescribed_sea_water_heat(precip, snow, evap, T_air_K, sst_K):
+    """Heat [W/m2, + = up, into the air] of the water a sea takes and gives that keeps no
+    water: prescribed SST, or a slab.  What :func:`surface_water_heat` charges the 3-D ocean,
+    with the sea as a store outside the model.
+
+    ``precip`` (rain and snow), ``snow`` and ``evap`` [kg/m2/s] are the sea's shares of the
+    cell, so the result is a mean of the cell.  Rain and snow come at ``T_air_K``, the open
+    water's evaporation leaves at ``sst_K``.  Sea ice follows the 3-D ocean's rule: what falls
+    on it is the sea's, what sublimates from it brings its latent heat alone.  The snow's heat
+    of fusion stays in the air, which counts what it lets fall as ice.
+
+    APPROXIMATION: latent heat is that of 0 degC on both sides, as the air's own energy.
+    """
+    zero = jnp.zeros_like(precip)
+    q_water, _, q_fusion = surface_water_heat(
+        FreshwaterForcing(precip=precip, evap=evap, runoff=zero, ice_fw=zero),
+        precip_total=precip, precip_snow=snow, T_air_K=T_air_K, ocean_sst_K=sst_K)
+    return q_fusion - q_water
+
+
 def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **water):
     """Add the heat of the rain, snow and evaporation in ``fw`` to ``sf.q_net``
     (``water``: the arguments of :func:`surface_water_heat`).
@@ -504,6 +524,7 @@ def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **wat
 
 __all__ = [
     "add_surface_water_heat",
+    "prescribed_sea_water_heat",
     "ocean_heat_capacity",
     "surface_water_heat",
     "blend_ice_ocean_forcing",

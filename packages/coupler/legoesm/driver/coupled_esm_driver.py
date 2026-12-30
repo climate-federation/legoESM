@@ -1842,6 +1842,7 @@ class CoupledESMDriver:
             return sst, sic
 
         self._atm.get_sst_sic = _coupled_get_sst_sic
+        self._atm.sea_is_outside = False
         logger.info("  SST override: atmosphere reads SST from slab ocean")
 
     def _override_sfc(self):
@@ -2425,6 +2426,12 @@ class CoupledESMDriver:
         if self._ocean_step is None:
             return
         if not getattr(self, "_is_dynamic_ocean", False):
+            if self.coupled_cfg.atm_owns_surface or self.coupled_cfg.couple_surface_fluxes:
+                # The slab stores no water, so this water's store lies outside, as under
+                # a prescribed SST: only what the air is charged is used (#3414).
+                self._add_water_heat(*(
+                    self._assemble_owned_ocean_forcing() if self.coupled_cfg.atm_owns_surface
+                    else self._assemble_ocean_forcing(atm_forcing)), atm_forcing)
             self._ocean_state, sst_new, u_sfc, v_sfc = self._ocean_step(
                 self._ocean_state, atm_forcing, dt, q_flux=q_flux,
                 open_water_frac=self._slab_open_water_frac(),
@@ -2568,7 +2575,7 @@ class CoupledESMDriver:
             fw, precip_total=total, precip_snow=frozen,
             T_air_K=atm_forcing.T_lowest,
             ocean_sst_K=self._ocean_surface_KuvC()[0],
-            c_sw=ocean_heat_capacity(self._ocean_model.config))
+            c_sw=ocean_heat_capacity(getattr(getattr(self, "_ocean_model", None), "config", None)))
         if not (cfg.atm_owns_surface or cfg.couple_surface_fluxes):
             return sf._replace(q_net=sf.q_net + q_fusion)
         up = q_fusion - q_water
