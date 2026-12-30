@@ -988,8 +988,8 @@ def solve_richards(
     runoff_surface_kgm2s = runoff_surface * constants.rho_water
     if evap_slope is not None:
         # What is still open, no layer had the room or the water for: the ground evaporated
-        # that much more or less.
-        flux_top = flux_top + (_budget(theta_final) - refill) / dt
+        # that much more or less.  Ground that does not evaporate leaves it in water_created.
+        flux_top = flux_top + jnp.where(evap_slope > 0.0, _budget(theta_final) - refill, 0.0) / dt
     water_created = _budget(theta_final) - refill
 
     return RichardsOutput(
