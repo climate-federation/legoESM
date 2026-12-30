@@ -595,7 +595,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
         cv, names = _source_reads(f, sources)
         if cv is not None:
             nxt += [(v, None) for v in cv.nonlocals.values()
-                    if callable(v) and v not in wrapped]
+                    if callable(v) and all(v is not g for g in wrapped)]
             # methods of captured OBJECTS the function calls (a probe
             # trampoline ``lambda: duo.step(...)`` captures ``duo``); the
             # object is the receiver of what they reach in turn
