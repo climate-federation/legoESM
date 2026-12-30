@@ -99,15 +99,16 @@ def test_the_air_pays_the_heat_of_the_rain():
     args = (T, theta, new, jnp.full(2, 2.0), jnp.zeros_like(T), jnp.zeros(2), grid,
             _CFG.hydraulics, _CFG.thermal, _DT)
     c_w = _CFG.thermal.C_water_vol / _RHO
-    warm, gained, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.full(2, 2.0), jnp.full(2, 34.0)))
-    cold, nothing, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.full(2, 2.0), jnp.zeros(2)))
+    warm, gained, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.full(2, 34.0)))
+    cold, nothing, _ = add_moved_water_heat(*args, offered=(jnp.full(2, 2.0), jnp.zeros(2)))
     np.testing.assert_allclose(gained, c_w * 2.0 * 17.0, rtol=1e-4)
     np.testing.assert_allclose(nothing, 0.0, atol=1.0)
     assert (warm[:, 0] > cold[:, 0]).all() and warm[0, 0] < 310.0 and warm[1, 0] > 280.0
-    # 0.5 kg/m2 of 2.5 evaporate meanwhile: they leave at the temperature of the top layer
-    both, gained, _ = add_moved_water_heat(
-        *args, offered=(jnp.full(2, 2.5), jnp.full(2, 2.5), jnp.full(2, 42.5)))
-    np.testing.assert_allclose(gained, c_w * (2.5 * 17.0 - 0.5 * (both[:, 0] - _TF)), rtol=5e-3)
+    # a pond that evaporates while nothing crosses the soil's surface leaves the soil alone
+    same, nothing, drained = add_moved_water_heat(
+        T, theta, theta, jnp.zeros(2), *args[4:], offered=(jnp.full(2, 5.0), jnp.zeros(2)))
+    np.testing.assert_allclose(same, T, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(jnp.stack([nothing, drained]), 0.0, atol=1e-9)
 
 
 def test_sensible_heat_is_differentiable_in_the_rain():

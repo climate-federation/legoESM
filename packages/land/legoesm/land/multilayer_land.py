@@ -2157,8 +2157,8 @@ def _step_multilayer_land_impl(
             # air's temperature, melt water and the pond at 0 degC; the ground's evaporation
             # and the roots take water at the temperature of its layer, drainage at that of
             # the lowest.  Water the dry floor supplied (refill) went through no surface.
-            # Water that evaporates from a pond is warmed from 0 degC to the ground's
-            # temperature by the ground, whose solve charged the vapour L_v there.
+            # Only what crosses the surface on balance counts: water that evaporates from a
+            # pond or from this step's rain was never in the soil and takes no heat from it.
             _rain_in = jnp.maximum(infil_rain, 0.0) * dt
             _on_top = _rain_in + melt_rate * dt + state.surface_water * rho_w
             _rain_heat = _rain_in * (
@@ -2170,7 +2170,7 @@ def _step_multilayer_land_impl(
                                      - jnp.sum(richards_out.refill_roots, axis=-1)),
                 _drawn,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt,
-                offered=(_water_in + evap_bare * dt, _on_top, _rain_heat))
+                offered=(_on_top, _rain_heat))
             # What came with the rain and left with the vapour the air pays or gets, in this
             # step; what drained goes to the river, with the pack's share of the runoff.
             # Sign: + = into the soil, SH + = up.
