@@ -42,6 +42,7 @@ import jax.numpy as jnp
 
 from legoesm.core.conservation import (
     apply_physics_water_mass,
+    water_mass_energy_dT,
     apply_water_positivity,
     conservation_accumulator,
     dry_surface_pressure,
@@ -49,6 +50,7 @@ from legoesm.core.conservation import (
     voronoi_energy_fixer_dT,
 )
 from legoesm.core.numerics_mode import PROJECTION_LAYOUT
+from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
@@ -1318,7 +1320,7 @@ def make_voronoi_mpi_step(
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):
                 sfc_diag = (_sw_sfc, _lw_sfc, _pr_sfc) + _extras
-            _ps_phys = state_phys_in.p_s.data + dt * _pt.dp_s_dt.data
+            _ps_phys = _ps_dry = state_phys_in.p_s.data + dt * _pt.dp_s_dt.data
             _tr_phys = state_phys_in.tracers
             if (state_phys_in.tracers is not None
                     and _pt.tracer_tendencies is not None):
@@ -1328,16 +1330,31 @@ def make_voronoi_mpi_step(
                     state_phys_in.tracers, _pt.tracer_tendencies, _ps_phys,
                     sigma_coord, dt,
                     water_names=("q_v",) + tuple(config.condensate_species))
+            _dT_phys = dt * _pt.dT_dt.data
             state_new = MPASHydrostaticState(
                 u=state_phys_in.u.replace(
                     data=state_phys_in.u.data + dt * _pt.du_dt.data),
                 T=state_phys_in.T.replace(
-                    data=state_phys_in.T.data + dt * _pt.dT_dt.data),
+                    data=state_phys_in.T.data + _dT_phys),
                 p_s=state_phys_in.p_s.replace(data=_ps_phys),
                 phis=state_new.phis,
                 v=state_new.v,
                 tracers=_tr_phys,
             )
+            if (getattr(config, "energy_fixer", False)
+                    and _tr_phys is not state_phys_in.tracers):
+                # the energy the water's mass took along, one dT per column
+                # (serial ``_step_jit`` mirror); the cell KE needs the
+                # neighbours' edge winds
+                _dT_phys = _dT_phys + water_mass_energy_dT(
+                    state_new.T.data,
+                    kinetic_energy_cell_3d(
+                        _exchange_mpas_state(state_new).u.data, local_mesh),
+                    sigma_coord.layer_thickness_dp(_ps_dry),
+                    sigma_coord.layer_thickness_dp(_ps_phys),
+                ).astype(_dT_phys.dtype)
+                state_new = state_new._replace(T=state_phys_in.T.replace(
+                    data=state_phys_in.T.data + _dT_phys))
 
         # Global mass fixer BEFORE the floors, mirroring the serial ordering
         # (codex 2026-07-26 round 2, finding 5): the fixer touches ONLY p_s

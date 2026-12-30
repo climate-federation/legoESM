@@ -60,6 +60,7 @@ from legoesm.core.cfl import cfl_max_dt, pole_cell_dx
 from legoesm.core.conservation import (
     CONDENSATE_TRACERS,
     apply_physics_water_mass,
+    water_mass_energy_dT,
     apply_water_positivity,
     batch_global_area_sums,
     conservation_accumulator,
@@ -2164,6 +2165,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # --- Operator-split physics: one evaluation on the post-dynamics
         # state, applied as an Euler increment (see the docstring). ---
         phys_state_out = phys_state
+        _face_ke = energy_pre is None and self.config.vertical_form.startswith("as83")
         if physics_fn is not None:
             _hs_new = cgrid_to_hydrostatic(state_new, grid)
             if phys_state is not None:
@@ -2186,7 +2188,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             state_new = self._apply_physics_increment(
                 state_new, phys_tend, dt, grid=grid, sigma_coord=sigma_coord,
                 polar_mask=polar_mask, polar_mask_v=polar_mask_v,
-                pole_v_bc_masks=pole_v_bc_masks)
+                pole_v_bc_masks=pole_v_bc_masks, face_ke=_face_ke)
 
         # Safety rails: T floor, p_s floor, DRY-mass fixer (band grid +
         # global area denominator under SPMD).
@@ -2195,9 +2197,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # a face-state caller (no cell-centre energy_pre) under as83: the
             # mass fixer's energy return in the TRiSK norm the core's fixer
             # closes (codex merge review MEDIUM); else the cell-centre view
-            face_ke=(energy_pre is None
-                     and self.config.vertical_form.startswith("as83")),
-            polar_mask=polar_mask)
+            face_ke=_face_ke, polar_mask=polar_mask)
 
         # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
         # rounded the mass fixer's float64 back out of the bulk state.
@@ -2313,9 +2313,19 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             v, south=self.config.pole_v_bc[0], north=self.config.pole_v_bc[1],
             offset=self.config.pole_v_bc_offset)
 
+    @staticmethod
+    def _cell_ke(u, v, grid, face_ke):
+        """Cell kinetic energy [J/kg] of face winds: the TRiSK face-weighted
+        one the as83 core conserves (``face_ke``), or the cell-centre view's."""
+        if face_ke:
+            A_u, A_v = latlon_face_ke_weights(grid)
+            return latlon_trisk_kinetic_energy(u, v, A_u, A_v, jnp.asarray(grid.area))
+        return 0.5 * (_face_to_cell_u(u) ** 2 + _face_to_cell_v(v) ** 2)
+
     def _apply_physics_increment(
         self, state, phys_tend, dt, *, grid, sigma_coord,
         polar_mask=None, polar_mask_v=None, pole_v_bc_masks=None,
+        face_ke=False,
     ):
         """Euler application of one physics evaluation to a C-grid state.
 
@@ -2363,7 +2373,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # lifted equatorial dt), and filtering the water increment
             # would remove a different mass than the scheme's diagnosed
             # precipitation at the polar rows (codex 2026-09-28)
-        T_new = state.T + dT + dT_lift
         u_new = state.u + du
         v_new = state.v + dv
         p_s_new = state.p_s
@@ -2377,8 +2386,16 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             tracers_new, p_s_new = apply_physics_water_mass(
                 state.tracers, dq_dt, state.p_s, sigma_coord, dt,
                 water_names=("q_v",) + tuple(self.config.condensate_species))
-        p_s_new = p_s_new + dps
         v_new = self.wall_v(v_new, pole_v_bc_masks)
+        if dq_dt and self.config.energy_fixer:
+            # the energy the water's mass took along, one dT per column, in
+            # the kinetic energy the safety rails' fixer uses
+            dT = dT + water_mass_energy_dT(
+                state.T + dT + dT_lift, self._cell_ke(u_new, v_new, grid, face_ke),
+                sigma_coord.layer_thickness_dp(state.p_s),
+                sigma_coord.layer_thickness_dp(p_s_new)).astype(dT.dtype)
+        T_new = state.T + dT + dT_lift
+        p_s_new = p_s_new + dps
         return state._replace(u=u_new, v=v_new, T=T_new, p_s=p_s_new,
                               tracers=tracers_new)
 
@@ -2505,9 +2522,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                     # TRiSK KE of the (unchanged) faces: the norm the as83
                     # core's fixer closes; a +U/-U face mode has zero
                     # cell-centre wind but carries layer-mass KE
-                    _A_u, _A_v = latlon_face_ke_weights(grid)
-                    _K = latlon_trisk_kinetic_energy(
-                        state.u, state.v, _A_u, _A_v, jnp.asarray(grid.area))
+                    _K = self._cell_ke(state.u, state.v, grid, True)
                     _ke_mf = (_K, _K)
                 _dT_mf = gridded_energy_fixer_dT(
                     _cc(_pre_mf), _cc(state), grid, sigma_coord, ke=_ke_mf)
