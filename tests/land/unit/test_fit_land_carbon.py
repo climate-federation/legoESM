@@ -959,6 +959,8 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     assert state is None and set(monthly) == set(T.COMPARED.values()) and monthly['LAI'].shape == monthly['GPP'].shape == (12, 10) and monthly['biomass'].shape == (1, 10)
     assert all(np.all(np.asarray(v) == 0) for v in shares.values())
     assert np.all(monthly['LAI'][0, [0, 1, 2, 4]] > monthly['LAI'][0, [5, 6, 7, 9]]) and np.all(np.asarray(monthly['LAI'])[:, [3, 8]] == 0)
+    for name, water in zip(('ET', 'TWS'), T.water_of_year(batch.water, monthly['LAI'], values['parameters']['stomatal_slope_scale']), strict=True):
+        np.testing.assert_allclose(monthly[name], water, rtol=1e-12)                                                # with the fit's own leaves and stomata
     one = T.run_year(jax.tree.map(lambda v: v[5:], values), ex.batch([2002], [ex.forcing(2002, place)], place, None), jax.tree.map(lambda a: a[5:], start))
     np.testing.assert_allclose(one[0]['GPP'], monthly['GPP'][:, 5:], rtol=1e-12)                                    # years side by side do not touch each other
     config = T.CarbonConfig()
