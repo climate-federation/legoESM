@@ -203,8 +203,10 @@ def test_a_step_that_does_not_settle_leaves_rock_alone(rain_mm, wet):
                 rain, none, DT, surface_water=jnp.zeros(200), log_impedance=jnp.where(rock, -600.0, 0.0), rock=mask)
             stored = jnp.sum((new.theta_new - start) * GRID.dz, 1) + new.surface_water
             np.testing.assert_allclose(stored, rain * DT + new.water_created + new.refill, rtol=0, atol=1e-13)
-            change[name] = max(change.get(name, 0.0), float(jnp.max(jnp.where(
-                rock, (new.theta_new - start) * GRID.dz * (1.0 if wet else -1.0), 0.0))))
+            assert not new.converged.all()
+            gain = jnp.where(rock, new.theta_new - start, 0.0) * GRID.dz
+            gain = jnp.abs(gain) if mask is not None else gain if wet else -gain
+            change[name] = max(change.get(name, 0.0), float(gain.max()))
     assert change["with"] < 1e-16 and change["without"] > 1e-12, change
 
 
