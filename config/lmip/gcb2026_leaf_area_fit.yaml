@@ -1,7 +1,7 @@
 # Last stage of the fit of the land model to satellite and flux-tower observations (scripts/run/fit_land_carbon.py):
 # a few updates through every hour, begun from the network of the fit in daily steps (gcb2026_leaf_area_fit_daily.yaml).
 steps: hourly
-start_network: /work/bb1596/b381103/diffESM/data/gcb2026/runs/daily2/network.eqx
+start_network: /work/bb1596/b381103/diffESM/data/gcb2026/runs/fixed6/network.eqx  # the daily fit of 30 December 2026
 network_width: 128
 lmip_config: config/lmip/gcb2026_lai_restart_library.yaml    # same physics as the forward runs
 restart_dir: /work/bb1596/b381103/diffESM/data/gcb2026/runs/held5/run  # hourly run 2001-2019: January-1 states, monthly and daily files
@@ -28,8 +28,8 @@ last_year: 2023
 held_out_places: 0.1           # share of every plant type
 seed: 42
 series: 5                      # years side by side in one update
-updates: 40
-learning_rate: 0.005
+updates: 12                    # 50 minutes each on one card
+learning_rate: 0.002           # small steps: the network begins near its end
 adam_b1: 0.5                   # short memory: states lag the parameters by a year, 0.9 overshoots
 clip_norm: 1.0
 prior_weight: 0.01
