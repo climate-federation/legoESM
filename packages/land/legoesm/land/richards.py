@@ -825,6 +825,7 @@ def solve_richards(
 
     # The surface flux of the solved state; the budget below closes on this one number.
     flux_top = _top_flux(psi_final[:, 0])[0]
+    evap_end = None if evap_slope is None else evap_slope * pore_humidity(psi_final[:, 0], T_top)
 
     # Surface store + overland runoff, split from the converged surface cell.  The
     # surface balance R_s = 0 gives dh_s/dt = flux_top - q01, so the soil's +q01 and
@@ -988,8 +989,10 @@ def solve_richards(
     runoff_surface_kgm2s = runoff_surface * constants.rho_water
     if evap_slope is not None:
         # What is still open, no layer had the room or the water for: the ground evaporated
-        # that much more or less.  Ground that does not evaporate leaves it in water_created.
-        flux_top = flux_top + jnp.where(evap_slope > 0.0, _budget(theta_final) - refill, 0.0) / dt
+        # that much more or less, but it does not turn to dew: what goes beyond its evaporation,
+        # and all of it where the ground does not evaporate, stays in water_created.
+        flux_top = flux_top + jnp.where(evap_slope > 0.0, jnp.minimum(
+            (_budget(theta_final) - refill) / dt, evap_end), 0.0)
     water_created = _budget(theta_final) - refill
 
     return RichardsOutput(
