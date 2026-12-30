@@ -623,7 +623,8 @@ def add_moved_water_heat(T_soil, theta_old, theta_new, water_in, draw, heat_top,
     enters, x_in = 0.0, 0.0
     if offered is not None:
         entered, water, heat = offered
-        enters = 0.5 * c_w * (jnp.sqrt(entered**2 + _FLOW_TURN_KG_M2**2) + entered)
+        enters = c_w * (jnp.sqrt(jnp.maximum(entered, 0.0)**2 + _FLOW_TURN_KG_M2**2)
+                        - _FLOW_TURN_KG_M2)
         x_in = heat / (water + _FLOW_TURN_KG_M2)
     moved = thomas_solve(
         jnp.pad(-fall, lower),

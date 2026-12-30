@@ -2157,18 +2157,18 @@ def _step_multilayer_land_impl(
             # air's temperature, melt water and the pond at 0 degC; the ground's evaporation
             # and the roots take water at the temperature of its layer, drainage at that of
             # the lowest.  Water the dry floor supplied (refill) went through no surface.
+            # Water that evaporates from a pond is warmed from 0 degC to the ground's
+            # temperature by the ground, whose solve charged the vapour L_v there.
             _rain_in = jnp.maximum(infil_rain, 0.0) * dt
             _on_top = _rain_in + melt_rate * dt + state.surface_water * rho_w
             _rain_heat = _rain_in * (
                 jnp.maximum(forcing.T_lowest, constants.T_freeze) - constants.T_freeze)
-            _drawn = rho_w * dt * sink * dz                                         # kg/m2
-            _root_refill = rho_w * richards_out.refill_roots
-            _drawn_all = jnp.sum(_drawn, axis=-1)
-            _kept = 1.0 - _root_refill / jnp.where(_drawn_all > 0.0, _drawn_all, 1.0)
+            _drawn = rho_w * (dt * sink * dz - richards_out.refill_roots)           # kg/m2
             T_soil_new, _moved_sensible, _drained = add_moved_water_heat(
                 T_soil_new, theta, richards_out.theta_new,
-                _water_in + rho_w * richards_out.refill - _root_refill,
-                _drawn * _kept[:, None],
+                _water_in + rho_w * (richards_out.refill
+                                     - jnp.sum(richards_out.refill_roots, axis=-1)),
+                _drawn,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt,
                 offered=(_water_in + evap_bare * dt, _on_top, _rain_heat))
             # What came with the rain and left with the vapour the air pays or gets, in this
@@ -2637,7 +2637,7 @@ def _step_multilayer_land_impl(
             _held_mask, 0.0, _E_canopy_snow))
     surface_out = surface_out._replace(
         transpiration=jnp.where(
-            _held_mask, 0.0, evap_transp - richards_out.refill_roots * rho_w / dt),
+            _held_mask, 0.0, evap_transp - jnp.sum(richards_out.refill_roots, axis=-1) * rho_w / dt),
         canopy_evaporation=jnp.where(_held_mask, 0.0, _wet_evap - _cond_liq),
         held=_held_mask, n_held=_n_held, fallback=_fb_mask,
         n_fallback=_n_fb, fallback_rejected=_fb_rej_mask,

@@ -1104,9 +1104,12 @@ def test_layered_step_closes_energy_against_realised_latent_on_dry_soil(ft):
         # what the air did not take, unmet demand included, went into the column
         want = sfc.Rn_ext - sfc.residual_ext - resp.shflx - resp.lhflx
         np.testing.assert_allclose(sfc.snow_ground_heat_applied, want, rtol=0, atol=1e-6)
-        # ... and all of the unmet demand (no canopy dew here) left as sensible heat
-        np.testing.assert_allclose(resp.shflx - sfc.shflx, sfc.lhflx - resp.lhflx,
-                                   rtol=0, atol=1e-9)
+        # ... and all of the unmet demand (no canopy dew here) left as sensible heat, with
+        # freeze/thaw also the heat above 0 degC of the water that evaporated from the soil
+        water = (resp.shflx - sfc.shflx) - (sfc.lhflx - resp.lhflx)
+        hottest = jnp.maximum(s.T_soil.max(), s_new.T_soil.max()) - constants.T_freeze
+        most = tc.C_water_vol / constants.rho_water * resp.surface_mass_flux * hottest
+        assert (water > -1e-9).all() and (water <= (most if ft else 0.0) + 1e-9).all(), (water, most)
         dE = (column_enthalpy(_pack(s_new)) - column_enthalpy(_pack(s))
               + _soil_dE(s, s_new, grid, hc, tc))
         src = dt * (sfc.snow_ground_heat_applied + tc.Q_geothermal) + sfc.snow_advected_heat
