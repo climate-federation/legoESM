@@ -35,11 +35,11 @@ while the default parameters grow 1,113. Compare the fitted growth with such plo
 is refined. The wood pools start at the observed biomass, so that they respire what they should. Leaves
 and fine roots, some 5 to 10 % of the observed biomass, count as wood.
 
-Each series then hands its end state on: its next update continues with the following year, so the
-fit works on states its own parameters made, and no separate replay is needed. In the hourly fit
-gradients do not cross a year boundary: more years in a row do not fit on a card. In daily steps they
-run through ``window`` years. The score is the free-running 2001-2023 run (``--evaluate``), never the
-training misfit.
+In daily steps an update is the free run through all training years with its gradient. In the hourly
+fit gradients do not cross a year boundary, because more years in a row do not fit on a card: there
+``series`` years run side by side, and each hands its end state on, so that the next update continues
+with the following year on states that the fit's own parameters made. The score is the free-running
+2001-2023 run of the hourly model (``--evaluate``), never the training misfit.
 
 The batch is this large because the land step costs nearly the same for 4,096 as for 16,384 places
 (0.47 against 0.54 s per model hour with its gradient on an A100, measured 2026-12-25).
@@ -80,7 +80,7 @@ from legoesm.land.boundary_data import (
 )
 from legoesm.land.canopy.plant_hydraulics import LEAF_AREA_PER_CARBON, LEAF_LIFE_YEARS
 from legoesm.land.carbon.config import CarbonConfig, __param_spec__
-from legoesm.land.carbon.daily_year import daily_year, potential_photosynthesis
+from legoesm.land.carbon.daily_year import daily_year, leaf_crowding, potential_photosynthesis
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon.global_init import with_fitted_parameters
 from legoesm.land.forcing import cru_jra, load_annual_co2, load_burned_area, load_dead_trees, solar, stage_forcing
@@ -254,10 +254,11 @@ def bad_places(tree, n):
 
 class DailyBatch(NamedTuple):
     """What a year in daily steps needs; place-years are the columns."""
-    potential: jax.Array                 # photosynthesis of the hourly run under a closed canopy [gC/m2/day], (day, place-years)
+    potential: jax.Array                 # photosynthesis that the hourly run allows, see daily_year [gC/m2/day], (day, place-years)
     light: jax.Array                     # share of the day with the sun up
     temperature: jax.Array               # of the ground in the light and in the dark [K], (day, 2, place-years)
     precipitation: jax.Array             # [kg/m2/s]
+    crowding: jax.Array                  # what leaves take from each other besides light, (month, place-years)
     carbon: Any                          # CarbonConfig
     lat: jax.Array
     cover: jax.Array                     # share of the column with plants
@@ -272,7 +273,7 @@ def with_first_pools(carbon, values):
 def forward_days(values, batch, start):
     """:func:`forward_year` for the carbon pools alone: no evaporation, no water, and no hour that could stay unsolved."""
     config, carbon, n = batch.carbon._replace(**values['parameters']), with_first_pools(start[1], values), len(batch.lat)
-    (leaf, gpp, _), end = daily_year(carbon, config, batch.potential, batch.light, batch.temperature, batch.precipitation, batch.lat, batch.burned_area)
+    (leaf, gpp, _), end = daily_year(carbon, config, batch.potential, batch.crowding, batch.light, batch.temperature, batch.precipitation, batch.lat, batch.burned_area)
     monthly = dict(LAI=observations.lai_grid_mean(leaf, config.LCMA, batch.cover), GPP=gpp,
                    biomass=wood_at_rest(carbon.C_wood, end.C_wood, config.tor_wood, DAYS_PER_YEAR, batch.harvest)[None])
     never = jnp.zeros(n)
@@ -369,23 +370,18 @@ def misfit(values, batch, start, observed, weight, light):
     return sum(jnp.sum(e) for e in each.values()), (each, monthly, shares, end)
 
 
-def misfit_in_a_row(values, rows, start, january):
+def misfit_in_a_row(values, rows, start):
     """:func:`misfit` summed over years in a row, each from the end of the one before: (total, (misfit of every stream, shares of failed
-    hours, both (year, column), and the end states)).
+    hours, both (year, column), and the end states)).  ``rows``: the inputs of :func:`misfit` for every year.
 
     A gradient through one year alone does not see that leaves of several years carry its changes on: with it the fit gave conifers
-    needles that are shed every year.  ``rows``: for every year which columns begin the first year of the fit in it (they start from
-    ``january`` with the fitted pools), which have a year at all, and the inputs of :func:`misfit`.
+    needles that are shed every year, and let plants of dry and cold places die out.
     """
-    parts, column = [], lambda mark, a: mark.reshape((-1,) + (1,) * (a.ndim - 1))
-    for k, (begins, real, batch, observed, weight, light) in enumerate(rows):
-        if k > 0:
-            start = jax.tree.map(lambda a, b: jnp.where(column(begins, a), b, a), start, january)
-        own = {**values, 'initial': {name: jnp.where(begins, v, 0.) for name, v in values['initial'].items()}}
-        # No slope comes back from a column without a year, not even one that is not finite.
-        own, start = jax.tree.map(lambda a: jnp.where(column(real, a), a, jax.lax.stop_gradient(a)), (own, start))
-        total, (each, _, shares, start) = misfit(own, batch, start, observed, weight, light)
+    parts = []
+    for batch, observed, weight, light in rows:
+        total, (each, _, shares, start) = misfit(values, batch, start, observed, weight, light)
         parts.append((total, each, shares, start))
+        values = {**values, 'initial': jax.tree.map(jnp.zeros_like, values['initial'])}        # the fitted pools are those of the first year
     total, each, shares, ends = zip(*parts, strict=True)
     return sum(total), (*(jax.tree.map(lambda *a: jnp.stack(a), *x) for x in (each, shares)), ends)
 
@@ -566,10 +562,10 @@ class Experiment:
         with np.load(kept) as f:
             return AtmToSurface(**{k: f[k][:, column] for k in f.files})
 
-    def run_means(self, tape, year, *names):
-        """((month or day, column) of every name, its carbon parameters) of the run that wrote the January-1 states."""
+    def run_means(self, tape, year, *names, folder=None):
+        """((month or day, column) of every name, its carbon parameters) of the run that wrote the January-1 states, or of the one in ``folder``."""
         import xarray as xr
-        path = run_file(self.cfg, tape, year)
+        path = run_file(folder or self.cfg['restart_dir'], tape, year)
         with xr.open_dataset(path, decode_times=False) as run:
             lat, lon = np.meshgrid(run.lat, run.lon, indexing='ij')
             whole = (len(run.time) == {'monthly': 12, 'daily': DAYS_PER_YEAR}[tape] and np.all(np.diff(run.time) > 0)
@@ -622,6 +618,17 @@ class DailyExperiment(Experiment):
         super().__init__(cfg)
         self.batches = {}
         self.cover = 1. - np.asarray(apply_canopy_updater(self.canopy, jnp.zeros(self.n), 0., None)[0].FNonVeg)
+        self.crowding = self.leaf_crowding()
+
+    def leaves(self, lai):
+        """Leaf area of the plant-covered part."""
+        return lai / np.where(self.cover > 0., self.cover, 1.)
+
+    def leaf_crowding(self):
+        """(month, column), from the runs of ``leaf_area_runs``: photosynthesis and leaf area of the calendar months, mean of the training years."""
+        means = [np.mean([self.run_means('monthly', y, 'GPP', 'LAI', folder=folder)[0] for y in range(self.cfg['first_year'], self.cfg['held_out_from'])], axis=0)
+                 for folder in self.cfg['leaf_area_runs']]
+        return np.asarray(leaf_crowding(*(a for gpp, lai in means for a in (gpp, self.leaves(lai)))))
 
     def forcing(self, year, places):
         """Of every day: potential photosynthesis, share of light, temperature of the ground in the light and in the dark, precipitation."""
@@ -632,8 +639,8 @@ class DailyExperiment(Experiment):
             used, now = with_fitted_parameters(used, file, np.rad2deg(np.asarray(self.lat)), np.rad2deg(np.asarray(self.lon)))
             if now != stamp:
                 raise ValueError(f'{file} is not the one that the run of {year} used')
-        leaves = lai / np.where(self.cover > 0., self.cover, 1.)
-        potential = potential_photosynthesis(gpp, leaves, used.leaf_capacity_scale, used.stomatal_slope_scale)
+        crowding = np.repeat(self.crowding, observations.DAYS_IN_MONTH, axis=0)
+        potential = potential_photosynthesis(gpp, self.leaves(lai), used.leaf_capacity_scale, used.stomatal_slope_scale, crowding)
         light, warmth, in_light = (a[:, places] for a in (light, warmth, in_light))
         part = lambda total, share: np.where(share > 0., total / np.where(share > 0., share, 1.), warmth)
         kelvin = lambda factor: self.model.carbon.T_ref_ra + np.log(factor) / self.model.carbon.Q10_exp
@@ -648,7 +655,7 @@ class DailyExperiment(Experiment):
         """Kept on the device: a fit asks for the same years side by side again and again, and putting them together takes longer than an update."""
         index, key = np.tile(places, len(years)), (tuple(years), places.tobytes())
         if key not in self.batches:
-            batch = DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), select_places(self.model.carbon, index, self.n),
+            batch = DailyBatch(*(np.concatenate(a, axis=-1) for a in zip(*forcings, strict=True)), self.crowding[:, index], select_places(self.model.carbon, index, self.n),
                                self.lat[index], self.cover[index], self.harvest[index], np.concatenate([self.burned_area[y][:, places] for y in years], axis=1))
             self.batches[key] = jax.tree.map(lambda a: jnp.asarray(a) if isinstance(a, np.ndarray) else a, batch)
         return self.batches[key]
@@ -657,8 +664,8 @@ class DailyExperiment(Experiment):
 STEPS = {'hourly': Experiment, 'daily': DailyExperiment}
 
 
-def run_file(cfg, tape, year):
-    return Path(cfg['restart_dir']) / f'lmip_biophys.{tape}.{year}.nc'
+def run_file(folder, tape, year):
+    return Path(folder) / f'lmip_biophys.{tape}.{year}.nc'
 
 
 def wood_taken(cfg, ex):
@@ -699,7 +706,8 @@ def identity(cfg):
              build_land_model.__code__.co_filename,
              *([cfg['start_network']] if cfg['start_network'] else []),
              *(Path(cfg['restart_dir']) / f'restart_{y}_d000h00.npz' for y in range(cfg['first_year'], cfg['held_out_from'])),
-             *(run_file(cfg, tape, y) for tape in ('monthly', *(['daily'] if cfg['steps'] == 'daily' else [])) for y in range(cfg['first_year'], cfg['held_out_from'])),
+             *(run_file(folder, tape, y) for y in range(cfg['first_year'], cfg['held_out_from'])
+               for folder, tape in ((cfg['restart_dir'], 'monthly'), *([(cfg['restart_dir'], 'daily'), *((r, 'monthly') for r in cfg['leaf_area_runs'])] if cfg['steps'] == 'daily' else []))),
              *sorted(Path('packages').rglob('*.py')), *sorted(Path('src').rglob('*.py'))]
     total = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode())
     for f in map(Path, files):
@@ -716,22 +724,11 @@ def series_years(update, series, n_years):
     return [(update + j * n_years // series) % n_years for j in range(series)]
 
 
-def years_in_a_row(update, series, window, n_years):
-    """(window, series) year indices of one update, years in a row below each other; -1: none.
-
-    A window of one year: :func:`series_years`.  A longer one: all years, cut into pieces of ``window``; the cuts move on by one year.
-    """
-    if window == 1:
-        return np.array([series_years(update, series, n_years)])
-    ys = np.arange(window)[:, None] + window * np.arange(series) - update % window
-    return np.where((ys >= 0) & (ys < n_years), ys, -1)
-
-
 def hand_on(starts, years, end, bad):
     """The end of a year is the next year's start; a place-year that was left out keeps the old one."""
     n = bad.shape[1]
     for j, y in enumerate(years):
-        if 0 <= y < len(starts) - 1:
+        if y + 1 < len(starts):
             cut = jax.tree.map(lambda a: np.asarray(a[j * n:(j + 1) * n]), end)
             keep = lambda old, new: np.where(bad[j].reshape((-1,) + (1,) * (new.ndim - 1)), old, new)
             starts[y + 1] = jax.tree.map(keep, starts[y + 1], cut)
@@ -766,13 +763,13 @@ def train(cfg, out, stop_at=np.inf):
     ex, stamp = STEPS[cfg['steps']](cfg), identity(cfg)
     years = range(cfg['first_year'], cfg['held_out_from'])
     places = training_places(cfg, ex)
-    n, series, window = len(places), cfg['series'], cfg['window']
-    layout = lambda update: years_in_a_row(update, series, window, len(years))
-    counted = int((layout(0) >= 0).sum())                                 # years in one update
+    n, series = len(places), cfg['series']
+    # (years in a row, series): year indices of one update.
+    layout = lambda update: np.arange(len(years))[:, None] if cfg['steps'] == 'daily' else np.array([series_years(update, series, len(years))])
     observed, towers_ok, light = load_observed(cfg, ex, years, places)
     wood = observed['biomass'][0, 0]                                      # what trees start with, whether biomass trains or not
     observed = {name: np.where(towers_ok, observed[name], np.nan) if name in TOWERS else observed[name] for name in cfg['streams']}
-    weight = {name: w * stream_weight(name, observed[name], ex.area[places], counted) for name, w in cfg['streams'].items()}
+    weight = {name: w * stream_weight(name, observed[name], ex.area[places], layout(0).size) for name, w in cfg['streams'].items()}
 
     january = [ex.january(y, places) for y in years]
     starts, frozen_fraction = [start_from_biomass(start, wood, ex.woody[places]) for start, _ in january], january[0][1]
@@ -800,25 +797,20 @@ def train(cfg, out, stop_at=np.inf):
             print(f'stopping before update {update}: not enough time left', flush=True)
             return
         ys = layout(update)
-        begins, real = np.repeat(ys == 0, n, axis=1), np.repeat(ys >= 0, n, axis=1)
-        is_first = begins.any(0)
+        is_first = np.repeat(ys[0] == 0, n)
         values, chain = eqx.filter_vjp(lambda net: spread(place_values(net, reference, known, default), is_first, series), network)
-        def row(first, there, one):                            # a column without a year (-1) runs through the last one, with nothing observed
+        def row(one):
             beside = lambda a: np.concatenate([a[y] for y in one], axis=-1)
-            seen, weigh, glow = jax.tree.map(beside, (observed, weight, light))
-            return (first, there, ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction),
-                    {name: np.where(there, a, np.nan) for name, a in seen.items()}, weigh, glow)
-        side = lambda chosen: jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in chosen))
-        (_, (each, shares, ends)), g = misfit_gradient(values, [row(*r) for r in zip(begins, real, ys, strict=True)], side(ys[0]),
-                                                       side([0] * series) if window > 1 else None)
+            return (ex.batch([years[y] for y in one], [forcing[y] for y in one], places, frozen_fraction), *jax.tree.map(beside, (observed, weight, light)))
+        (_, (each, shares, ends)), g = misfit_gradient(values, [row(one) for one in ys], jax.tree.map(lambda *a: np.concatenate(a), *(starts[y] for y in ys[0])))
         g, each, shares = jax.tree.map(np.asarray, (g, each, shares))
-        bad, total = (broken(shares) & real).any(0), sum(each.values()).sum(0)
+        bad, total = broken(shares).any(0), sum(each.values()).sum(0)
         bad |= ~np.all(np.isfinite(np.stack(jax.tree.leaves((total, g)))), axis=0)
         steep = steepness(g, values, is_first, np.where(bad, np.nan, total))
-        bad |= steep > STEEPNESS_CAP * window                  # a finite slope can explode as well
-        left_out = [(years[ys[r, k // n]], int(places[k % n])) for r, k in zip(*np.nonzero(bad & real), strict=True)]      # all years of a piece
+        bad |= steep > STEEPNESS_CAP * len(ys)                 # a finite slope can explode as well
+        left_out = [(years[y], int(places[k % n])) for k in np.flatnonzero(bad) for y in ys[:, k // n]]
         unsolved = float(shares['unsolved'][:, ~bad].mean()) if not bad.all() else 1.
-        if len(left_out) > FAILED_SHARE * real.sum() or unsolved > UNSOLVED_MEAN_CAP:
+        if bad.mean() > FAILED_SHARE or unsolved > UNSOLVED_MEAN_CAP:
             raise FloatingPointError(f'update {update}: {len(left_out)} place-years left out, first {left_out[:20]}; unsolved share {unsolved:.1e}')
         g, each = jax.tree.map(lambda a: np.where(bad, 0., a), (g, each))
         p, slope = eqx.filter_value_and_grad(lambda net: prior(place_values(net, reference, known, default), default))(network)
@@ -830,9 +822,9 @@ def train(cfg, out, stop_at=np.inf):
         for one, end in zip(ys, ends, strict=True):
             hand_on(starts, one, end, bad.reshape(series, n))
         by_stream = {name: float(e.sum()) for name, e in each.items()}
-        by_year = sum(each.values()).reshape(*ys.shape, n).sum(2) * counted
+        by_year = sum(each.values()).reshape(*ys.shape, n).sum(2) * ys.size
         line = dict(update=update, misfit=sum(by_stream.values()), misfit_by_stream=by_stream,
-                    misfit_by_year={years[y]: float(v) for y, v in zip(ys.ravel(), by_year.ravel(), strict=True) if y >= 0},
+                    misfit_by_year={years[y]: float(v) for y, v in zip(ys.ravel(), by_year.ravel(), strict=True)},
                     prior=float(p), gradient_norm=float(optax.global_norm(gradient)), unsolved=unsolved,
                     undone=float(shares['undone'].mean()), steepness=float(steep[~bad].max()), left_out=left_out, seconds=time.time() - begin)
         with log.open('a') as f:
@@ -924,8 +916,8 @@ def evaluate(cfg, out, stop_at=np.inf):
     print(json.dumps(scores, indent=1), flush=True)
 
 
-KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
-        'series', 'window', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
+KEYS = {'steps', 'network_width', 'start_network', 'lmip_config', 'restart_dir', 'leaf_area_runs', 'driver_file', 'land_use_states', 'land_use_management', 'harvest_file', 'fluorescence_file', 'fluorescence_network', 'streams', 'first_year', 'held_out_from', 'last_year', 'held_out_places', 'seed',
+        'series', 'updates', 'learning_rate', 'adam_b1', 'clip_norm', 'prior_weight', 'remat_chunk_steps', 'kept_blocks', 'forcing_cache'}
 
 
 def load_fit_config(path):
@@ -939,13 +931,10 @@ def load_fit_config(path):
         raise ValueError(f'steps must be one of {sorted(STEPS)}')
     if cfg['steps'] == 'daily' and not {COMPARED[k] for k in cfg['streams']} <= DAILY:
         raise ValueError(f'daily steps give only {sorted(DAILY)}: evaporation and water storage need the hourly model')
-    if not all(type(cfg[k]) is int and cfg[k] > 0 for k in ('series', 'window')) or cfg['steps'] == 'hourly' and cfg['window'] != 1:
-        raise ValueError('series and window are whole numbers, and hourly steps have a window of one year: more do not fit on a card')
-    training_years = cfg['held_out_from'] - cfg['first_year']
-    if cfg['window'] == 1 and not 1 <= cfg['series'] <= training_years:
+    if not 1 <= cfg['series'] <= cfg['held_out_from'] - cfg['first_year']:
         raise ValueError('series must be between 1 and the number of training years')
-    if cfg['window'] != 1 and not training_years + cfg['window'] - 1 <= cfg['series'] * cfg['window'] < training_years + 2 * cfg['window'] - 1:
-        raise ValueError('window years in a row need as many series as hold all training years wherever the first piece begins')
+    if cfg['steps'] == 'daily' and cfg['series'] != 1:
+        raise ValueError('daily steps run through all training years in a row: one series')
     if not cfg['first_year'] < cfg['held_out_from'] <= cfg['last_year']:
         raise ValueError('need first_year < held_out_from <= last_year')
     return cfg

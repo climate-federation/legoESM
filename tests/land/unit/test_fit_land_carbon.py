@@ -87,14 +87,15 @@ def compiled_anew():
 def cfg(monkeypatch):
     world = World(None)
     monkeypatch.setattr(T, 'Experiment', lambda cfg: world)
-    monkeypatch.setitem(T.STEPS, 'hourly', lambda cfg: world)
+    for steps in ('hourly', 'daily'):
+        monkeypatch.setitem(T.STEPS, steps, lambda cfg: world)
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     monkeypatch.setattr(T, 'run_year', eqx.filter_jit(leaf_balance))
     monkeypatch.setattr(T, 'identity', lambda cfg: np.arange(32, dtype=np.uint8))
     monkeypatch.setattr(T, 'load_observed', observations)
     monkeypatch.setattr(T, 'start_from_biomass', lambda start, observed, woody: (start[0], start[1] + .1 * np.nan_to_num(observed) * woody))
-    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, window=1, updates=6,
+    return dict(steps='hourly', network_width=32, start_network='', first_year=2001, held_out_from=2006, last_year=2007, held_out_places=.1, seed=3, series=2, updates=6,
                 learning_rate=.01, adam_b1=.5, clip_norm=1., prior_weight=.01, remat_chunk_steps=1, kept_blocks=0, world=world,
                 streams=dict(LAI=1., biomass=1.))
 
@@ -154,34 +155,21 @@ def test_series_move_on_by_one_year_and_never_collide():
     assert all(len(set(T.series_years(u, s, n))) == s for n in range(1, 20) for s in range(1, n + 1) for u in range(n))
 
 
-def test_pieces_of_years_hold_every_year_once_wherever_they_begin():
-    for update in range(12):
-        ys = T.years_in_a_row(update, 5, 5, 19)
-        assert ys.shape == (5, 5) and sorted(ys[ys >= 0]) == list(range(19))
-        a, b = ys[:-1], ys[1:]
-        assert np.all((b == a + 1) | (a == -1) & (b <= 0) | (b == -1) & (a >= 18))                 # a year, then the next one; nothing before the first or after the last
-        assert ys[0, 0] == (0 if update % 5 == 0 else -1)
-        np.testing.assert_array_equal(T.years_in_a_row(update, 5, 1, 19), [T.series_years(update, 5, 19)])
-
-
 def test_hand_on_gives_the_end_to_the_next_year_but_not_from_a_left_out_place():
     starts = [dict(a=np.full(2, float(y)), b=np.full((2, 3), float(y))) for y in range(4)]
     end = dict(a=jnp.array([10., 11., 30., 31.]), b=jnp.arange(12.).reshape(4, 3) + 100)
     T.hand_on(starts, [0, 3], end, np.array([[False, True], [False, False]]))
-    T.hand_on(starts, [-1, 3], end, np.zeros((2, 2), bool))                                        # -1: a column without a year
     np.testing.assert_array_equal(starts[1]['a'], [10., 1.])
     np.testing.assert_array_equal(starts[1]['b'], [[100., 101., 102.], [1., 1., 1.]])
     for y in (0, 2, 3):                                           # first year, untouched year; year 3 has no successor
         np.testing.assert_array_equal(starts[y]['a'], [y, y])
 
 
-@pytest.mark.parametrize('window, series, cut, pieces', [(1, 2, 0, [[0], [2]]), (2, 3, 0, [[0, 1], [2, 3], [4]]), (2, 3, 1, [[0], [1, 2], [3, 4]])])
-def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, monkeypatch, window, series, cut, pieces):
+@pytest.mark.parametrize('steps, series, pieces', [('hourly', 2, [[0], [2]]), ('daily', 1, [[0, 1, 2, 3, 4]])])
+def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, monkeypatch, steps, series, pieces):
     """Chain rule through network, years in a row, repetition over series and first-year pools, against one direct gradient;
     and every end of a year becomes the next one's start."""
     world, seen = cfg['world'], {}
-    in_a_row = T.years_in_a_row
-    monkeypatch.setattr(T, 'years_in_a_row', lambda update, *a: in_a_row(update + cut, *a))
     class Spy:
         def __init__(self, tx): self.tx = tx
         def init(self, p): return self.tx.init(p)
@@ -198,7 +186,7 @@ def test_update_direction_is_the_gradient_of_misfit_plus_prior(cfg, tmp_path, mo
     away = lambda net: jax.tree.map(lambda a: 1.2 * a, net)
     monkeypatch.setattr(T, 'place_values', lambda net, reference, x, default: values_of(away(net), reference, x, default))
     streams = dict(LAI=1., biomass=1., TROPOMI=.5, gpp_fluxnet=2., et_fluxnet=1., GRACE=3.)
-    T.train({**cfg, 'updates': 1, 'streams': streams, 'window': window, 'series': series}, tmp_path)
+    T.train({**cfg, 'updates': 1, 'streams': streams, 'steps': steps, 'series': series}, tmp_path)
     places = T.training_places(cfg, world); n = len(places)
     handed_on = T.load_checkpoint(_template(cfg, places), tmp_path / 'latest.eqx')[2]
     x, default = T.predictors(world, world.climate(), places, world.pft[places]), T.plant_defaults(world.pft[places])
@@ -290,12 +278,12 @@ def test_nothing_starts_after_the_stop_time(cfg, tmp_path):
     assert not (tmp_path / 'latest.eqx').exists()
 
 
-@pytest.mark.parametrize('kind, window', [('failed', 1), ('nan', 1), ('steep', 1), ('failed', 2), ('nan', 2)])
-def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind, window):
+@pytest.mark.parametrize('kind, steps', [('failed', 'hourly'), ('nan', 'hourly'), ('steep', 'hourly'), ('failed', 'daily'), ('nan', 'daily'), ('steep', 'daily')])
+def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tmp_path, monkeypatch, kind, steps):
     """Kind 'steep': beside a place with an infinite misfit, which must not hide it by raising the mean misfit.
-    With years in a row the whole piece (2003 and 2004 here) is left out."""
-    monkeypatch.setattr(T, 'FAILED_SHARE', .05)
-    cfg = {**cfg, 'window': window, 'series': 2 if window == 1 else 3}
+    With years in a row the place is left out in all of them."""
+    monkeypatch.setattr(T, 'FAILED_SHARE', .06)
+    cfg = {**cfg, 'steps': steps, 'series': 2 if steps == 'hourly' else 1}
     world = cfg['world']; places = T.training_places(cfg, world); victims = [7, 9] if kind == 'steep' else [7]
     marks = world.forcing(2003, places)[0, victims]
     if kind != 'failed':
@@ -308,15 +296,15 @@ def test_a_failing_place_year_is_left_out_named_and_changes_nothing_else(cfg, tm
         monkeypatch.setattr(T, 'forward_year', balance)
     world.failing = {(float(x), 0): 1. + i for i, x in enumerate(marks)}
     T.train({**cfg, 'updates': 1}, tmp_path / 'a')
-    assert rows(tmp_path / 'a')[0]['left_out'] == [[y, int(places[v])] for y in (2003, 2004)[:window] for v in victims]
+    assert rows(tmp_path / 'a')[0]['left_out'] == [[y, int(places[v])] for v in victims for y in ([2003] if steps == 'hourly' else range(2001, 2006))]
     # The same fit with those place-years weighted zero: their misfit and gradient are then exactly zero.
     world.failing = {}
     monkeypatch.setattr(T, 'forward_year', leaf_balance)
     monkeypatch.setattr(T, 'misfit_gradient', compiled_anew())
     real = T.misfit_gradient
-    def unobserved(values, rows, start, january):
-        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for _, _, batch, *_ in rows], axis=0)
-        return real(values, [(*which, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for *which, target, weight, light in rows], start, january)
+    def unobserved(values, rows, start):
+        there = np.any([np.isin(np.asarray(batch.forcing[0]), marks) for batch, *_ in rows], axis=0)
+        return real(values, [(batch, target, {k: np.where(there, 0., w) for k, w in weight.items()}, light) for batch, target, weight, light in rows], start)
     monkeypatch.setattr(T, 'misfit_gradient', unobserved)
     T.train({**cfg, 'updates': 1}, tmp_path / 'b')
     a, b = (np.load(tmp_path / k / 'parameters.npz') for k in 'ab')
@@ -336,23 +324,6 @@ def test_steepness_is_the_slope_per_unit_of_the_networks_output_over_the_misfit(
     used = {**slopes, 'initial': {k: a * is_first for k, a in slopes['initial'].items()}}
     expected = np.abs(chain(jax.tree.map(jnp.asarray, used))[0]).max(1) / np.maximum(misfit, misfit[:-1].mean())
     np.testing.assert_allclose(T.steepness(slopes, values, is_first, misfit), expected, rtol=1e-12)
-
-
-@pytest.mark.parametrize('kind', ['value', 'slope'])
-def test_a_column_without_a_year_leaves_no_trace(cfg, tmp_path, monkeypatch, kind):
-    """The column before 2001 runs through 2005.  Where that year is not finite, in its value or only in its slope, 2004 and 2005 are left out and 2001 is not."""
-    monkeypatch.setattr(T, 'FAILED_SHARE', .05)
-    in_a_row = T.years_in_a_row
-    monkeypatch.setattr(T, 'years_in_a_row', lambda update, *a: in_a_row(update + 1, *a))
-    world = cfg['world']; places = T.training_places(cfg, world); mark = world.forcing(2005, places)[0, 7]
-    def balance(values, batch, start):
-        monthly, shares, end = leaf_balance(values, batch, start)
-        there, leaf = batch.forcing[0] == mark, monthly['LAI']
-        monthly['LAI'] = jnp.where(there, jnp.nan, leaf) if kind == 'value' else leaf + jnp.where(there, jnp.sqrt(jnp.where(there, 0., 1.) * leaf), 0.)      # the root of 0 has no slope
-        return monthly, shares, end
-    monkeypatch.setattr(T, 'forward_year', balance)
-    T.train({**cfg, 'updates': 1, 'window': 2, 'series': 3}, tmp_path)
-    assert rows(tmp_path)[0]['left_out'] == [[2004, int(places[7])], [2005, int(places[7])]]
 
 
 def test_too_many_failures_stop_the_fit_and_keep_the_last_checkpoint(cfg, tmp_path):
@@ -469,9 +440,9 @@ def test_shipped_config_loads_and_a_wrong_key_is_refused(tmp_path):
     assert set(cfg['streams']) == set(T.COMPARED) - {'ET'}                       # the GLEAM product is for scores only
     daily = T.load_fit_config(ROOT / 'config/lmip/gcb2026_leaf_area_fit_daily.yaml')
     assert set(daily['streams']) == {'LAI', 'biomass', 'TROPOMI', 'gpp_fluxnet'}
-    differ = {'steps', 'streams', 'window', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
+    differ = {'steps', 'streams', 'series', 'updates', 'learning_rate', 'start_network', 'restart_dir'}
     assert {k: v for k, v in cfg.items() if k not in differ} == {k: v for k, v in daily.items() if k not in differ}
-    for broken in ({**daily, 'series': 4}, {**daily, 'series': 6}, {**daily, 'window': 5.}, {**cfg, 'window': 5}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
+    for broken in ({**daily, 'series': 2}, {**cfg, 'steps': 'weekly'}, {**cfg, 'steps': 'daily'}, {**cfg, 'streams': {}}, {**cfg, 'streams': {'LAI': 1., 'NBE': 1.}}, {**cfg, 'lr': 1.}, {k: v for k, v in cfg.items() if k != 'seed'}, {**cfg, 'series': 20}, {**cfg, 'held_out_from': 2024}):
         (tmp_path / 'c.yaml').write_text(yaml.safe_dump(broken))
         with pytest.raises(ValueError):
             T.load_fit_config(tmp_path / 'c.yaml')
@@ -769,7 +740,8 @@ def test_weather_is_staged_once_a_year_for_all_vegetated_places(tmp_path, monkey
 
 
 def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
-    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc')
+    names = ('lmip.yaml', 'driver.nc', 'tropomi.nc', 'network.npz', 'states.nc', 'management.nc', 'harvest.nc', 'burned.nc', 'surface.nc', 'co2.txt', 'restart_2001_d000h00.npz', 'lmip_biophys.monthly.2001.nc', 'lmip_biophys.daily.2001.nc', 'start.eqx', 'weather/tmp.nc',
+             'once/lmip_biophys.monthly.2001.nc', 'twice/lmip_biophys.monthly.2001.nc')
     for name in names:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text(name)
@@ -779,7 +751,8 @@ def test_the_fingerprint_of_a_fit_follows_every_input(tmp_path, monkeypatch):
     cfg = dict(lmip_config=str(tmp_path / 'lmip.yaml'), driver_file=str(tmp_path / 'driver.nc'), fluorescence_file=str(tmp_path / 'tropomi.nc'),
                fluorescence_network=str(tmp_path / 'network.npz'), restart_dir=str(tmp_path),
                land_use_states=str(tmp_path / 'states.nc'), land_use_management=str(tmp_path / 'management.nc'),
-               harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002)
+               harvest_file=str(tmp_path / 'harvest.nc'), start_network=str(tmp_path / 'start.eqx'), steps='daily', first_year=2001, held_out_from=2002,
+               leaf_area_runs=[str(tmp_path / 'once'), str(tmp_path / 'twice')])
     seen = [T.identity(cfg).tobytes()]
     for name in names:
         (tmp_path / name).write_text('another content')
@@ -796,7 +769,7 @@ def daily_world(tmp_path):
     from legoesm.land.carbon.fire import clm5_fire_params
     rng, n, place = np.random.default_rng(0), 8, np.array([1, 2, 4, 5, 6])
     ex = object.__new__(T.DailyExperiment)
-    ex.batches = {}
+    ex.batches, ex.crowding = {}, rng.uniform(-.4, 1.5, (12, n))
     south_north, west_east = np.array([-20., 60.]), np.array([0., 90., 180., 270.])
     ex.n, ex.lat, ex.lon = n, jnp.deg2rad(np.repeat(south_north, 4)), jnp.deg2rad(np.tile(west_east, 2))
     ex.vegetated, ex.cover = np.isin(np.arange(n), place), np.where(np.arange(n) == 5, 0., 1.)
@@ -822,7 +795,8 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     ex, place, run, _ = daily_world(tmp_path)
     potential, light, ground, rain = ex.forcing(2001, place)
     capacity, slope = np.linspace(.6, 1.4, 5), np.linspace(1.3, .7, 5)
-    np.testing.assert_allclose(potential * -np.expm1(-.5 * run['LAI']) * capacity ** .65 * slope ** .08, run['GPP'], rtol=1e-6)
+    absorbed, crowding = -np.expm1(-.5 * run['LAI']), np.repeat(ex.crowding[:, place], T.observations.DAYS_IN_MONTH, axis=0)
+    np.testing.assert_allclose(potential * absorbed / (1 + crowding * absorbed) * capacity ** .65 * slope ** .08, run['GPP'], rtol=1e-6)
     np.testing.assert_array_equal(light, run['sunlit'])
     np.testing.assert_allclose(ground[2:], np.array([300., 290.])[None, :, None] * np.ones((363, 2, 5)), rtol=1e-12)
     np.testing.assert_allclose(ground[:2, :, 0], [[290., 290.], [300., 300.]], rtol=1e-12)                          # without sun or night both parts have the day's
@@ -838,6 +812,30 @@ def test_daily_steps_take_photosynthesis_and_warmth_from_the_hourly_run(tmp_path
     ex.lon = ex.lon[::-1]
     with pytest.raises(ValueError, match='on the grid of the fit'):
         ex.forcing(2001, place)
+
+
+def test_the_crowding_of_the_leaves_comes_from_the_calendar_months_of_two_runs(tmp_path):
+    """Means of the training years, leaf area of the plant-covered part; a run with other marks is refused."""
+    import xarray as xr
+    from legoesm.land.carbon.daily_year import leaf_crowding
+    ex, rng, shape = daily_world(tmp_path)[0], np.random.default_rng(5), (2, 12, 8)
+    ex.cover = np.where(np.arange(8) == 5, 0., .8)
+    lai, gpp = rng.uniform(.3, 3., shape[1:]) * ex.cover, rng.uniform(1., 5., shape)
+    runs = {'once': (gpp, lai), 'twice': (gpp * rng.uniform(1., 1.6, shape), 2 * lai)}
+    for name, (g, a) in runs.items():
+        (tmp_path / name).mkdir()
+        for k, year in enumerate((2001, 2002)):
+            xr.Dataset(dict(GPP=(('time', 'lat', 'lon'), g[k].reshape(12, 2, 4)), LAI=(('time', 'lat', 'lon'), a.reshape(12, 2, 4)), n_steps=('time', 24. * np.array(T.observations.DAYS_IN_MONTH))),
+                       coords=dict(time=np.arange(12.), lat=[-20., 60.], lon=[0., 90., 180., 270.]),
+                       attrs=dict(year_label=str(year), tape_average='mean', dt=3600., carbon_parameters='default')).to_netcdf(tmp_path / name / f'lmip_biophys.monthly.{year}.nc')
+    ex.cfg = {**ex.cfg, 'leaf_area_runs': [str(tmp_path / name) for name in runs]}
+    found, plants = ex.leaf_crowding(), np.arange(8) != 5
+    want = leaf_crowding(gpp.mean(0), lai / .8, runs['twice'][0].mean(0), 2 * lai / .8)
+    np.testing.assert_allclose(found[:, plants], np.asarray(want)[:, plants], rtol=1e-12)
+    assert found.shape == (12, 8) and np.all(found[:, 5] == 0) and (abs(found) > .1).mean() > .5
+    ex.cfg['held_out_from'] = 2004
+    with pytest.raises(FileNotFoundError):
+        ex.leaf_crowding()
 
 
 def test_the_climate_of_the_years_of_the_fit_comes_from_the_runs_monthly_files(tmp_path):
@@ -872,22 +870,19 @@ def test_a_year_in_daily_steps_gives_the_streams_and_their_slopes(tmp_path):
     np.testing.assert_allclose(monthly['biomass'][0, 5:], T.wood_at_rest(before, after, config.tor_wood, 365., .02), rtol=1e-12)
     observed = dict(LAI=1.3 * monthly['LAI'], biomass=.8 * monthly['biomass'], TROPOMI=.05 * monthly['GPP'].at[:6].set(jnp.nan))
     weight, light = {k: jnp.full(10, w) for k, w in dict(LAI=1., biomass=1e-7, TROPOMI=30.).items()}, jnp.full((12, 10), .06)
-    # Two years in a row: columns 0-4 go through 2001 and 2002, columns 5-9 have no year and then 2001, which they begin from January.
-    values = {**values, 'initial': {k: jnp.full(10, .2) for k in T.INITIAL_POOLS}}
-    january = jax.tree.map(lambda a: 1.1 * a, start)
-    rows = [(np.arange(10) < 5, np.arange(10) < 5, batch, {k: np.where(np.arange(10) < 5, v, np.nan) for k, v in observed.items()}, weight, light),
-            (np.arange(10) >= 5, np.ones(10, bool), ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
+    # Two years in a row: the second begins where the first ended, and with those pools as they are.
+    rows = [(batch, observed, weight, light), (ex.batch([2002, 2001], [ex.forcing(y, place) for y in (2002, 2001)], place, None), observed, weight, light)]
     misfit = eqx.filter_jit(T.misfit_in_a_row)
-    total, (each, _, ends) = misfit(values, rows, start, january)
+    total, (each, _, ends) = misfit(values, rows, start)
     np.testing.assert_allclose(total, sum(np.sum(e) for e in each.values()), rtol=1e-12)
-    assert all(e.shape == (2, 10) and np.all(e[0, 5:] == 0) for e in each.values())
-    alone = T.run_year(values, rows[0][2], jax.tree.map(lambda a: jnp.concatenate((a[5:], a[5:])), january))[2]        # 2001 in the first five columns
-    np.testing.assert_allclose(ends[1][1].C_wood[5:], alone[1].C_wood[:5], rtol=1e-12)
+    assert all(e.shape == (2, 10) for e in each.values())
+    second = T.run_year({**values, 'initial': {k: jnp.zeros(10) for k in T.INITIAL_POOLS}}, rows[1][0], (state, end))[2]
+    np.testing.assert_allclose(ends[1][1].C_wood, second[1].C_wood, rtol=1e-12)
     for group, name in (('parameters', 'leaf_lifespan'), ('parameters', 'leaf_capacity_scale'), ('initial', 'C_fol')):
         moved = lambda h: {**values, group: {**values[group], name: values[group][name] + h}}  # noqa: B023
-        error = lambda h: float(misfit(moved(h), rows, start, january)[0])  # noqa: B023
-        slope = T.misfit_gradient(values, rows, start, january)[1][group][name]
-        assert np.all(np.asarray(slope)[[0, 1, 2, 4, 5, 6, 7, 9]] != 0)
+        error = lambda h: float(misfit(moved(h), rows, start)[0])  # noqa: B023
+        slope = T.misfit_gradient(values, rows, start)[1][group][name]
+        assert np.all(np.asarray(slope)[[0, 1, 2, 4]] != 0)
         np.testing.assert_allclose(slope.sum(), (error(1e-5) - error(-1e-5)) / 2e-5, rtol=1e-5)
 
 
