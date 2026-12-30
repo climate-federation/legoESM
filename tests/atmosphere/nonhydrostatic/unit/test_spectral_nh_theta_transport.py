@@ -73,8 +73,10 @@ def test_a_saw_tooth_from_level_to_level_is_removed(config, damps):
         d2 = x[..., 2:] - 2.0 * x[..., 1:-1] + x[..., :-2]
         return float(jnp.abs(d2[..., 3:-3]).mean()) / 4.0
 
-    assert (alternating(t) < 0.5 * alternating(theta)) if damps else (
-        alternating(t) > 0.999 * alternating(theta)), alternating(t)
+    # the upwind part alone removes it, at 4 coef |w| / (3 dz) per second
+    rate = 4.0 * config.theta_coef_3rd_order * 2.0 / (3.0 * 500.0) if damps else 0.0
+    np.testing.assert_allclose(alternating(t) / alternating(theta),
+                               (1.0 - rate * 2.0) ** 100, rtol=0.02)
 
 
 def test_straight_profile_is_advected_exactly_and_rest_is_exact():
