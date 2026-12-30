@@ -11452,6 +11452,7 @@ def main() -> int:
             # the OPEN-water non-solar flux the coupler will hand the ocean
             # over leads (sf is the unmasked raw_core2 bulk: q_net =
             # q_non_sw + sw_down) and the top-cell thickness for zqfr.
+            _ice_before = ice_state
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=grid,
@@ -11536,6 +11537,9 @@ def main() -> int:
                     sf, fw, ice_resp, ice_state, _ice_conc_pre,
                     state.land_mask.data, ice_config,
                     _ice_const.alpha_ocean_broadband, atm_ice)
+                from legoesm.coupler.ocean_forcing import ice_mass_rate
+                fw = fw._replace(ice_mass_rate=ice_mass_rate(
+                    _ice_before, ice_state, ice_config, state.land_mask.data, dt))
             elif fw is not None:
                 # KPP freshwater-buoyancy contract (codex): sf.freshwater is
                 # consumed ONLY by the vertical-mixing surface-buoyancy
