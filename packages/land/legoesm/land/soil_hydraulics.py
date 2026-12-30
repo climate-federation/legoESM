@@ -237,7 +237,8 @@ def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: f
 
     The water solve takes the ice as the volume of its WATER: with the 9 % more that ice needs, the
     liquid it pushes out seeped back in every iteration.  :func:`lift_beside_ice` moves that liquid
-    after the solve, as CLM5 does."""
+    after the solve, as CLM5 does, where the land step keeps water on the ground (``surface_water``);
+    without such a store it stays in its layer."""
     if config.retention_curve != "clapp_hornberger":
         raise ValueError("hydraulics_beside_ice: only for retention_curve='clapp_hornberger', got "
                          f"{config.retention_curve!r}")

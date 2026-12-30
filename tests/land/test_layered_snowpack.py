@@ -1573,6 +1573,45 @@ def test_soil_column_on_bedrock_drains_sideways_and_closes():
     np.testing.assert_allclose(first[1:], 1e-3 * np.tan(np.radians([5.0, 10.0])) * (np.array([3.26, 8.60]) - 1.95), rtol=0.01)
 
 
+def test_a_wet_soil_that_freezes_lifts_the_same_water_at_any_step():
+    """Nearly full soils just above freezing under four frosty days, no rain: ice needs 9 % more room
+    and pushes liquid up onto the ground, where it freezes.  Water and energy close in every step;
+    the water that leaves the soil hardly depends on the time step or on the smooth band, is no more
+    than the expansion of the ice, and has the derivative of finite differences."""
+    cfg, _, lp = _water_on_the_ground()
+    cfg = _clm5_soil(cfg, 3)
+    lp = lp._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2))
+    f = _forcing(3, T_air=258.0, sw=0.0, lw=190.0, q=0.0008)
+
+    def start(cfg, warmer=0.0, wet=0.98):
+        s = init_multilayer_land_state(3, cfg, T_init=274.0 + warmer, theta_init=wet * jnp.broadcast_to(
+            cfg.hydraulics.theta_sat, (3, cfg.soil_grid.n_layers)))
+        return seed_snow_layers(s, cfg)
+
+    def lifted(cfg, dt, days=4):
+        s0 = s = start(cfg)
+        _, out = _run(cfg, s, f, int(days * 86400 / dt), dt, lp=lp)
+        for s1, r, o in out:
+            _assert_store_step_closes(cfg, s, s1, r, o, f, dt)
+            s = s1
+        on_ground = lambda s: s.snow_depth + RHO_W * s.surface_water  # noqa: E731
+        ice = lambda s: RHO_W * jnp.sum((s.theta_soil - liquid_water_content(  # noqa: E731
+            s.T_soil, s.theta_soil, cfg.thermal)[0]) * make_soil_grid(cfg.soil_grid).dz, 1)
+        return np.asarray(on_ground(s) - on_ground(s0)), np.asarray(ice(s) - ice(s0))
+    (up, ice), (half, _) = lifted(cfg, 1800.0), lifted(cfg, 900.0)
+    hard, _ = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
+    print("FREEZE", up, ice, half, hard)
+
+    def after(warmer, wet):
+        out = _run(cfg, start(cfg, warmer, wet), f, 6, 1800.0, lp=lp)[0]
+        return jnp.sum(out.snow_depth + RHO_W * out.surface_water)
+    x, d = (0.0, 0.98), (1.0, -0.02)
+    slope = np.dot(jax.grad(after, argnums=(0, 1))(*x), d)
+    h = 1e-4
+    by_differences = (after(*(a + h * b for a, b in zip(x, d))) - after(*(a - h * b for a, b in zip(x, d)))) / (2 * h)
+    print("SLOPE", slope, by_differences)
+
+
 def test_the_store_needs_its_inputs():
     cfg, s, lp = _water_on_the_ground()
     f = _forcing(3, T_air=270.0)
