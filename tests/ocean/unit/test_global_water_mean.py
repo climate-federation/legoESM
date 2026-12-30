@@ -81,6 +81,10 @@ def test_ocean_and_ice_together_keep_their_water(core, term):
     assert abs(ocean + mean(freeze + snow)) < 1e-6 * scale
     if term != "restoring":
         assert ocean < -0.5 * scale
+    else:       # its mean is gone, the restoring itself is not
+        wet = w > 0
+        fresher = np.asarray(st.S.data - s1.S.data)[..., 0][wet]
+        assert np.corrcoef(fresher, np.asarray(rest)[wet])[0, 1] > 0.9
     # no water brings salt; rivers, ice water and the removed mean bring the
     # surface temperature, rain, evaporation and restoring water nothing
     salt = (total(s1, s1.S.data) - total(st, st.S.data)) * cfg.rho_0 / w.sum() / DT
