@@ -139,6 +139,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     viscous_tendency_cgrid,
     wkb_first_baroclinic_wave_speed,
 )
+from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
@@ -2450,7 +2451,7 @@ def _nemo_hpg_tendency_from_pressure_or_direct(
     return -pressure_gradient / rho_0
 
 
-def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_2d):
+def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_2d, dt):
     """Stage 9: horizontal (Laplacian / biharmonic) + explicit vertical tracer
     diffusion for T and S. Pure verbatim extraction (Q8). Returns ``(dT_dt,
     dS_dt)`` (advection + physics are added by the caller / step function)."""
@@ -2485,6 +2486,9 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_
     _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
     _h = _rep(h_k * _wet)
     _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
+    _open = explicit_row_weight(config, grid, dt)
+    if _open is not None:       # narrow polar rows mix implicitly after the step
+        _hf = (_hf[0] * _open[:, jnp.newaxis, jnp.newaxis], _hf[1])
     _fm, _cm = tuple(m[..., jnp.newaxis] for m in face_masks_2d), _rep(_wet)
 
     def _lap(q):
@@ -6504,7 +6508,7 @@ def _latlon_tendencies_outside_core(
         _S_ldf_local = S if ldf_state is None else ldf_state[1]
         dT_dt, dS_dt = _bc_tracer_tendencies(
             _T_ldf_local, _S_ldf_local, config, grid, mask, J, z_coord, h_k,
-            (u_mask, v_mask))
+            (u_mask, v_mask), dt)
     # AB2 "advective" scope: snapshot the LATERAL tracer-diffusion tendency
     # (computed from the pre-step tracer T^n/S^n, exactly Veros's
     # ``tr[tau]``-evaluated ``hor_diffusion``) BEFORE surface forcing / sponge /
@@ -7339,6 +7343,7 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
         face_masks=(u_mask_3d, v_mask_3d),
         face_masks_2d=(u_mask, v_mask),
         geometry_density=geometry_density,
+        tracer_row_weight=explicit_row_weight(config, grid, dt),
         face_thickness=face_thickness,
         depth_mean_divisor=lambda h_sum: jnp.maximum(h_sum, 1e-10),
         cell_to_face=lambda f: (interp_cell_to_uface(f), interp_to_v_points(f, grid=grid)),

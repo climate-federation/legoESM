@@ -36,9 +36,7 @@ import pytest
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.latlon import create_latlon_grid
-from legoesm.ocean.dynamics.latlon_cgrid_operators import implicit_zonal_mixing
-from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
-    LatLonCGridOceanModel, zonal_tracer_mixing_bound)
+from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
 from legoesm.ocean.init_latlon_cgrid import replace_land_mask, rest_state_latlon_cgrid_ocean
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
 from legoesm.ocean.state import LatLonCGridOceanConfig
@@ -167,20 +165,64 @@ def test_implicit_mixing_keeps_a_constant_and_passes_no_land_and_no_sill():
     assert np.abs(T1[11:40, 0]).max() == 0.0                    # between the two islands
 
 
-def test_implicit_mixing_steadies_an_explicit_step_that_grows():
-    """At ``a = 0.6`` the explicit row amplifies the shortest wave by 1.4 a step."""
-    model, state, active, h = _stepped()
-    n, a = 96, 0.6
-    one = jnp.ones((1, n, 1))
-    q0 = jnp.asarray((-1.0) ** np.arange(n))[None, :, None]
-    amp = []
-    for r in (0.0, 2 * a):
-        q = q0
-        for _ in range(20):
-            q = q + a * (jnp.roll(q, 1, 1) - 2 * q + jnp.roll(q, -1, 1))
-            q = implicit_zonal_mixing(q, one, jnp.ones((1, n + 1, 1)), jnp.asarray([r]))
-        amp.append(float(jnp.abs(q).max()))
-    assert amp[0] > 100.0 and amp[1] < 1e-6
+GM = GMRediConfig(kappa_GM=1.0e5, kappa_Redi=1.0e5, S_max=0.005)
+
+
+@pytest.mark.parametrize("cfg", [dict(K_h=2.0e5), dict(K_h=0.0, K_bih=1.0e15),
+                                 dict(K_h=0.0, gm_redi=GM), dict(K_h=2.0e5, gm_redi=GM)],
+                         ids=["K_h", "K_bih", "GM/Redi", "K_h and GM/Redi"])
+def test_a_step_with_narrow_rows_keeps_heat_and_salt(cfg):
+    """Whole step from rest, no forcing, no fixer: the row at the pole (mixing number near 4)
+    stays within the first range, and the global content of heat and salt stays."""
+    model, state, active, _ = _stepped(
+        **cfg, implicit_vertical_mixing=True, A_h=0.0, fix_eta_drift=False,
+        bottom_drag_r=0.0, n_barotropic_substeps=60)
+    T = np.where(active, 5.0 + 1.0e-3 * np.asarray(state.T.data), -999.0)    # weak currents
+    state = _with(_with(state, "T", T), "eta", np.zeros(active.shape[:2]))
+    area = np.asarray(model.grid.area)[..., None] if np.ndim(model.grid.area) == 2 \
+        else np.asarray(model.grid.area)[:, None, None]
+
+    def content(s):
+        h = np.asarray(compute_layer_thickness(
+            s.eta.data, s.H_bathy.data, model.z_coord,
+            min_water_column_m=model.config.min_water_column_m)) * active
+        return [(area * h * np.where(active, np.asarray(q.data), 0.0)).sum() for q in (s.T, s.S)]
+
+    first, new = content(state), state
+    for _ in range(20):
+        new = model.step(new, _DT)
+    np.testing.assert_allclose(content(new), first, rtol=1e-13)
+    pole = np.where(active, np.asarray(new.T.data), np.nan)[-3:]
+    assert 4.99 < np.nanmin(pole) and np.nanmax(pole) < 5.02
+    assert np.nanstd(pole[-1], 0)[0] < np.nanstd(np.where(active, T, np.nan)[-1], 0)[0]
+
+
+def test_narrow_rows_leave_the_explicit_mixing_and_no_other_row_changes():
+    """K_h, GM/Redi and K_33 with and without the narrow rows: bit for bit the same two rows
+    and more away from them, nothing along the row inside them."""
+    from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight, narrow_rows
+    from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
+        compute_isoneutral_K33_latlon, gm_redi_tracer_tendency_latlon)
+    model, state, active, _ = _stepped(gm_redi=GM, implicit_vertical_mixing=True)
+    np.testing.assert_array_equal(
+        np.flatnonzero(narrow_rows(model.config, model.grid, _DT)), [0, 1, 2, 45, 46, 47])
+    w = explicit_row_weight(model.config, model.grid, _DT)
+    args = (state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
+            model.grid, model.z_coord, GM)
+    masks = dict(mask=state.land_mask.data, u_mask=state.u_mask.data, v_mask=state.v_mask.data)
+    off = model.config._replace(
+        polar_filter=model.config.polar_filter._replace(use_polar_filter=False))
+    assert explicit_row_weight(off, model.grid, _DT) is None
+    pairs = [(gm_redi_tracer_tendency_latlon(*args, **masks, row_weight=w)[0],
+              gm_redi_tracer_tendency_latlon(*args, **masks)[0]),
+             (compute_isoneutral_K33_latlon(*args, **masks, row_weight=w),
+              compute_isoneutral_K33_latlon(*args, **masks)),
+             tuple(LatLonCGridOceanModel(model.grid, model.z_coord, c._replace(gm_redi=None))
+                   .tendencies(state, dt=_DT).dT_dt.data for c in (model.config, off))]
+    for narrow, full in pairs:
+        np.testing.assert_array_equal(np.asarray(narrow)[4:-4], np.asarray(full)[4:-4])
+        assert np.abs(np.asarray(narrow - full))[-1].max() > 0.0
+    assert np.abs(np.asarray(pairs[1][0])[-3:]).max() == 0.0
 
 
 def test_gradient_through_the_implicit_mixing():
@@ -196,22 +238,24 @@ def test_gradient_through_the_implicit_mixing():
 
 
 def test_rows_are_chosen_from_grid_step_and_configuration():
-    """GM/Redi counts with its cap; no row at a short step; a trained value uses its range."""
+    """Sum of what can act at once, closures with their caps; no row at a short step; a
+    trained coefficient counts with the end of its range, so nothing depends on its value."""
+    from legoesm.ocean.dynamics.narrow_row_mixing import largest_diffusivities, narrow_rows
     model, state, _, _ = _stepped()
     grid, base = model.grid, model.config
     gm = GMRediConfig(kappa_GM=800.0, kappa_Redi=700.0,
                       visbeck=VisbeckConfig(enabled=True, kappa_max=2000.0))
     both = base.replace_flat(K_h=1.0e3, gm_redi=gm)
-    assert zonal_tracer_mixing_bound(both, grid) == (3000.0, 0.0)
-    np.testing.assert_array_equal(np.flatnonzero(model.implicit_tracer_rows(_DT)),
-                                  [0, 1, 2, 45, 46, 47])
-    assert not model.implicit_tracer_rows(1.0).any()
+    assert largest_diffusivities(both, grid) == (3700.0, 0.0)
+    steep = both._replace(gm_redi=gm._replace(double_redi_diagonal=True, K_iso_steep=100.0))
+    assert largest_diffusivities(steep, grid) == (4500.0, 0.0)
+    assert not narrow_rows(base, grid, 1.0).any()
     out = model._mix_tracers_in_narrow_rows(state, 1.0)
     np.testing.assert_array_equal(out.T.data, state.T.data)
     seen = []
-    jax.grad(lambda k: (seen.append(zonal_tracer_mixing_bound(
-        base.replace_flat(K_h=0.0, gm_redi=gm._replace(kappa_Redi=k)), grid)), k)[1])(700.0)
-    assert seen == [(3000.0, 0.0)]                              # upper end of the range
+    jax.grad(lambda k: (seen.append(largest_diffusivities(
+        both._replace(gm_redi=gm._replace(kappa_Redi=k)), grid)), k)[1])(700.0)
+    assert seen == [(6000.0, 0.0)]
 
 
 def test_row_mean_of_u_is_kept_and_land_is_unchanged():

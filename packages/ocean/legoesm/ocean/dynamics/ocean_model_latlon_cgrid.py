@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 import warnings
-from functools import lru_cache, partial
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -77,6 +77,12 @@ from legoesm.ocean.dynamics.barotropic_latlon_cgrid import (
 )
 from legoesm.ocean.dynamics.eta_floor import (
     clamp_and_redistribute as _clamp_redistribute,
+)
+from legoesm.ocean.dynamics.narrow_row_mixing import (
+    explicit_row_weight,
+    implicit_row_number,
+    largest_diffusivities,
+    narrow_rows,
 )
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     biharmonic_scaling_factor,
@@ -3433,54 +3439,6 @@ def _eke_av_at_interior_wfaces(A_v_phys, A_v_bg, nlev, prefix_shape):
         "eke_3d vertical diffusion: A_v_phys last axis must be nlev (cell-centred) "
         f"or nlev-1 (interfaces); got {A_v_p.shape[-1]} (nlev={nlev})."
     )
-
-
-# Explicit zonal mixing number nu dt/dx^2 a row may have; the 1-D limit is 1/2, the
-# rest is left for advection and the other explicit fluxes of the same step.
-_EXPLICIT_ZONAL_MIXING_NUMBER = 0.125
-
-
-def zonal_tracer_mixing_bound(config, grid) -> tuple[float, float]:
-    """Largest horizontal tracer diffusivity [m^2/s] and biharmonic coefficient
-    [m^4/s] the configuration can give, for sizing the implicit polar rows.
-
-    Eddy closures count with their own caps.  A traced (trained) coefficient counts
-    with the upper end of its declared range: the choice must not depend on it.
-    """
-    from legoesm.ocean.physics.lateral_mixing.config import __param_spec__ as spec
-
-    def top(cfg, scheme, *names):
-        hi = 0.0
-        for n in names:
-            v = getattr(cfg, n)
-            hi = max(hi, spec[scheme]["params"][n]["bounds"][1]
-                     if isinstance(v, jax.core.Tracer) else float(v))
-        return hi
-
-    if isinstance(config.K_h, jax.core.Tracer) or isinstance(config.K_bih, jax.core.Tracer):
-        raise ValueError("use_polar_filter sizes its implicit rows from K_h and K_bih, which "
-                         "have no declared range: keep them plain numbers")
-    kappa, gm = 0.0, config.gm_redi
-    if gm is not None:
-        kappa = top(gm, "GMRediConfig", "kappa_GM", "kappa_Redi")
-        if gm.redi_coefficient != "constant":
-            kappa = max(kappa, top(gm, "GMRediConfig", "redi_aht0"))
-        if gm.kappa_redi_diffusive_velocity is not None:       # 1/2 U max(e1, e2)
-            kappa = max(kappa, 0.5 * float(gm.kappa_redi_diffusive_velocity)
-                        * float(grid.radius) * max(float(grid.dlon), float(grid.dlat)))
-        if gm.visbeck.enabled:
-            kappa = max(kappa, top(gm.visbeck, "VisbeckConfig", "kappa_max"))
-        if gm.treguier.enabled:
-            kappa = max(kappa, top(gm.treguier, "TreguierConfig", "aei0"))
-        if gm.eke is not None:
-            kappa = max(kappa, *(float(getattr(gm.eke, n)) for n in ("kappa_gm_max", "kappa_n_max")
-                                 if hasattr(gm.eke, n)))
-    return float(config.K_h) + kappa, float(config.K_bih)
-
-
-@lru_cache(maxsize=None)
-def _print_implicit_rows(text: str) -> None:
-    print(text, flush=True)
 
 
 def static_kappa_redi_override(gm_cfg, grid):
@@ -11141,6 +11099,7 @@ class LatLonCGridOceanModel:
                 _ldf_hook["msc_e3w"]
                 if isinstance(_ldf_hook, dict) and "msc_e3w" in _ldf_hook
                 else _nemo_ws_redi_msc_e3w)
+            _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
             _gm_out = gm_redi_tracer_tendency_latlon(
                 _T_gm_in, _S_gm_in, _eta_gm_in, state_new.H_bathy.data,
                 _grid, _zc, gm_cfg,
@@ -11161,6 +11120,7 @@ class LatLonCGridOceanModel:
                 kappa_gm_override=kappa_gm_override,
                 kappa_redi_override=kappa_redi_override,
                 kappa_redi_v_override=kappa_redi_v_override,
+                row_weight=_row_weight,
                 density_jacobian=_gm_dens_jac,
                 native_prd_jacobian=_gm_native_prd_J,
                 native_prd_TS=_gm_native_prd_TS,
@@ -11309,6 +11269,7 @@ class LatLonCGridOceanModel:
                     omega=_cfg_b.omega,
                     kappa_redi_override=kappa_redi_override,
                     kappa_redi_v_override=kappa_redi_v_override,
+                    row_weight=_row_weight,
                     density_jacobian=_gm_dens_jac,
                     native_prd_jacobian=_gm_native_prd_J,
                     native_prd_TS=_gm_native_prd_TS,
@@ -16261,7 +16222,7 @@ class LatLonCGridOceanModel:
                 state, dt, surface_forcing, self.grid, self.z_coord,
                 self.config, stage_runner=self.replay_swe_rk3_stage)
         if self.config.polar_filter.use_polar_filter and not isinstance(dt, jax.core.Tracer):
-            self.implicit_tracer_rows(dt)       # says once which rows
+            narrow_rows(self.config, self.grid, dt)       # says once which rows
         return self._step_jitted(
             state, dt, freshwater, surface_forcing, sponge,
             grid=grid, vertex_mask=vertex_mask, t_seconds=t_seconds,
@@ -16528,47 +16489,25 @@ class LatLonCGridOceanModel:
             eta_rk3_after=new_state.eta.replace(
                 data=2.0 * new_state.eta.data - entry_state.eta.data))
 
-    def _zonal_mixing_number(self, cos_lat, dt):
-        """``nu dt / dx^2`` of a row, ``nu`` from ``zonal_tracer_mixing_bound``."""
-        nu, nu4 = zonal_tracer_mixing_bound(self.config, self.grid)
-        dx2 = (cos_lat * float(self.grid.radius) * float(self.grid.dlon)) ** 2
-        return (nu + 4.0 * nu4 / dx2) * dt / dx2
-
-    def implicit_tracer_rows(self, dt: float) -> np.ndarray:
-        """Rows in which ``_apply_polar_filter`` mixes tracers implicitly at step ``dt``;
-        prints them once."""
-        lat = np.rad2deg(np.asarray(self.grid.lat, np.float64))
-        rows = ((self._zonal_mixing_number(np.asarray(self.grid.cos_lat, np.float64), float(dt))
-                 > _EXPLICIT_ZONAL_MIXING_NUMBER)
-                & (np.abs(lat) >= self.config.polar_filter.polar_filter_cutoff_lat_deg))
-        nu, nu4 = zonal_tracer_mixing_bound(self.config, self.grid)
-        _print_implicit_rows(
-            f"[polar] tracers mixed implicitly in {int(rows.sum())} of {rows.size} rows, "
-            f"latitudes {lat[rows].round(2).tolist()} (diffusivity at most {nu:g} m2/s, "
-            f"{nu4:g} m4/s; step {float(dt):g} s)")
-        return rows
-
     def _mix_tracers_in_narrow_rows(self, state, dt, *, grid=None, z_coord=None):
-        """The implicit zonal tracer mixing of ``_apply_polar_filter``.
+        """The implicit zonal tracer mixing of the narrow polar rows (``narrow_row_mixing``).
 
-        Which rows: grid, step and configuration, never the state.  Inside ``jit`` the
-        step is an argument, so all rows poleward of the cutoff are solved and those with
-        a small number get the coefficient 0 and their own values back."""
-        if zonal_tracer_mixing_bound(self.config, self.grid) == (0.0, 0.0):
+        Inside ``jit`` the step is an argument, so all rows poleward of the cutoff are
+        solved; those that mix explicitly have the number 0 and get their values back."""
+        bounds = largest_diffusivities(self.config, self.grid)
+        if bounds == (0.0, 0.0):
             return state
         zc = self.z_coord if z_coord is None else z_coord
-        cutoff = float(np.deg2rad(self.config.polar_filter.polar_filter_cutoff_lat_deg))
         if grid is None or grid is self.grid:
             grid = self.grid
-            rows = np.flatnonzero(np.abs(np.asarray(grid.lat, np.float64)) >= cutoff)
+            rows = np.flatnonzero(np.abs(np.asarray(grid.lat, np.float64)) >= np.deg2rad(
+                self.config.polar_filter.polar_filter_cutoff_lat_deg))
             if rows.size == 0:
                 return state
         else:                       # a latitude band inside shard_map: its rows are data
             rows = np.arange(state.T.data.shape[0])
         refuse_split_longitude("the implicit tracer mixing in the narrow polar rows")
-        a = self._zonal_mixing_number(jnp.asarray(grid.cos_lat), dt)
-        r = jnp.where((a > _EXPLICIT_ZONAL_MIXING_NUMBER)
-                      & (jnp.abs(jnp.asarray(grid.lat)) >= cutoff), 2.0 * a, 0.0)[rows]
+        r = implicit_row_number(self.config, grid, dt, bounds)[rows]
         wet = state.land_mask.data[..., None] * getattr(zc, "is_active", 1.0)
         h = wet * compute_layer_thickness(
             state.eta.data, state.H_bathy.data, zc,
@@ -16600,15 +16539,9 @@ class LatLonCGridOceanModel:
         level moves water between columns without its heat and salt.  The filtered
         currents carry all three in flux form, which conserves them.
 
-        TRACER MIXING IN THE NARROW ROWS.  The explicit lateral mixing (K_h, K_bih,
-        GM/Redi) is unstable where ``a = nu dt/dx^2`` comes near 1/2: at 1 degree and
-        300 s in the row at 89.5 degrees.  Rows with ``a > 1/8`` get a second, implicit
-        zonal mixing with the number ``2a`` (``implicit_zonal_mixing``), so that a
-        wave ``lambda`` is multiplied by ``(1 - a lambda)/(1 + 2 a lambda)``, between
-        -1/2 and 1 for every ``a``.  It keeps the heat and salt of each row and level
-        and passes no wall and no sill.  ``nu`` is the configuration's upper bound
-        (``zonal_tracer_mixing_bound``), so the rows depend on grid, step and
-        configuration only; all others come back bit for bit.
+        Tracers: in the rows too narrow for the explicit lateral mixing, the zonal
+        mixing is implicit (module ``narrow_row_mixing``); it keeps the heat and salt of
+        each row and level and passes no wall and no sill.
 
         MASK-AWARE: a naive zonal FFT over a basin with continents would smear
         land zeros into adjacent ocean.  So land faces are first filled with the
@@ -18393,6 +18326,7 @@ class LatLonCGridOceanModel:
                     eos_nemo_seos=_cfg_b.eos_nemo_seos, mask=cmask,
                     rho_0=_cfg_b.constants.rho_0, g=_cfg_b.constants.g,
                     eos_depth=_eos_depth)
+            _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
             dT_gm, dS_gm = gm_redi_tracer_tendency_latlon(  # noqa: N806
                 state.T.data, state.S.data, state.eta.data, state.H_bathy.data,
                 _grid, _zc, gm_cfg, eos=_cfg_b.eos,
@@ -18403,6 +18337,7 @@ class LatLonCGridOceanModel:
                 omega=_cfg_b.omega,  # see the sibling call's comment above
                 kappa_redi_override=_kri_static,
                 kappa_redi_v_override=_kri_v_static,
+                row_weight=_row_weight,
                 density_jacobian=_gm_dj,
                 native_slope_eta=state.eta.data,
                 redi_flux_eta=state.eta.data,
@@ -18419,6 +18354,7 @@ class LatLonCGridOceanModel:
                     omega=_cfg_b.omega,
                     kappa_redi_override=_kri_static,
                     kappa_redi_v_override=_kri_v_static,
+                    row_weight=_row_weight,
                     density_jacobian=_gm_dj,
                     native_slope_eta=state.eta.data,
                     # #1226: same wall masks as the tendency call above.

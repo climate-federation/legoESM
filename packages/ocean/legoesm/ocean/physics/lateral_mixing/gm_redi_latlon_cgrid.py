@@ -4700,6 +4700,14 @@ def native_treguier_kappa_for_state(
     return kappa_GM
 
 
+def _weight_rows(kappa, weight, shape):
+    """``kappa`` times a weight per latitude row; unchanged without a weight."""
+    if kappa is None or weight is None:
+        return kappa
+    w = jnp.broadcast_to(weight[:, None], shape)
+    return kappa * (w[..., None] if jnp.ndim(kappa) == 3 else w)
+
+
 def gm_redi_tracer_tendency_latlon(
     T: jnp.ndarray,
     S: jnp.ndarray,
@@ -4722,6 +4730,7 @@ def gm_redi_tracer_tendency_latlon(
     kappa_gm_override: jnp.ndarray | None = None,
     kappa_redi_override: jnp.ndarray | None = None,
     kappa_redi_v_override: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
     density_jacobian: tuple[jnp.ndarray, jnp.ndarray] | None = None,
     native_prd_jacobian: jnp.ndarray | None = None,
     native_prd_TS: tuple[jnp.ndarray, jnp.ndarray] | None = None,
@@ -4982,7 +4991,14 @@ def gm_redi_tracer_tendency_latlon(
         kappa_Redi_eff, kappa_Redi_v_eff = nemo21_redi_from_gm(
             kappa_GM, jnp.broadcast_to(grid.f, mask.shape), cfg.redi_f_f,
             u_mask[:, 1:], v_mask[1:, :], cfg.redi_aht0, omega, grid=grid)
-
+    if row_weight is not None:
+        # Rows of weight 0 mix implicitly (``dynamics.narrow_row_mixing``): no GM, no Redi;
+        # the closed zonal faces stop the terms with a fixed coefficient (K_iso_steep, the
+        # surface complement).
+        kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff = (
+            _weight_rows(k, row_weight, mask.shape)
+            for k in (kappa_GM, kappa_Redi_eff, kappa_Redi_v_eff))
+        u_mask = u_mask * row_weight[:, None]
 
     scheme = getattr(cfg, "slope_scheme", "triads")
     # Guard (codex r5-r7): msc_stabilize (ln_traldf_msc) is implemented ONLY
@@ -5447,6 +5463,7 @@ def compute_isoneutral_K33_latlon(
     omega: float = constants.Omega,
     kappa_redi_override: jnp.ndarray | None = None,
     kappa_redi_v_override: jnp.ndarray | None = None,
+    row_weight: jnp.ndarray | None = None,
     density_jacobian: tuple[jnp.ndarray, jnp.ndarray] | None = None,
     native_prd_jacobian: jnp.ndarray | None = None,
     native_prd_TS: tuple[jnp.ndarray, jnp.ndarray] | None = None,
@@ -5569,7 +5586,10 @@ def compute_isoneutral_K33_latlon(
             kappa_redi_override, kappa_redi_v_override = nemo21_redi_from_gm(
                 _kgm, jnp.broadcast_to(grid.f, _m.shape), cfg.redi_f_f,
                 _um[:, 1:], _vm[1:, :], cfg.redi_aht0, omega, grid=grid)
-        _kap = cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override
+        _kap = _weight_rows(
+            cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override,
+            row_weight, _m.shape)
+        kappa_redi_v_override = _weight_rows(kappa_redi_v_override, row_weight, _m.shape)
         # Center kappa broadcast IDENTICAL to the explicit operator's own
         # ``aht`` block, then the SHARED mask + a33 kappa-sum helpers — one
         # construction on both sides of the explicit/implicit split, so the
@@ -5640,7 +5660,9 @@ def compute_isoneutral_K33_latlon(
                 evaluation=cfg.redi_a33_evaluation,
                 source_ordered=cfg.redi_a33_source_ordering)
         return _akz[:, :, 1:]                              # interfaces 0..nlev-2
-    kappa_Redi = cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override
+    kappa_Redi = _weight_rows(
+        cfg.kappa_Redi if kappa_redi_override is None else kappa_redi_override,
+        row_weight, mask.shape)
     nlev = T.shape[-1]
     # K_33 is evaluated at the nlev-1 w-faces, so kappa_Redi is needed there.
     # The shared dispatch (``_kappa_center_uvw``) puts a 3-D interface kappa on
