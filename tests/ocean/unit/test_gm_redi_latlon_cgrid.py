@@ -1471,7 +1471,8 @@ class TestImplicitK33AndKisoSteep:
             T, S, eta, H_bathy, grid, z_coord, cfg, mask=mask)
         assert float(jnp.max(jnp.abs(K33))) < 1e-18, "flat isopycnals => K_33 = 0"
 
-    def test_implicit_K33_split_consistency(self):
+    @pytest.mark.parametrize("scheme", ["triads", "centered"])
+    def test_implicit_K33_split_consistency(self, scheme):
         # The K_33 term DROPPED from the explicit F_z (implicit_K33=True) must,
         # for small dt, equal the implicit K_33 increment — proving the
         # explicit->implicit move is the SAME operator (corr ~ 1).
@@ -1481,6 +1482,7 @@ class TestImplicitK33AndKisoSteep:
         setup = _stratified_with_meridional_tilt(slope=3e-3)
         (grid, z_coord, mask, u_mask, v_mask, eta, H_bathy,
          jacobian, rho, T, S, cfg) = setup
+        cfg = cfg._replace(slope_scheme=scheme)
         kw = dict(mask=mask, u_mask=u_mask, v_mask=v_mask)
         dT_full, _ = gm_redi_tracer_tendency_latlon(
             T, S, eta, H_bathy, grid, z_coord, cfg._replace(implicit_K33=False), **kw)
@@ -1500,6 +1502,39 @@ class TestImplicitK33AndKisoSteep:
         assert float(jnp.sqrt(jnp.mean(a ** 2))) > 0.0, "no K_33 signal — test is vacuous"
         corr = float(jnp.corrcoef(a, b)[0, 1])
         assert corr > 0.999, f"explicit vs implicit K_33 mismatch (corr={corr:.5f})"
+
+    def test_centred_vertical_diagonal_is_applied_once(self):
+        """Through every interface the flag takes ``kappa S^2 dT/dz`` out of the explicit flux,
+        and the vertical solve gets that same diffusivity.  Together they move no density:
+        with a linear EOS and constant S, Redi leaves T alone."""
+        (grid, z_coord, mask, u_mask, v_mask, eta, H_bathy,
+         jacobian, _, T, S, cfg) = _stratified_with_meridional_tilt(slope=3e-4)
+        cfg = cfg._replace(slope_scheme="centered", kappa_GM=0.0, surface_complement=False)
+        T = T + 0.2 * jnp.sin(3.0 * grid.lon)[None, :, None] * jnp.cos(jnp.arange(T.shape[2]))
+        jac = compute_ocean_jacobian(eta, H_bathy, z_coord)
+        rho, _ = gm_module.gm_redi_density_and_jacobian(
+            T, S, eta, H_bathy, grid, z_coord, eos="linear", mask=mask)
+        S_x, S_y, taper = compute_isopycnal_slopes_latlon_cgrid(
+            rho, mask, z_coord, jac, grid, cfg)
+        assert float(taper.min()) > 1.0 - 1e-9
+        dz = z_coord.dz_half_ref * jac[:, :, None]
+        flux = cfg.kappa_Redi * (S_x**2 + S_y**2) * (T[..., :-1] - T[..., 1:]) / dz
+        out = {f: gm_redi_tracer_tendency_latlon(
+            T, S, eta, H_bathy, grid, z_coord, cfg._replace(implicit_K33=f), eos="linear",
+            mask=mask, u_mask=u_mask, v_mask=v_mask)[0] for f in (False, True)}
+        h = z_coord.dz_ref * jac[:, :, None]
+        taken = -jnp.cumsum((out[False] - out[True]) * h, axis=-1)[..., :-1]
+        size = float(jnp.abs(flux).max())
+        assert size > 0.0
+        np.testing.assert_allclose(taken, flux, rtol=0, atol=1e-9 * size)
+        K33 = compute_isoneutral_K33_latlon(
+            T, S, eta, H_bathy, grid, z_coord, cfg._replace(implicit_K33=True), eos="linear",
+            mask=mask)
+        np.testing.assert_allclose(K33, cfg.kappa_Redi * (S_x**2 + S_y**2), rtol=1e-14)
+        solve = K33 * (T[..., :-1] - T[..., 1:]) / dz        # what the vertical solve moves down
+        zero = jnp.zeros((*T.shape[:2], 1))
+        both = out[True] * h - jnp.diff(jnp.concatenate([zero, solve, zero], axis=-1), axis=-1)
+        assert float(jnp.abs(both).max()) < 1e-6 * size
 
     def test_implicit_K33_changes_tendency(self):
         # implicit_K33 removes the K_33 vertical diagonal from the explicit F_z,
