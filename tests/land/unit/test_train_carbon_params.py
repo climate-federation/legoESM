@@ -14,6 +14,8 @@ node.  ``JAX_ENABLE_X64=1``; forced CPU here.
 
 from __future__ import annotations
 
+import copy
+
 import json
 import os
 
@@ -41,7 +43,7 @@ def shared_precompute(monkeypatch):
         key = tcp._precompute_cache_key(table, spin)
         if key not in _PRECOMPUTED:
             _PRECOMPUTED[key] = real(table, spin, **kw)
-        return _PRECOMPUTED[key]
+        return copy.deepcopy(_PRECOMPUTED[key])   # no run sees another's edits
 
     monkeypatch.setattr(tcp, "_load_or_precompute", once)
 
