@@ -601,6 +601,8 @@ def extract_column_forcing_duo_columns(
     them) or ``(6, n, n[, nlev])``; ``col_index`` is ``(cell,)`` or ``(face, i,
     j)``; winds are geographic east/north.  Any other column lane's mesh (ICON,
     lat-lon) is refused.
+    The mesh is static: under ``jax.jit`` close over it, do not pass it as an
+    argument (as for the Voronoi extraction).
 
     As for every lane, the terms are those of the state passed in.  On a
     time-mean state they leave out the transport by eddies within the averaging
