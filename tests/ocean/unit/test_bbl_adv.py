@@ -564,6 +564,20 @@ def test_transport_cap_is_gone_and_moved_nothing_at_ocean_scales():
         T2_host, np.asarray(T2) + dt * np.asarray(dT2_c))
 
 
+def test_a_split_longitude_is_refused():
+    """Each rank would leave out, or close onto itself, the pair at its cut."""
+    from legoesm.grids.halo import set_halo_backend
+    from legoesm.parallel.latlon_mpi import make_latlon_2d_layout
+    set_halo_backend("mpi", make_latlon_2d_layout(0, 1, 2, 4, 8))
+    try:
+        for build, args in ((bbl_static_geometry, 2), (nemo_bbl_static_geometry, 5)):
+            kw = {"periodic": True} if build is bbl_static_geometry else {}
+            with pytest.raises(NotImplementedError, match="whole latitude circles"):
+                build(*[None] * args, **kw)
+    finally:
+        set_halo_backend("local")
+
+
 @pytest.mark.parametrize("roll", [0, 3])
 def test_periodic_pair_is_the_stored_overlap(roll):
     """The pair of the last and the first column exchanges like every other one: the same

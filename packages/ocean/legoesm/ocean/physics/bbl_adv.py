@@ -33,11 +33,10 @@ thicknesses.
 This module implements the lat-lon C-grid family version (regular lat-lon +
 ORCA tripole, array layout ``(n_lat, n_lon, nlev)``) as pure JAX with STATIC
 unrolled level loops — jit/grad safe.  East-west periodicity: faces are built
-for column pairs ``(i, i+1)`` for ``i in 0..n_lon-2`` (interior faces only;
-after a step on the tripole the two copied columns of ``ew_cyclic_overlap``
-are filled, so the seam exchange is represented through them, and on a regular
-grid the wrap face is omitted — one face of ~360 at 1 deg, negligible and
-safe).  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
+for column pairs ``(i, i+1)``.  The pair of the last and the first column has a
+face too when the grid is periodic (``periodic`` of :func:`bbl_static_geometry`);
+with the two copied columns of ``ew_cyclic_overlap`` that seam is among the
+stored pairs, and the copies are filled after the exchange.  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
 Tellus; NEMO 5.0.2 ``TRA/trabbl.F90``.
 """
 
@@ -51,7 +50,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.operators_latlon_cgrid import north_neighbor_T
-from legoesm.grids.halo_latlon import refuse_split_latitude
+from legoesm.grids.halo_latlon import refuse_split_latitude, refuse_split_longitude
 
 
 __physics_contract__ = {
@@ -356,6 +355,7 @@ def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray, *,
     bottom thicknesses.
     """
     refuse_split_latitude("the advective bottom boundary layer")
+    refuse_split_longitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref, dtype=jnp.float64)
     mask = jnp.asarray(land_mask, dtype=jnp.float64)
     wet3 = h > 1.0e-3  # coeff-ok: wet-cell thickness floor [m]
@@ -421,6 +421,7 @@ def nemo_bbl_static_geometry(
     ``(ny-1,nx,nlev)``.
     """
     refuse_split_latitude("the advective bottom boundary layer")
+    refuse_split_longitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref)
     mask = jnp.asarray(land_mask, dtype=h.dtype)
     if h.ndim != 3 or mask.shape != h.shape[:2]:
