@@ -4017,8 +4017,11 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        from legoesm.ocean.dynamics.sharded_ocean_step import single_device_step
+        _whole_step = single_device_step(model)      # with the polar filter, as on several devices
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _whole_step(st, d, **kw)
 
     @jax.jit
     def block_fn(state, atm_stack, runoff_stack, block_start_step,
@@ -4338,8 +4341,11 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        from legoesm.ocean.dynamics.sharded_ocean_step import single_device_step
+        _whole_step = single_device_step(model)      # with the polar filter, as on several devices
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _whole_step(st, d, **kw)
 
     lat_2d = jra55_state["lat_2d"]
     lon_2d = jra55_state["lon_2d"]
@@ -5747,7 +5753,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             "Use the block-scan path (default) or drop --jra55-sea-ice."
         )
     if use_scan_blocks:
-        # Scan blocks trace _step_impl directly (bypassing the public
+        # Scan blocks trace the un-jitted step directly (bypassing the public
         # step shim) — prime the build-once caches from the CONCRETE
         # initial state so the traced body captures the vertex mask as
         # a constant (codex review MAJOR; census 8474554).
