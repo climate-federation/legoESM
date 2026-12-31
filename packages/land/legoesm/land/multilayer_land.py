@@ -57,12 +57,13 @@ from legoesm.land.snow_column import (
     snow_thermal_props,
     total_water,
 )
-from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
+from legoesm.land.soil_grid import above_bedrock, exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     hydraulic_conductivity,
     ICE_FREE_PORES_MIN,
     hydraulics_beside_ice,
     least_liquid,
+    lift_beside_ice,
     psi_from_theta,
     theta_from_psi,
 )
@@ -85,6 +86,7 @@ from legoesm.land.surface_water import (
     infiltration_capacity,
     surface_water_step,
 )
+from legoesm.land.water_table import lateral_drainage
 from legoesm.thermo import (
     charged_latent_heat,
     latent_heat_fusion,
@@ -1120,7 +1122,7 @@ def _step_multilayer_land_impl(
     theta_wp_c   = _to_ncol(theta_wp_plant)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = exponential_root_fraction(grid.z_interface, root_depth_c)
+    root_frac = above_bedrock(exponential_root_fraction(grid.z_interface, root_depth_c), config.thermal.bedrock)
 
     # --- Moisture availability from root-zone water content ---
     # Root-zone moisture stress via the shared helper (single source of truth;
@@ -1152,8 +1154,9 @@ def _step_multilayer_land_impl(
         _limits = ((jnp.repeat(v, _n_types, axis=0) for v in (theta_wp_c, theta_fc_c))
                    if config.plant_water_limits == "suction"           # the soil's, not the type's
                    else (_each(v) for v in plant_water_limits(_lp_types, config)))
-        _root_types = exponential_root_fraction(
-            grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth)))
+        _root_types = above_bedrock(exponential_root_fraction(
+            grid.z_interface, _each(_get(_lp_types, "root_depth", config.root_depth))),
+            None if config.thermal.bedrock is None else jnp.repeat(config.thermal.bedrock, _n_types, axis=0))
         _root_types = _root_types * root_zone_beta_soil(
             jnp.repeat(theta_avail, _n_types, axis=0), _root_types,
             *_limits, config.beta_min, spatial=True)[1]                    # (ncol * n, n_layers)
@@ -1171,7 +1174,8 @@ def _step_multilayer_land_impl(
             _traits = config.surface_scheme.plant_hydraulics
             _k_root = soil_to_root_conductance(
                 _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
-                grid.z_interface, _traits)
+                grid.z_interface, _traits,
+                None if config.thermal.bedrock is None else _soil_of(config.thermal.bedrock))
             _leaf_stress = lambda *leaves: leaf_stress(  # noqa: E731
                 *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
                 _traits)
@@ -2195,36 +2199,60 @@ def _step_multilayer_land_impl(
         # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
         _liquid = jnp.minimum(theta, jnp.maximum(
             liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
+        if config.thermal.bedrock is not None:
+            # Rock's least liquid lies below the solver's dry floor: every frozen step would fill it up.
+            _liquid = jnp.where(config.thermal.bedrock, theta, _liquid)
         _from_ice = ice_drawn_by_evaporation(
             theta[:, 0], _liquid[:, 0], -flux_top * dt / dz[0], _richards.ice_smoothing)
         _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
         psi, theta_moves = psi_from_theta(_liquid, hydraulics_beside_ice(
             config.hydraulics, _ice, _richards.ice_smoothing)), _liquid
+    _drawn_off = sink
+    if config.thermal.bedrock is not None:
+        # CLM5: no water passes the bedrock; the soil below the water table drains sideways.
+        if _ice is None:
+            raise ValueError("a soil column with bedrock needs soil freeze/thaw with supercooled water "
+                             "(land_soil_water_scheme='clm5')")
+        _lateral, _ = lateral_drainage(
+            _liquid, _ice * (constants.rho_water / constants.rho_ice), config.thermal.bedrock, config.hydraulics, grid,
+            land_params.topographic_slope_deg, _richards.ice_impedance_exponent, dt, config.surface_water_smoothing, sink)
+        _drawn_off = sink + _lateral
+        _richards = _richards._replace(bottom_bc="zero_flux")
+        _log_imped = jnp.where(config.thermal.bedrock, _NO_FLOW_LOG, _log_imped)
     # The surface solve took the pore humidity of the START of the step.  The ground's
     # evaporation is taken at the humidity of the END here, solved with the water (see
     # solve_richards); its latent heat differs from the surface solve's like any demand
     # the soil does not meet: through the sensible heat, below.  In frozen soil both
     # humidities are those over the liquid water; the ice gives its share of the start.
-    _evap_slope = None if surface_out.E_bare_slope is None else (
+    # On CLM5's soil layers the start stays, as in CLM5: its top layer of 2 cm carries half an hour.
+    _evap_slope = None if surface_out.E_bare_slope is None or config.thermal.bedrock is not None else (
         surface_out.E_bare_slope * _per_humidity * _met / rho_w)
     _flux_solve = flux_top if _ice is None else flux_top + _from_ice * dz[0] / dt
     richards_out = solve_richards(
         psi, theta if _ice is None else theta_moves, grid,
         config.hydraulics, _richards,
-        _flux_solve, sink, dt,
+        _flux_solve, _drawn_off, dt,
         surface_water=_pond,
         log_impedance=_log_imped,
         ice_volume=_ice,
-        evap_slope=_evap_slope, T_top=T_soil[:, 0],
+        evap_slope=_evap_slope, T_top=T_soil[:, 0], rock=config.thermal.bedrock,
     )
     _less_evap = richards_out.flux_top - _flux_solve
     evap_bare = evap_bare - _less_evap * rho_w
     flux_top = flux_top + _less_evap
     richards_out = richards_out._replace(flux_top=flux_top)      # of ice and liquid, as theta below
     if _ice is not None:
-        _wet = richards_out.theta_new + _ice
+        _wet = richards_out.theta_new
+        if _pond is not None:        # what the expanding ice pushes out ends on the ground
+            _wet, _lifted = lift_beside_ice(_wet, _ice * (constants.rho_water / constants.rho_ice),
+                                            config.hydraulics, dz, _richards.ice_smoothing)
+            richards_out = richards_out._replace(surface_water=richards_out.surface_water + _lifted)
+        _wet = _wet + _ice
         richards_out = richards_out._replace(
             theta_new=_wet, psi_new=psi_from_theta(_wet, config.hydraulics))
+    if _drawn_off is not sink:
+        richards_out = richards_out._replace(runoff_subsurface=(
+            richards_out.runoff_subsurface + rho_w * jnp.sum(_lateral * dz, axis=-1)))
     # Water that entered the soil [kg/m2], past the pond
     _water_in = None if _pond is None else (
         flux_top * rho_w - richards_out.runoff_surface) * dt - rho_w * (
@@ -2303,7 +2331,7 @@ def _step_multilayer_land_impl(
                 snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: reference energy definition
                 richards_out.runoff_surface, infil_rain + melt_rate)
             T_soil_new, _moved_sensible = add_moved_water_heat(
-                T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * sink * dz,
+                T_soil_new, theta, richards_out.theta_new, _water_in, rho_w * dt * _drawn_off * dz,
                 snow_drain_sensible, grid, config.hydraulics, config.thermal, dt)
 
     # --- Soil thermal diffusion (final, with converged G) ---
@@ -3142,6 +3170,7 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+_NO_FLOW_LOG = -600.0   # numerics: ln of the conductivity's factor in rock (half of it at its upper face)
 _DRAW_ONSET = 1e-3      # numerics: band of the onset of evaporation out of ice, per ice_smoothing
 
 
@@ -3245,6 +3274,8 @@ def init_multilayer_land_state(
     else:
         _theta = _theta.astype(_theta.dtype)
     theta_soil = jnp.broadcast_to(_theta, (ncol, nlayers))
+    if config.thermal.bedrock is not None:             # rock holds no water
+        theta_soil = jnp.where(config.thermal.bedrock, dry_floor(config.hydraulics)[1].astype(theta_soil.dtype), theta_soil)
     # The solver cannot retain water below this curve point. Refuse the IC
     # instead of allowing its first floor clamp to create unbudgeted water.
     # Compared in the STORED dtype: a float32 state cannot hold the float64

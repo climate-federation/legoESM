@@ -60,6 +60,38 @@ def test_helper_conserves_column_salt_for_any_profile():
     assert np.allclose(heat, F * T[:, 0] * mask, rtol=1e-10, atol=1e-18)
 
 
+def _stratified(F, width=None):
+    S, T, h = _column()
+    S, T = S + np.arange(6) * 0.3, T - np.arange(6) * 1.5
+    kw = {} if width is None else {"upwind_width": width}
+    return real_freshwater_dilution_tendencies(F, S, T, h, np.ones(1), **kw)
+
+
+def test_upwind_side_changes_smoothly_where_the_water_flux_crosses_zero():
+    """KNOWN DIFFERENCE to the hard switch (width 0): inside half the width only."""
+    import jax
+    import jax.numpy as jnp
+    from jax.test_util import check_grads
+    F0 = jnp.zeros(1)
+    check_grads(lambda x: _stratified(1e-9 * x)[1] * 1e9, (F0,), order=1,
+                modes=("fwd", "rev"), eps=1e-3)
+    assert np.all(np.abs(jax.jacfwd(lambda F: _stratified(F)[1])(F0)) > 0.0)
+    # the hard switch has two slopes at zero, and automatic one-sided
+    one = np.asarray(_stratified(jnp.full(1, 1e-12), 0.0)[1]) / 1e-12
+    two = np.asarray(_stratified(jnp.full(1, -1e-12), 0.0)[1]) / -1e-12
+    assert np.max(np.abs(one - two)) > 0.05
+    # equal beyond the band at every interface; the lowest has the smallest flow
+    _, _, h = _column()
+    share = h[0, 5:].sum() / h.sum()
+    for F in (1.01 * 0.5e-8 / share, -1.01 * 0.5e-8 / share):
+        for new, hard in zip(_stratified(jnp.full(1, F)), _stratified(jnp.full(1, F), 0.0)):
+            np.testing.assert_array_equal(new, hard)
+    # largest gap: width * max |x (1 - s(x))| * step of T / thinnest layer
+    gap = max(float(np.max(np.abs(_stratified(jnp.full(1, F))[1] - _stratified(jnp.full(1, F), 0.0)[1])))
+              for F in np.linspace(-1e-8, 1e-8, 81))
+    assert 0.0 < gap < 1.0e-8 * 0.1 * 1.5 * 2
+
+
 def test_dry_layers_below_the_seafloor_carry_nothing():
     S, T, h = _column()
     h = h.copy(); h[0, 4:] = 0.0                 # partial column, 4 wet layers
@@ -225,9 +257,9 @@ def test_runoff_entry_profile_dilutes_each_level_by_its_own_share():
 
 
 def test_entry_builder_channel_heat_conventions():
-    """Rain/evaporation/restoring water carries zero tracer temperature (heat
-    already in the surface heat flux); runoff and ice melt water enter at the
-    local temperature; the normalisation residual too."""
+    """Rain/evaporation/restoring/ice water carries zero tracer temperature (heat
+    already in the surface heat flux); runoff enters at the local temperature;
+    the normalisation residual too."""
     from legoesm.ocean.freshwater import FreshwaterForcing, real_freshwater_entry
     h = np.array([[1.0, 3.0, 9.0]]); T = np.array([[20.0, 15.0, 10.0]]); mask = np.ones(1)
     rho0 = 1025.0
@@ -242,9 +274,9 @@ def test_entry_builder_channel_heat_conventions():
     # evaporation only: negative entry at the top, zero heat
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(evap=2e-4), -F, h, mask, rho0, T))
     assert np.allclose(Fe, [[-F, 0, 0]]) and np.allclose(He, 0.0)
-    # ice melt: enters at the top at T_1
+    # ice melt: enters at the top, zero heat (the ice holds -L_f from 0 degC water)
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(ice_fw=2e-4), F, h, mask, rho0, T))
-    assert np.allclose(He, [[F * 20.0, 0, 0]])
+    assert np.allclose(Fe, [[F, 0, 0]]) and np.allclose(He, 0.0)
     # runoff spread over 4 m (1 m + 3 m): enters both levels at SST (NEMO rnf_tsc)
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(runoff=2e-4), F, h, mask, rho0, T, runoff_spread_m=4.0))
     assert np.allclose(Fe, [[F / 4, 3 * F / 4, 0]]) and np.allclose(He, [[F / 4 * 20.0, 3 * F / 4 * 20.0, 0]])

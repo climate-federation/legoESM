@@ -391,21 +391,15 @@ class TestRestoringChannelFlag:
             f"{loop_name}: no pre-step water-flux branch; the water_flux "
             "channel would silently do nothing.")
 
-    def test_water_flux_requires_real_freshwater(self, monkeypatch):
-        """The DOUBLE-APPLICATION guard (codex 9387241 RED).
-
-        `virtual_salt_flux(freshwater, ...)` builds its net internally and that
-        net includes `fw.restoring`, so under the default closure a routed
-        restoring would reach the ocean twice: as volume through eta/z-star,
-        and again as the closure's virtual-salt tendency.
-        """
+    def test_water_flux_requires_a_closure_that_takes_water(self, monkeypatch):
         import pytest as _pytest
 
         main = self._main_with(
             ["--grid", "tripole", "--mesh", "m.nc", "--sss-restore",
              "--sss-restore-channel", "water_flux",
-             "--sss-restore-normalization", "live_s"], monkeypatch)
-        with _pytest.raises(SystemExit, match="requires --freshwater-closure"):
+             "--sss-restore-normalization", "live_s",
+             "--freshwater-closure", "none"], monkeypatch)
+        with _pytest.raises(SystemExit, match="ignores all water"):
             main()
 
     def test_the_full_nemo_combination_is_allowed(self):

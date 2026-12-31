@@ -47,7 +47,7 @@ FCHL="--forcing-time-interp linear --chl-remap nemo_scrip"
 # card, which makes it exactly the kind of choice to test rather than trust.
 FIXEDICE="--prognostic-sea-ice --ice-freeze-scheme unesco"
 case "$DROP" in
-  freeze) FIXEDICE="--prognostic-sea-ice" ;;
+  freeze) FIXEDICE="--prognostic-sea-ice --ice-freeze-scheme constant" ;;
   noice)  FIXEDICE="" ;;
   ocean)  OCEAN="" ;;
   msck33) OCEAN="--gm-treguier --gm-kappa-min 0 --gm-slope-scheme nemo_iso_lap --gm-slope-positions nemo_native --gm-bolus-advection through_fct --redi-coefficient nemo21 --redi-aht0 900" ;;

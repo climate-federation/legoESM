@@ -55,7 +55,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid mpas \
   --geothermal --runoff --sss-restore --sss-restore-tau-days 45.5 \
   --freshwater-closure real_freshwater --sss-restore-channel water_flux \
   --sss-restore-normalization live_s \
-  --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice \
+  --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant \
   --prognostic-ice-dynamics free_drift --ice-lead-freeze-source nemo_qlead \
   --isf --isf-forcing-file $NEMOIN/orca1_inputs/data_repository/input_fields/runoff-icb_DaiTrenberth_Depoorter.nc \
   --iwm --iwm-forcing-file $NEMOIN/orca1_inputs/data_repository/input_fields/zdfiwm_forcing_TRA.nc \

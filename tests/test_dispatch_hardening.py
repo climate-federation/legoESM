@@ -136,6 +136,7 @@ def discover_hardened_dispatchers() -> tuple[set[tuple[str, str]], list[str]]:
 BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
         ("packages/core/legoesm/grids/horizontal_kinematics.py", "horizontal_deformation_divergence"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/myj_wrf.py", "myjpbl_column"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/seifert_beheng.py", "seifert_beheng_microphysics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py", "icon_2mom"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom_setup_ext.py",

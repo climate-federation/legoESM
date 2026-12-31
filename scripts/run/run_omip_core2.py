@@ -54,7 +54,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
-from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
+from legoesm.ocean.eos import (
+    DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES, ice_freezing_temperature_K)
 
 _SEC_PER_DAY = 86400.0
 _SEC_PER_6H = 21600.0
@@ -2460,7 +2461,7 @@ _FESOM_WIRED_DESTS = frozenset({
     # B4 — prognostic sea ice (legoESM ice, free-drift, 1 category):
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
-    "ice_ocean_heat_scheme",
+    "ice_ocean_heat_scheme", "ice_freeze_scheme",
     # B4 — SSS restoring, both channels: water_flux (NEMO nn_sssr=2) enters
     # via fw.restoring, tracer is the post-step edit through
     # with_surface_salinity:
@@ -2495,7 +2496,7 @@ _FESOM_FORCED_ONLY_DESTS = (
     "dm2dc", "sw_rgb_chl", "chl_file",
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
-    "ice_ocean_heat_scheme",
+    "ice_ocean_heat_scheme", "ice_freeze_scheme",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
@@ -2918,9 +2919,12 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                   f"{args.ice_init.rsplit('/', 1)[-1]}: "
                   f"area={_a0 / 1.0e12:.3f}e6 km2 mean_conc={_c0:.3f} "
                   f"max_h={_h0:.3f} m")
+        ice_freeze_scheme = _resolve_ice_freezing(
+            args.ice_freeze_scheme, args.prognostic_sea_ice)
         print(f"[setup] PROGNOSTIC SEA ICE (fesom): step_sea_ice "
               f"dynamics={_ice_dyn!r} transport='none' brine=ON on node "
-              f"cloud {ice_shape}; salt->bc_S, ice_fw->water_flux, "
+              f"cloud {ice_shape}; freezing point {ice_freeze_scheme!r}; "
+              "salt->bc_S, ice_fw->water_flux, "
               "heat->q_net via blend_ice_ocean_forcing.")
 
     # --- B4: SSS restoring (both channels) --------------------------------
@@ -3116,6 +3120,10 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=None,
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                    jnp.asarray(state.S.data)[..., 0], ice_freeze_scheme,
+                    # wet at the surface: land_mask counts ice-shelf cavities as sea
+                    model.mesh.node_layer_mask[..., 0]),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if getattr(ice_resp, "ice_concentration_thermo", None) is not None:
@@ -4979,31 +4987,33 @@ def _ice_state_spatial_shape(grid, app_grid_type):
 
 def _resolve_ice_freezing(scheme, prognostic_sea_ice):
     """Select the ocean-owned surface liquidus for prognostic ice only."""
-    from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
-
     if scheme is not None and scheme not in VALID_FREEZE_SCHEMES | {"nemo_teos10"}:
         raise ValueError(f"Unknown prognostic ice freezing scheme: {scheme!r}")
     if scheme is not None and not prognostic_sea_ice:
         raise ValueError("--ice-freeze-scheme requires --prognostic-sea-ice")
-    return "constant" if scheme is None else scheme
+    if scheme is not None or not prognostic_sea_ice:
+        return scheme
+    return DRIVER_FREEZE_SCHEME
 
 
-def _ice_freezing_temperature_K(surface_salinity, scheme):
-    """Surface boundary [K]; None preserves SeaIceConfig's fixed value.
-
-    Reuse ocean EOS functions without introducing an ice -> ocean package
-    dependency. nemo_teos10 expects absolute salinity; no SP/SA conversion is
-    inferred here. This is a surface evaluation, with no pressure correction.
-    """
-    from legoesm import constants
-    from legoesm.ocean.eos import freezing_point
-    from legoesm.core.seawater_freezing import nemo_eos_fzp
-
-    if scheme == "constant":
-        return None
-    if scheme == "nemo_teos10":
-        return constants.T_freeze + nemo_eos_fzp(surface_salinity)
-    return freezing_point(surface_salinity, scheme=scheme)
+def _resolve_freeze_scheme(args):
+    """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
+    reads it, else the parser's ``"constant"``.  Named where nothing reads it: refused,
+    whatever the scheme."""
+    cube_floor = args.freeze_floor and args.grid == "cubed_sphere"
+    read = args.ice_thermo or (args.freeze_floor and not cube_floor)
+    given = "freeze_scheme" in _cli_flags_given()
+    if given and not read:
+        raise ValueError(
+            "--freeze-scheme is not wired for --grid cubed_sphere: the cube has no freeze "
+            "floor. Use tripole/latlon_bathy/mpas." if cube_floor else
+            f"--freeze-scheme {args.freeze_scheme!r} has no consumer without --freeze-floor "
+            "(model freeze floor) and/or --ice-thermo (under-ice relaxation target). Add one "
+            "of those flags or drop it (the prognostic ice has --ice-freeze-scheme).")
+    if cube_floor:
+        print("[setup] WARNING: --freeze-floor does nothing on --grid cubed_sphere: the cube "
+              "has no freeze floor", flush=True)
+    return DRIVER_FREEZE_SCHEME if read and not given else args.freeze_scheme
 
 
 def _resolve_ice_shortwave(scheme, prognostic_sea_ice, *,
@@ -7213,17 +7223,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(mirrors NEMO's RK3 / key_RK3) instead of forward-Euler -- the "
                         "NEMO-faithful fix for the cold-start adjustment blowup. 3x tendency cost.")
     p.add_argument("--freeze-floor", action="store_true",
-                   help="Floor ocean T at the seawater freezing point (~-1.8 C) each "
-                        "step -- a sea-ice thermodynamic surrogate. legoESM has no "
+                   help="Floor ocean T at the seawater freezing point (--freeze-scheme) "
+                        "each step. NOT heat-conserving: the heat it adds has no source, "
+                        "and freshening at the floor adds some too. "
+                        "A sea-ice thermodynamic surrogate. legoESM has no "
                         "prognostic ice, so high-lat (esp. Arctic) cells over-cool "
                         "3-5 C below NEMO (LIM ice caps SST). NEMO-faithful; removes "
                         "~half the Arctic SST RMSE. Off = bit-exact legacy.")
     p.add_argument("--freeze-scheme", type=str, default="constant",
                    choices=sorted(VALID_FREEZE_SCHEMES),
                    help="Seawater freezing-point (liquidus) scheme (MED-1) for the "
-                        "freeze surrogates: 'constant' (default, byte-exact -1.8 C), "
-                        "'linear_S' (MOM6 linear liquidus), 'unesco' (UNESCO/Millero, "
-                        "NEMO eos_fzp EOS-80: ~-1.92 C at S=35). Non-constant makes "
+                        "freeze surrogates: 'unesco' (default when one is on; "
+                        "UNESCO/Millero, NEMO eos_fzp EOS-80: ~-1.92 C at S=35), "
+                        "'linear_S' (MOM6 linear liquidus), 'constant' (fixed -1.8 C, "
+                        "the default until #3483). Non-constant makes "
                         "BOTH the --freeze-floor model clamp AND the --ice-thermo "
                         "under-ice relaxation track the LOCAL surface salinity "
                         "(Arctic-relevant: fresher shelf water freezes warmer). "
@@ -7231,9 +7244,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "consumer -> hard error).")
     p.add_argument("--ice-freeze-scheme", default=None,
                    choices=("constant", "linear_S", "unesco", "nemo_teos10"),
-                   help="Surface liquidus for --prognostic-sea-ice: omitted retains "
-                        "SeaIceConfig's constant; other choices use live ocean "
-                        "surface salinity. nemo_teos10 uses NEMO 5.0.1's CT/SA "
+                   help="Freezing point of the water for --prognostic-sea-ice. Default "
+                        "unesco: from the live surface salinity, as NEMO does "
+                        "(EOS-80). constant: fixed -1.8 C, the default until #3483, "
+                        "to reproduce older runs. nemo_teos10 uses NEMO 5.0.1's CT/SA "
                         "polynomial (input must be absolute salinity). Separate "
                         "from --freeze-scheme, which controls ice surrogates.")
     p.add_argument("--ice-lead-freeze-source", type=str, default="nemo_qlead",
@@ -8192,16 +8206,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "own aeiu_2d maxes at exactly 900). Default 900.")
     p.add_argument("--freshwater-closure", type=str, default=None,
                    choices=["none", "virtual_salt_flux", "real_freshwater"],
-                   help="Ocean freshwater closure. 'virtual_salt_flux' "
-                        "(current default) applies a virtual salt flux "
-                        "-S_ref*F_fw/(rho0*dz0) ON TOP OF the z-star eta "
-                        "channel, which already conserves h*S while the "
-                        "column stretches -- a spurious salt source NEMO "
-                        "does not have under variable volume (measured at "
-                        "+10.109 psu.m of excess Arctic salt over 60 d). "
-                        "'real_freshwater' keeps the eta/volume channel and "
-                        "drops ONLY that virtual-salt term; the genuine "
-                        "sea-ice salt flux pathway is unaffected. See "
+                   help="Ocean freshwater closure. The grids of this driver "
+                        "have a free surface: the water changes the volume, "
+                        "which dilutes salt and heat, under 'real_freshwater' "
+                        "and 'virtual_salt_flux' (default) alike; a virtual "
+                        "salt flux needs a fixed volume. 'none' ignores the "
+                        "water. See "
                         "docs/dev-notes/ocean_real_freshwater_design.md.")
     p.add_argument("--freshwater-salinity", type=str, default="s_ref",
                    choices=["s_ref", "local"],
@@ -8579,21 +8589,7 @@ def main() -> int:
             raise ValueError("--ice-thermo-tau-days must be > 0 (freezing-relaxation "
                              f"timescale [days]); got {args.ice_thermo_tau_days}.")
 
-    if args.freeze_scheme != "constant":
-        # The liquidus scheme only feeds the freeze surrogates -- with neither
-        # enabled it would be a silent no-op (dispatch-hardening: fail loud).
-        if not (args.freeze_floor or args.ice_thermo):
-            raise ValueError(
-                f"--freeze-scheme {args.freeze_scheme!r} has no consumer without "
-                "--freeze-floor (salinity-dependent model freeze floor) and/or "
-                "--ice-thermo (salinity-dependent under-ice relaxation target). "
-                "Add one of those flags or drop --freeze-scheme.")
-        if args.grid == "cubed_sphere":
-            raise ValueError(
-                "--freeze-scheme is not wired for --grid cubed_sphere (the cube "
-                "builder does not thread the freeze-floor config; matching its "
-                "existing --freeze-floor gap). Use tripole/latlon_bathy/mpas.")
-
+    args.freeze_scheme = _resolve_freeze_scheme(args)
     if args.prognostic_sea_ice:
         # The REAL prognostic ice model REPLACES the surrogates — never combine
         # (double counting / inconsistent SST clamps).  Fail loud.
@@ -8637,6 +8633,10 @@ def main() -> int:
         ice_ridging_closing_scheme=args.ice_ridging_closing_scheme)
     _ice_freeze_scheme = _resolve_ice_freezing(
         args.ice_freeze_scheme, args.prognostic_sea_ice)
+    args.ice_freeze_scheme = _ice_freeze_scheme   # the restart fingerprint sees the choice
+    # What the restart archive names: the ice's choice, else the surrogates' (None: no ice).
+    _freezing_used = _ice_freeze_scheme or (
+        args.freeze_scheme if args.freeze_floor or args.ice_thermo else None)
     _ice_sw_scheme, _ice_sw_trans = _resolve_ice_shortwave(
         args.ice_shortwave, args.prognostic_sea_ice,
         sw_transmittance=args.ice_thermo_sw_trans,
@@ -8914,26 +8914,10 @@ def main() -> int:
             "nn_sssr=2 form (divided by the LIVE surface salinity), whereas "
             "the default 's_target' is the virtual-salt conversion and would "
             "move water at the wrong rate.")
-    # The default `virtual_salt_flux` closure builds its net INTERNALLY from
-    # the FreshwaterForcing (`virtual_salt_flux(freshwater, ...)`,
-    # ocean_model_latlon_cgrid.py:5044), and that net INCLUDES `restoring`.
-    # So under that closure a populated `fw.restoring` would reach the ocean
-    # TWICE: once as volume through eta / z-star, and again as the closure's
-    # virtual-salt tendency.  (codex 9387241 RED, verified.)
-    if (args.sss_restore_channel == "water_flux"
-            and args.freshwater_closure != "real_freshwater"
-            # FESOM exemption (B4): the fesom lane has NO virtual-salt
-            # closure at all — freshwater is REAL by construction (z-star
-            # ALE + the translator's water_flux channel), so the
-            # double-application this guard prevents cannot occur, and
-            # --freshwater-closure does not reach the fesom core.
-            and args.grid != "fesom"):
-        raise SystemExit(
-            "--sss-restore-channel water_flux requires --freshwater-closure "
-            "real_freshwater: the default virtual_salt_flux closure derives "
-            "its salt tendency from the NET freshwater, which already "
-            "includes fw.restoring, so routing restoring as water would apply "
-            "it twice (volume AND virtual salt).")
+    if (args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none"
+            and args.grid != "fesom"):      # that core has its own water flux
+        raise SystemExit("--sss-restore-channel water_flux needs a freshwater "
+                         "closure; 'none' ignores all water.")
     if (args.gm_bolus_advection == "through_fct"
             and args.gm_slope_scheme != "nemo_iso_lap"):
         raise SystemExit(
@@ -10174,7 +10158,7 @@ def main() -> int:
         print(f"[setup] PROGNOSTIC SEA ICE: step_sea_ice dynamics={_ice_dyn!r} "
               f"transport={_transport!r} brine=ON (S_ice_new="
               f"{_brine.S_ice_new:.1f} PSU) on {app_grid_type} shape {ice_shape}"
-              f"{_cat_str}; "
+              f"{_cat_str}; freezing point {_ice_freeze_scheme!r}; "
               "salt_flux+ice_fw+heat -> existing surface/freshwater channels.")
 
     dt = float(args.dt)
@@ -10287,6 +10271,12 @@ def main() -> int:
             if _k in _RESTART_FP_EXCLUDE:
                 continue
             _v = getattr(args, _k)
+            if _k == "ice_freeze_scheme" and _v == "constant":
+                # Archives from before #3483 left the option out and froze at the
+                # fixed value: naming it continues them under the same digest.  (No
+                # script ever named 'constant' before; such an archive needs
+                # --restart-branch-from-different-config.)
+                _v = None
             if _k in _RESTART_FP_PATH_KEYS and _v:
                 if isinstance(_v, str):
                     _v = str(Path(_v).resolve())
@@ -10383,6 +10373,7 @@ def main() -> int:
             grid_type=app_grid_type, dt_seconds=dt,
             n_forcing_records=n_rec,
             carries_rk3_after_ssh=_restart_reads_rk3_after_ssh(model.config),
+            freezing_scheme=_freezing_used,
             config_fingerprint=(None if args.restart_branch_from_different_config
                                 else _restart_cfg_fp))
         if args.restart_branch_from_different_config:
@@ -10635,7 +10626,7 @@ def main() -> int:
                          n_forcing_records=n_rec,
                          config_fingerprint=_restart_cfg_fp,
                          parent=args.restart_from, sha=_restart_src_sha,
-                         ice_state=ice_st)
+                         ice_state=ice_st, freezing_scheme=_freezing_used)
         print(f"[restart] saved step {step_i} (day {day_f:.2f}) -> "
               f"{args.restart_save}", flush=True)
 
@@ -11540,8 +11531,9 @@ def main() -> int:
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=grid,
-                ocean_freezing_temperature_K=_ice_freezing_temperature_K(
-                    jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme),
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                    jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme,
+                    state.land_mask.data),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if args.ew_cyclic_overlap and app_grid_type == "tripole":

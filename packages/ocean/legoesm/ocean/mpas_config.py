@@ -76,8 +76,9 @@ class MPASOceanConfig(NamedTuple):
         Rayleigh damping coefficient for barotropic mode [1/s].
     freshwater_closure : str
         Freshwater closure: "none", "virtual_salt_flux", or "real_freshwater".
-        "virtual_salt_flux": apply virtual salt flux to S, real mass flux to eta.
-        "real_freshwater": apply real freshwater mass to eta and dilution to S.
+        "real_freshwater": the water changes the volume, which dilutes S and T.
+        "virtual_salt_flux": the same here; a virtual salt flux needs a fixed
+        volume, and this core has a free surface.
         "none": ignore freshwater forcing.
     S_ref : float
         Reference salinity [PSU] for virtual salt flux.

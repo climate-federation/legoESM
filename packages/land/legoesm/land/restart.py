@@ -730,7 +730,7 @@ def check_soil_hydraulics_stamp(meta, path) -> dict[str, Any]:
 _WET_CAP_SE_MARGIN = 1.0e-4
 
 
-def conform_soil_water(theta, dz, hydraulics, land_mask=None):
+def conform_soil_water(theta, dz, hydraulics, land_mask=None, rock=None):
     """Move a soil-water profile between the solver's dry floor and a wet cap.
 
     Host-side, float64.  Per column, conserving the column's water exactly:
@@ -738,7 +738,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
     1. WET: layers above the wet cap (effective saturation
        ``1 - _WET_CAP_SE_MARGIN``, just below ``theta_sat``) give their excess
        to the column's layers below it,
-       in proportion to each layer's room.  What the column
+       in proportion to each layer's room (none where ``rock``, a mask of
+       the layers below bedrock).  What the column
        cannot store is returned as ``pond_add`` [m] for the surface water, which
        the first Richards step keeps up to ``pond_max`` and routes the rest to
        surface runoff.  (The cap is policy: the solver's elastic branch could
@@ -772,7 +773,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
     a = act[:, None]
 
     over = np.where(a, np.maximum(theta - hi, 0.0), 0.0) * dz
-    room = np.where(a, np.maximum(hi - theta, 0.0), 0.0) * dz
+    room = np.where(a if rock is None else a & ~np.asarray(rock),
+                    np.maximum(hi - theta, 0.0), 0.0) * dz
     O, Rm = over.sum(1), room.sum(1)
     moved = np.minimum(O, Rm)
     fill = np.divide(moved, Rm, out=np.zeros(ncol), where=Rm > 0)
@@ -807,7 +809,7 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
 
 def convert_ic_soil_water(state, meta, hydraulics, run_stamp, soil_dz, *,
                           land_mask=None, file_column_sig=None,
-                          path="<land IC>"):
+                          path="<land IC>", rock=None):
     """Make a loaded land state's soil water consistent with THIS run's hydraulics.
 
     Raises when the file carries no soil-hydraulics stamp.  Columns are
@@ -846,7 +848,7 @@ def convert_ic_soil_water(state, meta, hydraulics, run_stamp, soil_dz, *,
     land = (np.ones(ncol, dtype=bool) if land_mask is None
             else np.asarray(land_mask, dtype=bool).reshape(ncol))
     theta, pond_add, report = conform_soil_water(
-        state.theta_soil, soil_dz, hydraulics, land & cols)
+        state.theta_soil, soil_dz, hydraulics, land & cols, rock)
     if (pond_add > 0).any() and state.surface_water is None:
         raise ValueError(
             f"{path}: {report['pond_columns']} column(s) hold more water than "

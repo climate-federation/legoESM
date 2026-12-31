@@ -412,10 +412,8 @@ def test_full_loop_ocean_only_excludes_masked_columns():
 def test_ocean_only_ranking_excludes_masked_column_on_cubed_sphere():
     """Run -> compare -> rank with a (6, n, n) grid-shaped ocean mask.  The column lane
     holds columns flat, ``(6*n*n, nlev)``, so the state is reshaped to (6, n, n) here.
-    The LARGEST bias is in a MASKED column, so ocean-only must exclude it.
-
-    Stops at the ranking: the LES forcing extractor refuses the column lane's
-    ``ColumnMesh`` grid, so the LES -> re-run -> gate half cannot run on the cube."""
+    The LARGEST bias is in a MASKED column, so ocean-only must exclude it.  Then the
+    real LES on the worst column, the re-run and the gate (issue #3403)."""
     from legoesm.training.compare_reanalysis import column_state_from_hydrostatic
     from legoesm.training.correction_loop import make_compare_fn
 
@@ -456,6 +454,27 @@ def test_ocean_only_ranking_excludes_masked_column_on_cubed_sphere():
     worst_flat = {int(rec.flat_index) for rec in cr.manifest}
     assert int(np.ravel_multi_index(masked_idx, horiz)) not in worst_flat
     assert int(np.ravel_multi_index(ocean_idx, horiz)) in worst_flat
+
+    from functools import partial as _partial
+
+    from legoesm.atmosphere.dynamics.les.column_les import ColumnLESConfig, run_forced_les
+    from legoesm.training.correction_loop import run_correction_iteration
+
+    from scripts.run.run_correction_campaign import make_les_diagnose_fn
+
+    diagnose_fn = make_les_diagnose_fn(
+        grid, sigma,
+        les_config=ColumnLESConfig(regime=_SMALL_REGIME, gate_les_realism=False),
+        run_les_fn=_partial(run_forced_les, dt_s=0.5, n_steps=2))
+    res = run_correction_iteration(
+        CLUBBLiteConfig(C_K=0.4), compare_fn=compare_fn, diagnose_fn=diagnose_fn,
+        promotion_key="clubb_lite_C_K", grid_shape=horiz, background=0.4,
+        diagnosis_method="eddy_diffusivity", les_budget=2)
+    assert np.isfinite(float(res.bias.baseline_bias))
+    assert np.isfinite(float(res.bias.updated_bias))
+    assert res.n_corrected >= 1
+    assert float(np.asarray(res.feedback_field).reshape(horiz)[masked_idx]) == \
+        pytest.approx(0.4)
 
 
 @pytest.mark.slow

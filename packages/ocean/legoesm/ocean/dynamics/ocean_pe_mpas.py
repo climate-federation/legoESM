@@ -74,7 +74,6 @@ from legoesm.ocean.dynamics.ocean_pe_generic import (
     ocean_baroclinic_tendencies,
 )
 from legoesm.ocean.dynamics.ocean_tendency_common import (
-    apply_freshwater_virtual_salt_top,
     apply_sponge_tracer_relaxation,
     bbl_distributed_drag_face_column,
     iterate_eos_and_pressure_anomaly,
@@ -84,10 +83,7 @@ from legoesm.ocean.dynamics.ocean_tendency_common import (
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.freshwater import (
     FreshwaterForcing,
-    resolve_runoff_spread_arg,
-    runoff_spread_virtual_salt_tendency_3d,
     salt_flux_salinity_tendency,
-    virtual_closure_temperature_twin,
 )
 from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.vertical import (
@@ -859,113 +855,12 @@ def _mpas_tendencies_outside_core(
 def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask, mesh,
                                        config, freshwater=None, surface_forcing=None,
                                        halo_refresh=None):
-    """Virtual-salt freshwater closure (+ its temperature twin) and the real
-    surface salt-mass flux of the MPAS ocean tendency (pure move from
-    :func:`mpas_ocean_baroclinic_tendencies`).  Returns ``(dT_dt_3d, dS_dt_3d)``."""
-    if (freshwater is not None
-            and config.freshwater_closure not in ("none", "real_freshwater")):
-        # When ``normalize_freshwater`` is on, remove the global area-mean of the
-        # net freshwater flux so the virtual-salt closure conserves GLOBAL SALT
-        # (the same correction the free-surface eta path applies for volume in
-        # ocean_model_mpas.step) -- without it an unbalanced ∮(P-E+R) drifts the
-        # mean salinity even though volume is conserved.
-        #
-        # FAIL-FAST under multi-rank MPAS (codex round-2 #1/#2, round-3 placement):
-        # the salt freshwater normalization below AND the sibling eta
-        # normalization (ocean_model_mpas.step) are rank-local area-means with NO
-        # owned-cell mask, so an MPI Voronoi run would silently halo-double-count
-        # and apply inconsistent volume vs salt corrections.  Guard the SINGLE
-        # reduction SOURCE here (the public ``MPASOceanModel.tendencies`` entry,
-        # which ``_step_impl`` also routes through first) so a DIRECT tendency
-        # call is refused too — not just a full step.  ``is_multi_process()``
-        # alone misses the layout-less Voronoi MPI path, so also check
-        # ``mpi_world_size()`` (the established MPAS fail-fast predicate).  Inert
-        # single-rank.  Remove when owned-mask plumbing lands on both paths
-        # (the freshwater helper already exposes ``owned_mask`` +
-        # ``global_sum_if_distributed``).
-        # Owned-cell mask from the refresh context (MPI layout or SPMD lane):
-        # with it the freshwater normalization means are owned-masked and
-        # globally reduced inside the freshwater helpers, so the multi-rank
-        # refusal below applies only to the legacy un-threaded path.
-        _hr_owned = getattr(halo_refresh, "owned_mask_cells", None)
-        if bool(getattr(config, "normalize_freshwater", False)) and _hr_owned is None:
-            import jax as _jax
+    """The real surface salt-mass flux of the MPAS ocean tendency.  Returns
+    ``(dT_dt_3d, dS_dt_3d)``.
 
-            from legoesm.parallel.reductions import (
-                is_multi_process, mpi_world_size,
-            )
-            # jax.process_count() covers the jax.distributed multi-controller
-            # mode explicitly: is_multi_process() is deliberately mpi4jax-only
-            # (reduction routing), but this is a REFUSAL guard — any
-            # multi-process shape must trip it until owned-mask plumbing
-            # lands (codex round-4).
-            if (is_multi_process() or mpi_world_size() > 1
-                    or _jax.process_count() > 1):
-                raise NotImplementedError(
-                    "normalize_freshwater=True under multi-rank MPAS is not yet "
-                    "supported: the top-layer-salt and eta freshwater means are "
-                    "rank-local (no owned-cell mask), so an MPI Voronoi run would "
-                    "silently apply halo-double-counted and inconsistent volume "
-                    "vs salt corrections.  Run single-rank, or set "
-                    "normalize_freshwater=False, until owned-mask plumbing lands "
-                    "on both paths."
-                )
-        # NEMO-style runoff depth spreading (sbcrnf rn_dep_max): the runoff
-        # channel dilutes the top `_spread_arg` metres — a FLAT scalar
-        # (runoff_depth_spread_m) OR the PER-CELL ln_rnf_depth_ini map
-        # (runoff_depth_spread_map: small Arctic/Siberian rivers stay
-        # near-surface for more shelf freshening).  Other channels stay at
-        # the top cell; column-integral conservation unchanged.  Grid-agnostic
-        # helper: the MPAS state is the flattened (nCells,) / (nCells, nlev)
-        # analogue of the C-grid's per-column arrays.  Static config gate ->
-        # legacy top-cell path stays untraced/bit-exact when neither is set.
-        _spread_arg = resolve_runoff_spread_arg(config)
-        # Salinity entering the virtual-salt closure (mirrors the lat-lon
-        # C-grid gate): "s_ref" = fixed scalar (legacy, bit-identical);
-        # "local" = the LOCAL top-cell (Now) salinity, NEMO's tra_sbc
-        # convention (sfx = emp * sss).  Static config value; unknown
-        # selections raise (dispatch hardening).
-        _fw_sal = getattr(config, "freshwater_salinity", "s_ref")
-        if _fw_sal == "local":
-            if bool(getattr(config, "normalize_freshwater", False)):
-                # Same incompatibility as the lat-lon _validate_config raise:
-                # the zero-mean correction times a varying S_local leaves a
-                # nonzero ∫S_local·F' dA global salt tendency (codex HIGH).
-                raise ValueError(
-                    "freshwater_salinity='local' is incompatible with "
-                    "normalize_freshwater=True (global-salt covariance "
-                    "residual); use s_ref with normalization, or local "
-                    "without it.")
-            _S_fw = S_3d[:, 0].astype(dS_dt_3d.dtype)
-        elif _fw_sal == "s_ref":
-            _S_fw = config.S_ref
-        else:
-            raise ValueError(
-                f"freshwater_salinity must be 's_ref' or 'local', "
-                f"got {_fw_sal!r}")
-        if _spread_arg is not None:
-            dS_fw_3d = runoff_spread_virtual_salt_tendency_3d(
-                freshwater, _S_fw, h_k, config.rho_0, mask,
-                runoff_spread_m=_spread_arg, area=mesh.areaCell,
-                normalize=bool(getattr(config, "normalize_freshwater", False)),
-                owned_mask=_hr_owned,
-            )
-            dS_dt_3d = dS_dt_3d + (dS_fw_3d * mask[:, None]).astype(
-                dS_dt_3d.dtype)
-        else:
-            dS_dt_3d = apply_freshwater_virtual_salt_top(
-                dS_dt_3d, freshwater, _S_fw, h_k[:, 0], config.rho_0, mask,
-                area=mesh.areaCell,
-                normalize=bool(getattr(config, "normalize_freshwater", False)),
-                owned_mask=_hr_owned,
-            )
-        # Temperature twin (2026-09-05; shared helper, see the lat-lon core):
-        # the surface heat flux carries the rain/evap/restoring heat content,
-        # so the same water must dilute temperature (NEMO trasbc emp*sst).
-        _dT_twin = virtual_closure_temperature_twin(
-            freshwater, T_3d[:, 0], h_k[:, 0], config.rho_0, mask)
-        dT_dt_3d = dT_dt_3d.at[:, 0].add(_dT_twin.astype(dT_dt_3d.dtype))
-
+    ``freshwater`` adds nothing here: this core has a free surface, so the water
+    stretches the layers and :meth:`MPASOceanModel.step` applies its dilution,
+    under either closure."""
     # ---- Real salt-mass flux (e.g. sea-ice brine rejection) ----
     # A top-layer salinity SOURCE distinct from the freshwater virtual-salt
     # dilution above: dS/dt = salt_flux*1e3/(rho_0*h_top).  Applied HERE (not in

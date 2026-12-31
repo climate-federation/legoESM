@@ -19,6 +19,12 @@ import jax.numpy as jnp
 # solve the growth factor (e.g. a CLM5 2 cm top layer at a site's depth).
 VALID_FILL_DEPTH_BY = ("dz_top", "growth_factor")
 _GROWTH_FACTOR_MAX = 10.0      # upper end of the growth-factor bracket [-]
+# CLM5's column (initVerticalMod.F90, "20SL_8.5m"), thicknesses [m]: 20 layers that can hold soil,
+# 8.6 m deep, and 5 of rock down to 50 m that only hold heat.
+CLM5_SOIL_LAYERS = 20
+_CLM5_DZ_M = (*(0.02 * j for j in range(1, 5)), *(0.08 + 0.04 * j for j in range(1, 10)),
+              *(0.44 + 0.10 * j for j in range(1, 8)), *(1.14 + 0.01 * (25.0 * j) ** 1.5 for j in range(1, 6)))
+VALID_LAYERS = ("geometric", "clm5")
 
 
 __param_spec__ = {
@@ -45,6 +51,7 @@ class SoilGridConfig(NamedTuple):
     growth_factor: float = 2.0     # each layer is growth_factor x previous
     total_depth: float = 0.0       # if >0, fill this depth (see fill_depth_by)
     fill_depth_by: str = "dz_top"  # VALID_FILL_DEPTH_BY: what total_depth solves
+    layers: str = "geometric"      # or "clm5": CLM5's 25 layers (CLM5_GRID); no other field is read
 
 
 class SoilGrid(NamedTuple):
@@ -54,6 +61,9 @@ class SoilGrid(NamedTuple):
     z_interface: jnp.ndarray   # (n_layers+1,) depth of layer interfaces [m]
     dz_interface: jnp.ndarray  # (n_layers-1,) distance between adjacent midpoints [m]
     n_layers: int
+
+
+CLM5_GRID = SoilGridConfig(n_layers=len(_CLM5_DZ_M), layers="clm5")
 
 
 def make_soil_grid(config: SoilGridConfig = SoilGridConfig()) -> SoilGrid:
@@ -67,6 +77,13 @@ def make_soil_grid(config: SoilGridConfig = SoilGridConfig()) -> SoilGrid:
     -------
     SoilGrid
     """
+    if config.layers not in VALID_LAYERS:
+        raise ValueError(f"unknown SoilGridConfig.layers {config.layers!r}; one of {VALID_LAYERS}")
+    if config.layers == "clm5":
+        if config.n_layers != len(_CLM5_DZ_M):
+            raise ValueError(f"SoilGridConfig(layers='clm5') has {len(_CLM5_DZ_M)} layers, not "
+                             f"{config.n_layers}: use CLM5_GRID")
+        return make_soil_grid_custom(_CLM5_DZ_M)
     n = config.n_layers
     if config.fill_depth_by not in VALID_FILL_DEPTH_BY:
         raise ValueError(f"unknown soil-grid fill method SoilGridConfig.fill_depth_by "
@@ -124,6 +141,16 @@ def exponential_root_fraction(z_interface, root_depth):
     rd = jnp.asarray(root_depth)[..., None]
     raw = -jnp.expm1(-jnp.diff(z_interface) / rd) * jnp.exp(-z_interface[..., :-1] / rd)
     return raw / jnp.sum(raw, axis=-1, keepdims=True)
+
+
+def above_bedrock(fraction, bedrock):
+    """Root fractions with the part below the soil spread evenly over the soil's layers (CLM5
+    RootBiophysMod).  ``bedrock``: (ncol, n_layers), True for rock; None = soil everywhere."""
+    if bedrock is None:
+        return fraction
+    soil = 1.0 - bedrock
+    lost = jnp.sum(fraction * bedrock, -1, keepdims=True)
+    return soil * (fraction + lost / jnp.sum(soil, -1, keepdims=True))
 
 
 def _solve_growth_factor(dz_top: float, n: int, total_depth: float) -> float:

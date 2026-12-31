@@ -80,9 +80,10 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
-from legoesm.core.smooth import max_rel
+from legoesm.core.smooth import max_rel, positive_part_c1
 
 # Fixed hydraulic-fit coefficients (not tunable).
 _GAMMA_VAL_OFFSET = 0.75   # macroscopic capillary gamma offset
@@ -218,6 +219,7 @@ def clapp_hornberger_C(theta: jnp.ndarray, config: SoilHydraulicsConfig) -> jnp.
 
 # --- pores beside ice (CLM5 SoilHydrologyMod) ---
 ICE_FREE_PORES_MIN = 0.01
+_LIFT_BAND = 0.01                     # numerics: band [m3/m3] of lift_beside_ice at smoothing 1
 _DRIEST_LIQUID_PSI_M = -1.0e5         # CLM5's smpmin: water held tighter does not freeze
 
 
@@ -233,9 +235,10 @@ def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: f
     with smaller pores.  At least 1 % of the soil stays open, and what liquid holds at -1e5 m.
     ``smoothing``: relative width of that floor (0 = hard).
 
-    The land step passes the ice as the volume of its WATER.  Known difference: CLM5 counts the 9 %
-    more that ice needs, which pushes liquid out of a full layer, and lifts it layer by layer onto
-    the ground; in our coupled solve it seeped back in every iteration."""
+    The water solve takes the ice as the volume of its WATER: with the 9 % more that ice needs, the
+    liquid it pushes out seeped back in every iteration.  :func:`lift_beside_ice` moves that liquid
+    after the solve, as CLM5 does, where the land step keeps water on the ground (``surface_water``);
+    without such a store it stays in its layer."""
     if config.retention_curve != "clapp_hornberger":
         raise ValueError("hydraulics_beside_ice: only for retention_curve='clapp_hornberger', got "
                          f"{config.retention_curve!r}")
@@ -245,6 +248,23 @@ def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: f
     drier = share ** config.b_ch
     return config._replace(theta_sat=pores, psi_sat=config.psi_sat / drier,
                            K_sat=config.K_sat * share ** (2.0 * config.b_ch + 3.0), S_s=config.S_s * drier)
+
+
+def lift_beside_ice(liquid, ice_volume, config: SoilHydraulicsConfig, dz, smoothing: float):
+    """``(liquid, onto_the_ground [m])``: liquid that the pores beside ``ice_volume`` (its true
+    volume) do not hold goes to the layer above, layer by layer, at last onto the ground (CLM5
+    SoilHydrologyMod LateralFlowPowerLaw, "excess water above saturation").  Each layer lets go
+    smoothly over a band of ``_LIFT_BAND * smoothing`` of its volume (0 = hard)."""
+    over = (liquid - hydraulics_beside_ice(config, ice_volume, smoothing).theta_sat) * dz
+    sharp = 1.0 / (_LIFT_BAND * smoothing * dz) if smoothing else jnp.full(dz.shape, jnp.inf)
+
+    def up(from_below, layer):
+        through = positive_part_c1(from_below + layer[0], layer[1])
+        return through, through
+    _, through = jax.lax.scan(up, jnp.zeros_like(over[:, 0]), (over.T, sharp), reverse=True)
+    through = through.T                                                 # [m] out of each layer, upwards
+    from_below = jnp.concatenate([through[:, 1:], jnp.zeros_like(through[:, :1])], 1)
+    return liquid + (from_below - through) / dz, through[:, 0]
 
 
 # ==========================================================================

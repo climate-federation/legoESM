@@ -206,7 +206,8 @@ def forcing_case(basin, case, implicit=False):
         if case.startswith("real"):
             changes["freshwater_closure"] = "real_freshwater"
         if case == "fw_restoring":
-            kwargs["freshwater"] = FreshwaterForcing(z, z, z, z, restoring=0.02 + z)
+            # restoring water has its heat in q_net and no salt: rivers give the signal
+            kwargs["freshwater"] = FreshwaterForcing(z, z, 0.02 + z, z, restoring=0.02 + z)
     changes["physics"] = physics
     return changes, kwargs
 

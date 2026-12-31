@@ -385,6 +385,7 @@
   "land_snow_scheme": "bulk",
   "land_snow_tau_days": 150.0,
   "land_soil_bucket": false,
+  "land_soil_column": "calibrated",
   "land_soil_freeze_thaw": false,
   "land_soil_heat_scheme": "calibrated",
   "land_soil_ice_impedance_exponent": 6.0,

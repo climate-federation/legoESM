@@ -15,6 +15,7 @@ geography: /burg/glab/users/pg2328/esoteric_logs/geography/deepmip_eocene.nc
 geography_regrid: binned_max
 topo_smoothing: 0
 zm_land_fraction: required             # ZM refuses 'none' with land
+ice_freeze_scheme: unesco              # the default since #3483; em2009_base names the old fixed value
 
 # ---- mountain drag ON at the production setting (user 2026-12-16) -----------
 # amip_production.yaml rows 'gravity_wave_drag: mcfarlane' + 'mcfarlane_effgw_oro:

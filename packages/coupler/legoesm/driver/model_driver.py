@@ -2473,6 +2473,9 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if getattr(config, "land_calibrated_physics", False):
         from legoesm.land.config import apply_biophysics_lmip_two_leaf
         base = apply_biophysics_lmip_two_leaf(base)
+    if config.land_soil_column == "clm5":
+        from legoesm.land.soil_grid import CLM5_GRID
+        base = base._replace(soil_grid=CLM5_GRID)
 
     params, cfg = clm_multilayer_setup(surface_map, base_config=base)
 
@@ -2547,6 +2550,10 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
             cfg.thermal, surface_map, cfg.hydraulics, float(_rho_firn)))
     logger.info("  land ice sheets: %s", "deep ice" if _rho_firn is None
                 else f"snow and firn of {_rho_firn:g} kg/m3")
+    if config.land_soil_column == "clm5":
+        from legoesm.land.clm_surface_map import with_clm5_bedrock   # last: rock is rock under ice too
+        cfg = with_clm5_bedrock(cfg, surface_map)
+    logger.info("  land soil column: %s", config.land_soil_column)
     _csm = bool(config.land_canopy_snow_masking)
     _cts = bool(config.land_canopy_two_stream_albedo)
     _bbd = bool(config.surface_albedo_by_band)
@@ -3832,9 +3839,11 @@ class ModelDriver:
                 f"land_ic {ic_path!r} does not exist (or is a broken symlink). "
                 "A multilayer run was asked to start from a spun-up land state "
                 "and cannot.")
-        from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+        from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
         from legoesm.land.config import biophysics_lmip_two_leaf_setup
-        if getattr(cfg, "land_calibrated_physics", False):
+        if cfg.land_soil_column == "clm5":
+            want_grid = CLM5_GRID
+        elif getattr(cfg, "land_calibrated_physics", False):
             # The soil column a spun-up land state must match is the one the
             # calibration defines, so this reads the SAME setup the tile is
             # built from — a second copy of the geometry here would let a
@@ -6299,7 +6308,7 @@ class ModelDriver:
                                           surfdata_file),
                     make_soil_grid(cfg.soil_grid).dz,
                     land_mask=_f_land_ic > 0.0, file_column_sig=_sig_ic,
-                    path=_land_ic_path)
+                    path=_land_ic_path, rock=cfg.thermal.bedrock)
                 # Soil water below the Richards dry floor would be lifted for free
                 # on the first solve (water created).  The conversion above lifts
                 # files on other hydraulics; one on this run's hydraulics must
@@ -6326,6 +6335,11 @@ class ModelDriver:
                         " kg/m2 in one column); the first solve would create that "
                         "water.  Rebuild the file lifted to the floor "
                         "(regrid_land_ic --lift-only).")
+                if cfg.thermal.bedrock is not None:
+                    from legoesm.land.water_table import refuse_water_in_rock
+                    refuse_water_in_rock(
+                        _th_ic, cfg.thermal.bedrock, np.broadcast_to(_fl_ic, _th_ic.shape),
+                        make_soil_grid(cfg.soil_grid).dz, _f_land_ic > 0.0, _land_ic_path)
             except Exception:
                 # The conversion is per column, so its refusals are rank-local
                 # while the other ranks walk on into the next collective.  Take

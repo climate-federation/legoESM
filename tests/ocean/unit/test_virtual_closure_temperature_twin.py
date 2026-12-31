@@ -70,16 +70,11 @@ class TestVirtualStep:
         T0, T1, h0, rho0 = self._run()
         F_dt = 3.0e-5 * 300.0 / rho0
         sl = (slice(1, -1), slice(1, -1))
-        # twin (-T F dt/h1) plus the virtual closure's uniform z-star stretch
-        # of the whole column (-T F dt/H, the volume goes to eta), which NEMO's
-        # linear free surface does not have: the known small residual of the
-        # virtual closure (3% here, ~1e-3 in production).
-        H = h0[sl].sum(-1)
-        expected = -T0[sl][..., 0] * F_dt * (1.0 / h0[sl][..., 0] + 1.0 / H)
+        # rain without a heat flux enters at 0 degC and stays in the top cell
+        expected = -T0[sl][..., 0] * F_dt / h0[sl][..., 0]
         got = T1[sl][..., 0] - T0[sl][..., 0]
         # rtol=0: numpy's default relative tolerance would hide a 1e-7 K signal
         assert np.allclose(got, expected, rtol=0.0, atol=1e-3 * abs(expected).max())
         assert np.all(got < 0.0)
-        # layers below: only the uniform stretch
-        below = -T0[sl][..., 1:] * (F_dt / H)[..., None]
-        assert np.allclose(T1[sl][..., 1:] - T0[sl][..., 1:], below, rtol=0.0, atol=1e-3 * abs(below).max())
+        # layers below: nothing (the water stretches them and is moved up again)
+        assert np.allclose(T1[sl][..., 1:], T0[sl][..., 1:], rtol=0.0, atol=1e-3 * abs(expected).max())

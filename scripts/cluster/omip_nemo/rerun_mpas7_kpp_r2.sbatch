@@ -32,7 +32,7 @@ echo "=== HOST ==="; hostname; nvidia-smi -L 2>/dev/null; date
 COMMON="--nemo-vertical --woa-init --partial-cell --pgf-scheme smc03 \
   --adaptive-implicit-vertadv --momentum-rk3 --geothermal \
   --runoff --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
-  --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --years 0.3 --snapshot-every-days 30 --diag-every-days 5"
 GA="--grid mpas --mpas-level 7 --mpas-lloyd 50 --dt 150"
 LEVERS="--tracer-advection superbee --runoff-depth-spread-m 150"   # nogate (no --river-mouth-restoring-gate)

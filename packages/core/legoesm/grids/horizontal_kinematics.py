@@ -594,6 +594,21 @@ def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
     return (y_n * wind_x - x_n * wind_y) / det, (x_e * wind_y - y_e * wind_x) / det
 
 
+def duo_scalar_gradient(
+    field: jax.Array, grid: FV3DuoGridBundle,
+) -> tuple[jax.Array, jax.Array]:
+    """``(d/deast, d/dnorth)`` [field/m] of ``(6, n, n, nlev)`` on the FV3 duo cube,
+    with the six-face exchange and the differences of the deformation operator."""
+    ci = slice(grid.ng, grid.ng + grid.n)
+    lat, lon = (jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                for key in ("agrid_lat", "agrid_lon"))
+    east, north = _tangent_basis(lat, lon)
+    zero = jnp.zeros_like(field)
+    d_e, d_n = _cubed_sphere_cartesian_gradient(
+        jnp.stack((field, zero, zero), axis=-1), east, north, grid)
+    return d_e[..., 0], d_n[..., 0]
+
+
 def _voronoi_cartesian_gradient(wind, mesh):
     fields = wind.reshape(wind.shape[0], 3 * wind.shape[1])
     # P2: subtract the centre value times the Green-Gauss row sum.

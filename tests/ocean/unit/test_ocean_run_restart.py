@@ -1580,3 +1580,25 @@ def test_mpas_accel_sink_round_trips_and_absent_stays_absent(tmp_path):
             else:
                 np.testing.assert_array_equal(np.asarray(getattr(got, name).data),
                                               np.asarray(getattr(st, name).data))
+
+
+def test_restart_names_the_freezing_point_and_says_when_it_changes(tmp_path, capsys):
+    """#3483: the archive records the scheme; a resume under another one, or from an
+    archive that names none, says so, also when the configuration check then refuses it."""
+    _, _, state = _base_state()
+    kw = dict(step=1, time_days=0.0, grid_type="latlon", config_fingerprint="x")
+    old, new = tmp_path / "old.npz", tmp_path / "new.npz"
+    save_run_restart(old, state, **kw)
+    save_run_restart(new, state, freezing_scheme="unesco", **kw)
+    load = lambda p, scheme, fp="x": load_run_restart(
+        p, _base_state()[2], grid_type="latlon", config_fingerprint=fp, freezing_scheme=scheme)[2]
+    assert load(new, "unesco")["freezing_scheme"] == "unesco"
+    assert "WARNING" not in capsys.readouterr().out
+    load(new, "constant")
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "'unesco'" in out and "'constant'" in out
+    assert "freezing_scheme" not in load(old, "unesco")
+    assert "names no freezing point" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="config_fingerprint"):
+        load(old, "unesco", fp="y")
+    assert "names no freezing point" in capsys.readouterr().out
