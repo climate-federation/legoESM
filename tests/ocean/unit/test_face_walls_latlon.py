@@ -436,8 +436,9 @@ def test_variable_friction_beside_walls_only_removes_energy():
     assert float(jnp.abs(D_S[:, 4, K_WALL:]).max()) == 0.0 < float(jnp.abs(D_S[1:-1, 2, :K_WALL]).max())
 
 
-def test_momentum_does_not_see_the_basin_behind_a_full_wall():
-    """With OceanBench's momentum options and frictions the tendency of the western basin is bit
+@pytest.mark.parametrize("form", ({}, dict(momentum_advection="flux_form", ke_gradient_scheme="centered")))
+def test_momentum_does_not_see_the_basin_behind_a_full_wall(form):
+    """With OceanBench's momentum options (or the flux form) and frictions the tendency of the western basin is bit
     for bit the same whatever the current, density and sea level of the eastern basin."""
     from scripts.run.train_ocean_wb_physics import EQ_VISC_TRAIN, MOMENTUM_TRAIN
     grid, z, s = _separated(True)
@@ -449,7 +450,7 @@ def test_momentum_does_not_see_the_basin_behind_a_full_wall():
     b["u"][:, 5:8] *= -2.0
     for n in ("v", "T", "S", "eta"):
         b[n][:, 4:] = -2.0 * b[n][:, 4:] if n == "v" else b[n][:, 4:] + 0.1 * rng.normal(size=b[n][:, 4:].shape)
-    model = _model(grid, z, A_h=2e4, B_h=1e15, C_smag_lap=0.08, **MOMENTUM_TRAIN, **EQ_VISC_TRAIN)
+    model = _model(grid, z, A_h=2e4, B_h=1e15, C_smag_lap=0.08, **{**MOMENTUM_TRAIN, **form}, **EQ_VISC_TRAIN)
     ta, tb = (model.tendencies(s._replace(**{n: getattr(s, n).replace(data=jnp.asarray(x)) for n, x in q.items()}),
                                dt=600.0) for q in (a, b))
     for n, west, east in (("du_dt", slice(1, 4), slice(5, 8)), ("dv_dt", slice(0, 4), slice(4, 8))):
@@ -541,6 +542,13 @@ def test_walls_refuse_wide_tracer_stencils(scheme):
     grid, z, _ = _setup()
     with pytest.raises(ValueError, match="tracer_advection"):
         _model(grid, z, tracer_advection=scheme)
+
+
+@pytest.mark.parametrize("scheme", ("weno5", "weno7", "weno9"))
+def test_walls_refuse_wide_momentum_stencils(scheme):
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="momentum_advection"):
+        _model(grid, z, momentum_advection=scheme)
 
 
 def test_walls_refuse_step_entry_tke_shear():

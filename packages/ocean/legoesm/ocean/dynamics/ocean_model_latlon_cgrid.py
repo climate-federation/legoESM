@@ -4205,6 +4205,12 @@ class LatLonCGridOceanModel:
                 f"depth-limited face walls: tracer_advection={self.config.tracer_advection!r} "
                 "reconstructs a face from water behind the walls; use 'tvd', 'superbee', "
                 "'upwind' or 'centered'.")
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and self.config.momentum_advection not in ("vector_invariant", "flux_form")):
+            raise ValueError(
+                f"depth-limited face walls: momentum_advection={self.config.momentum_advection!r} "
+                "reconstructs from the current behind the walls; use 'vector_invariant' or "
+                "'flux_form'.")
         _vm_walls = getattr(self.config.physics, "vertical_mixing", None)
         if (getattr(self.grid, "face_nlev_u", None) is not None
                 and _vm_walls is not None and _vm_walls.scheme == "tke"
