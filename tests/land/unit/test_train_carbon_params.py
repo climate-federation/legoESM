@@ -493,7 +493,10 @@ def test_chunk_accumulation_equals_single_batch_with_a_cheap_forward(monkeypatch
     from legoesm.land.carbon import global_init
     from legoesm.land.carbon.config import CarbonState
 
+    largest = [5]   # places one call may see; the reference takes all five
+
     def cheap(table, overrides, **spin):
+        assert table.mat_k.shape[0] <= largest[0], "batch larger than the chunk"
         x = jnp.asarray(table.mat_k) / 300.0
         pools = {name: jnp.zeros(x.shape[0]) for name in CarbonState._fields}
         for i, value in enumerate(overrides.values()):   # every parameter, per place
@@ -517,6 +520,7 @@ def test_chunk_accumulation_equals_single_batch_with_a_cheap_forward(monkeypatch
         lambda raw: tcp.make_loss_fn(table=table, losses=losses, cover_weight=cover,
                                      **spin)(
             eqx.tree_at(lambda p: p.raw_values, params, raw)))(params.raw_values)
+    largest[0] = chunk
     value_and_grad, loss_only = tcp._make_chunked_slow(bundle, spin, chunk=chunk)
     c_loss, c_grad = value_and_grad(params)
     npt.assert_allclose(c_loss, loss, rtol=1e-12)
