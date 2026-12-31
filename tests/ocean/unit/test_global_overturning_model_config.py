@@ -212,6 +212,11 @@ class TestMPASFactory:
             make_mpas_ocean_physics(
                 global_overturning_mpas_model_config(cfg, physics=physics, K_v=3.0 * cfg.K_v).physics)
 
+    def test_a_traced_mixing_number_passes_through(self):
+        import jax
+        physics = create_forcings("mpas", None, GlobalOverturningConfig())
+        assert jax.grad(lambda k: global_overturning_mpas_model_config(physics=physics, K_v=k).K_v)(1e-5) == 1.0
+
     def test_base_leaves_other_fields_at_mpas_default(self):
         from legoesm.ocean.mpas_config import MPASOceanConfig
         mc = global_overturning_mpas_model_config(GlobalOverturningConfig())

@@ -48,6 +48,7 @@ References:
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from dataclasses import dataclass
@@ -414,11 +415,13 @@ def global_overturning_mpas_model_config(
         gm_redi_cfg = create_gm_redi_config(config)
 
     # The numbers of the constant mixing travel as A_v/K_v below; MPAS refuses a
-    # second copy in the physics config.  A copy with OTHER numbers stays, and is refused.
-    mixing = {k: overrides.get(k, getattr(config, k)) for k in ("A_v", "K_v")}
+    # second copy in the physics config.  A copy with OTHER numbers stays, and is refused;
+    # so does one with a traced number on either side, whose value cannot be compared here.
     vm = getattr(physics, "vertical_mixing", None)
     if vm is not None and vm.scheme == "constant" and all(
-            getattr(vm.constant, k) == v for k, v in mixing.items()):
+            not isinstance(own, jax.core.Tracer) and not isinstance(copy, jax.core.Tracer) and own == copy
+            for own, copy in ((overrides.get(k, getattr(config, k)), getattr(vm.constant, k))
+                              for k in ("A_v", "K_v"))):
         default = type(vm.constant)()
         physics = physics._replace(vertical_mixing=vm._replace(
             constant=vm.constant._replace(A_v=default.A_v, K_v=default.K_v)))
