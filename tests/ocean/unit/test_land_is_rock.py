@@ -5,6 +5,8 @@ as water.  The guard is one whole model step from the same state, once with that
 and once with the coordinate of a bathymetry without depth on land: the wet cells must be
 equal bit for bit, whichever operator is switched on.
 """
+import copy
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -152,10 +154,21 @@ def test_compiled_loop_over_steps(case, primed):
         model = LatLonCGridOceanModel(grid, z, cfg)
         if primed:
             model.prime_step_caches(state)
-        first = jax.jit(lambda s: model._step_impl(s, DT))(state)        # the carry of the loop
+        # The arrays of the coordinate are arguments.  As constants they give the compiler two
+        # programs, one per coordinate, which round the sea level differently (1e-16 m).
+        arrays = [c and dict(h_partial=c.h_partial, is_active=c.is_active)
+                  for c in (model.z_coord, model._rock_coord)]
+
+        def step(s, arrays):
+            m = copy.copy(model)
+            m.z_coord, m._rock_coord = (
+                c and c._replace(**a) for c, a in zip((model.z_coord, model._rock_coord), arrays))
+            return m._step_impl(s, DT)
+
+        first = jax.jit(step)(state, arrays)        # the carry of the loop
         assert (model._rock_coord is not None) == primed
-        return jax.jit(lambda s: jax.lax.scan(
-            lambda c, _: (model._step_impl(c, DT), None), s, None, length=3)[0])(first)
+        return jax.jit(lambda s, a: jax.lax.scan(
+            lambda c, _: (step(c, a), None), s, None, length=3)[0])(first, arrays)
 
     assert_same_water(run(filled), run(rock), points)
 
@@ -169,9 +182,9 @@ def test_values_in_the_rock_change_nothing():
 
 
 def test_heat_salt_and_volume_stay_with_depth_on_land():
-    """in - out - d(storage) = 0 without forcing, global fixer off."""
+    """in - out - d(storage) = 0 without forcing, global fixer off, friction heat off."""
     grid, filled, _, state, points = ocean()
-    model = LatLonCGridOceanModel(grid, filled, config(**CASES["both"]))
+    model = LatLonCGridOceanModel(grid, filled, config(**CASES["both"], frictional_heating=False))
     new = model.step(model.step(state, DT), DT)
 
     def content(s):
