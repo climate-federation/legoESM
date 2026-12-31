@@ -545,92 +545,25 @@ def ppm_to_u_points(
     """
     from legoesm.core.operators_fv import ppm_edge_values, ppm_limit
 
-    n_lat, n_lon, nlev = f.shape
+    n_lon = f.shape[1]
 
-    # Pad longitude with halo=2 (periodic)
-    f_pad = jnp.concatenate([f[:, -2:, :], f, f[:, :2, :]], axis=1)
-    # f_pad shape: (n_lat, n_lon+4, nlev)
+    # Periodic halo: with three cells in the west and two in the east every cell
+    # beside a face 0..n_lon-1 gets both its edges from the 4th-order formula.
+    f_pad = jnp.concatenate([f[:, -3:, :], f, f[:, :2, :]], axis=1)
+    # q_hat[k]: edge between padded cells k and k+1, kept between the two (as in
+    # ppm_to_v_points), so that no face value leaves the range of its neighbours.
+    left, right = f_pad[:, :-1, :], f_pad[:, 1:, :]
+    q_hat = jnp.clip(ppm_edge_values(f_pad), jnp.minimum(left, right), jnp.maximum(left, right))
 
-    # PPM edge values along longitude (axis=-2 must be the reconstruction dir)
-    # Rearrange to (n_lat, n_lon+4, nlev) → axis=-2 is already longitude ✓
-    # But ppm_edge_values operates on axis=-2 with shape (..., M, K)
-    # We need (nlev, n_lat, n_lon+4) then compute along axis=-2=n_lon+4... no.
-    # Actually ppm_edge_values needs shape (..., M, K) where M=n_lon+4 is the
-    # direction. Our shape is (n_lat, n_lon+4, nlev): axis=-2=n_lon+4 ✓!
-    q_hat = ppm_edge_values(f_pad)  # (n_lat, n_lon+3, nlev)
+    # Edges of padded cell k+1 at index k; Colella-Woodward limiter.
+    a_L, a_R = ppm_limit(f_pad[:, 1:-1, :], q_hat[:, :-1, :], q_hat[:, 1:, :])
 
-    # Left/right edge values for each cell
-    a_L = q_hat[:, :-1, :]   # (n_lat, n_lon+2, nlev)
-    a_R = q_hat[:, 1:, :]    # (n_lat, n_lon+2, nlev)
-    q_c = f_pad[:, 1:-1, :]  # (n_lat, n_lon+2, nlev) — cell averages
+    # Face j lies between cell j-1 (padded j+2) and cell j (padded j+3): the right
+    # edge of cell j-1 for flow to the east, the left edge of cell j to the west.
+    f_face = jnp.where(mass_flux_u[:, :n_lon, :] > 0,
+                       a_R[:, 1:n_lon + 1, :], a_L[:, 2:n_lon + 2, :])
 
-    # Colella-Woodward limiter
-    a_L, a_R = ppm_limit(q_c, a_L, a_R)
-
-    # At face j (between cell j-1 and cell j):
-    # - positive flow → use right edge of cell j-1 = a_R[j-1] (in padded coords: a_R[j])
-    # - negative flow → use left edge of cell j = a_L[j] (in padded coords: a_L[j+1])
-    # Interior faces in original coords: j=0..n_lon (n_lon+1 faces, wrapping)
-    # In padded+reconstructed coords: j=0..n_lon maps to a_R[1..n_lon+1], a_L[2..n_lon+2]
-    q_R_left = a_R[:, 1:n_lon + 2, :]   # (n_lat, n_lon+1, nlev)
-    q_L_right = a_L[:, 2:n_lon + 3, :]  # (n_lat, n_lon+1, nlev)
-
-    # But we have n_lon+2 elements in a_R/a_L. Let me recheck...
-    # a_R shape = (n_lat, n_lon+2, nlev). Indices 0..n_lon+1.
-    # For n_lon+1 faces (including periodic wrap):
-    # Face j=0..n_lon: use a_R[1:n_lon+2] and a_L[2:n_lon+3]...
-    # But a_L only has n_lon+2 elements (indices 0..n_lon+1), so a_L[2:n_lon+3]
-    # would exceed bounds for large n_lon. Let me fix:
-    # Face j in original (0-indexed, j=0..n_lon):
-    #   Left cell = (j-1) mod n_lon → in padded: index j+1 (halo offset)
-    #   Right cell = j → in padded: index j+2
-    # a_R for left cell: a_R[j+1-1] = a_R[j] (right edge of padded cell j+1, but...)
-
-    # Actually simpler: after PPM on (n_lat, n_lon+4, nlev), we get n_lon+3 edges.
-    # Remove the outermost edges (fully in halo): keep inner n_lon+1 edges.
-    # These correspond to faces 0..n_lon in the original grid.
-    q_hat[:, 1:-1, :]  # (n_lat, n_lon+1, nlev) — interior edges
-
-    # For each edge, the left cell's right-edge is the edge value approached from left,
-    # and the right cell's left-edge is approached from right.
-    # With monotone limiting, the upwind face value is:
-    #   positive flow → right-edge of left cell
-    #   negative flow → left-edge of right cell
-
-    # Re-derive from the limited a_L, a_R:
-    # a_L[i], a_R[i] are left/right edges of the i-th cell in the padded array.
-    # Padded cells: 0(halo), 1(halo), 2..n_lon+1(real), n_lon+2(halo), n_lon+3(halo)
-    # Real cells in padded: indices 2..n_lon+1
-    # Faces between real cells: face j (0-indexed) is between real cell j and j+1
-    #   = between padded cells j+2 and j+3
-    #   Left cell right edge = a_R[j+2-1] = a_R[j+1]... no, a_R[k] is right edge of
-    #   padded cell k. So right edge of padded cell j+2 = a_R[j+2].
-    #   But wait: a_R has shape (n_lon+2) — indices 0..n_lon+1.
-    #   Padded cells from which a_L/a_R are computed: cells 1..(n_lon+2) in f_pad
-    #   (from q_c = f_pad[:, 1:-1, :] which is cells 1..n_lon+2, i.e. n_lon+2 cells)
-    #   So a_L[k], a_R[k] for k=0..n_lon+1 correspond to padded cells 1..n_lon+2.
-    #   Real data cells in padded: 2..n_lon+1 → a_L/a_R indices 1..n_lon.
-    #   Face j between real cells j and j+1:
-    #     = between a_L/a_R indices j+1 and j+2
-    #     → left cell right edge = a_R[j+1]
-    #     → right cell left edge = a_L[j+2]
-    #   For j=0..n_lon-1: a_R[1..n_lon] and a_L[2..n_lon+1]
-    #   For periodic face j=n_lon (=face 0): same as face 0.
-
-    # Upwind selection for n_lon interior faces + 1 periodic wrap:
-    q_R_left = a_R[:, 1:n_lon + 1, :]    # (n_lat, n_lon, nlev) — right edge of left cell
-    q_L_right = a_L[:, 2:n_lon + 2, :]   # (n_lat, n_lon, nlev) — left edge of right cell
-
-    mf = mass_flux_u[:, :n_lon, :]  # interior n_lon faces
-    f_face = jnp.where(mf > 0, q_R_left, q_L_right)
-
-    # Monotonicity clamp (local bounds of adjacent cells)
-    f_left = jnp.roll(f, 1, axis=1)  # cell to left of face
-    f_right = f                       # cell to right of face
-    f_face = jnp.clip(f_face, jnp.minimum(f_left, f_right),
-                       jnp.maximum(f_left, f_right))
-
-    # Periodic wrap: face n_lon = face 0
+    # Periodic wrap
     return jnp.concatenate([f_face, f_face[:, 0:1, :]], axis=1)
 
 
