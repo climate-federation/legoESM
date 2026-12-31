@@ -131,12 +131,17 @@ def static_predictors(lat, lon, pft, n_pft):
                             jnp.sin(lon)[:, None], jnp.cos(lon)[:, None], jax.nn.one_hot(pft, n_pft)), axis=1)
 
 
-def climate_predictors(warmth, rain, vegetated):
-    """(column, 6), standardised over the ``vegetated`` ones: mean, lowest and highest monthly temperature, mean and lowest monthly
-    rain (as logarithms), and the share of months above 5 deg C.  Air temperature [K] and rain [mm/day]: (year, month, column)."""
+def climate_numbers(warmth, rain):
+    """(column, 6): mean, lowest and highest monthly temperature, mean and lowest monthly rain (as logarithms), and the share of
+    months above 5 deg C.  Air temperature [K] and rain [mm/day]: (year, month, column)."""
     season, wet = warmth.mean(0), rain.mean(0)
-    x = np.stack([season.mean(0), season.min(0), season.max(0), np.log(wet.mean(0) + LEAST_RAIN), np.log(wet.min(0) + LEAST_RAIN),
-                  (warmth > constants.T_freeze + LEAST_WARMTH).mean((0, 1))], axis=1)
+    return np.stack([season.mean(0), season.min(0), season.max(0), np.log(wet.mean(0) + LEAST_RAIN), np.log(wet.min(0) + LEAST_RAIN),
+                     (warmth > constants.T_freeze + LEAST_WARMTH).mean((0, 1))], axis=1)
+
+
+def climate_predictors(warmth, rain, vegetated):
+    """:func:`climate_numbers`, standardised over the ``vegetated`` columns."""
+    x = climate_numbers(warmth, rain)
     return (x - x[vegetated].mean(0)) / x[vegetated].std(0)
 
 

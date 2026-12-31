@@ -54,9 +54,11 @@ def test_true_factors_are_found_and_hold_at_places_left_out():
     observed = {k: np.asarray(v) for k, v in S.stocks(*table, history, CarbonConfig()).items()}
     out = np.arange(len(kind)) % 10 == 3
     area = np.ones(len(kind))
-    fit, log = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, n_type=17, updates=800)
+    fit, log, networks = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, n_type=17, updates=800)
     assert log[-1] < .02 * log[0]
     assert len(fit) == 3
+    for f, again in zip(fit, S.factors(*networks, predictors, 17), strict=True):                 # what main keeps for other grids
+        np.testing.assert_array_equal(f, again)
     for f in fit:
         np.testing.assert_allclose(f[:, 0], 1.)
     before, after = (S.score(S.stocks(*f, history, CarbonConfig()), observed, area, out) for f in ((jnp.ones_like(fit[0]),) * 3, fit))
