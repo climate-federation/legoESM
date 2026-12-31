@@ -91,7 +91,7 @@ def _main_step(st, forcing, sst, salinity, cfg, scheme, sf=None, loop=runner.mai
                ice_state=st, atm_ice=forcing, sst_K=sst,
                ocn_u=jnp.zeros(SHAPE), ocn_v=jnp.zeros(SHAPE),
                ice_config=cfg, dt=DT, grid=create_synthetic_tripole(*SHAPE),
-               state=SimpleNamespace(S=SimpleNamespace(data=s3d)),
+               state=SimpleNamespace(S=SimpleNamespace(data=s3d), land_mask=SimpleNamespace(data=jnp.ones(SHAPE))),
                sf=_sf() if sf is None else sf,
                z_coord=SimpleNamespace(dz_ref=np.array([DZ])),
                _ice_freeze_scheme=scheme)
