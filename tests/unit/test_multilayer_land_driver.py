@@ -1248,6 +1248,7 @@ def test_clm5_soil_water_reaches_the_land_tile(monkeypatch):
     soil, film = on["cfg"].hydraulics, on["cfg"].thermal.supercooled
     assert soil.retention_curve == "clapp_hornberger" and soil.theta_sat.shape[0] == 3 and soil.theta_sat[0, 0] > 0.8
     np.testing.assert_allclose(film.theta_sat, soil.theta_sat * np.array([[1.0], [0.5], [0.0]]))
+    assert (on["cfg"].thermal.freeze_curve_width_K, off["cfg"].thermal.freeze_curve_width_K) == (0.05, 0.5)
     wilting, enough = plant_water_limits(on["params"], on["cfg"])
     assert wilting.shape == enough.shape == soil.theta_sat.shape and float(wilting[0, 0]) < float(wilting[0, -1])
 

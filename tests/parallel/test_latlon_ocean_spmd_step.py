@@ -12,7 +12,7 @@ ppermute reconstruction), the replicated-stacked grid indexed by
 ``zero_polar_lat_ends`` (new ``make_latlon_band_wall_pad_body`` /
 ``zero_polar_lat_ends_band_spmd``, 11/11 bit-identity parity tests in
 ``test_latlon_spmd_halo.py``).  The crash path (nested-jit traced ``fold``) is
-fixed via ``_step_body`` (un-jitted step inside the shard_map).
+fixed via ``ocean_step_body`` (un-jitted step inside the shard_map).
 
 ROOT CAUSE (RESOLVED 2026-06-16, this gate now a HARD PASS): the lat-lon C-grid
 operators were almost all already SPMD-wired (curl_vertex, h_vtx min-rule,

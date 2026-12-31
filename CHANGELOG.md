@@ -53,6 +53,16 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **ORCA1 production ocean card: vertical flow at the steps of the sea floor as in NEMO (#3429).**
+  `orca1_faithful_card.sbatch` sets the new option `--zad-bottom-face-mask nemo_faithful` of
+  `run_omip_core2.py` (tripole with `--vertical-momentum-scheme nemo_advective`). A velocity face that
+  ends on a step keeps the vertical flow of the deeper neighbour; the library default `min_rule` sets it
+  to zero and so takes kinetic energy out there. The effect is small: 0.009 mW/m2 in the
+  mean of 30 days, about 0.1 % of the wind work. In a 30-day pair (one January, step 450 s, the card has 150 s)
+  kinetic energy, transports, surface temperature and mixed layer change by about 0.1 % or less, the
+  largest current of the month by 4 % (1.70 to 1.76 m/s). On the last day the loss fell only by 40 to
+  45 %, not to zero as expected before the runs: the rest comes from the Hollingsworth form of the
+  kinetic energy, which stays. The library default and all other cards stay as they are.
 - **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
   `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
   without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
@@ -104,6 +114,13 @@ All notable changes to legoESM. Format roughly follows
   mask of the state. Results of `run_omip.py --grid latlon` with a bathymetry file and of the OceanBench set-up
   change along the coasts; the tripole production card does not (none of its land carries a depth).
 
+- **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
+  compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
+  the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now
+  one device and several give the same run. The functional (differentiable) coupled step had the same gap; it
+  now refuses `freeze_floor` and every `outer_integrator` but `"forward_euler"`, which it ignored without a word.
+  Changed results: `run_omip.py --grid latlon` with JRA55 forcing on one device
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`). No switch back.
 - **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
   `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
   a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
