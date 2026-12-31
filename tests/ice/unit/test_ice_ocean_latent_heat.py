@@ -8,10 +8,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.core.field import Field
 from legoesm.ice import SeaIceConfig, SeaIceState, init_dynamic_ice_state, step_sea_ice
-from legoesm.ice.config import BrineConfig
+from legoesm.ice.config import BrineConfig, MeltPondConfig, SnowConfig
 from legoesm.ice.sea_ice import _build_response
 from legoesm.ocean.freshwater import FreshwaterForcing
 from legoesm.ocean.state import OceanSurfaceForcing
@@ -116,3 +117,47 @@ def test_response_without_diagnostics_has_the_same_sign(h_old, h_new, paid):
     r = _build_response(_full(h_new), _full(cfg.T_freeze_ocean), _full(1.), z, z, _air(), cfg, 1.0, h_old=_full(h_old),
                         conc_old=_full(float(h_old > 0)), ocean_sst=_full(cfg.T_freeze_ocean), dt=DT)
     np.testing.assert_allclose(r.ocean_heat_extraction * DT, -paid * cfg.rho_ice * cfg.L_f, rtol=1e-12)
+
+
+def _still_air(cfg):
+    """An atmosphere that gives the ice at the freezing point no heat (no wind, no gradient)."""
+    from legoesm.thermo import saturation_mixing_ratio_ice
+    T = cfg.T_freeze_ocean
+    return _air(T, 0.0, constants.sigma_sb * T ** 4)._replace(
+        q_lowest=saturation_mixing_ratio_ice(_full(T), _full(1e5)))
+
+
+def _still_step(ncat, h, cover=0.5, h_snow=0.0, pond=0.0, sst_above=0.0, **kw):
+    cfg = SeaIceConfig(n_categories=ncat, itd_remap="lipscomb2001", brine=BrineConfig(enabled=True),
+                       core2_precipitation_closure=True, **kw)
+    st = init_dynamic_ice_state(SHAPE + (5,) if ncat == 5 else SHAPE, n_categories=ncat, T_ice_init=cfg.T_freeze_ocean)
+    put = lambda f, v: f.replace(data=f.data.at[..., 1].set(v) if ncat == 5 else jnp.full_like(f.data, v))
+    st = st._replace(h_ice=put(st.h_ice, h), concentration=put(st.concentration, cover), h_snow=put(st.h_snow, h_snow),
+                     pond_area=put(st.pond_area, 0.2 * (pond > 0)), pond_depth=put(st.pond_depth, pond))
+    new, resp = step_sea_ice(st, _still_air(cfg), _full(cfg.T_freeze_ocean + sst_above), _full(0.), _full(0.),
+                             cfg, 0.0, DT)
+    return cfg, _solid(new, cfg) - _solid(st, cfg), resp, new
+
+
+def _assert_ocean_pays(cfg, solid, resp):
+    """No heat from the air: what the ocean loses is ``-L_f`` times the new solid water."""
+    np.testing.assert_allclose((resp.shflx + resp.lhflx), 0.0, atol=1e-9)
+    np.testing.assert_allclose(resp.ocean_heat_extraction * DT / cfg.L_f, -solid, atol=1e-9)
+
+
+SNOW = SnowConfig(enabled=True, flooding=True)
+
+
+@pytest.mark.parametrize("ncat", [1, 5])
+def test_sea_water_that_freezes_in_flooded_snow_gives_its_heat_to_the_ocean(ncat):
+    cfg, solid, resp, _ = _still_step(ncat, h=0.8, h_snow=0.6, snow=SNOW)
+    assert np.all(solid > 1.0)
+    np.testing.assert_allclose(resp.freshwater_flux * DT, -solid, atol=1e-9)
+    _assert_ocean_pays(cfg, solid, resp)
+
+
+@pytest.mark.parametrize("ncat", [1, 5])
+def test_pond_water_that_refreezes_gives_its_heat_to_the_ocean(ncat):
+    cfg, solid, resp, _ = _still_step(ncat, h=1.0, pond=0.1, ponds=MeltPondConfig(enabled=True))
+    assert np.all(solid > 1.0)
+    _assert_ocean_pays(cfg, solid, resp)
