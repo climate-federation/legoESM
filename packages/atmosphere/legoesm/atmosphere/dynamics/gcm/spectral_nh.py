@@ -50,8 +50,8 @@ Time integration: split-explicit RK3.
     n = 28; #2823).
     ``outer_integrator`` (#2823):
     "ssp_rk3" (default) adds the slow tendency once per stage, before its
-    substeps.  KNOWN FIRST-ORDER ERROR: the stage blends damp sound and a
-    with centred theta, a balanced 20 m/s flow gains 0.013 W/m^2 more in one
+    substeps. KNOWN FIRST-ORDER ERROR: the stage blends damp sound. With
+    centred theta, a balanced 20 m/s flow gains 0.013 W/m^2 more in one
     step of 5 s than with the stage-held columns (no energy fixer in this core).
     This signed energy-gain comparison belongs to centred theta. The default
     upwind3 loses energy in the first step; transport_3516_plan.md registers
