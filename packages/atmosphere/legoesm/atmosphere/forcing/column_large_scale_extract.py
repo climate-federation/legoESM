@@ -575,8 +575,10 @@ def _duo_grid_and_mesh(n: int):
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import build_duo_column_mesh
     from legoesm.grids.factory import create_fv3_duo_grid
 
-    bundle = create_fv3_duo_grid(n)
-    return bundle, build_duo_column_mesh(bundle.ctx_np, bundle.n, bundle.ng)
+    # Concrete even when the first call is inside a jit: the arrays are cached.
+    with jax.ensure_compile_time_eval():
+        bundle = create_fv3_duo_grid(n)
+        return bundle, build_duo_column_mesh(bundle.ctx_np, bundle.n, bundle.ng)
 
 
 def extract_column_forcing_duo_columns(
@@ -634,6 +636,7 @@ def extract_column_forcing_duo_columns(
         col_index = tuple(int(c) for c in np.unravel_index(int(col_index[0]), faces))
     elif len(col_index) != 3:
         raise ValueError(f"duo column col_index must be (cell,) or (face, i, j); got {col_index!r}.")
+    np.ravel_multi_index(col_index, faces)            # raises out of range (JAX would clamp)
 
     def _divergence(u3d, v3d, g):
         _, divergence = horizontal_deformation_divergence(u3d, v3d, g)

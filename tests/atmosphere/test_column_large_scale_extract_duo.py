@@ -111,6 +111,22 @@ def test_extraction_gives_the_analytic_advection_and_geostrophic_wind(place):
     np.testing.assert_allclose(geo.v_geo, 500.0 * w["fx"][cell] / f_c, atol=0.1 * size)
 
 
+def test_first_call_inside_jit_and_out_of_range_indices():
+    w = _world(10)                                    # a size no other test cached
+    mesh, sigma = w["mesh"], create_sigma_coordinate(NLEV)
+    x = jnp.ones((mesh.nCells, NLEV))
+
+    def run(T, col_index=(7,)):
+        return extract_column_forcing(
+            T=T, q_v=0.01 * x, u=x, v=x, p_s=constants.p_ref * x[:, 0], grid=mesh,
+            sigma_coord=sigma, lat_rad=0.5, col_index=col_index).theta_adv
+
+    np.testing.assert_allclose(jax.jit(run)(280.0 * x), run(280.0 * x), atol=1e-15)
+    for bad in ((6, 0, 0), (0, 10, 0), (600,)):
+        with pytest.raises(ValueError):
+            run(280.0 * x, col_index=bad)
+
+
 def test_other_column_meshes_are_refused():
     w = _world(12)
     mesh = w["mesh"]
