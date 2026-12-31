@@ -24,6 +24,26 @@ Host glue, not part of the oracle (declared departures):
 * ``Km``/``Kh`` diagnostics: MYJ's interface coefficients times its own
   layer depth (``EXCH_H``), averaged to full levels; ``Kh_iface`` exports
   the interface values.  ``h_pbl`` is MYJ's PBLH.
+* **Column energy closure (KNOWN DIFFERENCE).** WRF's MYJ returns no heat for
+  the kinetic energy it takes from the wind, and mixes theta_e, so its column
+  does not close. Here: (1) the heat diffusion mixes dry static energy
+  (``MYJConfig.heat_mixing``; ``"wrf_theta_e"`` is WRF's form); (2) that
+  kinetic energy returns as heat in the layer that lost it; (3) the booked
+  ``shflx`` is the flux the implicit surface term really gave the air; (4)
+  what is then left of enthalpy + turbulent energy against that flux (the
+  change of turbulent energy, and MYJ's ``rho dz`` differing from the host's
+  ``dp/g``) is spread over the turbulent layer (by mass where the whole column
+  is at the floor).
+  Size of (1), 642 synthetic columns, 16 levels, 600 s, same input state: the
+  lowest level's temperature tendency differs from WRF's by up to 0.17 K/h
+  (convective), any level by up to 0.29 K/h (neutral), under 1e-3 K/h stable;
+  in energy WRF's form misses up to 32 W/m2 of one convective column.
+  Turbulent energy is ``tke`` at each layer's lower interface times half the
+  mass of each adjacent layer (lowest slot: half the lowest layer); what the
+  scheme's floor adds is part of its change, so heat pays for it.  Only the
+  scheme changes ``tke`` between steps (the core does not advect it).  The
+  budget closes across steps only if the caller carries ``tke``; on
+  hydrostatic columns (``c_pd dT dp/g``).
 """
 
 from __future__ import annotations
@@ -32,9 +52,14 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics._shared import half_to_full, half_to_iface_zero_ends
+from legoesm.atmosphere.physics._shared import (
+    column_energy_fixer_heating,
+    half_to_full,
+    half_to_iface_zero_ends,
+    ke_dissipation_heating,
+)
 from legoesm.atmosphere.physics.turbulence.config import TKEConfig
-from legoesm.atmosphere.physics.turbulence.myj_wrf import myjpbl_column
+from legoesm.atmosphere.physics.turbulence.myj_wrf import TKE_FLOOR_J_KG, myjpbl_column
 from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     latent_enthalpy_correction,
@@ -46,6 +71,9 @@ from legoesm.atmosphere.physics.turbulence.surface_layer import (
 # Exchange coefficient [m/s] used where the lowest-level wind or u* is exactly zero, so
 # prescribed surface fluxes still enter MYJ (vote Z12).
 _AK_CALM_M_S = 1e-3
+# Added to the weight (tke - floor)^2 [J2/kg2] of the closure heat, so a column
+# wholly at the floor shares it by mass instead of dividing by zero.
+_CLOSURE_WEIGHT_MIN = 1e-6
 
 __physics_contract__ = {
     "summary": (
@@ -66,9 +94,10 @@ __physics_contract__ = {
     "sign_convention": (
         "z up; level index -1 is the surface (arrays top-down, as every "
         "lane); shflx, lhflx positive UPWARD, entering as MYJ's implicit "
-        "surface exchange (a source), so the column budget is NOT closed."
+        "surface exchange (a source; shflx is what the air received).  Column: enthalpy + kinetic + turbulent "
+        "+ latent energy changes by shflx + lhflx (module docstring)."
     ),
-    "conserves": ["none"],
+    "conserves": ["energy"],
     "differentiable": True,
     "reference": "Janjic (2002) NCEP Office Note 437; WRF v4.8.0 phys/module_bl_myjpbl.F",
     "idealized_test": (
@@ -142,10 +171,27 @@ def tke_turbulence(
     lhflx = lhflx + charged_latent_heat(config.surface.bulk_scheme, T_sfc) * (evap_applied - sflx_q)
     kh_iface = f(out.exch_h)                                # top-down interior interfaces
     km_iface = f(out.exch_m)
+    du_dt, dv_dt = f(out.rublten), f(out.rvblten)
+    tke_new = f(out.tke)
+    # column energy closure (module docstring)
+    mass = (p_half[:, 1:] - p_half[:, :-1]) / constants.g
+    mass_slot = 0.5 * (mass + jnp.concatenate([mass[:, 1:], jnp.zeros_like(mass[:, :1])], axis=1))
+    dT_myj = f(out.rthblten) * exner
+    # MYJ's surface term is implicit: the air received the input heat flux less
+    # rho AKHS times the lowest level's temperature change.  Book that one.
+    heat_applied = (constants.c_pd * (sflx_T - rho1 * ak * dT_myj[:, -1] * dt))
+    shflx = heat_applied - latent_enthalpy_correction(lhflx, evap_applied, config.surface)
+    residual = (constants.c_pd * jnp.sum(mass * dT_myj, axis=1)
+                + jnp.sum(mass_slot * (tke_new - tke), axis=1) / dt
+                - heat_applied)
+    above = jnp.concatenate([jnp.full_like(tke_new[:, :1], TKE_FLOOR_J_KG), tke_new[:, :-1]], axis=1)
+    weight = (0.5 * (above + tke_new) - TKE_FLOOR_J_KG) ** 2 + _CLOSURE_WEIGHT_MIN
+    dT_dt = (dT_myj + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)
+             + column_energy_fixer_heating(residual, mass, weight))
     output = TurbulenceOutput(
-        du_dt=f(out.rublten),
-        dv_dt=f(out.rvblten),
-        dT_dt=f(out.rthblten) * exner,
+        du_dt=du_dt,
+        dv_dt=dv_dt,
+        dT_dt=dT_dt,
         dq_v_dt=dq_v_dt,
         Km=half_to_full(km_iface),
         Kh=half_to_full(kh_iface),
@@ -155,4 +201,4 @@ def tke_turbulence(
         h_pbl=out.pblh,
         Kh_iface=half_to_iface_zero_ends(kh_iface),
     )
-    return output, f(out.tke)
+    return output, tke_new

@@ -134,6 +134,8 @@ _EPSGH = 1.0e-9
 _EQOL2_FLOOR = 1.0e-12   # [s^-2] turbulent-branch (q/L)^2 floor, fp32 overflow guard (vote X2)
 # --- host scheme constants (WRF share/module_model_constants.F) ---
 _EPSQ2 = 0.2
+# the turbulent energy q2/2 where the scheme holds it at its floor [J/kg]
+TKE_FLOOR_J_KG = 0.5 * _EPSQ2
 _PQ0 = 379.90516
 _A2 = 17.2693882
 _A3 = 273.16
@@ -202,9 +204,15 @@ class MYJConfig(NamedTuple):
     width_dth_K: float = 1.0e-5        # THE layer difference at the inversion test
     width_snow_kg_m2: float = 0.01     # snow water equivalent, scale 1 kg/m^2
     width_sice: float = 0.01           # sea-ice fraction, scale 1
+    # what the heat diffusion mixes: "dry_static_energy" (conserves the column's
+    # enthalpy) or "wrf_theta_e" (WRF's form, which does not)
+    heat_mixing: str = "dry_static_energy"
 
 
-ORACLE_HARD = MYJConfig(*([0.0] * len(MYJConfig._fields)))
+_HEAT_MIXING = ("dry_static_energy", "wrf_theta_e")
+
+ORACLE_HARD = MYJConfig(heat_mixing="wrf_theta_e",
+                        **{n: 0.0 for n in MYJConfig._fields if n.startswith("width_")})
 
 
 def _sh(w):
@@ -571,6 +579,8 @@ def myjpbl_column(dt, ht, dz, pmid, pint, th, t, exner, qv, qcw, qci, u, v, tke,
                   qsfc, xland, snow, sice, cfg: MYJConfig = MYJConfig()):
     """One MYJPBL call on one column (STEPBL = 1, LOWLYR = 1); level inputs
     bottom-up, ``pint`` has L+1 interfaces (surface first)."""
+    if cfg.heat_mixing not in _HEAT_MIXING:
+        raise ValueError(f"Unknown MYJConfig.heat_mixing variant {cfg.heat_mixing!r}; known: {_HEAT_MIXING}")
     L = dz.shape[0]
     rdt = 1. / dt
     f = lambda x: x[::-1]                                   # bottom-up <-> MYJ K
@@ -613,12 +623,27 @@ def myjpbl_column(dt, ht, dz, pmid, pint, th, t, exner, qv, qcw, qci, u, v, tke,
     qsfc = jnp.where(seamask < 0.5, qsfc_land, qsfc_sea)
     qz0 = (1. - seamask) * qsfc + seamask * qz0
     zero = jnp.zeros_like(thz0)
-    sz0 = jnp.stack([thz0, qz0, zero, zero])
+    # Mixed heat quantity.  WRF mixes theta_e, whose column diffusion makes or
+    # loses enthalpy (the Exner function varies with height).  The default mixes
+    # s/c_pd = T_l + g z/c_pd instead.  Stability and buoyancy (MIXLEN, PRODQ2)
+    # stay WRF's, on theta_e: on a hydrostatic column ds = c_pd Exner dtheta, so
+    # the local flux has the same sign and vanishes on the same adiabat; only
+    # the flux divergence changes.  The surface value keeps the lane's flux at
+    # the input state: s0 - s1 = Exner1 (THZ0 - THE1).
+    exk = f(exner)
+    heat, heat_z0 = thek, thz0
+    if cfg.heat_mixing == "dry_static_energy":
+        gz = _C.g / _CP * 0.5 * (z[:L] + z[1:])
+        heat = thek * exk + gz
+        heat_z0 = heat[L - 1] + exk[L - 1] * (thz0 - thek[L - 1])
+    sz0 = jnp.stack([heat_z0, qz0, zero, zero])
     clow = jnp.stack([jnp.ones_like(thz0), jnp.asarray(chklowq, thz0.dtype), zero, zero])
     cts = jnp.stack([ct_out, zero, zero, zero])
-    species = jnp.stack([thek, qk, f(qcw), f(qci)])
+    species = jnp.stack([heat, qk, f(qcw), f(qci)])
     sp = vdifh(dt, lpbl, sz0, akhs_dens, clow, cts, species, akhk, z, rhok)
-    thek2, qk2, qcwk2, qcik2 = sp[0], sp[1], sp[2], sp[3]
+    heat2, qk2, qcwk2, qcik2 = sp[0], sp[1], sp[2], sp[3]
+    thek2 = (thek + (heat2 - heat) / exk if cfg.heat_mixing == "dry_static_energy"
+             else heat2)
     cwmk2 = qcwk2 + qcik2
     thnew = f(thek2) + f(cwmk2) * _ELOCP * ape
     rthblten = (thnew - th) * rdt

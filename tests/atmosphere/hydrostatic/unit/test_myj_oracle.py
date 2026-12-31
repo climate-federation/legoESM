@@ -150,7 +150,8 @@ def test_smooth_default_close_and_differentiable(fx):
     in every column, and agrees with central differences."""
     for s in (1, 3):
         hard = _run(fx, s)._asdict()
-        soft = _run(fx, s, MYJConfig())._asdict()
+        # widths only: the oracle's heat mixing (the default mixes another quantity)
+        soft = _run(fx, s, MYJConfig(heat_mixing="wrf_theta_e"))._asdict()
         for k in hard:
             if k == "mixht":
                 continue
