@@ -86,6 +86,7 @@ def test_units_signs_and_borrowed_years(runs):
         assert ds.rhPools.shape == (48, 3, 4, 8)
     with read("oceanCoverFrac") as ds:
         np.testing.assert_allclose(ds.oceanCoverFrac.values[0], 1 - LAND)
+        assert "whole cell" in ds.attrs["area"] and "no land south of 60 S" in ds.oceanCoverFrac.comment
     with read("landCoverFrac") as ds:                                                                                 # S1 keeps the plants of 1700
         np.testing.assert_allclose(ds.landCoverFrac.values, np.where(LAND > 0, 1700 / 17000 * LAND, np.nan) * np.ones((4, 17, 1, 1)), rtol=1e-6)
         assert tuple(ds.pft.values) == tuple(CLM5_PFT_NAMES)
