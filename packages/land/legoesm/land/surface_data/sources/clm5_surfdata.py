@@ -40,6 +40,7 @@ import numpy as np
 
 
 _N_CFT_78PFTS = 64                       # crops of the 78-PFT files, rainfed and irrigated in turn
+_N_VEG_TYPES = (17, 79)                  # lsmpft of the files with 16 and with 78 PFTs
 
 
 class CLM5SurfdataConfig(NamedTuple):
@@ -191,6 +192,12 @@ def read_clm5_cover_veg(
         # Tripwire: gated cover must be bounded by 100*landfrac (fires if gating regresses).
         assert_cover_within_landfrac(f_land, f_lake, f_glacier, landfrac)
 
+        # Types in CLM's own order, or the rows below would get other plants.
+        for axis, first in (("natpft", 0), ("cft", nat_pft.shape[0])):
+            if axis in ds.variables and not np.array_equal(ds[axis], first + np.arange(ds.sizes[axis])):
+                raise ValueError(f"{axis} is not in the order of CLM: {ds[axis].values}")
+        if ds[config.lai_var].shape[1] not in _N_VEG_TYPES:
+            raise ValueError(f"{config.lai_var} has {ds[config.lai_var].shape[1]} plant types, expected one of {_N_VEG_TYPES}")
         # Monthly veg (time, lsmpft, lat, lon) on lsmpft=17, or on 79 types, the first 17
         # of which are the same. Physical per-PFT values (LAI/SAI/height) -- NOT
         # fractions, so NOT gated by landfrac.

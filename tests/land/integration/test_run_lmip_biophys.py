@@ -160,6 +160,9 @@ def test_the_grid_begins_at_lon_start(tmp_path):
         np.testing.assert_allclose(ds.lon, 22.5 + 45.0 * np.arange(8), rtol=1e-6)
         assert ds.land_fraction[:, 0].max() == 0 and ds.land_fraction[:, 1:].min() > 0
         assert np.isnan(ds.T_sfc[:, :, 0]).all() and np.isfinite(ds.T_sfc[:, :, 1:]).all()
+    state = max((tmp_path / "out").glob("restart_*.npz"))
+    with pytest.raises(SystemExit, match="begins at 22.5 degrees east, this run's at 0.0"):
+        _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "other", restart_from=str(state))
     shifted, plain = mod.make_grid("latlon", 4, 22.5), mod.make_grid("latlon", 4)
     np.testing.assert_allclose(shifted.area, plain.area, rtol=1e-6)
     with pytest.raises(ValueError, match="lon_start"):
@@ -1244,7 +1247,8 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
 def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
     forest cleared at New Year, harvest, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the
-    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one."""
+    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one.
+    ``land_lat_min`` leaves out the land south of it in the same way."""
     import netCDF4
     import xarray as xr
     mod = _load_driver()
@@ -1267,7 +1271,7 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
             return tapes, ds["land_fraction"].values.ravel() > 0, max(out.glob("restart_*.npz"))
 
-    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
+    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from="", south=-90.0):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
@@ -1275,7 +1279,7 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
             f"land_use_change.harvest_file={tmp_path / 'wood.nc'}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
-            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}", f"land_lat_min={south}",
             "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
             f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
         assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
@@ -1293,6 +1297,12 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
         np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
         np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
     assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
+
+    north, kept_land, _ = run("north", 0.0, south=0.0)
+    np.testing.assert_array_equal(kept_land, land & (lat > 0))
+    for k in names:
+        assert np.all(np.isnan(north[k][:, ~kept_land])), k
+        np.testing.assert_allclose(north[k][:, kept_land], tapes[k][:, kept_land], rtol=1e-11, err_msg=k)
 
     # Both started as programs of their own: pytest builds the grid in double precision, the driver by itself in single.
     kept = lambda: len(list((tmp_path / "cache").glob("columns_190[23]_*.npz")))

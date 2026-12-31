@@ -130,6 +130,15 @@ def test_regridder_refuses_fields_it_does_not_remap(tmp_path):
         mod.main(_argv(src, tmp_path))
 
 
+def test_regridder_refuses_a_grid_that_begins_elsewhere(tmp_path):
+    import json
+    mod = _load("scripts/data/regrid_land_ic.py", "regrid_land_ic")
+    src = _source(tmp_path, stamp={"retention_curve": "x"}, extra={"metadata_json": np.array(json.dumps(
+        {"grid_type": "latlon", "resolution": 4, "lon_start": 22.5}))})
+    with pytest.raises(SystemExit, match="begins at 22.5 degrees east"):
+        mod.main(_argv(src, tmp_path))
+
+
 def test_regridder_needs_the_hydraulics_of_an_unstamped_source(tmp_path):
     mod = _load("scripts/data/regrid_land_ic.py", "regrid_land_ic")
     with pytest.raises(SystemExit, match="records no soil hydraulics"):
