@@ -607,7 +607,8 @@ class SeaIceConfig(NamedTuple):
     #    RETURNED to the ocean (extraction -L_f*rho_i*dV/dt), so the ocean
     #    cools at most to Tf and a supercooled cell (zqfr > 0) freezes back
     #    to Tf (frazil).  Needs q_open_top + ocean_dz_top_m from the
-    #    caller (step_sea_ice kwargs); the OMIP driver passes them.
+    #    caller (step_sea_ice kwargs); run_omip.py and run_omip_core2.py pass
+    #    them.  All thermodynamics (slab, legacy dynamic, new physics).
     lead_freeze_source: str = "ice_skin"
     # Ocean-to-ice basal sensible heat flux (new-physics path only):
     #  * "constant" (default, unchanged): ocean_heat_transfer_coeff*max(SST-Tf,0).
