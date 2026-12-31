@@ -265,3 +265,14 @@ def test_the_upwind_energy_rate_is_what_the_update_does():
 
 def test_the_default_is_upwind3():
     assert nh.SpectralNHConfig().theta_vertical_transport == "upwind3"
+
+
+def test_uniform_levels_rounded_in_float32_are_accepted():
+    core = probe.Spectral(argparse.Namespace(
+        size=10, nlev=300, u0=20.0, ic="rest", noise=0.0, set=[]))
+    z = jnp.linspace(10_000.0, 0.0, 301, dtype=jnp.float32)
+    dz = z[:-1] - z[1:]
+    assert float(jnp.ptp(dz)) > 1e-5 * float(dz.max())     # rounding alone
+    nh.SpectralCompressibleEulerModel(
+        core.grid, core.hc._replace(dz=dz), core.tm,
+        core.model.config._replace(theta_vertical_transport="upwind3"))

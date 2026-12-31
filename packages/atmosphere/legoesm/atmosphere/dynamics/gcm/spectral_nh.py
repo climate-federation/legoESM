@@ -1482,6 +1482,13 @@ def _pin_stage_terrain(slow_tendency_fn, phis_hat):
     return pinned
 
 
+def _uniform(dz) -> bool:
+    """Equal thicknesses up to the rounding of the interface heights (a
+    difference of two heights near the lid keeps their absolute error)."""
+    dz = np.asarray(dz)
+    return np.ptp(dz) <= max(1e-5 * dz.max(), 4.0 * np.finfo(dz.dtype).eps * dz.sum())
+
+
 class SpectralCompressibleEulerModel:
     """Spectral non-hydrostatic compressible Euler model.
 
@@ -1525,8 +1532,7 @@ class SpectralCompressibleEulerModel:
         # numpy, not jnp: captured concrete levels stay concrete under an outer
         # jit; levels passed in as traced arguments cannot be checked: refused
         if (self.config.theta_vertical_transport == "upwind3"
-                and (isinstance(dz, jax.core.Tracer)
-                     or np.ptp(np.asarray(dz)) > 1e-5 * np.max(np.asarray(dz)))):
+                and (isinstance(dz, jax.core.Tracer) or not _uniform(dz))):
             raise ValueError(
                 "spectral NH: theta_vertical_transport='upwind3' needs uniform "
                 "levels known at construction (its interface values would "
