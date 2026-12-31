@@ -167,12 +167,17 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, lead
         s, ice = run_omip._build_jra55_block_fn(model, js, 300.0)(
             state, atm, runoff, jnp.int32(0), ice0)
         h = np.asarray(compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord),
-                       dtype=np.float64)[3, 5]
-        m = [float((np.asarray(i.h_ice.data) * np.asarray(i.concentration.data))[3, 5])
+                       dtype=np.float64)
+        # whole-grid sums (area weighted, in units of the seeded column): the
+        # step's barotropic flow moves the withdrawn water to the neighbours
+        area = np.asarray(model.grid.area_T, dtype=np.float64)
+        w = area / area[3, 5]
+        total = lambda x: float((x * w).sum())
+        m = [total(np.asarray(i.h_ice.data) * np.asarray(i.concentration.data))
              * js["ice_config"].rho_ice for i in (ice0, ice)]
         rho = model.config.rho_0
-        return (m[1] - m[0], rho * h.sum(), rho * 1e-3 * (h * np.asarray(s.S.data)[3, 5]).sum(),
-                rho * constants.c_sw * (h * np.asarray(s.T.data)[3, 5]).sum(),
+        return (m[1] - m[0], rho * total(h.sum(-1)), rho * 1e-3 * total((h * np.asarray(s.S.data)).sum(-1)),
+                rho * constants.c_sw * total((h * np.asarray(s.T.data)).sum(-1)),
                 float(np.asarray(s.S.data)[3, 5].mean()))
 
     ice, water, salt, heat, S = run(True)

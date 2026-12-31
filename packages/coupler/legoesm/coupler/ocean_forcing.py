@@ -472,7 +472,7 @@ def omip_sea_ice_surface_forcing(
             if cover.ndim > ocean_sst_K.ndim:
                 cover = jnp.sum(cover, axis=-1)
 
-    # Post-step ice concentration sets the open-ocean fraction (the ONE
+    # `cover` (chosen above) sets the open-ocean fraction (the ONE
     # documented concentration time level for heat / SW / stress / evap).
     # ocean_mask defaults to None (all ocean) for flat-bottom callers;
     # land-bearing lanes thread their land mask through.  The caller's sf
