@@ -177,24 +177,35 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
-def test_single_precision_keeps_the_heat_of_the_implicit_redi_part():
-    """20 steps on MPAS in fp32: 2e-14 of the heat; 9e-11 when the solve drops ``T_lo``."""
+@pytest.mark.parametrize("ratio", [None, (1.0, 1.0, 2.0, 4.0, 8.0, 16.0)], ids=["", "long deep steps"])
+@pytest.mark.parametrize("option", [MPAS["GM/Redi implicit K33"], dict(K_v=1.0e-5)], ids=["K33", "K_v"])
+def test_single_precision_keeps_heat_and_salt_of_the_implicit_solves(option, ratio):
+    """20 steps on MPAS in fp32.  A solve that drops ``T_lo`` loses 9e-11 of the heat; an
+    account of the longer deep steps without it, 3e-8 (K33) and 2e-7 (K_v)."""
     set_policy(PrecisionPolicy.fp32())
-    model, state, z, area, cfg = _mpas(MPAS["GM/Redi implicit K33"])
-    wet = np.asarray(state.land_mask.data) > 0.5
-    T = np.linspace(12.0, 2.0, 6) + np.random.default_rng(0).uniform(-2.0, 2.0, (wet.size, 1))
-    s = s0 = state._replace(T=state.T.replace(
-        data=jnp.asarray(np.where(wet[:, None], T, 0.0), state.T.data.dtype)))
+    build, state, z, area, cfg = _mpas(dict(tracer_dt_level_ratio=ratio, **option))
+    wet, rng = np.asarray(state.land_mask.data) > 0.5, np.random.default_rng(0)
 
-    def heat(s):
-        eta, H, T, T_lo = (np.asarray(q.data, float) for q in (s.eta, s.H_bathy, s.T, s.T_lo))
-        h = compute_layer_thickness(eta, H, z, min_water_column_m=cfg.min_water_column_m)
-        return float(np.sum(np.asarray(area * wet, float)[:, None] * np.asarray(h) * (T + T_lo)))
-    step = jax.jit(model(z).step, static_argnums=1)
+    def water(field, top, bottom, spread):
+        q = np.linspace(top, bottom, 6) + rng.uniform(-spread, spread, (wet.size, 1))
+        return field.replace(data=jnp.asarray(np.where(wet[:, None], q, 0.0), field.data.dtype))
+    model = build(z)
+    s = s0 = model.seed_accel_sink(state._replace(
+        T=water(state.T, 12.0, 2.0, 2.0), S=water(state.S, 34.0, 35.5, 0.3)))
+    step = jax.jit(lambda s: model.step(s, DT))
     for _ in range(20):
-        s = step(s, DT)
+        s = step(s)
     assert s.T.data.dtype == jnp.float32 and float(jnp.abs(s.T.data - s0.T.data).max()) > 1e-3
-    assert abs(heat(s) - heat(s0)) < 1e-12 * heat(s0)
+
+    def content(s, x):
+        eta, H, q, lo = (np.asarray(getattr(s, f).data, float) for f in ("eta", "H_bathy", x, x + "_lo"))
+        h = compute_layer_thickness(eta, H, z, min_water_column_m=cfg.min_water_column_m)
+        return float(np.sum(np.asarray(area * wet, float)[:, None] * np.asarray(h) * (q + lo)))
+    for x, account in (("T", s.accel_heat), ("S", s.accel_salt)):
+        booked = 0.0 if ratio is None else float(
+            np.sum(np.asarray(area * wet, float) * np.asarray(account.data, float)))
+        assert ratio is None or abs(booked) > 1e-7 * content(s0, x)      # the longer steps do something
+        assert abs(content(s, x) - content(s0, x) - booked) < 1e-11 * content(s0, x), x
 
 
 @pytest.mark.parametrize("floor, slot", [(False, False), (True, False), (True, True)],

@@ -1011,28 +1011,30 @@ class MPASOceanModel(IntegrationMixin):
         # preserved via ``jnp.where`` so GM/Redi (which follows) sees smooth
         # coastline values.
         def solve_column(T, S, T_lo, S_lo, K, dz, dz_half):
-            """Implicit exchange in the column: tracers, remainders, energy it raises."""
+            """Implicit exchange in the column: tracers, remainders, what was added
+            before rounding, energy it raises."""
             # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
             # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
             rows = dz if r_tr is None else dz / r_tr
             if T_lo is None:
                 T1, S1 = implicit_vertical_diffusion_ocean_pair(T, S, K, rows, dz_half, dt)
+                dT, dS = T1 - T, S1 - S
             else:
-                (T1, T_lo), (S1, S_lo) = (tracer_remainder.add(
-                    q, implicit_vertical_change(q, K, rows, dz_half, dt), lo)
-                    for q, lo in ((T, T_lo), (S, S_lo)))
+                dT, dS = (implicit_vertical_change(q, K, rows, dz_half, dt) for q in (T, S))
+                T1, T_lo = tracer_remainder.add(T, dT, T_lo)
+                S1, S_lo = tracer_remainder.add(S, dS, S_lo)
             work = 0.0
             if config.frictional_heating:
                 work = potential_energy_of_mixing(
                     T, S, *(implicit_vertical_exchange(q, K, dz_half, dt) for q in (T1, S1)),
                     dz, layer_depth(dz, state.eta.data), self._eos_fn, config.rho_0, config.g)
-            return T1, S1, T_lo, S_lo, work
+            return T1, S1, T_lo, S_lo, dT, dS, work
 
         if config.implicit_vertical_mixing:
             # Zero sub-seafloor and land before solve (safe input)
             T_solve = T_new * active_3d
             S_solve = S_new * active_3d
-            T_solved, S_solved, T_lo, S_lo, _work = solve_column(
+            T_solved, S_solved, T_lo, S_lo, _dT, _dS, _work = solve_column(
                 T_solve, S_solve, T_lo, S_lo, K_v_cell, dz_cell, dz_half_cell)
             mixing_work = mixing_work + _work
             # Restore: use solved values on active cells, keep land-fill
@@ -1041,8 +1043,8 @@ class MPASOceanModel(IntegrationMixin):
                 # The dt solve conserves sum dz*T on a closed column, so
                 # the row-scaled solve's whole content change is the
                 # acceleration's own.
-                acc_T = acc_T + _extra(T_solved - T_solve, dz_cell)
-                acc_S = acc_S + _extra(S_solved - S_solve, dz_cell)
+                acc_T = acc_T + _extra(_dT, dz_cell)
+                acc_S = acc_S + _extra(_dS, dz_cell)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -1076,12 +1078,12 @@ class MPASOceanModel(IntegrationMixin):
                 # diffusion; here that solve (2a) comes first: splitting error O(dt).
                 _wet = active_3d > 0.5
                 _T0, _S0 = T_new * active_3d, S_new * active_3d
-                _T1, _S1, T_lo, S_lo, _work = solve_column(
+                _T1, _S1, T_lo, S_lo, _dT, _dS, _work = solve_column(
                     _T0, _S0, T_lo, S_lo, _k33[0], dz_cell, dz_half_cell)
                 mixing_work = mixing_work + _work
                 if r_tr is not None:
-                    acc_T = acc_T + _extra(_T1 - _T0, dz_cell)
-                    acc_S = acc_S + _extra(_S1 - _S0, dz_cell)
+                    acc_T = acc_T + _extra(_dT, dz_cell)
+                    acc_S = acc_S + _extra(_dS, dz_cell)
                 T_new = jnp.where(_wet, _T1, T_new)
                 S_new = jnp.where(_wet, _S1, S_new)
 
