@@ -791,8 +791,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None, rock=None):
     bad = D - E > roundoff
     if bad.any():
         raise ValueError(
-            f"{int(bad.sum())} land column(s) hold less water than the Richards "
-            "step's dry floor in every layer; lifting them would create water. "
+            f"{int(bad.sum())} land column(s) hold less water in all their layers "
+            "together than the Richards step's dry floor; lifting them would create water. "
             f"Largest shortfall {1e3 * float((D - E)[bad].max()):.3g} mm.")
     take = np.minimum(np.divide(D, E, out=np.zeros(ncol), where=E > 0), 1.0)
     theta = theta + need / dz - spare / dz * take[:, None]
