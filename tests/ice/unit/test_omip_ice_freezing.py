@@ -196,6 +196,7 @@ def test_no_ice_grows_on_land_and_drifts_into_the_sea(monkeypatch, scheme, loop)
     mass = np.asarray(_ice_mass(st, cfg)) * area
     on_sea, on_land = mass[sea].sum(), mass[~sea].sum()
     assert on_sea > 0 and on_land == 0
+    assert (np.ptp((mass / area)[sea]) > 1e-3) == drifts              # else the same growth everywhere
     np.testing.assert_allclose(on_sea, given, rtol=1e-9)
 
 

@@ -117,21 +117,26 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
         m = cfg.rho_ice * s.h_ice.data * s.concentration.data * s.S_ice.data / 1000
         return m.sum(-1) if ncat == 5 else m
 
-    def step(s, **kw):
-        return step_sea_ice(s, air, point, full(0.), full(0.), cfg, 1.0, DT, grid,
+    thaw = air._replace(lw_down=full(380.), T_lowest=full(280.), q_lowest=full(5e-3))
+
+    def step(s, air=air, sst=point, **kw):
+        return step_sea_ice(s, air, sst, full(0.), full(0.), cfg, 1.0, DT, grid,
                             ocean_freezing_temperature_K=point, **kw)
 
     def left_over(s, new, r):
         gain = solid(new) - solid(s) + (r.freshwater_flux + r.surface_mass_flux) * DT
         return float(jnp.sum(area * wet * gain) / jnp.sum(area * wet))      # kg per m2 of sea
 
-    now = st
-    for _ in range(3):
-        new, r = step(now, ocean_mask=wet)
-        assert abs(left_over(now, new, r)) < 1e-9
-        assert abs(float(jnp.sum(area * wet * (salt(new) - salt(now) + r.salt_flux * DT)) / jnp.sum(area * wet))) < 1e-9
+    now, given = st, []
+    cut = ncat * 1e-9       # kg/m2: each category drops ice thinner than 1e-12 m (``_VOL_FLOOR``)
+    for weather, sst in [(air, point)] * 3 + [(thaw, point + 3.0)] * 3:      # it grows, then it melts
+        new, r = step(now, weather, sst, ocean_mask=wet)
+        given.append(float(jnp.sum(area * wet * r.freshwater_flux)))
+        assert abs(left_over(now, new, r)) < cut
+        assert abs(float(jnp.sum(area * wet * (salt(new) - salt(now) + r.salt_flux * DT)) / jnp.sum(area * wet))) < cut
         assert np.all(np.asarray(solid(new))[~np.asarray(sea)] == 0)
         now = new
+    assert given[0] < 0 < given[-1]
     assert float(jnp.max(jnp.abs(now.concentration.data - st.concentration.data))) > 1e-3
     new, r = step(st)                                                        # without the mask
     assert abs(left_over(st, new, r)) > 1e-3 and float(jnp.max(jnp.where(sea, 0., solid(new)))) > 1e-3
