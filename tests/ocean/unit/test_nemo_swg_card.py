@@ -203,13 +203,15 @@ def _card_digest(card):
     The KPP constants ``gamma_T`` and ``gamma_S`` count to 15 digits only: they
     are computed with a cube root, whose last bit depends on the machine's maths
     library (6.327515494514709 or 6.32751549451471).
+    ``frictional_heating=False`` is left out as in test_nemo_vortex_card.
     """
     import hashlib
     import re
 
     handle = hashlib.sha256()
     handle.update(re.sub(r"(?<=\bgamma_[TS]=)\d+\.\d+", lambda m: f"{float(m[0]):.15g}",
-                         repr(card.recipe.model_config)).encode())
+                         repr(card.recipe.model_config).replace(
+                             ", frictional_heating=False", "")).encode())
     state = card.recipe.initial_state
     for name in ("T", "S", "u", "v", "eta", "uu_b", "vv_b", "land_mask",
                  "u_mask", "v_mask"):
@@ -245,12 +247,17 @@ def test_parameterisation_keeps_shipped_card_digest_byte_identical(card):
     # this card: 20 wind-driven steps give the same bits as at that commit, and
     # the digest without the configuration is unchanged.  That pin,
     # fe1af39bae2bbbc0, is the old digest with gamma = 6.32751549451471.
-    # 2026-12-30: frictional_heating=False joined the printed configuration
-    # (before: 5a8f24014abca03f); no other field moved.
     cfg = card.recipe.model_config
     assert cfg.nemo_qsr_stage3_kmm_source_association is True
     assert cfg.vmix_eos_use_config_rho0 is True
-    assert _card_digest(card) == "e6f5df671d47acdc"
+    # #3489: the conserving tracer_combine default changes the printed config
+    # only. SWE RK3 does not read it; restoring the old field must reproduce
+    # main's complete digest, including every initial-state/geometry byte.
+    assert cfg.outer_integrator == "swe_rk3"
+    old_card = card._replace(recipe=card.recipe._replace(
+        model_config=cfg._replace(tracer_combine="concentration")))
+    assert _card_digest(old_card) == "5a8f24014abca03f"
+    assert _card_digest(card) == "cc9382714812aed1"
 
     def digest_with_gamma(gamma):
         mixing = cfg.physics.vertical_mixing

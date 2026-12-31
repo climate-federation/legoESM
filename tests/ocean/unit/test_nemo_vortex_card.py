@@ -651,20 +651,25 @@ _CERTIFIED_CARD_DIGESTS_GRADGATE = {        # gradient-gate tip d678430f3
 # GYRE resolves vertical_mixing.scheme = "tke"); the non-config part of the
 # digest is identical.
 _CERTIFIED_CARD_DIGESTS = {
+    # Re-pinned 2026-12-31 (#3489): tracer_combine is "thickness_weighted" by
+    # default.  These cards do not read it: with "concentration" put back the
+    # digests are main's of that day (fab8baa16f), ff2aebbeb659f9b7,
+    # 83d9a33fac84d8c5 and 7cb0254dd829a0f9.  Those were red on main since two
+    # defaults had moved (d89df6243c, 35eee3aec8; 20 steps are bit-identical
+    # with the old values, #2969).
     # Main's NamedTuple field order: the config re-printed in e3fd562b8's order
     # gives that lane's pins (6e62ad9e2f13da2b, fe969dad638d27b6, 7a4559a730c1079d).
-    "GYRE-zco": "2efa6ac0692b7ff4",
+    "GYRE-zco": "e1e4b14593067323",
     # LOCK/OVERFLOW re-pinned for the appended lateral_viscosity_file_coastal
     # field (default "four_cell"); with that field dropped from the repr they
     # reproduce the previous pins 3f8ec523690fbe51 / a1fd1ae1b93dab73 exactly.
-    # GYRE-zco is red on main too and is left as main has it.
     # Re-pinned for the five appended fields (store_tracer_budget from the
     # tracer-budget port; momentum_face_mask, coriolis_time_scheme,
     # coriolis_baroclinic_operator, open_boundary_smooth_width from the Pacific
     # zoom port; all default off); with those five dropped from the repr the
     # digests reproduce 8f0f10523a1d4641 / be68a39f58cc44ee exactly.
-    "LOCK_EXCHANGE-zco": "0eb2610fb3b1e024",
-    "OVERFLOW-zps": "0c58d034b5258a46",
+    "LOCK_EXCHANGE-zco": "114df61b41e8bc58",
+    "OVERFLOW-zps": "db32ca94ebf99210",
 }
 
 
@@ -704,7 +709,10 @@ def _card_digest(card):
     """
     import hashlib
     handle = hashlib.sha256()
-    handle.update(repr(card.recipe.model_config).encode())
+    # frictional_heating=False is how these cards ran before the field existed; any
+    # other value stays in the digest.
+    handle.update(repr(card.recipe.model_config).replace(
+        ", frictional_heating=False", "").encode())
     state = card.recipe.initial_state
     for name in ("T", "S", "u", "v", "eta", "uu_b", "vv_b", "land_mask",
                  "u_mask", "v_mask"):

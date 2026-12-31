@@ -44,6 +44,7 @@ def _air(T_air=250.0, wind=8.0, lw_down=180.0):
 
 LANES = {   # the three code paths of the lead term
     "slab": dict(),
+    "dynamic": dict(dynamics="free_drift"),
     "dynamic, 5 categories": dict(n_categories=5),
     "new physics": dict(brine=BrineConfig(enabled=True)),
     "new physics, 5 categories": dict(brine=BrineConfig(enabled=True), n_categories=5,
@@ -72,6 +73,12 @@ def _solid(state, cfg):
     return np.asarray(m.sum(-1) if m.ndim > len(SHAPE) else m)
 
 
+def _cover(state):
+    """Cover of the cell by ice of all categories."""
+    c = np.asarray(state.concentration.data)
+    return c.sum(-1) if c.ndim > len(SHAPE) else c
+
+
 def _step(state, cfg, sst):
     extra = dict(q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0) if cfg.lead_freeze_source == "nemo_qlead" else {}
     return step_sea_ice(state, _air(), _full(sst), _full(0.), _full(0.), cfg, 1.0, DT, **extra)
@@ -92,21 +99,154 @@ def test_water_that_freezes_in_a_lead_gives_its_heat_to_the_ocean(lane, cover):
                                -cfg.L_f * lead, rtol=1e-10)
 
 
-@pytest.mark.parametrize("lane", ["slab", "new physics"])
-def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
+@pytest.mark.parametrize("source", ["nemo_qlead", "ice_skin"])
+@pytest.mark.parametrize("lane", ["slab", "dynamic, 5 categories", "new physics", "new physics, 5 categories"])
+def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane, source):
     """The forced-ocean driver: ``q_net * dt`` of the ocean plus ``-L_f`` times the new ice is
     the heat the air took over the open water, no more."""
     from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
     cfg, st = _case(lane, 0.0)
     z = _full(0.)
-    new, fw, sf = omip_sea_ice_surface_forcing(
+    cfg = cfg._replace(lead_freeze_source=source)
+    kw = dict(
         ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean),
         open_ocean_sf=OceanSurfaceForcing(sw_down=z, q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
-        open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT)
-    ice, cover = _solid(new, cfg), np.asarray(new.concentration.data)
+        open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT,
+        q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
+    from legoesm.ice import uses_new_physics
+    if source == "nemo_qlead" and uses_new_physics(cfg):
+        with pytest.raises(ValueError, match="snow reservoir"):
+            omip_sea_ice_surface_forcing(**kw)
+        return
+    new, fw, sf = omip_sea_ice_surface_forcing(**kw)
+    ice = _solid(new, cfg) - _solid(st, cfg)
+    cover = _cover(st) if source == "nemo_qlead" else _cover(new)
     assert np.all(ice > 0.1)
-    np.testing.assert_allclose(sf.q_net * DT - cfg.L_f * ice, (1.0 - cover) * Q_OPEN * DT, rtol=1e-9)
-    np.testing.assert_allclose(fw.ice_fw * DT, -ice, rtol=1e-10)
+    heat_residual = sf.q_net * DT - cfg.L_f * ice - (1.0 - cover) * Q_OPEN * DT
+    water_residual = fw.ice_fw * DT + ice
+    # Local exchange only: no ocean integrator or global budget fixer participates.
+    eps = np.finfo(np.float64).eps
+    np.testing.assert_allclose(heat_residual, 0.0, atol=64 * eps * abs(Q_OPEN) * DT)
+    np.testing.assert_allclose(water_residual, 0.0, atol=64 * eps * np.max(ice))
+    print(f"{lane}, {source}: heat residual {np.max(np.abs(heat_residual)):.17g} J/m2; "
+          f"water residual {np.max(np.abs(water_residual)):.17g} kg/m2; "
+          f"ocean heat {np.asarray(sf.q_net).flat[0]:.17g} W/m2; "
+          f"solid gain {ice.flat[0]:.17g} kg/m2")
+
+
+@pytest.mark.parametrize("lane", ["dynamic, 5 categories", "new physics, 5 categories"])
+def test_omip_open_water_is_what_all_categories_leave(lane):
+    """Ice in two categories: sunlight and evaporation of the open water count with one minus
+    the cover of both (#3521; the driver stopped with a shape error)."""
+    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    cfg, st = _case(lane, 0.3)
+    thick = lambda f, v: f.replace(data=f.data.at[..., 3].set(v))
+    st = st._replace(h_ice=thick(st.h_ice, 3.0), concentration=thick(st.concentration, 0.2))
+    z = _full(0.)
+    new, fw, sf = omip_sea_ice_surface_forcing(
+        ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean + 1.0),
+        open_ocean_sf=OceanSurfaceForcing(sw_down=_full(100.), q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
+        open_ocean_fw=FreshwaterForcing(precip=z, evap=_full(1e-5), runoff=z, ice_fw=z), dt=DT)
+    cover = _cover(new)
+    assert np.all((cover > 0.45) & (cover < 0.6)) and np.all(np.asarray(new.concentration.data).max(-1) < 0.4)
+    np.testing.assert_allclose(sf.sw_down, 100.0 * (1.0 - cover), rtol=1e-12)
+    np.testing.assert_allclose(fw.evap, 1e-5 * (1.0 - cover), rtol=1e-12)
+
+
+@pytest.mark.parametrize("source", ["nemo_qlead", "ice_skin"])
+@pytest.mark.parametrize("lane", ["dynamic, 5 categories", "new physics, 5 categories"])
+def test_omip_partial_multicategory_heat_and_water_budget(lane, source):
+    """Two occupied categories, no atmospheric ice heat: ocean + solid storage
+    changes only by the heat lost over open water. No global fixer is involved."""
+    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.ice import uses_new_physics
+    cfg, st = _case(lane, 0.3)
+    cfg = cfg._replace(lead_freeze_source=source)
+    st = st._replace(
+        h_ice=st.h_ice.replace(data=st.h_ice.data.at[..., 3].set(3.0)),
+        concentration=st.concentration.replace(data=st.concentration.data.at[..., 3].set(0.2)))
+    z = _full(0.)
+    kw = dict(ice_state=st, ice_config=cfg, atm=_still_air(cfg),
+              ocean_sst_K=_full(cfg.T_freeze_ocean), U_min=0.0,
+              open_ocean_sf=OceanSurfaceForcing(sw_down=z, q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
+              open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT,
+              q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
+    if source == "nemo_qlead" and uses_new_physics(cfg):
+        with pytest.raises(ValueError, match="snow reservoir"):
+            omip_sea_ice_surface_forcing(**kw)
+        return
+    new, fw, sf = omip_sea_ice_surface_forcing(**kw)
+    gain = _solid(new, cfg) - _solid(st, cfg)
+    cover = _cover(st) if source == "nemo_qlead" else _cover(new)
+    heat_residual = sf.q_net * DT - cfg.L_f * gain - (1.0 - cover) * Q_OPEN * DT
+    water_residual = fw.ice_fw * DT + gain
+    eps = np.finfo(np.float64).eps
+    storage = np.max(_solid(st, cfg))
+    np.testing.assert_allclose(heat_residual, 0.0, atol=64 * eps * cfg.L_f * storage)
+    np.testing.assert_allclose(water_residual, 0.0, atol=64 * eps * storage)
+    print(f"{lane}, {source}, partial cover: heat residual {np.max(np.abs(heat_residual)):.17g} J/m2; "
+          f"water residual {np.max(np.abs(water_residual)):.17g} kg/m2")
+
+
+@pytest.mark.parametrize("diagnostic", ["cell", "categories", "missing"])
+def test_omip_lead_cover_accepts_thermodynamics_or_pre_step_categories(monkeypatch, diagnostic):
+    """The legacy thermo diagnostic is cell-shaped today; category-shaped and
+    absent diagnostics must use the same total pre-thermo cover, not the new ice."""
+    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    from legoesm.ice import sea_ice
+    cfg, st = _case("dynamic, 5 categories", 0.5)
+    cfg = cfg._replace(lead_freeze_source="nemo_qlead")
+    step = sea_ice.step_sea_ice
+
+    def diagnosed(*args, **kwargs):
+        new, resp = step(*args, **kwargs)
+        if diagnostic != "cell":
+            resp = resp._replace(ice_concentration_thermo=(
+                st.concentration.data if diagnostic == "categories" else None))
+        return new, resp
+
+    monkeypatch.setattr(sea_ice, "step_sea_ice", diagnosed)
+    z = _full(0.)
+    new, _, sf = omip_sea_ice_surface_forcing(
+        ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean),
+        open_ocean_sf=OceanSurfaceForcing(sw_down=_full(100.), q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
+        open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT,
+        q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
+    assert np.all(_cover(new) > _cover(st))  # discriminates pre- from post-step cover
+    np.testing.assert_array_equal(sf.sw_down, 100.0 * (1.0 - _cover(st)))
+
+
+@pytest.mark.parametrize("lane, source", [("slab", "ice_skin"), ("slab", "nemo_qlead"),
+                                         ("dynamic", "ice_skin"), ("dynamic", "nemo_qlead"),
+                                         ("new physics", "ice_skin")])
+def test_omip_one_category_is_bitwise_unchanged(monkeypatch, lane, source):
+    """Main has no reduction for one category: bypassing the helper must give
+    identical state and every forcing channel, bit for bit."""
+    import hashlib
+
+    import jax
+    from legoesm.coupler import ocean_forcing
+    cfg, st = _case(lane, 0.5)
+    cfg = cfg._replace(lead_freeze_source=source)
+    z = _full(0.)
+    kw = dict(ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean),
+              open_ocean_sf=OceanSurfaceForcing(sw_down=_full(100.), q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
+              open_ocean_fw=FreshwaterForcing(precip=z, evap=_full(1e-5), runoff=z, ice_fw=z), dt=DT,
+              q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
+    result = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
+    assert type(result[0]) is type(st)  # a dynamic carrier must not silently take the slab path
+    monkeypatch.setattr(ocean_forcing, "_cell_ice_cover", lambda cover, ndim: cover, raising=False)
+    reference = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
+    digest = hashlib.sha256()
+    for value, baseline in zip(jax.tree_util.tree_leaves(result), jax.tree_util.tree_leaves(reference), strict=True):
+        value, baseline = np.asarray(value), np.asarray(baseline)
+        assert value.shape == baseline.shape and value.dtype == baseline.dtype
+        assert value.tobytes() == baseline.tobytes()
+        digest.update(str((value.shape, value.dtype)).encode())
+        digest.update(value.tobytes())
+    # The same test runs on a separate, unchanged-main production snapshot.
+    # Comparing these digests checks every output byte across the two revisions.
+    print(f"one-category {lane}, {source}: SHA256 {digest.hexdigest()}")
 
 
 @pytest.mark.parametrize("h_old, h_new, paid", [(0.0, 0.01, 0.01), (2.0, 2.001, 0.0)])

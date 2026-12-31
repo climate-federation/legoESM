@@ -183,6 +183,15 @@ def test_advective_differs_from_total():
 
 # ------------------------------------------- advective algebra (closed form)
 
+def _thickness_ratio(model, before, after):
+    """h^n / h^{n+1}: AB2 extrapolates the tracer content (#3489)."""
+    from legoesm.ocean.vertical import compute_layer_thickness
+    h = [np.asarray(compute_layer_thickness(
+        s.eta.data, s.H_bathy.data, model.z_coord,
+        min_water_column_m=model.config.min_water_column_m)) for s in (before, after)]
+    return h[0] / h[1]
+
+
 def _ab2_weights(eps):
     return 1.5 + eps, 0.5 + eps
 
@@ -193,7 +202,9 @@ def test_advective_algebra_manufactured_split():
     Construct the realized tracer increment from a model in advective mode and
     verify it equals::
 
-        T^{n+1} = T^n + a_n·ΔT_adv^n − a_p·ΔT_adv^{n-1} + 1.0·ΔT_diss^n
+        T^{n+1} = r·T^n + a_n·ΔT_adv^n − a_p·r·ΔT_adv^{n-1} + 1.0·r·ΔT_diss^n
+
+    with r = h^n/h^{n+1} (content form),
 
     by independently reconstructing the advective increment (the carried
     ``T_incr_prev`` from step n) and the weight-1.0 dissipative increment, and
@@ -227,11 +238,12 @@ def test_advective_algebra_manufactured_split():
     assert diss_incr is not None, "advective mode must return a diss increment"
     dT_diss, dS_diss, du_diss, dv_diss = diss_incr
 
-    dT_adv_1 = np.asarray(state_expl.T.data) - np.asarray(s1.T.data)
+    r = _thickness_ratio(model, s1, state_expl)
+    dT_adv_1 = np.asarray(state_expl.T.data) - r * np.asarray(s1.T.data)
     # AB2 blend with weight-1.0 dissipation (A_v=K_v=0 ⇒ implicit solve is I):
     T2_expected = (
-        np.asarray(s1.T.data) + a_n * dT_adv_1 - a_p * dT_adv_0
-        + np.asarray(dT_diss)
+        r * np.asarray(s1.T.data) + a_n * dT_adv_1 - a_p * r * dT_adv_0
+        + r * np.asarray(dT_diss)
     ) * mask3
     np.testing.assert_allclose(
         np.asarray(s2.T.data), T2_expected, rtol=0, atol=1e-12)
@@ -239,7 +251,7 @@ def test_advective_algebra_manufactured_split():
 
 def test_advective_carry_holds_only_advective_increment():
     """The carried {T,u}_incr_prev must contain ONLY the advective increment in
-    advective mode — i.e. it equals state_expl − state (diss withheld), and NOT
+    advective mode — i.e. it equals state_expl − r·state (diss withheld), and NOT
     the full increment (which would include the diss bucket)."""
     state, model = _channel(outer_integrator="ab2", ab2_scope="advective")
     s1 = model.step(state, _DT)
@@ -250,7 +262,8 @@ def test_advective_carry_holds_only_advective_increment():
     dT_diss = np.asarray(diss_incr[0])
     mask3 = np.asarray(state.land_mask.data)[..., None]
 
-    dT_adv = (np.asarray(state_expl.T.data) - np.asarray(state.T.data)) * mask3
+    r = _thickness_ratio(model, state, state_expl)
+    dT_adv = (np.asarray(state_expl.T.data) - r * np.asarray(state.T.data)) * mask3
     np.testing.assert_allclose(
         np.asarray(s1.T_incr_prev.data), dT_adv, rtol=0, atol=1e-13)
     # And the diss increment is genuinely nonzero (front + jet ⇒ diffusion).

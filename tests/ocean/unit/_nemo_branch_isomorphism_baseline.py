@@ -1180,9 +1180,9 @@ ARTIFICIAL_BRANCH_BASELINE: dict[str, BaselineEntry] = {
     ),
     "M-04": BaselineEntry(
         reason=(
-            "tra_atf_qco/dyn_atf_qco tracer_combine: 'concentration' (the default, resolved "
-            'by the certified DINO card) has no NEMO arm under key_qco and drifts heat by '
-            "+8.6e-6 vs NEMO's +3.4e-16."
+            "tra_atf_qco/dyn_atf_qco tracer_combine: 'concentration' is now selectable "
+            'only for fixed layers (#3489). The refused moving-layer form has no '
+            "NEMO arm under key_qco and drifted heat by +8.6e-6 vs NEMO's +3.4e-16."
         ),
         kind='unclassified',
     ),

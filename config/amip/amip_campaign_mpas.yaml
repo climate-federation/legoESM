@@ -123,6 +123,7 @@ convective_cloud: false
 # and/or wiring a canopy scheme onto this lane. Turn these back on together
 # with a land initial condition, never alone.
 use_multilayer_land: false
+land_soil_heat_scheme: calibrated   # no soil layers, no soil heat scheme
 mpas_land_beta_soil: false
 
 # Stomatal control on transpiration. Adversarial review caught the first pass

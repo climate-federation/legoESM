@@ -2337,6 +2337,14 @@ def _validate_number_convention(payload, tracer_names) -> None:
         )
 
 
+def _soil_organic_heat(config) -> int:
+    """What a checkpoint records of organic matter on the calibrated soil heat values, for the heat they
+    store: 0 = none (no entry), 1 = from CLM's surface file, 2 = from the surfdata file."""
+    if getattr(config, "land_soil_heat_scheme", None) != "calibrated_organic":
+        return 0
+    return 2 if config.land_soil_organic_source == "surfdata" else 1
+
+
 def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     """Land config, per-column parameters and prescribed carbon state of the
     multilayer land tile, exactly as the AMIP driver deploys it.
@@ -2516,11 +2524,15 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_soil_heat_scheme != "calibrated":
         from legoesm.land import clm_surface_map
         from legoesm.land.soil_grid import make_soil_grid
+        if config.land_soil_organic_source == "surfdata":
+            from legoesm.land.global_surface_data import organic_matter_of_surfdata
+            surface_map = {**surface_map, **organic_matter_of_surfdata(config.surfdata_path, surfdata_grid)}
         cfg = cfg._replace(thermal={
             "clm5": clm_surface_map.clm5_soil_thermal_config,
             "calibrated_organic": clm_surface_map.calibrated_organic_soil_thermal_config,
         }[config.land_soil_heat_scheme](surface_map, make_soil_grid(cfg.soil_grid).z_interface))
-    logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
+    logger.info("  land soil heat conductivity and capacity: %s (organic matter: %s)", config.land_soil_heat_scheme,
+                "none" if config.land_soil_heat_scheme == "calibrated" else config.land_soil_organic_source)
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
@@ -3550,8 +3562,8 @@ class ModelDriver:
             _firn = getattr(self.config, "land_ice_sheet_firn_density_kg_m3", None)
             if _firn is not None:
                 base["land_ice_sheet_firn"] = np.float64(_firn)
-            if getattr(self.config, "land_soil_heat_scheme", None) == "calibrated_organic":     # likewise
-                base["land_soil_organic_heat"] = np.float64(1.0)
+            if _soil_organic_heat(self.config):     # likewise
+                base["land_soil_organic_heat"] = np.float64(_soil_organic_heat(self.config))
             for _f, _v in self._land_ml_state._asdict().items():
                 # Optional fields (TgC, surface_water) may be None — np.asarray
                 # would pickle a 0-d object array into the npz and crash the
@@ -3679,7 +3691,7 @@ class ModelDriver:
         # so it never leaks into the next re-save.
         _ckpt_dz = self._carry_aux.pop("land_soil_dz", None)
         _ckpt_firn = self._carry_aux.pop("land_ice_sheet_firn", None)
-        _ckpt_organic = self._carry_aux.pop("land_soil_organic_heat", None) is not None
+        _ckpt_organic = int(self._carry_aux.pop("land_soil_organic_heat", 0))
         keys = [k for k in self._carry_aux if k.startswith("land_ml_")]
         if not keys:
             return
@@ -3695,13 +3707,15 @@ class ModelDriver:
                 "sheets changes at this restart; budgets start here.",
                 *("deep ice" if v is None else f"snow and firn of {float(v):g} kg/m3"
                   for v in (_ckpt_firn, _firn)))
-        if self._land_ml_state is not None and _ckpt_organic is not (
-                getattr(self.config, "land_soil_heat_scheme", None) == "calibrated_organic"):
+        if self._land_ml_state is not None and _ckpt_organic != _soil_organic_heat(self.config):
             logger.warning(
-                "The checkpoint's land was %swritten with land_soil_heat_scheme='calibrated_organic', "
-                "this run has %r. Soil temperatures and water are kept, so the heat stored in the soil "
-                "changes at this restart; budgets start here.",
-                "" if _ckpt_organic else "not ", getattr(self.config, "land_soil_heat_scheme", None))
+                "The checkpoint's land was written with %s, this run has land_soil_heat_scheme=%r, "
+                "land_soil_organic_source=%r. Soil temperatures and water are kept, so the heat "
+                "stored in the soil changes at this restart; budgets start here.",
+                ("another land_soil_heat_scheme than 'calibrated_organic'",
+                 "'calibrated_organic' and the organic matter of CLM's surface file",
+                 "'calibrated_organic' and the organic matter of the surfdata file")[_ckpt_organic],
+                self.config.land_soil_heat_scheme, self.config.land_soil_organic_source)
         # Pop the namespaced keys regardless of land type so a stray land_ml_*
         # (e.g. a slab run chained off a multilayer checkpoint) is never left to
         # leak forward into the next _checkpoint_carry_aux() re-save.
@@ -9675,8 +9689,8 @@ class ModelDriver:
                 if self.config.land_ice_sheet_firn_density_kg_m3 is not None:
                     _save["land_ice_sheet_firn"] = np.float64(
                         self.config.land_ice_sheet_firn_density_kg_m3)
-                if self.config.land_soil_heat_scheme == "calibrated_organic":
-                    _save["land_soil_organic_heat"] = np.float64(1.0)
+                if _soil_organic_heat(self.config):
+                    _save["land_soil_organic_heat"] = np.float64(_soil_organic_heat(self.config))
                 for _f, _v in _lm_out._asdict().items():
                     if _v is not None:
                         _save[f"land_ml_{_f}"] = np.asarray(_v)

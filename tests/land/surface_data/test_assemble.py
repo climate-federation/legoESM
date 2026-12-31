@@ -15,7 +15,8 @@ from legoesm.land.boundary_data import surface_params_at_point
 from legoesm.land.surface_data.assemble import add_organic_matter, build_v1_surfdata
 from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
-from legoesm.land.global_surface_data import get_surfdata_preset, load_global_surface_data
+from legoesm.land.global_surface_data import (
+    get_surfdata_preset, load_global_surface_data, organic_matter_of_surfdata)
 from legoesm.land.soil_grid import make_soil_grid, SoilGridConfig
 
 
@@ -117,6 +118,24 @@ def test_files_with_the_old_label_read_the_same(tmp_path):
     np.testing.assert_allclose(a.organic, 70.0, rtol=1e-5)
     assert np.isnan(b.organic).all()        # an old file has no density: none is made up from its means
     np.testing.assert_array_equal(a.sand_frac, b.sand_frac)
+    # ... for the soil's heat: on the file's own layers, nothing below them; an old or a missing file is refused
+    ours = organic_matter_of_surfdata(files[0], _ToyGrid())
+    np.testing.assert_allclose(ours["organic"][:, :-1], 70.0, rtol=1e-5)
+    assert not ours["organic"][:, -1].any() and ours["organic"].shape[1] == len(ours["organic_bottom_m"])
+    with xr.open_dataset(new) as ds:
+        np.testing.assert_allclose(ours["organic_bottom_m"][:-1], np.cumsum(ds["soil_dz"].values), rtol=1e-6)
+    with pytest.raises(ValueError, match="holds no organic_matter_kg_m3"):
+        organic_matter_of_surfdata(files[1], _ToyGrid())
+    with pytest.raises(FileNotFoundError, match="no surfdata file"):
+        organic_matter_of_surfdata(str(tmp_path / "none.nc"), _ToyGrid())
+    # ... and one that knows the soil of a cell but not its organic matter
+    gap = str(tmp_path / "gap.nc")
+    with xr.open_dataset(new) as ds:
+        ds = ds.load()
+        ds["organic_matter_kg_m3"][0, 3, 3] = np.nan
+        ds.to_netcdf(gap)
+    with pytest.raises(ValueError, match="no organic matter in 1 cells"):
+        organic_matter_of_surfdata(gap, _ToyGrid())
     # the density can be added to the old file from the soil it was made of, and only from that
     added, other = str(tmp_path / "added.nc"), str(tmp_path / "other.nc")
     add_organic_matter(files[1], soil, added)

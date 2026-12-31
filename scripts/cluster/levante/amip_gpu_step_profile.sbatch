@@ -45,7 +45,7 @@ set -uo pipefail
 : "${ROOT:=/scratch/b/b384341/amip_gpu_profile}"
 : "${DAYS:=1}"
 : "${PY:=${REPO}/.venv/bin/python}"
-: "${AMIP_SURFDATA:=/work/bb1596/b309178/diffESM/legoesm_ap/data/legoesm_surfdata_c260716.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/data/surface/legoesm_surfdata_c261231.nc}"
 : "${ERA5_IC:=/work/bb1596/b309178/diffESM/legoesm_ap_main/data/era5_ic_1979-01-01.zarr}"
 : "${LAND_IC:=/scratch/b/b384341/amip_gpu_profile/data/soil_ic_mpas6_era5T_19790101_lifted.npz}"
 export AMIP_SURFDATA ERA5_IC

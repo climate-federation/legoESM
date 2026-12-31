@@ -53,6 +53,7 @@ CASES = {
     "tke": dict(gm_redi=GM, physics=BARE._replace(vertical_mixing=VerticalMixingConfig(scheme="tke"))),
     # the other time steps, each of which takes the coordinate itself
     "ab2": dict(gm_redi=GM, outer_integrator="ab2"),
+    "ab2 advective": dict(gm_redi=GM, outer_integrator="ab2", ab2_scope="advective"),
     "leapfrog": dict(LEAPFROG, outer_integrator="leapfrog"),
     "nemo leapfrog": dict(LEAPFROG, outer_integrator="nemo_mlf", zdf_implicit_solver_evaluation="nemo_literal"),
     "staged rk3": dict(
@@ -184,10 +185,11 @@ def test_values_in_the_rock_change_nothing():
     assert_same_water(model.step(state, DT), model.step(other, DT), points)
 
 
-def test_heat_salt_and_volume_stay_with_depth_on_land():
+@pytest.mark.parametrize("case", ["both", "ab2", "ab2 advective", "leapfrog"])
+def test_heat_salt_and_volume_stay_with_depth_on_land(case):
     """in - out - d(storage) = 0 without forcing, global fixer off, friction heat off."""
     grid, filled, _, state, points = ocean()
-    model = LatLonCGridOceanModel(grid, filled, config(**CASES["both"], frictional_heating=False))
+    model = LatLonCGridOceanModel(grid, filled, config(**CASES[case], frictional_heating=False))
     new = model.step(model.step(state, DT), DT)
 
     def content(s):

@@ -1427,7 +1427,7 @@ def test_the_rk3_after_ssh_slot_round_trips(tmp_path):
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=7, time_days=2.0, grid_type="latlon")
     got, _, meta = load_run_restart(path, _base_state()[2], grid_type="latlon")
-    assert meta["format"] == 7
+    assert meta["format"] == 8
     np.testing.assert_array_equal(np.asarray(got.eta_rk3_after.data),
                                   np.asarray(carried))
 
@@ -1482,7 +1482,7 @@ def test_pending_friction_heat_round_trips_and_an_older_archive_has_none(
     path = tmp_path / "r.npz"
     save_run_restart(path, state, step=1, time_days=0.0, grid_type=ocean)
     got, _, meta = load_run_restart(path, fresh, grid_type=ocean)
-    assert meta["format"] == 7
+    assert meta["format"] == 8
     np.testing.assert_array_equal(np.asarray(got.heat_residual.data), np.asarray(pending))
     np.testing.assert_array_equal(np.asarray(got.T_lo.data), np.asarray(dropped))
     np.testing.assert_array_equal(np.asarray(got.S_lo.data), -np.asarray(dropped))
@@ -1496,11 +1496,12 @@ def test_pending_friction_heat_round_trips_and_an_older_archive_has_none(
     np.savez(current, **payload)
     with pytest.raises(ValueError, match="heat_residual"):
         load_run_restart(current, fresh, grid_type=ocean)
-    old = tmp_path / "v6.npz"
-    np.savez(old, **{**payload, "_format": np.asarray(6)})
-    got, _, meta = load_run_restart(old, fresh, grid_type=ocean)
-    assert meta["format"] == 6 and not np.any(np.asarray(got.heat_residual.data))
-    assert not np.any(np.asarray(got.T_lo.data)) and not np.any(np.asarray(got.S_lo.data))
+    for fmt in (6, 7):
+        old = tmp_path / f"v{fmt}.npz"
+        np.savez(old, **{**payload, "_format": np.asarray(fmt)})
+        got, _, meta = load_run_restart(old, fresh, grid_type=ocean)
+        assert meta["format"] == fmt and not np.any(np.asarray(got.heat_residual.data))
+        assert not np.any(np.asarray(got.T_lo.data)) and not np.any(np.asarray(got.S_lo.data))
 
 
 def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
@@ -1523,6 +1524,45 @@ def test_a_format_5_archive_loads_without_the_fixer_forcing_slot(tmp_path):
     _np.savez(old, **payload)
     got, _, meta = load_run_restart(old, _base_state()[2], grid_type="latlon")
     assert meta["format"] == 5 and got.fixer_forcing_prev is None
+
+
+@pytest.mark.parametrize("fmt", [3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("history", [(), ("T",), ("S",), ("T", "S")])
+@pytest.mark.parametrize("solver", [
+    None, "split_explicit", "implicit_cn", "rigid_lid", "implicit_unsplit",
+    "forward_euler",
+])
+def test_older_ab2_history_requires_compatible_config(tmp_path, fmt, history, solver):
+    """Old history is incompatible only with split free-surface AB2 (#3489).
+
+    Nonzero tracer carries are the planted violation; a matching config digest
+    cannot detect their changed meaning. Neither can an absent T carry hide S.
+    """
+    template = _base_state()[2]
+    path, old = tmp_path / "r.npz", tmp_path / "v6.npz"
+    state = template._replace(**{
+        f"{name}_incr_prev": getattr(template, name).replace(
+            data=0.03125 * getattr(template, name).data)
+        for name in history})
+    save_run_restart(path, state, step=1, time_days=0.0, grid_type="latlon",
+                     config_fingerprint="same")
+    with np.load(path, allow_pickle=False) as f:
+        payload = {k: f[k] for k in f.files}
+    payload["_format"] = np.asarray(fmt)
+    np.savez(old, **payload)
+    cfg = (None if solver is None else _config_for_gates({
+        "outer_integrator": "forward_euler" if solver == "forward_euler" else "ab2",
+        "barotropic": "split_explicit" if solver == "forward_euler" else solver}))
+    kw = dict(grid_type="latlon", ocean_config=cfg, config_fingerprint="same")
+    if fmt < 7 and history and solver in (None, "split_explicit", "implicit_cn"):
+        with pytest.raises(ValueError, match="AB2 tracer history") as exc:
+            load_run_restart(old, template, **kw)
+        for name in history:
+            assert f"{name}_incr_prev" in str(exc.value)
+    else:
+        got, _, _ = load_run_restart(old, template, **kw)
+        for name in ("T_incr_prev", "S_incr_prev"):
+            _assert_slot_equal(name, getattr(got, name), getattr(state, name))
 
 
 def test_a_pre_format_5_archive_still_loads_for_a_run_that_never_reads_it(

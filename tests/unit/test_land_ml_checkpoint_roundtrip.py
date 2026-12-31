@@ -320,18 +320,22 @@ def test_restart_with_other_ice_sheets_is_announced(wrote, runs, warns, caplog):
 @pytest.mark.parametrize("wrote, runs, warns", [
     ("calibrated", "calibrated", False), ("calibrated_organic", "calibrated_organic", False),
     ("calibrated", "calibrated_organic", True), ("calibrated_organic", "calibrated", True),
-    ("calibrated_organic", "clm5", True), ("clm5", "clm5", False)])
+    ("calibrated_organic", "clm5", True), ("clm5", "clm5", False),
+    ("calibrated_organic", "ours", True), ("ours", "calibrated_organic", True), ("ours", "ours", False)])
 def test_restart_with_other_organic_matter_is_announced(wrote, runs, warns, caplog):
     """The state stores temperatures; organic matter that comes or goes changes the stored heat at the restart.
     A checkpoint without the entry is one without organic matter on the calibrated minerals (#3455)."""
+    soil = lambda name: dict(  # noqa: E731     "ours" = calibrated_organic with our own map
+        land_ice_sheet_firn_density_kg_m3=None, land_soil_heat_scheme=name.replace("ours", "calibrated_organic"),
+        land_soil_organic_source="surfdata" if name == "ours" else "clm_surfdata")
     src = SimpleNamespace(
         state=SimpleNamespace(), _carry_aux={}, _land_ml_state=_state(1.0), _double_moment_step_inputs=lambda: {},
         _land_soil_dz=lambda: np.zeros(6), config=SimpleNamespace(
-            convection="none", land_ice_sheet_firn_density_kg_m3=None, land_soil_heat_scheme=wrote))
+            convection="none", **soil(wrote)))
     aux = ModelDriver._checkpoint_carry_aux(src)
-    assert ("land_soil_organic_heat" in aux) is (wrote == "calibrated_organic")   # others keep their contents
+    assert ("land_soil_organic_heat" in aux) is (wrote in ("calibrated_organic", "ours"))   # others keep their contents
     dst = SimpleNamespace(
-        config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None, land_soil_heat_scheme=runs),
+        config=SimpleNamespace(**soil(runs)),
         _check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux), _land_ml_state=_state(9.0))
     with caplog.at_level("WARNING"):
         ModelDriver._restore_land_ml_from_carry_aux(dst)

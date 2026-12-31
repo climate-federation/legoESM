@@ -15,7 +15,7 @@ export LEGOESM_REPO="$WT"
 export PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 export PYTHONPATH="$WT/packages/core:$WT/packages/atmosphere:$WT/packages/coupler:$WT/packages/ice:$WT/packages/land:$WT/packages/ocean:$WT/packages/ml:$WT/packages/tools:$WT/src"
 export AMIP_DATA=/burg-archive/glab/users/ac5006/legoESM/data/amip
-export AMIP_SURFDATA=/burg-archive/glab/users/pg2328/legoESM/data/legoesm_surfdata_c260716.nc
+export AMIP_SURFDATA=/burg-archive/glab/users/pg2328/legoESM/data/legoesm_surfdata_c261231.nc
 export CLM_SURFDATA=/burg-archive/glab/users/pg2328/legoESM/data/clm/surfdata_1.9x2.5_16pfts_CMIP6_simyr2000.nc
 export ERA5_IC=$D/in/era5_ic_1997-12-01_gproxy_L21.zarr
 export SST_FILE=$D/in/sst_${ARM}.nc SIC_FILE=$D/in/sic_decclim9100.nc

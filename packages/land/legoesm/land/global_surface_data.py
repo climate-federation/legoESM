@@ -74,7 +74,7 @@ from legoesm.grids.regridding import (
     regrid_scalar_nan_aware,
 )
 from legoesm.grids.surfdata_schema import with_organic_carbon_pct
-from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid
+from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid, make_soil_grid_custom
 
 logger = logging.getLogger(__name__)
 
@@ -552,6 +552,39 @@ def _orient_latlon_last(da, lat_dim: str, lon_dim: str):
     other = [d for d in da.dims if d not in (lat_dim, lon_dim)]
     arr = da.transpose(lat_dim, lon_dim, *other).values
     return np.asarray(arr, dtype=np.float64)
+
+
+def organic_matter_of_surfdata(path, grid) -> dict:
+    """Organic matter of our soil map on ``grid``, for
+    :func:`legoesm.land.clm_surface_map.calibrated_organic_soil_thermal_config`.
+
+    ``organic`` [kg/m3], (ncol, layer), on the file's own layers, regridded as its other fields, and
+    ``organic_bottom_m``, their lower edges [m].  The map ends at 2 m: a last layer without organic
+    matter lies below, as in CLM's file.  Where it knows no soil (ice sheets, some islands) it gives none.
+    """
+    import os
+
+    import xarray as xr
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"land_soil_organic_source='surfdata': no surfdata file {path!r}; "
+                                "scripts/data/stage_production_surfdata.sh makes production's from public downloads")
+    with xr.open_dataset(path, decode_times=False) as ds:
+        if "organic_matter_kg_m3" not in ds:
+            raise ValueError(
+                f"land_soil_organic_source='surfdata': {path} holds no organic_matter_kg_m3. Maps have it since "
+                "legoesm_surfdata_c261231.nc; scripts/data/stage_production_surfdata.sh makes that one from public downloads.")
+        gaps = int((np.isfinite(ds["sand_pct"]) & ~np.isfinite(ds["organic_matter_kg_m3"])).sum())
+        if gaps:
+            raise ValueError(f"land_soil_organic_source='surfdata': {path} has texture but no organic matter in {gaps} cells")
+        layers = make_soil_grid_custom(np.asarray(ds["soil_dz"].values, dtype=np.float64))
+    density = np.asarray(load_global_surface_data(
+        get_surfdata_preset("legoesm_surfdata")._replace(surf_path=path), grid, soil_grid=layers).organic)
+    known = np.isfinite(density)
+    logger.info("  soil organic matter: %s, %d of %d columns without soil in the map",
+                path, int((~known.any(axis=1)).sum()), density.shape[0])
+    return dict(organic=np.pad(np.where(known, density, 0.0), ((0, 0), (0, 1))),
+                organic_bottom_m=(*np.asarray(layers.z_interface)[1:].tolist(), np.inf))
 
 
 def load_global_surface_data(

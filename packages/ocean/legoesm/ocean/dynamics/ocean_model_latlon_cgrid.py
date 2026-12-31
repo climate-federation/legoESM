@@ -231,6 +231,7 @@ from legoesm.ocean.physics.lateral_mixing.mle_latlon_cgrid import (
     mle_tracer_tendency_latlon_cgrid,
 )
 from legoesm.ocean.state import (
+    TRACER_COMBINE_INTEGRATORS,
     LatLonCGridOceanConfig,
     LatLonCGridOceanState,
     constants_equal,
@@ -4487,6 +4488,24 @@ class LatLonCGridOceanModel:
                 "Krhs tracer route)")
 
     @staticmethod
+    def _check_tracer_combine_geometry(config, z_coord):
+        """Reject nonconserving combines, including per-band config overrides."""
+        if config.prescribed_flow is not None:
+            raise ValueError(
+                f'outer_integrator={config.outer_integrator!r} does not support the '
+                "prescribed_flow lever (neither _leapfrog_step nor "
+                "_nemo_mlf_step re-pins the flow after the barotropic/"
+                "implicit solves, unlike _step_impl/_ab2_step). Use "
+                "forward_euler or ab2 with prescribed_flow.")
+        if (config.tracer_combine == "concentration"
+                and not volume_is_fixed(config, z_coord)):
+            raise ValueError(
+                f"outer_integrator={config.outer_integrator!r}: tracer_combine='concentration' "
+                "does not conserve heat and salt when layers move; use "
+                "tracer_combine='thickness_weighted'. The concentration form "
+                "is valid only for fixed-thickness coordinates or a rigid lid.")
+
+    @staticmethod
     def _validate_config(
         config: LatLonCGridOceanConfig, z_coord=None,
     ) -> LatLonCGridOceanConfig:
@@ -5624,7 +5643,7 @@ class LatLonCGridOceanModel:
                 f"got {_outer_int!r}")
         # The two outer steps that have NEMO's stpmlf.F90 stage layout. Defined
         # here because the first consumer is the guard immediately below.
-        _leapfrog_family = ("leapfrog", "nemo_mlf")
+        _leapfrog_family = TRACER_COMBINE_INTEGRATORS
         # barotropic_after_reconcile (NEMO mlf_baro_corr) has a site ONLY in
         # the two leap-frog-family outer steps. Selecting it on forward_euler
         # or ab2 would silently do NOTHING -- a card asking for a
@@ -5689,13 +5708,7 @@ class LatLonCGridOceanModel:
                     "at the same 2dt weight via its OWN internal "
                     '_ab2_scope_override="advective" -- the config-level '
                     "advective/dissipative split is AB2-only).")
-            if getattr(config, "prescribed_flow", None) is not None:
-                raise ValueError(
-                    f'outer_integrator={_outer_int!r} does not support the '
-                    "prescribed_flow lever (neither _leapfrog_step nor "
-                    "_nemo_mlf_step re-pins the flow after the barotropic/"
-                    "implicit solves, unlike _step_impl/_ab2_step). Use "
-                    "forward_euler or ab2 with prescribed_flow.")
+            LatLonCGridOceanModel._check_tracer_combine_geometry(config, z_coord)
         if _outer_int == "nemo_mlf":
             # Resolved decision 4 (spec §6-4/§7 P2): a transcription that still
             # permits a non-NEMO implicit-solve divisor stops being a
@@ -6999,8 +7012,8 @@ class LatLonCGridOceanModel:
         stays at NOW.  Only the ``explicit_substep`` standard path consumes it;
         ``None`` (every other caller) seeds from the NOW state ⇒ bit-identical.
 
-        ``_diss_thickness`` (private): layer thickness by which the leap-frog
-        combine multiplies the withheld dissipative tracer increment.
+        ``_diss_thickness`` (private): layer thickness by which the AB2 and the
+        leap-frog combine multiply the withheld dissipative tracer increment.
 
         ``_ldf_state`` (private, ``nemo_mlf`` P1 single-pass transcription):
         ``(T_ldf, S_ldf, u_ldf, v_ldf)`` — the BEFORE-level (Nbb) tracers +
@@ -7440,6 +7453,18 @@ class LatLonCGridOceanModel:
             _diss_dS_incr = dt * tend.dS_diss.data
             _diss_du_incr = dt_mom * tend.du_diss.data
             _diss_dv_incr = dt_mom * tend.dv_diss.data
+            if _diss_thickness is not None:
+                # Formed at this state's thickness, stored at the caller's (the
+                # leap-frog's before pass: h_before against h_now).
+                _h_formed = compute_layer_thickness(
+                    state.eta.data, state.H_bathy.data, _zc,
+                    min_water_column_m=_cfg_b.min_water_column_m)
+                _wet_diss = _diss_thickness > 0
+                _to_stored = jnp.where(
+                    _wet_diss,
+                    _h_formed / jnp.where(_wet_diss, _diss_thickness, 1.0), 1.0)
+                _diss_dT_incr = _diss_dT_incr * _to_stored
+                _diss_dS_incr = _diss_dS_incr * _to_stored
 
         # 2. Update tracers
         state_mid = tracer_remainder.step(
@@ -10991,8 +11016,7 @@ class LatLonCGridOceanModel:
             gm_cfg = _cfg_b.gm_redi
             # The thickness the tracer increment is stored at: h_k_old * T_mid
             # below, stage 3's in the WS-RK3 lane, or the caller's for the
-            # dissipative bucket (None: the thickness at the new sea surface,
-            # where AB2 adds it).
+            # dissipative bucket (None: the thickness at the new sea surface).
             if _ab2_advective:
                 _gm_thickness = _diss_thickness
             elif getattr(_cfg_b, "tracer_time_integrator", "euler") == "rk3_ws":
@@ -17079,14 +17103,19 @@ class LatLonCGridOceanModel:
         (the barotropic gravity wave is CFL-stiff and must not be extrapolated).
         Every op is linear in the increments ⇒ differentiable.
 
-        CONSERVATION: like Veros (and like the prior AB2 scheme), this extrapolates
-        the tracer CONCENTRATION ``T``, so the area·thickness-weighted heat/salt
-        content ``Σ(T·h·area)`` is conserved EXACTLY only when the layer thickness is
-        fixed — under ``barotropic_solver="rigid_lid"`` (Veros's streamfunction rigid
-        lid; the faithful ACC config) or with ``use_conservation_fixer=True``. Under a
-        moving free surface (z*) the concentration extrapolation carries an O(Δη)
-        tracer-content drift (small: heat ~1e-7 over 200 closed-channel steps, salt at
-        round-off). The forward-Euler path conserves to machine zero regardless.
+        CONSERVATION (#3489): the extrapolated tracer quantity is the CONTENT ``h·T``
+        (Oceananigans' ``σ·c`` under z*)::
+
+            (h·T)* = h^n·T^n + (1.5+ε)·Δ(h·T)^n − (0.5+ε)·Δ(h·T)^{n-1}
+            T*     = (h·T)* / h^{n+1}
+
+        so heat and salt are conserved when the sea surface moves or water enters.
+        With a fixed thickness (``barotropic_solver="rigid_lid"``, Veros) this is the
+        extrapolation of ``T`` itself.  The thickness ``h^{n+1}`` is the barotropic
+        solve's and is not extrapolated, so a uniform tracer is not kept exactly
+        as layer thickness changes: the price of exact conservation. The measured
+        departure in a 400 m box is 5e-3 PSU at step 1 and 6e-5 PSU at step 48;
+        these are case-specific values, not bounds for other depths or time steps.
 
         K-PROFILE FIDELITY: the implicit-once solve reuses the diffusivity profiles
         returned by ``tendencies`` (from the pre-step state u^n) when the vmix scheme
@@ -17107,6 +17136,9 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
         _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
+        h_k = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
         # Explicit-only forward-Euler step (skips implicit vertical mixing AND the
         # conservation fixer) + the implicit-mixing diffusivity profiles from the
         # tendencies (pre-step state u^n where the vmix scheme surfaces them; else
@@ -17118,6 +17150,7 @@ class LatLonCGridOceanModel:
             surface_forcing=surface_forcing, sponge=sponge,
             _apply_implicit_vmix=False, grid=_grid, vertex_mask=vertex_mask,
             _return_fixer_columns=True, _tracer_row_weight=_row_weight,
+            _diss_thickness=h_k,
             t_seconds=t_seconds, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
         _tke_prog = self._tke_prognostic_active()
         _tke_old = (state.tke.data if (_tke_prog and state.tke is not None)
@@ -17146,20 +17179,30 @@ class LatLonCGridOceanModel:
             mask3 = mask3 * _zc.is_active.astype(mask3.dtype)
 
         # --- Tracers: AB2 the EXPLICIT increment ---
-        # Under ab2_scope="total" (default) ``state_expl.T - state.T`` is the
-        # FULL explicit increment (advection + lateral diffusion + GM/Redi);
-        # ``diss_incr`` is None ⇒ the algebra below is bit-identical.
+        # Under ab2_scope="total" (default) the FULL explicit content increment
+        # (advection + lateral diffusion + GM/Redi) is extrapolated;
+        # ``diss_incr`` is None, so there is no separate dissipative increment.
         # Under ab2_scope="advective" the dissipative tendencies were WITHHELD
         # from ``state_expl`` (PE + GM/Redi routed into ``diss_incr``), so
         # ``dT_n`` is the ADVECTIVE-only increment that is AB2-extrapolated, and
         # the weight-1.0 dissipative increment ``ΔT_diss`` is ADDED separately:
         #   T^{n+1} = T^n + a_n·ΔT_adv^n − a_p·ΔT_adv^{n-1} + 1.0·ΔT_diss^n
         # (Veros core/thermodynamics.py: AB2 advection, diffusion at weight 1.0).
-        dT_n = state_expl.T.data - state.T.data
-        dS_n = state_expl.S.data - state.S.data
-        dT_p = (state.T_incr_prev.data if state.T_incr_prev is not None
+        #
+        # CONTENT form: r_h = h^n/h^{n+1}.  dT_n is the explicit content increment
+        # over h^{n+1}; the carry was divided by its own new thickness, which is
+        # today's h^n, hence the factor r_h on it.  r_h == 1 at fixed thickness.
+        h_new = compute_layer_thickness(
+            state_expl.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
+        _wet = h_new > 0
+        r_h = jnp.where(_wet, h_k / jnp.where(_wet, h_new, 1.0), 1.0)
+        T_now, S_now = r_h * state.T.data, r_h * state.S.data
+        dT_n = state_expl.T.data - T_now
+        dS_n = state_expl.S.data - S_now
+        dT_p = (r_h * state.T_incr_prev.data if state.T_incr_prev is not None
                 else jnp.zeros_like(dT_n))
-        dS_p = (state.S_incr_prev.data if state.S_incr_prev is not None
+        dS_p = (r_h * state.S_incr_prev.data if state.S_incr_prev is not None
                 else jnp.zeros_like(dS_n))
         if diss_incr is not None:
             dT_diss_incr, dS_diss_incr, du_diss_incr, dv_diss_incr = diss_incr
@@ -17171,14 +17214,11 @@ class LatLonCGridOceanModel:
         # a_p·old)`` and FP addition is non-associative → ~1e-16 byte drift
         # (codex).  Kept inline.  ab2_blend is used only where the blend is a
         # STANDALONE subexpression (rigid-lid ψ, the flux-div / TKE AB2 above).
-        T_ab2 = (state.T.data + a_n * dT_n - a_p * dT_p + dT_diss_incr) * mask3
-        S_ab2 = (state.S.data + a_n * dS_n - a_p * dS_p + dS_diss_incr) * mask3
+        T_ab2 = (T_now + a_n * dT_n - a_p * dT_p + r_h * dT_diss_incr) * mask3
+        S_ab2 = (S_now + a_n * dS_n - a_p * dS_p + r_h * dS_diss_incr) * mask3
 
         # --- Momentum: AB2 the BAROCLINIC increment; keep the explicit
         #     barotropic mode (CFL-stiff, set by the barotropic solver) ---
-        h_k = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, _zc,
-            min_water_column_m=_cfg_b.min_water_column_m)
         h_u = min_cell_to_uface(h_k)
         h_v = min_cell_to_vface(h_k, _grid)
 
@@ -17384,8 +17424,7 @@ class LatLonCGridOceanModel:
                         "AB2 heat/salt fixer requires fixer_forcing_prev with "
                         "T_incr_prev; the previous external forcing cannot be "
                         "recovered from the total tracer increment.")
-                # Extrapolate physical content gains; concentration/geometry
-                # cross terms in the AB2 combine are drift, not extra forcing.
+                # Extrapolated like the tracer content above.
                 _columns = a_n * fixer_columns - a_p * _prev + _implicit_columns
                 state_ab2 = state_ab2._replace(
                     fixer_forcing_prev=jnp.moveaxis(fixer_columns, 0, -1).astype(
@@ -17410,8 +17449,8 @@ class LatLonCGridOceanModel:
         # Carry the EXPLICIT increments for the next AB2 step (NOT the
         # post-implicit-mixing increment — that is the prior scheme's bug).
         # CARRY SEMANTICS (gated): under ab2_scope="total" (default) dT_n / du_n
-        # are the FULL explicit increment (advection + dissipation) ⇒ carry is
-        # unchanged bit-identically. Under ab2_scope="advective" the dissipative
+        # are the FULL explicit increment (advection + dissipation; the tracers'
+        # as content over h^{n+1}). Under ab2_scope="advective" the dissipative
         # tendencies were withheld from state_expl, so dT_n / du_n are the
         # ADVECTIVE-only increment ⇒ the carry holds ONLY the advective part
         # (Veros carries ``dtemp`` = advection only; diffusion is never lagged).
@@ -17741,6 +17780,7 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
+        self._check_tracer_combine_geometry(_cfg_b, _zc)
         # --- FIRST step: NEMO's l_1st_euler start.
         #
         # THIS IS THE SAME PROGRAM, NOT A SECOND PATH.  ``stp_MLF`` has no
@@ -18298,6 +18338,7 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
+        self._check_tracer_combine_geometry(_cfg_b, _zc)
         # --- FIRST step: NEMO's l_1st_euler start.  Handled exactly as in
         #     ``_leapfrog_step`` -- read that method's block for the full
         #     citation.  ``stp_MLF`` has no first-step variant: it sets
@@ -18604,6 +18645,10 @@ class LatLonCGridOceanModel:
              every level (the surface PGF is implicit/backward-Euler).
           4. Implicit vertical mixing once (backward-Euler vert friction + diffusion
              + surface wind/tracer BC) — Veros/MITgcm split-implicit convention.
+
+        KNOWN CONSERVATION DEFECT: the tracers step in advective form and the
+        thickness changes afterwards, so heat and salt are not conserved while the
+        surface moves (``_ab2_step`` conserves them, #3489).
 
         Opt-in via ``barotropic_solver='implicit_unsplit'`` (requires
         ``outer_integrator='ab2'``); the split ``implicit_cn`` path is untouched.

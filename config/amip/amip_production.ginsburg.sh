@@ -122,8 +122,9 @@ CMIP6_FORCING_FLAGS+=( --rrtmgp-overhead-layer )
 # (canopy height, roughness ratio, Vcmax25, band albedos). The default land
 # surface scheme is the two-leaf canopy, which REFUSES to run without it rather
 # than fall back to generic constants, so a canopy run needs both staged. Twin
-# of the same block in config/amip/amip_production.sh.
-: "${AMIP_SURFDATA:=${REPO}/data/legoesm_surfdata_c260716.nc}"
+# of the same block in config/amip/amip_production.sh, which says why c261231.
+# Made here, once, on a login or transfer node: scripts/data/stage_production_surfdata.sh
+: "${AMIP_SURFDATA:=${REPO}/data/legoesm_surfdata_c261231.nc}"
 
 # --- subgrid orography for the orographic GWD launch (#1514) -----------------
 # amip_production.yaml runs an orographic gravity-wave member.  With
@@ -233,7 +234,7 @@ for _f in "${ETOPO}" "${CLM_SURFDATA}" "${AMIP_SURFDATA}" ${AMIP_SSO:+"${AMIP_SS
           ${AMIP_LAND_MASK:+"${AMIP_LAND_MASK}"}; do
   [ -e "${_f}" ] || echo "[ginsburg] NOTE: ${_f} not found — stage it (ETOPO: " \
     "scripts/data/prep_etopo_topography.py; CLM surfdata: data/clm/; harmonized " \
-    "surfdata: scripts/data/build_legoesm_surfdata.py), or run a flat-topo " \
+    "surfdata: run scripts/data/stage_production_surfdata.sh on a login node), or run a flat-topo " \
     "smoke (--topography flat).  A missing harmonized surfdata is FATAL for " \
     "the default two-leaf canopy, not a warning." >&2
 done

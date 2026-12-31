@@ -21,6 +21,10 @@ from legoesm.ocean.eos import FreezingPointConfig
 # this module-level value instead.  = 271.35 - 273.15 = -1.8 C (no literal).
 _T_FREEZE_OCEAN_C: float = constants.T_freeze_ocean - constants.T_freeze
 
+# These integrators consume tracer_combine. Share the selection with validation
+# and restart fingerprinting so an active choice is never normalised away.
+TRACER_COMBINE_INTEGRATORS = ("leapfrog", "nemo_mlf")
+
 # FLAT kwarg name -> ``ConstantsConfig`` field, for the #501-style routing that
 # ``LatLonCGridOceanConfig.from_flat`` / ``replace_flat`` apply.  Within
 # ``LatLonCGridOceanConfig`` (and the physics pipeline it propagates into) the
@@ -727,9 +731,11 @@ class LatLonCGridOceanState(NamedTuple):
     # (config.outer_integrator == "ab2"): the explicit-only forward-Euler increment
     # (advection, GM/Redi, lateral friction, Coriolis, barotropic solve, freshwater)
     # WITHOUT the implicit vertical mixing — implicit mixing is applied once, after
-    # the AB2 extrapolation, and is NOT carried. Tracers store the full explicit
-    # increment; u/v store the BAROCLINIC-deviation explicit increment (the barotropic
-    # mode is kept from the barotropic solve, un-AB2'd). Default None -> inert
+    # the AB2 extrapolation, and is NOT carried. Split free-surface AB2 tracers store
+    # Δ(h·tracer)/h_arrival; unsplit AB2 stores concentration increments. With a
+    # rigid lid the two forms coincide. u/v store the BAROCLINIC-deviation explicit
+    # increment (the barotropic mode is kept from the barotropic solve, un-AB2'd).
+    # Default None -> inert
     # (forward-Euler): zero behaviour change.
     T_incr_prev: object = None
     S_incr_prev: object = None
@@ -2581,11 +2587,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # backward-Euler solve), the scheme is UNCONDITIONALLY stable in the vertical and
     # compatible with convective adjustment. Do NOT combine with
     # ``tracer_time_integrator="ab2"`` (double-AB2 of the explicit tracer tendency).
-    # CONSERVATION: AB2 extrapolates the tracer CONCENTRATION (like Veros), so the
-    # area·thickness-weighted heat/salt content is conserved EXACTLY only with fixed
-    # layer thickness — ``barotropic_solver="rigid_lid"`` (the faithful ACC config) or
-    # ``use_conservation_fixer=True``. Under a moving free surface it has a small
-    # O(Δη) tracer-content drift; "forward_euler" conserves to machine zero.
+    # CONSERVATION: AB2 extrapolates the tracer CONTENT h·T, so heat and salt are
+    # conserved under a moving free surface and when water enters (#3489); at fixed
+    # layer thickness (Veros's rigid lid) that is the extrapolation of T itself.
     # "leapfrog" = NEMO Modified-Leap-Frog (stpmlf.F90, key_qco): three time
     # levels Nbb(t-dt)/Nnn(t)/Naa(t+dt) with the explicit combine
     #   X(Naa) = X(Nbb) + 2dt·RHS(Nnn),   RHS incl. Coriolis (een_total EEN triad),
@@ -2603,21 +2607,22 @@ class LatLonCGridOceanConfig(NamedTuple):
     # Robert-Asselin-Williams variant — dynatf_qco.F90:144 / traatf_qco.F90:209).
     # NEMO default rn_atfp=0.1. Ignored unless outer_integrator="leapfrog".
     asselin_gamma: float = 0.1
-    # How the leap-frog combine advances tracers (outer_integrator="leapfrog").
+    # How the leap-frog/nemo_mlf combine advances tracers.
     #   "concentration"      — T(Naa) = T(Nbb) + (T_expl - T(Nnn)) + diss, i.e.
     #       a bare CONCENTRATION increment.  Under a moving (z-star/vvl)
     #       coordinate this does NOT conserve tracer content: measured drift
     #       +8.6e-6 in globally-integrated heat over 200 forcing-free steps,
-    #       LINEAR in step count (#1226).
+    #       LINEAR in step count (#1226). Refused for moving layers; valid only
+    #       for fixed-thickness coordinates or a rigid lid, where the forms agree.
     #   "thickness_weighted" — NEMO ``trazdf.F90:271-278``:
     #           e3t(Kaa)·T(Kaa) = e3t(Kbb)·T(Kbb) + 2·rdt·e3t(Kmm)·RHS
     #       combine CONTENT, then divide by the after-thickness.  Trends carry
     #       the Kmm ("now") thickness and the before-state carries e3t(Kbb),
     #       exactly as NEMO weights ``ts(:,:,:,:,Nrhs)``.  NEMO conserves
     #       content to roundoff (+3.4e-16 on the identical test).
-    # Default "concentration" keeps every existing config bit-identical; the
-    # NEMO/DINO oracle cards select "thickness_weighted".
-    tracer_combine: str = "concentration"
+    # Default "thickness_weighted": NEMO has no other form with a moving surface,
+    # and "concentration" also changes the salt content when it rains (#3489).
+    tracer_combine: str = "thickness_weighted"
     # Implicit (backward-Euler) vertical mixing.  When True (default):
     #   1. The PE tendency function skips the explicit ``A_v`` viscous
     #      block (lines tagged ``if config.A_v > 0 ...``).

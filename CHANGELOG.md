@@ -107,6 +107,11 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **FESOM2 comparison card:** default to implicit vertical mixing for tracers and momentum at 2400 s; `VMIX=explicit` remains available. Older runs with the explicit default are not comparable (#3570).
+
+- **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5
+  --ice-lead-freeze-source ice_skin` stopped with a shape error: the open water of a cell was formed from the
+  cover of each category, not from their sum.
 - **Lat-lon ocean: land that carries a depth is rock (#3479).** The bathymetry of the lat-lon grid gives land the
   full depth, and the vertical coordinate built from it counted land as water. The triads of GM/Redi cooled bottom
   cells beside land far below any water around them (-6.6 degC in ten days), and the tracer advection took its

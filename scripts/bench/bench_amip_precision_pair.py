@@ -34,7 +34,7 @@ every one.  Missing files are listed by variable name before anything runs.
   VOLCANIC        bc_aeropt_cmip6_volc_lw_b16_sw_b14_1850-2014_IACETH-v4.nc
   ETOPO           etopo2022_60s_0p25deg.nc
   CLM_SURFDATA    surfdata_1.9x2.5_16pfts_CMIP6_simyr2000.nc
-  AMIP_SURFDATA   legoesm_surfdata_c260716.nc (default: <repo>/data/)
+  AMIP_SURFDATA   legoesm_surfdata_c261231.nc (default: <repo>/data/)
   AMIP_LAND_MASK  sftlf_clm_1.9x2.5.nc
   AMIP_SSO        sso_stdh_2deg_from1deg_seamfix.nc
 
