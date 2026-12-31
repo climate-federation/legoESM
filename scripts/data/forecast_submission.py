@@ -50,9 +50,13 @@ def files_of(folders, tape, year):
 def read_year(folders, tape, year, names):
     """``{name: (values, unit)}`` and the days of every slot, joined from the ``folders`` that hold a part of ``year``."""
     import xarray as xr
-    parts, days, middles = [], [], []
+    parts, days, middles, places = [], [], [], None
     for path in files_of(folders, tape, year):
         with xr.open_dataset(path, decode_times=False) as ds:
+            here = [ds[k].values for k in ("lat", "lon", "land_fraction")]
+            places = places or here
+            if ds.attrs["year_label"] != str(year) or not all(map(np.array_equal, here, places)):
+                raise ValueError(f"{path} holds the year {ds.attrs['year_label']}, or its places are not those of the first part")
             parts.append({name: T.read_sum(ds, MONTHLY[name][1]) for name in names})
             days.append(ds.n_steps.values * ds.attrs["dt"] / 86400.0)
             middles.append(ds.time.values % 365.0)

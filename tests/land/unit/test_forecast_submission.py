@@ -30,7 +30,7 @@ def write(folder, year, months, first_year=None, **changes):
         full = lambda v: (("time", "lat", "lon"), np.where(LAND > 0, np.broadcast_to(np.reshape(v, (-1, 1, 1)), (middle.size, 4, 8)), np.nan))
         data = {k: (*full(leaf if k == "LAI" else changes.get(k, FLUX.get(k, 3.0))), {"units": driver._VAR_META[k]["units"]}) for k in TAPED[tape]}
         xr.Dataset({**data, "n_steps": ("time", length * 24.0), "land_fraction": (("lat", "lon"), LAND)},
-                   coords={"time": middle + offset, "lat": LAT, "lon": LON}, attrs={"dt": 3600.0}).to_netcdf(folder / f"lmip_biophys.{tape}.{year}.nc")
+                   coords={"time": middle + offset, "lat": LAT, "lon": LON}, attrs={"dt": 3600.0, "year_label": str(year)}).to_netcdf(folder / f"lmip_biophys.{tape}.{year}.nc")
 
 
 @pytest.fixture
@@ -108,3 +108,13 @@ def test_days_of_another_run_are_refused(runs):
     (runs / "monthly.nc").replace(runs / "S2" / "lmip_biophys.monthly.2025.nc")
     with pytest.raises(ValueError, match="the days of hfls do not have the mean of their month"):
         convert(runs, ("S2",), (2025, 2025), "S2")
+
+
+def test_a_part_of_another_year_or_other_places_is_refused(runs):
+    part = runs / "S2_m07" / "lmip_biophys.monthly.2026.nc"
+    with xr.open_dataset(part, decode_times=False) as ds:
+        good = ds.load()
+    for wrong in (good.assign_attrs(year_label="2027"), good.assign(land_fraction=good.land_fraction[::-1])):
+        wrong.to_netcdf(part)
+        with pytest.raises(ValueError, match="places are not those of the first part"):
+            convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07")
