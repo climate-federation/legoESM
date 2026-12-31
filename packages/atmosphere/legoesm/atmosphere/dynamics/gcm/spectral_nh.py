@@ -1529,7 +1529,8 @@ class SpectralCompressibleEulerModel:
             raise ValueError(
                 "spectral NH: theta_vertical_transport='upwind3' needs uniform "
                 "levels known at construction (its interface values would "
-                "distort a straight profile).")
+                "distort a straight profile); other levels need "
+                "theta_vertical_transport='centred'.")
         if (self._is_ws_rk3()
                 and not self.config.substep_horizontal_acoustic):
             raise ValueError(
