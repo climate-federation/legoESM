@@ -219,8 +219,8 @@ class TestSharedSpongeKernel:
         tau = timescale_days * 86400.0
         g = np.zeros_like(np.asarray(lat_deg, dtype=np.float64))
         for i, lat in enumerate(lat_deg):
-            ds = lat - lat_south
-            dn = lat_north - lat
+            ds = max(lat - lat_south, 0.0)      # 1/tau beyond the wall
+            dn = max(lat_north - lat, 0.0)
             if ds < width_deg:
                 g[i] = (1.0 - ds / width_deg) ** 2 / tau
             elif dn < width_deg:
@@ -236,6 +236,14 @@ class TestSharedSpongeKernel:
                 compute_sponge_gamma(lat, ls, ln, w, td),
                 self._loop(lat, ls, ln, w, td),
             )
+
+    def test_rate_stays_at_its_wall_value_beyond_the_wall(self):
+        """#3556: on a global mesh the ramp grew on to 49/tau at the pole."""
+        from legoesm.ocean.sponge import compute_sponge_gamma
+        lat = np.array([-90.0, -70.0, -60.0, -57.5, 0.0, 57.5, 60.0, 65.0, 90.0])
+        np.testing.assert_allclose(
+            compute_sponge_gamma(lat, -60.0, 60.0, 5.0, 5.0) * 5.0 * 86400.0,
+            [1.0, 1.0, 1.0, 0.25, 0.0, 0.25, 1.0, 1.0, 1.0], rtol=1e-14)
 
     def test_latlon_wrapper_is_kernel_broadcast(self):
         from legoesm.ocean.sponge import (

@@ -1187,7 +1187,8 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--sponge-width-deg", type=float, default=5.0,
                    help="Sponge-zone width inside the active domain [°].")
     p.add_argument("--sponge-tau-days", type=float, default=5.0,
-                   help="Sponge relaxation timescale at the boundary [days].")
+                   help="Sponge relaxation timescale at the boundary and "
+                        "poleward of it [days].")
     p.add_argument("--sss-restoring-target", type=str, default="woa_winter",
                    choices=("woa_winter", "phc2_monthly"),
                    help="Target field of the Haney SSS restoring: the PHC3 "
@@ -1212,7 +1213,10 @@ def parse_args(argv: list[str] | None = None):
                        "violent geostrophic adjustment from rest (default 1)."
                    ))
     p.add_argument("--jra55-no-sponge", action="store_true",
-                   help="Disable the polar sponge layer.")
+                   help="Disable the polar sponge layer: the relaxation of T and S "
+                        "to the start climatology at every depth poleward of "
+                        "--sponge-lat-min/-max, ON by default with --woa-init. The "
+                        "progress lines print the heat and salt it adds.")
     p.add_argument("--jra55-no-sss-restoring", action="store_true",
                    help="Disable global SSS restoring.")
     p.add_argument("--jra55-no-freeze-cap", action="store_true",
@@ -4699,6 +4703,64 @@ class MonthlyMldSstWriter:
 _RESTART_EXTRA_PAYLOAD = [None]
 
 
+@jax.jit
+def _relaxation_sums(T, S, jac, wet_area, refs):
+    """Area-mean gamma h (T_ref - T) and gamma h (S_ref - S) over the sea."""
+    w = (refs["sponge_gamma"] * wet_area * jac / jnp.sum(wet_area))[..., None] * refs["dz"]
+    return (jnp.sum(w * (refs["sponge_T_ref"] - T)),
+            jnp.sum(w * (refs["sponge_S_ref"] - S)))
+
+
+def _relaxation_source(state, jra55_state, grid, z_coord, model, time_s,
+                       refs=None, shard_fn=None):
+    """Heat [W/m2] and salt [kg/m2/day] the polar relaxation (``--sponge-*``)
+    adds at this moment, per m2 of sea: the means of rho c_p h gamma (T_ref - T)
+    and 1e-3 rho h gamma (S_ref - S).
+
+    The relaxation is a source that no surface flux accounts for (#3556).
+    ``refs`` and ``shard_fn`` are the block scan's sharded reference fields and
+    its layout function, so nothing is gathered for a sharded state.
+    """
+    from legoesm import constants as _const
+    from legoesm.ocean.vertical import compute_ocean_jacobian
+
+    if "_relaxation_refs" not in jra55_state:
+        area = getattr(grid, "areaCell", None)
+        fields = {"sponge_gamma": jra55_state["sponge_gamma_2d"],
+                  "sponge_T_ref": jra55_state["sponge_T_ref_3d"],
+                  "sponge_S_ref": jra55_state["sponge_S_ref_3d"],
+                  "area": jnp.asarray(grid.area if area is None else area),
+                  "dz": jnp.asarray(getattr(z_coord, "h_partial", z_coord.dz_ref))}
+
+        def _place(name, field):
+            if refs and name in refs:
+                return refs[name]
+            if shard_fn is None or (name == "dz" and field.ndim == 1):
+                return field
+            return shard_fn(field)
+
+        jra55_state["_relaxation_refs"] = {k: _place(k, v) for k, v in fields.items()}
+    fields = jra55_state["_relaxation_refs"]
+    jac = compute_ocean_jacobian(
+        state.eta.data, state.H_bathy.data, z_coord,
+        min_water_column_m=getattr(model.config, "min_water_column_m", None))
+    wet_area = jnp.where(state.land_mask.data > 0.5, fields["area"], 0.0)
+    dT, dS = _relaxation_sums(state.T.data, state.S.data, jac, wet_area, fields)
+    ramp_s = float(jra55_state.get("T_ramp_seconds", 86400.0))
+    ramp = min(1.0, time_s / ramp_s) if ramp_s > 0 else 1.0
+    rho = ramp * float(getattr(model.config, "rho_0", _const.rho_ocean))
+    return {"relax_heat_W_m2": rho * _const.c_sw * float(dT),
+            "relax_salt_kg_m2_day": 1e-3 * 86400.0 * rho * float(dS)}
+
+
+def _relaxation_text(scalars):
+    """The relaxation's share of a progress line ("" without a relaxation)."""
+    if "relax_heat_W_m2" not in scalars:
+        return ""
+    return (f" relaxation now {scalars['relax_heat_W_m2']:+.3g} W/m2 "
+            f"{scalars['relax_salt_kg_m2_day']:+.3g} kg salt/m2/day")
+
+
 def _extract_scalars(state, grid_type, grid, z_coord):
     """Compute scalar diagnostics from ocean state."""
     if grid_type == "spectral":
@@ -5765,6 +5827,10 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                         if spmd_gather is not None and grid_type == "latlon"
                         else state)
             scalars = _extract_scalars(_st_diag, grid_type, grid, z_coord)
+            if jra55_state.get("enable_sponge"):
+                scalars.update(_relaxation_source(
+                    state, jra55_state, grid, z_coord, model, step * dt,
+                    refs=_spmd_refs, shard_fn=_sss_shard_fn))
 
             # B2: chi diagnostic from last 3 eta snapshots.  Read the GATHERED
             # state (_st_diag): under route-B the raw ``state.eta`` is sharded
@@ -5819,6 +5885,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                 )
             if scalars.get("j_maxu", -1) >= 0:
                 scalar_summary += f" ij=({scalars['j_maxu']},{scalars['i_maxu']})"
+            scalar_summary += _relaxation_text(scalars)
             summary = scalar_summary
             if _io_rank:
                 print(
@@ -5875,6 +5942,9 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     blown_up = True
                     break
                 scalars = _extract_scalars(state, grid_type, grid, z_coord)
+                if jra55_state.get("enable_sponge"):
+                    scalars.update(_relaxation_source(
+                        state, jra55_state, grid, z_coord, model, step * dt))
                 diag["day"].append(day)
                 diag["step"].append(step)
                 for k, v in scalars.items():
@@ -5885,7 +5955,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                 total_days = n_steps * dt / 86400.0
                 summary = " | ".join(
                     f"{k}={v:.4g}" for k, v in list(scalars.items())[:4]
-                )
+                ) + _relaxation_text(scalars)
                 print(
                     f"    [{label}] Day {day:7.2f}/{total_days:.0f} | {summary} "
                     f"| {elapsed_total:.0f}s total",
@@ -7170,7 +7240,10 @@ def run_omip_single(grid_type: str, args) -> dict:
                     print(f"  Restart: {_note}")
         flags = []
         if jra55_state.get("enable_sponge"):
-            flags.append("sponge")
+            flags.append(
+                f"sponge (T and S to the climatology south of {args.sponge_lat_min:g} "
+                f"and north of {args.sponge_lat_max:g} degrees in "
+                f"{args.sponge_tau_days:g} days, all depths)")
         if jra55_state.get("enable_sss_restoring"):
             flags.append("SSS-restoring")
         if jra55_state.get("enable_freeze_cap"):

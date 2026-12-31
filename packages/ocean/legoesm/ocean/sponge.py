@@ -76,8 +76,9 @@ def compute_sponge_gamma(
 ) -> np.ndarray:
     """Quadratic sponge ramp as a function of latitude — the shared kernel.
 
-    Ramp from 0 in the interior to ``1/tau`` at the south/north walls, with
-    south taking precedence in the (degenerate) overlap. Works on any-shaped
+    Ramp from 0 in the interior to ``1/tau`` at the south/north walls and
+    ``1/tau`` beyond them (a global mesh has sea there), with south taking
+    precedence in the (degenerate) overlap. Works on any-shaped
     ``lat_deg`` array; the grid-specific wrappers below supply the latitudes.
 
     Parameters
@@ -98,8 +99,10 @@ def compute_sponge_gamma(
     """
     lat_deg = np.asarray(lat_deg, dtype=np.float64)
     tau = timescale_days * 86400.0
-    dist_south = lat_deg - lat_south
-    dist_north = lat_north - lat_deg
+    # 0 beyond the wall: the ramp would grow on, to 49/tau at the pole for a
+    # wall at 60 degrees and a width of 5 (#3556).
+    dist_south = np.maximum(lat_deg - lat_south, 0.0)
+    dist_north = np.maximum(lat_north - lat_deg, 0.0)
     # Nested where reproduces the original ``if south elif north`` precedence.
     return np.where(
         dist_south < width_deg,

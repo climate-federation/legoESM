@@ -123,3 +123,36 @@ def _check_host_transfers(monkeypatch):
     monkeypatch.setattr(run_omip.np, "asarray", guard)
     run_omip._extract_scalars(ss, "tripole", grid, z_coord)
     assert not pulled, f"state-sized fields pulled to the host: {pulled}"
+
+
+def test_relaxation_source_matches_between_sharded_and_replicated():
+    _run_subprocess("""
+        from tests.unit.test_run_omip_sharded_diagnostics import _check_relaxation
+        _check_relaxation()
+        print("true")
+    """, n_devices=4)
+
+
+def _check_relaxation():
+    """#3556: the relaxation's heat and salt off a sharded state, its reference
+    fields laid out by the driver's own function."""
+    from functools import partial
+    from types import SimpleNamespace
+
+    from legoesm.ocean.dynamics.sharded_ocean_step import shard_forcing_latlon
+    from legoesm.ocean.sponge import compute_sponge_gamma_latlon
+    from legoesm.parallel.mesh import create_latlon_mesh
+    run_omip = _load_run_omip()
+    state, grid, z_coord = _state()
+    model = SimpleNamespace(config=SimpleNamespace(rho_0=1025.0))
+    refs = {"sponge_gamma_2d": jax.numpy.asarray(
+                compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)),
+            "sponge_T_ref_3d": state.T.data + 1.0,
+            "sponge_S_ref_3d": state.S.data - 0.5}
+    ref = run_omip._relaxation_source(state, dict(refs), grid, z_coord, model, 9e4)
+    got = run_omip._relaxation_source(
+        _sharded(state), dict(refs), grid, z_coord, model, 9e4,
+        shard_fn=partial(shard_forcing_latlon, mesh=create_latlon_mesh(n_devices=4).mesh))
+    assert ref["relax_heat_W_m2"] > 1.0 and ref["relax_salt_kg_m2_day"] < 0.0
+    for k in ref:
+        np.testing.assert_allclose(got[k], ref[k], rtol=1e-12)

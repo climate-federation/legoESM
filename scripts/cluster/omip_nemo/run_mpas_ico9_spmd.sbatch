@@ -80,6 +80,12 @@ RUNOFF_FILE=${RUNOFF_FILE:-/pool/data/AWICM/FESOM2/FORCING/JRA55-do-v1.4.0/CORE2
 # biharmonic vorticity damping K_zeta is OFF (user decision 2026-09-15): the
 # model-derived dx^3 value is ~2e11 m^4/s at ico9, 20x the FESOM-scaled B_h, so
 # leaving it on would make the lane's biharmonic dissipation non-FESOM.
+# Polar relaxation, ON (as in every run of this card so far, there as an unnamed
+# default): T and S go back to the start field at every depth, with 5 days
+# poleward of 60 degrees, fading out over the 5 degrees before it.  It adds heat
+# and salt that no surface flux accounts for; the progress lines print them.
+# RELAX=--jra55-no-sponge switches it off (#3556).
+RELAX=${RELAX:---sponge-lat-min -60 --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5}
 K_ZETA=${K_ZETA:-0}
 B_H=${B_H:-1.0e10}
 C_SMAG=${C_SMAG:-0.316}
@@ -118,6 +124,7 @@ srun --ntasks=$NGPU --ntasks-per-node=4 --cpus-per-task=16 --gpus-per-node=4 \
     --sw-penetration sweeney_2band --chl-clim "$CHL_CLIM" --ocean-albedo "$OCEAN_ALBEDO" \
     --bottom-drag-scheme nemo_quadratic --bottom-drag-cd0 "$BOTTOM_CD" --bottom-drag-ke0 0.0 \
     --runoff-source core2_climatology --runoff-file "$RUNOFF_FILE" \
+    $RELAX \
     --enable-mpas-spmd --multicontroller \
     --output "$OUT" 2>&1 | tee "$OUT/run.log" | grep -vE "^WARNING|^I0000|^E0000" | tail -70
 rc=${PIPESTATUS[0]}
