@@ -361,7 +361,14 @@ def open_water_top_heat(q_non_sw, sw_absorbed, dz_top_m, chl=None):
     from legoesm.ocean.physics.shortwave_penetration import (
         top_layer_absorbed_fraction,
     )
-    return q_non_sw + sw_absorbed * top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
+    if chl is None:
+        # a constant of the grid; the two-band optics reads it as a Python float,
+        # also when the caller is being compiled
+        with jax.ensure_compile_time_eval():
+            frac = top_layer_absorbed_fraction(dz_top_m)
+    else:
+        frac = top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
+    return q_non_sw + sw_absorbed * frac
 
 
 def omip_sea_ice_surface_forcing(
