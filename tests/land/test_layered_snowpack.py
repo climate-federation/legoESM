@@ -66,7 +66,7 @@ def _clm5_soil(cfg, n):
     """``cfg`` with CLM5's soil water: peat over loam, supercooled water, limits by suction."""
     levels = dict(pct_sand_levels=np.full((n, 10), 40.0), pct_clay_levels=np.full((n, 10), 20.0),
                   organic=np.tile(np.linspace(100.0, 0.0, 10), (n, 1)), glacier_frac=np.zeros(n))
-    soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+    soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
     return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
         enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
 

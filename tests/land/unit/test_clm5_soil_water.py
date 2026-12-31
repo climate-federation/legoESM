@@ -12,7 +12,7 @@ from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.multilayer_land import ice_drawn_by_evaporation, plant_water_limits, root_zone_beta_soil
 from legoesm.land.richards import RichardsConfig, solve_richards
-from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, least_liquid, lift_beside_ice, moisture_capacity,
     psi_from_theta, theta_from_psi)
@@ -35,6 +35,18 @@ def _surface_map(ncol=5, seed=0):
                 glacier_frac=np.zeros(ncol))
 
 
+def level_by_hand(z_interface):
+    """The loop of SoilStateInitTimeConstMod.F90 that finds the surface-file level of each layer (0-based)."""
+    node = [0.025 * (np.exp(0.5 * (j - 0.5)) - 1.0) for j in range(1, 11)]
+    zisoifl = [0.0] + [0.5 * (a + b) for a, b in zip(node[:-1], node[1:])]
+    zisoifl.append(node[9] + 0.5 * (node[9] - node[8]))
+    out = [0]
+    for zisoi in np.asarray(z_interface)[2:]:
+        found = [j for j in range(1, 10) if zisoifl[j] <= zisoi < zisoifl[j + 1]]
+        out.append(0 if zisoi < zisoifl[1] else found[0] if found else 9)       # below the file: its last level
+    return out
+
+
 def _by_hand(sand, clay, organic, z):
     """One layer as written in SoilStateInitTimeConstMod.F90 (mm, mm/s)."""
     om = min(organic / 130.0, 1.0)
@@ -50,28 +62,30 @@ def _by_hand(sand, clay, organic, z):
             (uncon * k_uncon + perc * om * om_hksat) / 1000.0)
 
 
-def _soil(**kw):
-    return clm5_soil_hydraulics_config(_surface_map(**kw), GRID.z_node, SoilHydraulicsConfig())
+def _soil(grid=GRID, **kw):
+    return clm5_soil_hydraulics_config(_surface_map(**kw), grid.z_interface, SoilHydraulicsConfig())
 
 
 def _thermal(soil, **kw):
     return SoilThermalConfig(enable_freeze_thaw=True, supercooled=soil, **kw)
 
 
-def test_properties_are_clm5s():
-    m, soil, z = _surface_map(), _soil(), np.asarray(GRID.z_node)
-    level = np.minimum(np.searchsorted((0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.8289, 1.3828,
-                                        2.2961, 3.4331), z), 9)
+@pytest.mark.parametrize("grid", [GRID, make_soil_grid(CLM5_GRID)], ids=["own layers", "CLM5's layers"])
+def test_properties_are_clm5s(grid):
+    m, soil, z, edges = _surface_map(), _soil(grid), np.asarray(grid.z_node), grid.z_interface
+    level = level_by_hand(edges)
+    if len(level) == 25:
+        assert level[:12] == [0, 2, 3, 4, 5, 5, 6, 7, 7, 8, 8, 8]
     for c in range(5):
         for k, lev in enumerate(level):
             hand = _by_hand(m["pct_sand_levels"][c, lev], m["pct_clay_levels"][c, lev], m["organic"][c, lev], z[k])
             for name, want in zip(("theta_sat", "b_ch", "psi_sat", "K_sat"), hand):
                 np.testing.assert_allclose(getattr(soil, name)[c, k], want, rtol=1e-6, err_msg=f"{name} {c} {k}")
     assert soil.retention_curve == "clapp_hornberger" and soil.theta_r == 0.0
-    ice_sheet = clm5_soil_hydraulics_config({**m, "glacier_frac": np.ones(5)}, z, SoilHydraulicsConfig())
+    ice_sheet = clm5_soil_hydraulics_config({**m, "glacier_frac": np.ones(5)}, edges, SoilHydraulicsConfig())
     np.testing.assert_allclose(ice_sheet.theta_sat, 0.489 - 0.00126 * m["pct_sand_levels"][:, level], rtol=1e-12)
     with pytest.raises(ValueError, match="needs ORGANIC"):
-        clm5_soil_hydraulics_config({**m, "organic": None}, z, SoilHydraulicsConfig())
+        clm5_soil_hydraulics_config({**m, "organic": None}, edges, SoilHydraulicsConfig())
 
 
 CASES = [(c, share, below) for c in (0, 2, 4) for share in (0.5, 1.0) for below in (0.1, 0.5, 2.0, 10.0)]

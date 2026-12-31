@@ -2517,13 +2517,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         from legoesm.land.clm_surface_map import clm5_soil_thermal_config
         from legoesm.land.soil_grid import make_soil_grid
         cfg = cfg._replace(thermal=clm5_soil_thermal_config(
-            surface_map, make_soil_grid(cfg.soil_grid).z_node))
+            surface_map, make_soil_grid(cfg.soil_grid).z_interface))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
         _soil = clm5_soil_hydraulics_config(
-            surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+            surface_map, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
         # an ice sheet holds no supercooled water
         _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
         cfg = cfg._replace(

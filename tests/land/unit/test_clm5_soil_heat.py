@@ -105,19 +105,20 @@ def _map(glacier=(0.0, 0.0, 0.5, 1.0)):
     pft[:, 4] = 1.0
     o = np.ones(n)
     density = np.linspace(130.0, 13.0, 10) * np.array([1.0, 0.2, 1.0, 1.0])[:n, None]
-    return dict(pft_fractions=jnp.asarray(pft), pct_sand=jnp.asarray(60.0 * o), pct_clay=jnp.asarray(20.0 * o),
+    return dict(pft_fractions=jnp.asarray(pft), pct_sand=jnp.asarray(45.0 * o), pct_clay=jnp.asarray(20.0 * o),
+                pct_sand_levels=o[:, None] * np.linspace(60.0, 30.0, 10), pct_clay_levels=np.full((n, 10), 20.0),
                 glacier_frac=jnp.asarray(glacier), organic=jnp.asarray(density))
 
 
 def test_builder_takes_organic_matter_by_depth_and_no_calibrated_factor():
     from legoesm.land.clm_surface_map import clm5_soil_thermal_config
-    mid = np.asarray(make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0)).z_node)
-    th = clm5_soil_thermal_config(_map(), mid)
-    bottom = np.array([.0175, .0451, .0906, .1655, .2891, .4929, .8289, 1.3828, 2.2961, 3.4331])
-    level = np.array([np.argmax(z <= bottom) for z in mid])
+    from tests.land.unit.test_clm5_soil_water import level_by_hand
+    edges = make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0)).z_interface
+    th = clm5_soil_thermal_config(_map(), edges)
+    level = level_by_hand(edges)
     assert len(set(level)) > 5
-    share = np.linspace(1.0, 0.1, 10)[level]
-    solid, cap = (8.80 * 60 + 2.92 * 20) / 80, (2.128e6 * 60 + 2.385e6 * 20) / 80
+    share, sand = np.linspace(1.0, 0.1, 10)[level], np.linspace(60.0, 30.0, 10)[level]
+    solid, cap = (8.80 * sand + 2.92 * 20) / (sand + 20), (2.128e6 * sand + 2.385e6 * 20) / (sand + 20)
     np.testing.assert_allclose(th.organic_frac[0], share, rtol=1e-12)
     np.testing.assert_allclose(th.k_solid[0], (1 - share) * solid + share * 0.25, rtol=1e-12)
     np.testing.assert_allclose(th.C_soil[1], (1 - 0.2 * share) * cap + 0.2 * share * 2.5e6, rtol=1e-12)
@@ -127,14 +128,14 @@ def test_builder_takes_organic_matter_by_depth_and_no_calibrated_factor():
     np.testing.assert_allclose(th.k_solid[2], 0.5 * (th.k_solid[0] + th.k_solid[3]), rtol=1e-12)
     np.testing.assert_allclose(th.organic_frac[2], 0.5 * share, rtol=1e-12)
     with pytest.raises(ValueError, match="ORGANIC"):
-        clm5_soil_thermal_config({**_map(), "organic": None}, mid)
+        clm5_soil_thermal_config({**_map(), "organic": None}, edges)
 
 
 def test_firn_keeps_its_values_under_clm5_formulas():
     from legoesm.land.clm_surface_map import clm5_soil_thermal_config, firn_glacier_thermal
     m = _map()
     hyd = SoilHydraulicsConfig()._replace(theta_sat=jnp.asarray([0.40, 0.42, 0.45, 0.38])[:, None])
-    th = clm5_soil_thermal_config(m, np.linspace(0.1, 2.9, 10))._replace(enable_freeze_thaw=True)
+    th = clm5_soil_thermal_config(m, np.linspace(0.0, 3.0, 11))._replace(enable_freeze_thaw=True)
     firn = firn_glacier_thermal(th, m, hyd, 400.0)
     w, cold = jnp.full((4, 10), 0.28), jnp.full((4, 10), 240.0)
     np.testing.assert_allclose(compute_thermal_conductivity(w, hyd, firn, cold)[3],
