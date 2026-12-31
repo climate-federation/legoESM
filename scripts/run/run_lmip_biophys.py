@@ -211,6 +211,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         forcing_cache_dir=cfg.forcing.get("cache_dir", ""),
         land_mask_file=cfg.land_mask_file,
         land_frac_min=cfg.land_frac_min,
+        land_lat_min=cfg.land_lat_min,
         # CLI overrides the config here for chaining ergonomics.
         restart_from=cli_args.restart_from or cfg.restart.get("from", ""),
         carbon_ic=cfg.restart.get("carbon_ic", ""),
@@ -328,7 +329,7 @@ _VAR_META = {
                         "units": "1"},
     "n_steps":        {"long_name": "number of model steps in this slot (a run may cover a year or month in part)",
                        "units": "1"},
-    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier)", "units": "1",
+    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier), 0 for land south of land_lat_min", "units": "1",
                        "standard_name": "land_area_fraction"},
     "revert_count":   {"long_name": "count of steps the NaN-revert guard fired for this cell",
                        "units": "1"},
@@ -1068,6 +1069,7 @@ def run(args) -> int:
     # so analysis can area-weight or threshold as it sees fit.  (Forcing is now
     # finite on every land column -- CRU-JRA regrids from land-only source -- so no
     # threshold is needed to dodge unforced coastal cells.)
+    land_fraction = np.where(np.rad2deg(np.asarray(lat_rad)) < args.land_lat_min, 0.0, land_fraction)
     land = land_fraction > args.land_frac_min
 
     if args.land_mode == "slab":
