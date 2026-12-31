@@ -180,6 +180,15 @@ def by_band(x, lat):
     return {b: stats(x[m], w[m]) for b, (lo, hi) in BANDS.items() if (m := (lat >= lo) & (lat < hi)).any()}
 
 
+def ice_free_columns(q, q_end):
+    """Columns wet on every level and without ice at the start, and complete in
+    the reference of the end date.  Unknown ice cover (NaN) does not count as
+    ice-free."""
+    wet = np.isfinite(np.stack([q[k] for k in "TSuv"])).all((0, 1))
+    ref = np.isfinite(np.stack([q_end[k] for k in "TS"])).all((0, 1))
+    return wet & ref & (q["ice"] < 0.01)
+
+
 def main(argv=None):
     global DZ            # static column geometry of the jitted functions
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -213,7 +222,9 @@ def main(argv=None):
 
     for day in a.dates:
         q, fl = load_day(a, day)
-        sel = np.isfinite(np.stack([q[k] for k in "TSuv"])).all((0, 1)) & (np.nan_to_num(q["ice"]) < 0.01)
+        d0 = dt_.date.fromisoformat(day)
+        qe, _ = load_day(a, d0 + dt_.timedelta(days=a.days))
+        sel = ice_free_columns(q, qe)
         sel &= np.isfinite(np.stack([fl[k] for k in ("ssr", "ewss", "tp")])).all(0)
         T, S, u, v = (jnp.asarray(q[k][:, sel].T) for k in "TSuv")
         f = surface_forcing(fl, sel, T[:, 0], S[:, 0])
@@ -229,8 +240,6 @@ def main(argv=None):
         hard_limit_share(keep["h_cvmix_hard"][-1], h[:, 0])
         # --- paired column runs: half a day of day 0 forcing, full days, half a day of the last one
         fcor = 2 * constants.Omega * jnp.sin(jnp.radians(jnp.asarray(lat_g[sel])))
-        d0 = dt_.date.fromisoformat(day)
-        qe, _ = load_day(a, d0 + dt_.timedelta(days=a.days))
         ref = jnp.asarray(qe["T"][:, sel].T), jnp.asarray(qe["S"][:, sel].T)
         mld = lambda T, S: mixed_layer_depth(T, S, zc, bottom_depth=jnp.full(T.shape[0], dz.sum()))
         add("mld_start", mld(T, S)), add("mld_ref", mld(*ref)), add("sst_start", T[:, 0]), add("sst_ref", ref[0][:, 0])

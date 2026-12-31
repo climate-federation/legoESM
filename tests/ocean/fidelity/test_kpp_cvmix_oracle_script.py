@@ -76,6 +76,13 @@ def test_load_day_channel_order(mod, tmp_path):
     assert q["ice"][0, 0] == 302 and q["mlotst"][0, 0] == 301 and fl["ssr"][0, 0] == 12
 
 
+def test_columns_with_missing_ice_or_reference_are_left_out(mod):
+    q = {k: np.ones((3, 1, 5)) for k in "TSuv"} | {"ice": np.array([[0.0, 0.5, np.nan, 0.0, 0.0]])}
+    q_end = {k: np.ones((3, 1, 5)) for k in "TS"}
+    q_end["T"][0, 0, 3] = np.nan
+    assert mod.ice_free_columns(q, q_end).tolist() == [[True, False, False, False, True]]
+
+
 def test_time_step_must_divide_the_forcing_interval(mod, tmp_path):
     args = [f"--{k}={tmp_path}" for k in ("driver", "oras5", "era5", "dz-file", "out")]
     with pytest.raises(SystemExit, match="divide"):

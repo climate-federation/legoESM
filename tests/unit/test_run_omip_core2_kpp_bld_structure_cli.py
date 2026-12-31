@@ -95,3 +95,21 @@ def test_build_tripole_refuses_it_outside_kpp():
     """With tripole_vmix 'none' build_tripole never calls the vmix builder, so it checks itself."""
     with pytest.raises(ValueError, match="requires tripole_vmix='kpp'"):
         _core2().build_tripole(75, 6000.0, "unused.nc", kpp_bld_structure="cvmix")
+
+
+def test_unset_flag_leaves_the_restart_digest_as_it_was():
+    """A run saved before the flag existed continues; a named structure is part of the digest."""
+    import ast
+    import inspect
+    from types import SimpleNamespace
+
+    loop, = [n for n in ast.walk(ast.parse(inspect.getsource(_core2().main)))
+             if isinstance(n, ast.For) and getattr(n.target, "id", "") == "_k"
+             and "vars" in ast.dump(n.iter)]
+
+    def items(**flags):
+        env = dict(args=SimpleNamespace(dt=1.0, **flags), _RESTART_FP_EXCLUDE=(),
+                   _RESTART_FP_PATH_KEYS=(), _fp_items=[])
+        exec(compile(ast.Module([loop], []), "loop", "exec"), env)
+        return env["_fp_items"]
+    assert items(kpp_bld_structure=None) == items() != items(kpp_bld_structure="cvmix")

@@ -7909,7 +7909,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "NEMO); LOWERING it shoals it (latlon_bathy: fix the "
                         "too-deep JANUARY winter ML, 174 m vs NEMO 93 m, that "
                         "cools the 100 m mode water). --grid mpas/latlon_bathy "
-                        "only (both run KPP); tripole has no KPP boundary layer.")
+                        "only (both run KPP); not wired for the tripole.")
     p.add_argument("--kpp-bld-structure", type=str, default=None,
                    choices=["legacy", "cvmix"],
                    help="KPP boundary-layer structure (KPPConfig.bld_structure)"
@@ -10280,6 +10280,8 @@ def main() -> int:
             if _k in _RESTART_FP_EXCLUDE:
                 continue
             _v = getattr(args, _k)
+            if _k == "kpp_bld_structure" and _v is None:
+                continue    # unset = the run before the flag existed (#2583)
             if _k == "ice_freeze_scheme" and _v == "constant":
                 # Archives from before #3483 left the option out and froze at the
                 # fixed value: naming it continues them under the same digest.  (No
