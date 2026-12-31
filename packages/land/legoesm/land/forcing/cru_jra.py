@@ -783,11 +783,11 @@ def disaggregate_forcing(
         if np.abs(tiles - np.round(tiles)).max() > 1e-6:
             raise ValueError(f"model steps of {dt:g} s from {tq[0]:g} s do not tile the "
                              f"{freq_hours}-hour means of this forcing")
-    # precip -> constant hold over the containing 6-h interval: round to the
-    # nearest midpoint stamp (CLM), or floor to the interval-start stamp (v4.10)
+    # precip -> constant hold over the containing 6-h interval, whose stamp is its
+    # midpoint (CLM) or its start (v4.10).  A step that starts an interval belongs to it.
     _k = (tq - cols.time_s[0]) / step_s
     k_pr = np.clip(
-        (np.floor(_k) if cols.interval_start_means else np.round(_k)).astype(int),
+        np.floor(_k if cols.interval_start_means else _k + 0.5).astype(int),
         0, cols.prectmms.shape[0] - 1,
     )
     precip = np.asarray(cols.prectmms)[k_pr]                  # (n_steps, ncol)
