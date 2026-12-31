@@ -103,6 +103,7 @@ All notable changes to legoESM. Format roughly follows
   also handed its constant mixing over twice, which MPAS refuses. No numerics change. A test now reads every script
   for this mistake.
 
+
 - **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
   which does not exist, since the solver options moved into their own group (June 2026).
 
@@ -117,6 +118,11 @@ All notable changes to legoESM. Format roughly follows
   east: flow to the east carried the value of the downstream cell, flow to the west plain upwind. The zonal value is
   now built like the meridional one. Heat and salt were and are conserved. New tests hold the
   tracer schemes (all but WENO, see #3528) to the same result in the mirrored ocean.
+
+- **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
+  `lax` loop. Written out, XLA merged them into one kernel that took 125 s per
+  call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
+  0.7 ms. Values are unchanged.
 
 - **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
   north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio
