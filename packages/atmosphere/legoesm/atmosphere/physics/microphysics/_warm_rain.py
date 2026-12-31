@@ -314,8 +314,14 @@ def _hard_saturation_condensation(T, q_v, p_full, dt, q_sat,
         above = mid - sat_fn(T_0 + l_0 * (q_0 - mid), p_0) > 0.0
         return jnp.where(above, lo, mid), jnp.where(above, mid, hi)
 
+    # The loop keeps shape and dtype, so inputs that only broadcast (a profile
+    # against a field) or differ in precision are brought together first.
+    shape = jnp.broadcast_shapes(*map(jnp.shape, (lo, hi, T_0, p_0, l_0)))
+    dtype = jnp.result_type(lo, hi)
     lo, hi = jax.lax.fori_loop(
-        0, _HARD_SAT_BISECT_ITERS, _halve, jax.lax.stop_gradient((lo, hi)))
+        0, _HARD_SAT_BISECT_ITERS, _halve,
+        tuple(jnp.broadcast_to(jax.lax.stop_gradient(x), shape).astype(dtype)
+              for x in (lo, hi)))
     q_eq = 0.5 * (lo + hi)
     # Implicit-function gradient via one exact-Jacobian Newton correction at the
     # (detached) converged root: value ~ unchanged (residual ~ 0), gradient =

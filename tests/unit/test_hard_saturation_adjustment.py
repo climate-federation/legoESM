@@ -375,6 +375,25 @@ def test_bisection_loop_matches_unrolled_passes(ice_curve):
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-18)
 
 
+def test_bisection_accepts_inputs_that_only_broadcast():
+    T, p = 280.0 * jnp.ones((2, 3)), 9.0e4 * jnp.ones((2, 3))
+    profile = jnp.array([[0.005, 0.02, 0.03]])
+    drain = functools.partial(_warm_rain.hard_saturation_drain, T, p_full=p, dt=_DT)
+    np.testing.assert_array_equal(
+        drain(q_v=profile), drain(q_v=jnp.broadcast_to(profile, T.shape)))
+
+
+def test_bisection_accepts_mixed_precision():
+    T, p = jnp.array([280.0, 290.0]), jnp.array([9.0e4, 9.0e4])
+    q_v = jnp.array([0.02, 0.03], dtype=jnp.float32)
+    q_sat = saturation_specific_humidity(T, p)
+    l_cp = _warm_rain.drain_l_over_cp(T, False)
+    args = dict(p_full=p, dt=_DT, q_sat=q_sat, l_over_cp=l_cp)
+    np.testing.assert_allclose(
+        _warm_rain._hard_saturation_condensation(T, q_v, **args),
+        _warm_rain._hard_saturation_condensation(T, q_v.astype(T.dtype), **args), rtol=1e-6)
+
+
 def test_bisection_program_size_is_independent_of_pass_count(monkeypatch):
     """Written out, the 30 passes became one GPU kernel of 64 s per call."""
     x = jnp.ones((2, 3))
