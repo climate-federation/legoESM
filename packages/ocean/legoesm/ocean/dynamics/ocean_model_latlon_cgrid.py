@@ -16318,9 +16318,11 @@ class LatLonCGridOceanModel:
             # then swaps it into Nbb after stage 3 (compiled stprk3.f90:
             # 204-210,278-284,360-366). Preserve those boundaries through the
             # certified JIT stage kernel.
+            zc = self._coordinate(None, state)
             return swe_rk3_step(
-                state, dt, surface_forcing, self.grid, self._coordinate(None, state),
-                self.config, stage_runner=self.replay_swe_rk3_stage)
+                state, dt, surface_forcing, self.grid, zc, self.config,
+                stage_runner=self.replay_swe_rk3_stage if zc is self.z_coord else partial(
+                    self.replay_swe_rk3_stage, land_mask=state.land_mask.data))
         if self.config.polar_filter.use_polar_filter and not isinstance(dt, jax.core.Tracer):
             narrow_rows(self.config, self.grid, dt)       # says once which rows
         return self._step_jitted(
@@ -16334,8 +16336,11 @@ class LatLonCGridOceanModel:
 
     @partial(jax.jit, static_argnums=(0, 3))
     def replay_swe_rk3_stage(self, entry, dt: float, stage: int,
-                             before_entry=None):
+                             before_entry=None, land_mask=None):
         """Execute one landed SWE RK3 stage through the production JIT path.
+
+        ``step`` hands in ``land_mask`` where land carries a depth (#3479); an entry
+        alone does not know its land.
 
         The SWG fidelity ladder supplies NEMO's recorded stage entry.  The
         selector is production configuration, while the stage number is a
@@ -16350,7 +16355,8 @@ class LatLonCGridOceanModel:
         if stage != 1 and before_entry is None:
             raise ValueError(
                 "SWE RK3 stages 2 and 3 require the whole-step before entry")
-        zc = self.z_coord if self._rock_coord is None else self._rock_coord
+        zc = (self.z_coord if land_mask is None
+              else land_is_rock(self.z_coord, land_mask))
         return swe_rk3_stage(
             entry, entry if before_entry is None else before_entry,
             dt, stage, self.grid, zc,
