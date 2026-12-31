@@ -212,6 +212,15 @@ class TestMPASFactory:
             make_mpas_ocean_physics(
                 global_overturning_mpas_model_config(cfg, physics=physics, K_v=3.0 * cfg.K_v).physics)
 
+    def test_mpas_still_refuses_what_it_cannot_do(self):
+        """A mixing that varies with latitude is not dropped along with the two numbers."""
+        from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
+        physics = create_forcings("mpas", None, GlobalOverturningConfig())
+        vm = physics.vertical_mixing
+        physics = physics._replace(vertical_mixing=vm._replace(constant=vm.constant._replace(lat_dependent=True)))
+        with pytest.raises(NotImplementedError, match="A_v/K_v"):
+            make_mpas_ocean_physics(global_overturning_mpas_model_config(physics=physics).physics)
+
     def test_a_traced_mixing_number_passes_through(self):
         import jax
         physics = create_forcings("mpas", None, GlobalOverturningConfig())

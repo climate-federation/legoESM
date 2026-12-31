@@ -415,16 +415,15 @@ def global_overturning_mpas_model_config(
         gm_redi_cfg = create_gm_redi_config(config)
 
     # The numbers of the constant mixing travel as A_v/K_v below; MPAS refuses a
-    # second copy in the physics config.  A copy with OTHER numbers stays, and is refused;
-    # so does one with a traced number on either side, whose value cannot be compared here.
+    # second copy in the physics config.  The copy goes only if it holds these two
+    # numbers and nothing else of its own; any other is refused, and so is one with a
+    # traced number on either side, whose value cannot be compared here.
     vm = getattr(physics, "vertical_mixing", None)
-    if vm is not None and vm.scheme == "constant" and all(
-            not isinstance(own, jax.core.Tracer) and not isinstance(copy, jax.core.Tracer) and own == copy
-            for own, copy in ((overrides.get(k, getattr(config, k)), getattr(vm.constant, k))
-                              for k in ("A_v", "K_v"))):
+    if vm is not None and vm.scheme == "constant":
         default = type(vm.constant)()
-        physics = physics._replace(vertical_mixing=vm._replace(
-            constant=vm.constant._replace(A_v=default.A_v, K_v=default.K_v)))
+        own = default._replace(A_v=overrides.get("A_v", config.A_v), K_v=overrides.get("K_v", config.K_v))
+        if not any(isinstance(x, jax.core.Tracer) for x in (*own, *vm.constant)) and vm.constant == own:
+            physics = physics._replace(vertical_mixing=vm._replace(constant=default))
 
     # legoesm_linear_mpas_v1 reproduces the previously-inlined MPAS GO dycore
     # exactly (bit-identical).
