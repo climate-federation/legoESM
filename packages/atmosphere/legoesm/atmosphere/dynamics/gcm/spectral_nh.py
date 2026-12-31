@@ -774,31 +774,42 @@ def _theta_interface_flux(theta, rho_w, coef, height_coord, config):
         coef).reshape(rho_w.shape)
 
 
-def theta_upwind_energy_rate(theta, rho, omega, height_coord, config):
-    """Internal energy the upwind part of ``"upwind3"`` adds [W/m2 per column].
+def _exner(rho_theta):
+    return (constants.R_d * rho_theta / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
 
-    Positive = gained.  With ``F`` the upward upwind part of the theta flux at
-    an interface and ``U = cv rho theta pi`` (``dU/d(rho theta) = cp pi``),
-    the column gains ``sum cp F (pi_above - pi_below)``.  Nothing returns it as
-    heat: rho*theta stays in flux form, total energy does not.  It removes
-    energy where it mixes a saw-tooth at one pressure and adds energy where it
-    carries theta down through stable stratification.  Measured: -0.017 W/m2
-    over a 12 h mountain-gap run (explicit vertical), -0.002 W/m2 on a smooth
-    gravity wave with 20 levels, against a total drift of -10 W/m2 in the gap
-    run.  The MPAS core upwinds theta horizontally only and returns what that
-    removes in its ``energy_fixer`` (uniform heating); this core has no energy
-    fixer.  ``theta``, ``rho`` at
-    levels (top first), ``omega`` the upward velocity through the interfaces.
+
+def _upwind_face_energy(upwind, exner):
+    """Internal energy [W/m2] the upwind part of the theta flux (positive
+    DOWNWARD) adds at each interior interface: ``cp F_up (pi_above - pi_below)``
+    with ``F_up`` upward, from ``dU/d(rho theta) = cp pi``."""
+    return -constants.c_pd * upwind[..., 1:-1] * (exner[..., :-1] - exner[..., 1:])
+
+
+def _theta_upwind_heating(upwind, exner, rho, J, dz):
+    """``dtheta/dt`` [K/s] that takes that energy back: each interface's share
+    half to the cell above and half to the cell below (nothing leaves the
+    column)."""
+    face = _upwind_face_energy(upwind, exner)
+    pad = ((0, 0),) * (face.ndim - 1)
+    cell = 0.5 * (jnp.pad(face, (*pad, (1, 0))) + jnp.pad(face, (*pad, (0, 1))))
+    return -cell / (constants.c_pd * exner * rho * J[..., None] * dz)
+
+
+def theta_upwind_energy_rate(theta, rho, omega, height_coord, config):
+    """Internal energy the upwind part of ``"upwind3"`` moves [W/m2 per column].
+
+    Positive = it would add energy.  ``_theta_vertical_update`` returns this
+    amount as heat of the other sign, so this is the size of that source, not a
+    loss.  ``theta``, ``rho`` at levels (top first), ``omega`` the upward
+    velocity through the interfaces.
     """
     rho_w = jnp.pad(0.5 * (rho[..., :-1] + rho[..., 1:]) * omega[..., 1:-1],
                     (*((0, 0),) * (rho.ndim - 1), (1, 1)))
-    upward = -(_theta_interface_flux(
+    upwind = (_theta_interface_flux(
         theta, rho_w, config.theta_coef_3rd_order, height_coord, config)
         - _theta_interface_flux(theta, rho_w, 0.0, height_coord, config))
-    exner = (constants.R_d * rho * theta / constants.p_ref) ** (
-        constants.R_d / constants.c_vd)
-    return constants.c_pd * (
-        upward[..., 1:-1] * (exner[..., :-1] - exner[..., 1:])).sum(-1)
+    return _upwind_face_energy(upwind, _exner(rho * theta)).sum(-1)
 
 
 def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
@@ -811,9 +822,13 @@ def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
 
     ``"upwind3"`` (default): the flux form on the mass flux ``rho_w`` [kg/m^2/s, upward]
     that moves the density, with MPAS-A's upwind-biased 3rd-order interface
-    values (``mpas_vertical_flux_ho``; unlimited, ``|omega|`` smoothed):
-    ``J rho theta`` then changes by interface fluxes only, none through the
-    lid or the ground, IN EACH SUBSTEP.  ``rho_new`` is the density after the
+    values (``mpas_vertical_flux_ho``; unlimited, ``|omega|`` smoothed over
+    ``theta_upwind_width_flux``, whose 0 gives the kinked ``|F|``), then the
+    internal energy the upwind part moved is given back as heat in the same
+    column (``_theta_upwind_heating``; either sign, not clipped; it closes to
+    second order in ``dt_s``).  ``J rho theta`` then changes by interface
+    fluxes, none through the lid or the ground, plus that NAMED HEAT SOURCE,
+    IN EACH SUBSTEP.  Dry energy: water loading is not in ``pi`` here.  ``rho_new`` is the density after the
     vertical flux.  The step's total is not closed by this: the horizontal
     term stays the advective one of the slow tendency, and the ssp_rk3 stage
     blends average rho and theta separately.  The interface values are those
@@ -834,10 +849,14 @@ def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
         return theta_p - dt_s * w_full / J[..., None] * dtheta_dz
     g = _theta_interface_flux(
         theta_total, rho_w, config.theta_coef_3rd_order, height_coord, config)
+    upwind = g - _theta_interface_flux(
+        theta_total, rho_w, 0.0, height_coord, config)
+    heating = _theta_upwind_heating(
+        upwind, _exner(rho_new * theta_total), rho_new, J, height_coord.dz)
     # d(J rho theta) - theta d(J rho), per unit time and height, with a minus sign
     excess = ((g[..., 1:] - g[..., :-1])
               + theta_total * (rho_w[..., 1:] - rho_w[..., :-1])) / height_coord.dz
-    return theta_p - dt_s * excess / (J[..., None] * rho_new)
+    return theta_p - dt_s * excess / (J[..., None] * rho_new) + dt_s * heating
 
 
 def _acoustic_substeps_grid(

@@ -39,6 +39,26 @@ def _update(config, theta, omega, rho, J, dt=2.0):
     return theta_new, rho_new
 
 
+def _energy(theta, rho, J):
+    """Internal energy of each column [J/m2]."""
+    exner = (constants.R_d * rho * theta / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+    return (constants.c_vd * rho * theta * exner * _Heights.dz).sum(-1) * J
+
+
+def _heating(config, theta, omega, rho, rho_new, J):
+    """The returned heat [K/s] of one substep; zero for "centred"."""
+    if config.theta_vertical_transport == "centred":
+        return jnp.zeros_like(theta)
+    half = 0.5 * (rho[..., :-1] + rho[..., 1:])
+    flux = jnp.pad(half * omega[..., 1:-1], ((0, 0), (0, 0), (1, 1)))
+    upwind = (nh._theta_interface_flux(
+        theta, flux, config.theta_coef_3rd_order, _Heights(), config)
+        - nh._theta_interface_flux(theta, flux, 0.0, _Heights(), config))
+    exner = nh._exner(rho_new * theta)
+    return nh._theta_upwind_heating(upwind, exner, rho_new, J, _Heights.dz)
+
+
 def _random_column(seed=0):
     k = jax.random.split(jax.random.PRNGKey(seed), 4)
     theta = 300.0 + 20.0 * jax.random.normal(k[0], (3, 4, NLEV))
@@ -52,7 +72,8 @@ def _random_column(seed=0):
 def test_mass_weighted_theta_changes_only_through_lid_and_ground(config, closes):
     theta, omega, rho, J = _random_column()
     theta_new, rho_new = _update(config, theta, omega, rho, J)
-    budget = ((rho_new * theta_new - rho * theta) * _Heights.dz).sum(-1)
+    source = rho_new * _heating(config, theta, omega, rho, rho_new, J)
+    budget = ((rho_new * theta_new - rho * theta - 2.0 * source) * _Heights.dz).sum(-1)
     moved = np.abs(rho_new * theta_new - rho * theta).max() * 500.0
     residual = float(np.abs(budget).max() / moved)
     assert (residual < 1e-12) if closes else (residual > 1e-2), residual
@@ -116,7 +137,9 @@ def test_a_curved_profile_is_transported_by_theta_itself_at_fourth_order(w):
         theta, perturbation, omega, omega, jnp.ones((1, 1, NLEV)), 2.0,
         _Heights(), jnp.ones((1, 1)), UP)
     dtheta_dz = 0.05 * 3.0 * k ** 2 / 500.0             # level 0 is the top
-    np.testing.assert_allclose(((out - perturbation) / 2.0)[..., 2:-2],
+    ones = jnp.ones((1, 1, NLEV))
+    returned = _heating(UP, theta, omega, ones, ones, jnp.ones((1, 1)))
+    np.testing.assert_allclose(((out - perturbation) / 2.0 - returned)[..., 2:-2],
                                (-w * dtheta_dz)[None, None, 2:-2], rtol=1e-9)
 
 
@@ -246,21 +269,77 @@ def test_levels_that_cannot_be_checked_are_refused():
         build(core.hc.dz)
 
 
-def test_the_upwind_energy_rate_is_what_the_update_does():
-    """Internal energy after one short step, upwind minus no upwinding."""
+def test_the_upwind_energy_rate_is_what_the_transport_moves():
+    """Internal energy after one short step, upwind (heat taken off again)
+    minus no upwinding."""
     theta, omega, rho, J = _random_column()
-
-    def energy(config, dt):
-        t, r = _update(config, theta, omega, rho, J, dt=dt)
-        exner = (constants.R_d * r * t / constants.p_ref) ** (
-            constants.R_d / constants.c_vd)
-        return (constants.c_vd * r * t * exner * _Heights.dz).sum(-1) * J
-
     dt = 1e-4     # second order: the column sum of the first-order part nearly cancels
-    measured = (energy(UP, dt) - energy(UP._replace(theta_coef_3rd_order=0.0), dt)) / dt
+    moved, rho_new = _update(UP, theta, omega, rho, J, dt=dt)
+    moved = moved - dt * _heating(UP, theta, omega, rho, rho_new, J)
+    plain, _ = _update(UP._replace(theta_coef_3rd_order=0.0), theta, omega,
+                       rho, J, dt=dt)
+    measured = (_energy(moved, rho_new, J) - _energy(plain, rho_new, J)) / dt
     rate = nh.theta_upwind_energy_rate(theta, rho, omega, _Heights(), UP)
     assert np.abs(rate).min() > 0.0
     np.testing.assert_allclose(rate, measured, rtol=1e-4)
+
+
+def test_four_layers_keep_their_energy_to_second_order():
+    """A saw-tooth in rising air between closed boundaries: the upwind part
+    takes internal energy, and the heat returned gives it back."""
+    class Four:
+        dz = jnp.full(4, 500.0)
+
+    theta = jnp.array([[[305.0, 295.0, 305.0, 295.0]]])
+    rho, J = jnp.ones((1, 1, 4)), jnp.ones((1, 1))
+    flux = jnp.array([[[0.0, 1.0, 1.0, 1.0, 0.0]]])
+
+    def left_over(dt, returned):
+        rho_new = rho - dt * (flux[..., :-1] - flux[..., 1:]) / Four.dz
+        out = {}
+        for coef in (0.25, 0.0):
+            t = nh._theta_vertical_update(
+                theta, theta, flux, flux, rho_new, dt, Four(), J,
+                UP._replace(theta_coef_3rd_order=coef))
+            exner = nh._exner(rho_new * t)
+            out[coef] = float((constants.c_vd * rho_new * t * exner * 500.0).sum())
+            if coef and not returned:
+                upwind = (nh._theta_interface_flux(theta, flux, coef, Four(), UP)
+                          - nh._theta_interface_flux(theta, flux, 0.0, Four(), UP))
+                t = t - dt * nh._theta_upwind_heating(
+                    upwind, nh._exner(rho_new * theta), rho_new, J, Four.dz)
+                out[coef] = float((constants.c_vd * rho_new * t
+                                   * nh._exner(rho_new * t) * 500.0).sum())
+        return out[0.25] - out[0.0]
+
+    assert abs(left_over(2.0, True)) < 0.05 * abs(left_over(2.0, False))
+    np.testing.assert_allclose(
+        left_over(2.0, True) / left_over(1.0, True), 4.0, rtol=0.05)
+    np.testing.assert_allclose(                      # without the return: first order
+        left_over(2.0, False) / left_over(1.0, False), 2.0, rtol=0.05)
+
+
+def test_a_column_at_rest_is_returned_bit_for_bit():
+    theta, _, rho, J = _random_column(3)
+    rest = jnp.zeros((3, 4, NLEV + 1))
+    out, _ = _update(UP, theta, rest, rho, J)
+    np.testing.assert_array_equal(out, theta)
+
+
+def test_gradient_through_a_change_of_sign_of_the_vertical_wind():
+    """One interface at rest: the upwind switch and the heat it returns are
+    smooth there (width of the default)."""
+    theta, omega, rho, J = _random_column(4)
+    omega = omega.at[..., 5].set(0.0)
+
+    def loss(a):
+        t, _ = _update(UP, theta, omega.at[..., 5].set(a), rho, J)
+        return jnp.sum((t - 300.0) ** 2) * 1e-3
+
+    g = float(jax.grad(loss)(0.0))
+    fd = float((loss(1e-6) - loss(-1e-6)) / 2e-6)
+    assert g != 0.0
+    np.testing.assert_allclose(g, fd, rtol=1e-4)
 
 
 def test_the_default_is_upwind3():
