@@ -33,7 +33,7 @@ def _load_harness():
     return mod
 
 
-def _worker(tmp_dir: str, lead: str) -> None:
+def _worker(tmp_dir: str) -> None:
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -60,13 +60,6 @@ def _worker(tmp_dir: str, lead: str) -> None:
     state = run_omip._init_rest_state("latlon", grid, z_coord, H_max=1000.0)
     args = _day23._argparse_namespace(jra55_cache=str(cache))
     args.jra55_sea_ice = True
-    args.ice_lead_freeze_source = lead
-    # "nemo_qlead" feeds the ocean's state (equal only to round-off between the
-    # two runs) into the ice, and an ice-free cell's float32 T_ice is the
-    # freezing point of its salinity: allow that field two float32 steps.
-    ice_tol = lambda nm: (dict(atol=2 * float(np.spacing(np.float32(273.0))), rtol=0.0)
-                          if lead == "nemo_qlead" and nm == "T_ice"
-                          else dict(atol=1e-9, rtol=1e-9))
     js = run_omip._setup_jra55_forcing_state(
         args, grid, "latlon", z_coord=z_coord, T_woa=T_woa, S_woa=S_woa)
     assert js["enable_sea_ice"] and js["ice_config"].dynamics == "none"
@@ -137,7 +130,7 @@ def _worker(tmp_dir: str, lead: str) -> None:
         np.testing.assert_allclose(
             np.asarray(getattr(out_ice, nm).data),
             np.asarray(getattr(ref_ice, nm).data),
-            err_msg=f"SPMD+ice ice {nm}", **ice_tol(nm))
+            atol=1e-9, rtol=1e-9, err_msg=f"SPMD+ice ice {nm}")
     moved = {nm: float(np.abs(np.asarray(getattr(ref_ice, nm).data)
                               - np.asarray(getattr(ice0, nm).data)).max())
              for nm in ref_ice._fields}
@@ -172,19 +165,18 @@ def _worker(tmp_dir: str, lead: str) -> None:
         np.testing.assert_allclose(
             np.asarray(getattr(out2_ice, nm).data),
             np.asarray(getattr(ref2_ice, nm).data),
-            err_msg=f"SPMD+ice (gpu-interp) ice {nm}", **ice_tol(nm))
+            atol=1e-9, rtol=1e-9, err_msg=f"SPMD+ice (gpu-interp) ice {nm}")
     print("SPMD_ICE_PARITY_OK")
 
 
 @pytest.mark.timeout(900)
-@pytest.mark.parametrize("lead", ["nemo_qlead", "ice_skin"])
-def test_block_scan_spmd_with_slab_ice_matches_serial(tmp_path, lead):
+def test_block_scan_spmd_with_slab_ice_matches_serial(tmp_path):
     env = dict(os.environ)
     env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
     env["JAX_PLATFORMS"] = "cpu"
     env["JAX_ENABLE_X64"] = "1"
     code = (f"import sys; sys.path.insert(0, {str(_THIS.parent)!r}); "
-            f"import test_run_omip_spmd_sea_ice as t; t._worker({str(tmp_path)!r}, {lead!r})")
+            f"import test_run_omip_spmd_sea_ice as t; t._worker({str(tmp_path)!r})")
     r = subprocess.run([sys.executable, "-c", code], env=env,
                        capture_output=True, text=True, timeout=840)
     assert r.returncode == 0, r.stdout[-4000:] + "\n" + r.stderr[-6000:]

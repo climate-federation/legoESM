@@ -2488,7 +2488,9 @@ def _thermo_single(
     vmelt_ice = (surface_melt_rate + basal_melt_rate) * conc  # ice melt -> ocean
     vgrowth_basal = basal_growth_rate * conc                  # basal congelation
     vsublim = sublim_loss_rate * conc                         # ice -> atmosphere
-    vlead_freeze = delta_V_lead / dt                          # new lead ice
+    # new lead ice ("ice_skin": the rate form, unchanged to the last bit)
+    vlead_freeze = (delta_V_lead / dt if config.lead_freeze_source == "nemo_qlead"
+                    else jnp.maximum(dh_dt_open * lead_area, 0.0))
     diag = {
         "vmelt_ice": vmelt_ice,
         "vgrowth_basal": vgrowth_basal,

@@ -178,11 +178,16 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, lead
     ice, water, salt, heat, S = run(True)
     none, water0, salt0, heat0, _ = run(False)
     # under "nemo_qlead" the ice step freezes some of it without the closure too
-    assert none == 0.0 < ice if lead == "ice_skin" else 0.0 < none < ice
-    more = ice - none
-    assert water - water0 == pytest.approx(-more, rel=1e-6)
-    assert abs(salt - salt0) < 1e-2 * (1e-3 * S * more)
-    assert heat - heat0 == pytest.approx(constants.L_f * more, rel=5e-3)
+    if lead == "nemo_qlead":
+        # the ice step freezes the supercooled top cell; the closure, after it,
+        # finds nothing left: the water is frozen once, not twice
+        assert none > 0.0
+        assert ice == pytest.approx(none, rel=1e-6)
+        return
+    assert none == 0.0 < ice
+    assert water - water0 == pytest.approx(-ice, rel=1e-6)
+    assert abs(salt - salt0) < 1e-2 * (1e-3 * S * ice)
+    assert heat - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
 
 
 @pytest.mark.parametrize("closure", ["none", "real_freshwater"])
