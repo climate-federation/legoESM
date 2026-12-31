@@ -20,6 +20,7 @@ from legoesm.ocean.experiments import AVAILABLE_EXPERIMENTS
 from legoesm.ocean.experiments.global_overturning import (
     GlobalOverturningConfig,
     create_eos_config,
+    create_forcings,
     create_gm_redi_config,
     global_overturning_model_config,
     global_overturning_mpas_model_config,
@@ -190,6 +191,19 @@ class TestMPASFactory:
         assert mc.bottom_drag_r == cfg.bottom_drag_coeff  # MPAS: flat (not grouped)
         assert mc.eos == "linear"          # NB: MPASOceanConfig defaults to "wright"
         assert mc.eos_linear is not None
+
+    def test_mpas_accepts_the_case_and_keeps_its_mixing(self):
+        """The case's mixing numbers reach MPAS once; a second set of numbers is refused."""
+        from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
+        cfg = GlobalOverturningConfig()
+        physics = create_forcings("mpas", None, cfg)
+        mc = global_overturning_mpas_model_config(cfg, physics=physics)
+        assert (mc.A_v, mc.K_v) == (cfg.A_v, cfg.K_v)
+        make_mpas_ocean_physics(mc.physics)
+        vm = physics.vertical_mixing
+        other = physics._replace(vertical_mixing=vm._replace(constant=vm.constant._replace(K_v=3.0 * cfg.K_v)))
+        with pytest.raises(NotImplementedError, match="A_v/K_v"):
+            make_mpas_ocean_physics(global_overturning_mpas_model_config(cfg, physics=other).physics)
 
     def test_base_leaves_other_fields_at_mpas_default(self):
         from legoesm.ocean.mpas_config import MPASOceanConfig

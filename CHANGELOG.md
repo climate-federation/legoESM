@@ -97,6 +97,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
+  `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
+  a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
+  also handed its constant mixing over twice, which MPAS refuses. No numerics change. A test now reads every script
+  for this mistake.
+
 - **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
   which does not exist, since the solver options moved into their own group (June 2026).
 
