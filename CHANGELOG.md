@@ -97,6 +97,9 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Sea ice: the ocean melts the snow it gets from ice that retreats, melts away or ridges (#3503).** The
+  water arrived as liquid and nobody paid `L_f` per kg. Results of runs with the snow model change.
+
 - **Sea ice: sea water that freezes in flooded snow (#3502) and pond water that refreezes give their latent
   heat to the ocean.** The first gave it to nobody (`L_f` per kg lost), the second charged the ocean for it
   (`2 L_f` per kg lost). Results of runs with the snow model and flooding, or with melt ponds, change.
