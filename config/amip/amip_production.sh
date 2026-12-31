@@ -132,8 +132,9 @@
 # roughness ratio, Vcmax25, band albedos).  The default land surface scheme is
 # the two-leaf canopy, which is REFUSED without this — the CLM surfdata below
 # supplies soil texture and PFT cover, not canopy structure.  Two datasets, two
-# jobs; a canopy run needs both staged.
-: "${AMIP_SURFDATA:=${REPO:-/work/bd1083/b309178/diffESM/legoesm_pg/legoESM}/data/legoesm_surfdata_c260716.nc}"
+# jobs; a canopy run needs both staged.  The deck also takes the organic matter
+# of the soil from it, which files have since c261231 (else equal to c260716).
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/data/surface/legoesm_surfdata_c261231.nc}"
 
 AMIP_PATH_FLAGS=(
   --surfdata "${AMIP_SURFDATA}"

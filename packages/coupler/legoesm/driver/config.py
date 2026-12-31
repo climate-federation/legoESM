@@ -2970,9 +2970,11 @@ class ExperimentConfig(NamedTuple):
     # January nights, against 10 in CESM2.
     # "calibrated_organic" = "calibrated" with the organic matter of the CLM surface file
     # mixed into its minerals (clm_surface_map.calibrated_organic_soil_thermal_config).
-    # The owner decided on 27 December 2026 that production's soil gets its organic matter;
-    # which map it comes from is open, and the production deck follows with that (#3455).
+    # Production's choice (#3455).
     land_soil_heat_scheme: str = "calibrated"
+    # Whose organic matter "calibrated_organic" takes: "clm_surfdata" = ORGANIC of clm_surfdata_path,
+    # "surfdata" = organic_matter_kg_m3 of surfdata_path (our map from HWSD2), which production reads.
+    land_soil_organic_source: str = "clm_surfdata"
     # Evaporation and heat exchange of the ground under the two-leaf canopy:
     # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
     # exchange weight exp(-0.5 clumping leaf area)) or "clm5" (dry surface layer of
@@ -4076,6 +4078,13 @@ class ExperimentConfig(NamedTuple):
         if self.land_soil_heat_scheme != "calibrated" and not self.use_multilayer_land:
             errors.append(f"land_soil_heat_scheme={self.land_soil_heat_scheme!r} requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_soil_organic_source not in ("clm_surfdata", "surfdata"):
+            errors.append(f"Unknown land_soil_organic_source {self.land_soil_organic_source!r}; "
+                          "expected 'clm_surfdata' or 'surfdata'.")
+        if self.land_soil_organic_source == "surfdata" and "clm5" in (
+                self.land_soil_heat_scheme, self.land_soil_water_scheme):
+            errors.append("land_soil_organic_source='surfdata': the clm5 soil heat and soil water "
+                          "take the organic matter of clm_surfdata_path.")
         if self.land_snow_ground_heat not in ("shared", "own"):
             errors.append(f"Unknown land_snow_ground_heat {self.land_snow_ground_heat!r}; "
                           "expected 'shared' or 'own'.")

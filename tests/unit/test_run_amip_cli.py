@@ -6383,8 +6383,9 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     p = build_arg_parser()
     deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
     assert ExperimentConfig().land_soil_heat_scheme == "calibrated"
-    assert "land_soil_heat_scheme" not in load_yaml_config(
-        str(deck.with_name("amip_production.yaml")), p)
+    production = load_yaml_config(str(deck.with_name("amip_production.yaml")), p)
+    assert production["land_soil_heat_scheme"] == "calibrated_organic"
+    assert production["land_soil_organic_source"] == "surfdata" and ExperimentConfig().land_soil_organic_source == "clm_surfdata"
     p.set_defaults(**load_yaml_config(str(deck), p))
     build = lambda *flags: build_config_from_args(_postprocess_args(
         p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
@@ -6399,6 +6400,10 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow ", "land_snow_"))
     assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+    assert on.land_soil_organic_source == "clm_surfdata"
+    assert build("--land-soil-organic-source", "surfdata").land_soil_organic_source == "surfdata"
+    assert "land_soil_organic_source" in _errors_of(on._replace(land_soil_organic_source="surfdata"))      # clm5 reads CLM's
+    assert "land_soil_organic_source" in _errors_of(on._replace(land_soil_organic_source="hwsd2"))
 
 
 def test_land_plant_water_stress_round_trip_and_refusal():

@@ -649,6 +649,8 @@ def calibrated_organic_soil_thermal_config(surface_map: dict, z_interface):
     minerals, per layer: conductivity and heat capacity of the solids here, the dry conductivity in
     :func:`legoesm.land.soil_thermal.compute_thermal_conductivity`.  Formulas and minerals stay the calibrated ones.
 
+    ``surface_map`` holds it as ``organic`` [kg/m3] on the levels of CLM's surface file, or on those whose lower edges
+    ``organic_bottom_m`` gives (:func:`legoesm.land.global_surface_data.organic_matter_of_surfdata`).
     A layer between the depths ``z_interface`` [m] holds the MEAN organic matter of its depth (share = density /
     130 kg/m3; below the file, its last level), so the column holds what the file holds.  The calibrated minerals
     read a mean too (one texture per column, the file's top five levels).  KNOWN DIFFERENCE to CLM5 and to
@@ -657,7 +659,8 @@ def calibrated_organic_soil_thermal_config(surface_map: dict, z_interface):
     from legoesm.land.soil_thermal import C_ORGANIC_SOLID, K_ORGANIC_SOLID
     if surface_map.get("organic") is None:
         raise ValueError("the calibrated_organic soil heat scheme needs ORGANIC in the CLM surface file")
-    edges, bottom = np.asarray(z_interface, np.float64), np.array((*_SURFDATA_LEVEL_BOTTOM_M[:-1], np.inf))
+    edges, bottom = np.asarray(z_interface, np.float64), np.array(
+        (*surface_map.get("organic_bottom_m", _SURFDATA_LEVEL_BOTTOM_M)[:-1], np.inf))
     overlap = np.maximum(np.minimum(bottom[:, None], edges[1:]) - np.maximum(np.r_[0.0, bottom[:-1]][:, None], edges[:-1]), 0.0)
     organic = (jnp.clip(jnp.asarray(surface_map["organic"]) @ (overlap / np.diff(edges)) / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
                * (1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]))

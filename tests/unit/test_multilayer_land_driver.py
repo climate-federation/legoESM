@@ -1266,6 +1266,15 @@ def test_soil_heat_scheme_reaches_the_land_tile(monkeypatch):
     np.testing.assert_allclose(on.organic_frac[:, 0], [1.0, 0.5, 0.0], atol=0.12)
     np.testing.assert_allclose(on.k_solid[2], off.k_solid[2, 0], rtol=1e-6)              # ice sheet: as it was
     assert float(on.k_solid[0, 0]) < 0.5 * float(off.k_solid[0, 0])
+    # the organic matter of our own map instead of CLM's: 65 kg/m3 to 0.2 m, none below
+    import legoesm.land.global_surface_data as gsd
+    monkeypatch.setattr(gsd, "organic_matter_of_surfdata", lambda path, grid: dict(
+        organic=np.tile([65.0, 0.0], (3, 1)), organic_bottom_m=(0.2, np.inf)))
+    ours = build_multilayer_land_tile(_small_cfg()._replace(
+        land_soil_heat_scheme="calibrated_organic", land_soil_organic_source="surfdata"),
+        np.zeros(3), np.arange(3.0), None)["cfg"].thermal
+    np.testing.assert_allclose(ours.organic_frac[:, 0], [0.5, 0.25, 0.0], rtol=1e-6)
+    assert float(ours.organic_frac[0, -1]) == 0.0
 
 
 def test_clm5_soil_column_reaches_the_land_tile(monkeypatch):

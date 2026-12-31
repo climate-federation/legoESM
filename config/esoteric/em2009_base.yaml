@@ -22,6 +22,7 @@ ic: standard                      # ERA5 is Earth's atmosphere over Earth terrai
                                   # lapse-rate troposphere, 216 K stratosphere, equator-pole gradient, rest
 t_init: 300.0                     # equator surface air temperature [K]; pole = T_init - 40 K (vote a/a/a)
 land_ic: null                     # res-6 real-land soil file does not apply; aridity seed from the start RH
+land_soil_heat_scheme: calibrated # the made-up geography has no CLM surface file with organic matter
 gravity_wave_drag: none           # production GWD is orographic only (mcfarlane); a geography has no
                                   # subgrid orography, so zero mountain drag = no GWD (user 2026-11-21)
 # Top Rayleigh sponge on the edge winds (user 2026-12-05): without any upper drag the
