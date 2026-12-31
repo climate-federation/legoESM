@@ -76,8 +76,9 @@ def compute_sponge_gamma(
 ) -> np.ndarray:
     """Quadratic sponge ramp as a function of latitude — the shared kernel.
 
-    Ramp from 0 in the interior to ``1/tau`` at the south/north walls, with
-    south taking precedence in the (degenerate) overlap. Works on any-shaped
+    Ramp from 0 in the interior to ``1/tau`` at the south/north walls and
+    ``1/tau`` beyond them (a global mesh has sea there), with south taking
+    precedence in the (degenerate) overlap. Works on any-shaped
     ``lat_deg`` array; the grid-specific wrappers below supply the latitudes.
 
     Parameters
@@ -98,8 +99,10 @@ def compute_sponge_gamma(
     """
     lat_deg = np.asarray(lat_deg, dtype=np.float64)
     tau = timescale_days * 86400.0
-    dist_south = lat_deg - lat_south
-    dist_north = lat_north - lat_deg
+    # 0 beyond the wall: the ramp would grow on, to 49/tau at the pole for a
+    # wall at 60 degrees and a width of 5 (#3556).
+    dist_south = np.maximum(lat_deg - lat_south, 0.0)
+    dist_north = np.maximum(lat_north - lat_deg, 0.0)
     # Nested where reproduces the original ``if south elif north`` precedence.
     return np.where(
         dist_south < width_deg,
@@ -119,14 +122,16 @@ def compute_sponge_gamma_latlon(
     width_deg: float = 2.0,
     timescale_days: float = 1.0,
 ) -> np.ndarray:
-    """Sponge relaxation coefficient on a lat-lon grid, shape ``(n_lat, n_lon)``
-    (constant in longitude). Thin wrapper over :func:`compute_sponge_gamma`."""
-    lat_deg = np.degrees(np.asarray(grid.lat))
-    gamma_lat = compute_sponge_gamma(
-        lat_deg, lat_south, lat_north, width_deg, timescale_days,
-    )
+    """Sponge relaxation coefficient on a lat-lon or tripole grid, shape
+    ``(n_lat, n_lon)``. Thin wrapper over :func:`compute_sponge_gamma`: a tripole
+    grid's ``lat`` is a zonal mean, so there each cell's own ``lat_T`` counts."""
+    lat = np.asarray(getattr(grid, "lat_T", grid.lat))
+    if lat.ndim == 1:
+        lat = lat[:, None]
     return np.broadcast_to(
-        gamma_lat[:, None], (grid.n_lat, grid.n_lon),
+        compute_sponge_gamma(
+            np.degrees(lat), lat_south, lat_north, width_deg, timescale_days),
+        (grid.n_lat, grid.n_lon),
     ).copy()
 
 

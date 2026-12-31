@@ -595,6 +595,62 @@ def tiny_jra55_run_full(tmp_path):
     return model, state, jra55_state, grid
 
 
+def test_printed_relaxation_source_is_what_the_step_adds(tiny_jra55_run_full):
+    """#3556: heat and salt on the progress line = content of one step with the
+    relaxation minus content without it."""
+    from legoesm import constants
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    model, state, jra55_state, grid = tiny_jra55_run_full
+    dt, ramp = 300.0, 0.25
+    eta = 0.5 * jnp.cos(jnp.asarray(grid.lat))[:, None] * state.land_mask.data
+    state = state._replace(
+        eta=state.eta.replace(data=eta),
+        T=state.T.replace(data=state.T.data + 1.5),
+        S=state.S.replace(data=state.S.data - 0.7))
+    sponge = run_omip._build_sponge_forcing(jra55_state)
+    out = {on: model.step(state, dt, sponge=sponge._replace(gamma=on * sponge.gamma))
+           for on in (ramp, 0.0)}
+    area = np.asarray(grid.area) * (np.asarray(state.land_mask.data) > 0.5)
+
+    def content(s, name):
+        h = np.asarray(compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord))
+        q = (np.asarray(getattr(s, name).data) * h).sum(-1)
+        return model.config.rho_0 * (q * area).sum() / area.sum()
+
+    got = run_omip._relaxation_source(
+        state, jra55_state, grid, model,
+        time_s=ramp * jra55_state["T_ramp_seconds"])
+    heat = constants.c_sw * (content(out[ramp], "T") - content(out[0.0], "T")) / dt
+    salt = 86.4 * (content(out[ramp], "S") - content(out[0.0], "S")) / dt
+    assert abs(heat) > 1.0 and abs(salt) > 1e-3
+    np.testing.assert_allclose(got["relax_heat_W_m2"], heat, rtol=1e-6)
+    np.testing.assert_allclose(got["relax_salt_kg_m2_day"], salt, rtol=1e-6)
+    assert "relaxation now" in run_omip._relaxation_text(got)
+    assert run_omip._relaxation_text({"SST": 1.0}) == ""
+
+
+@pytest.mark.parametrize("single_step", [False, True])
+def test_relaxation_is_in_every_row_of_the_diagnostics(
+        tiny_jra55_run_full, single_step):
+    """The table is written by row index: a column that misses the initial
+    sample would shift against the days."""
+    model, state, jra55_state, grid = tiny_jra55_run_full
+    jra55_state["T_ramp_seconds"] = 0.0                 # full rate from day 0 on
+    if single_step:
+        jra55_state["_use_single_step"] = True
+    start = run_omip._relaxation_source(state, dict(jra55_state), grid, model, 0.0)
+    out, diag, _, ok, _ = run_omip._run_omip_loop(
+        model, state, "latlon", grid, model.z_coord, dt=300.0, n_steps=4,
+        diag_every=2, jra55_state=jra55_state)
+    end = run_omip._relaxation_source(out, jra55_state, grid, model, 1200.0)
+    assert ok and diag["step"] == [0, 2, 4]
+    for k in ("relax_heat_W_m2", "relax_salt_kg_m2_day"):
+        assert len(diag[k]) == 3
+        np.testing.assert_allclose([diag[k][0], diag[k][-1]], [start[k], end[k]], rtol=1e-9)
+    assert start["relax_heat_W_m2"] != end["relax_heat_W_m2"]
+
+
 def test_sss_restoring_pulls_S_toward_target(tiny_jra55_run_full):
     """A perturbed S field should drift back toward the WOA target."""
     model, state, jra55_state, grid = tiny_jra55_run_full
