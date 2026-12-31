@@ -48,6 +48,8 @@ KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "zeta_join_width": 0.2,
                     # 20 (KPP default) leaves a 2-step h_bl cycle in shallow well-mixed columns
                     # whose tangent-linear model is unstable (6-day K_v AD/FD -1.4, A_v -32);
                     # 5: AD/FD 1.000 +- 0.001 at 6 and 8 days, loss 0.1567299 vs 0.1567315.
+                    # KNOWN DIFFERENCE: in a uniform column with no surface buoyancy flux 5 puts a weak
+                    # false crossing in the top cell and h_bl at about a third of the depth.
                     "crossing_sharpness": 5.0}
 FD_GATE_EPS = (1e-5, 1e-6)   # both must agree: 1e-4 is finite-difference truncation noise for A_v
 KPP_TRAIN_ARGV = [*(f"--kpp-{k.replace('_', '-')}={v}" for k, v in KPP_TRAIN_WIDTHS.items()),

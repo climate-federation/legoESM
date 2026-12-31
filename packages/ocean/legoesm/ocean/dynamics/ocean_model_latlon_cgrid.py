@@ -90,6 +90,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     biharmonic_scaling_factor,
     compute_face_masks,
     compute_face_masks_3d,
+    face_wall_gates,
     wall_faces,
     divergence_cgrid,
     implicit_zonal_mixing,
@@ -910,8 +911,9 @@ def _compute_advection_flux_div(
     elif tracer_advection in ("tvd", "superbee", "upwind"):
         if tracer_advection in ("tvd", "superbee"):
             limiter_fn = resolve_tvd_limiter(tracer_advection)
-            tr_u = tvd_to_u_points(tr, mass_flux_u, limiter_fn=limiter_fn)
-            tr_v = tvd_to_v_points(tr, mass_flux_v, grid=grid, limiter_fn=limiter_fn)
+            gu, gv = face_wall_gates(grid, tr.shape[-1], tr.dtype)
+            tr_u = tvd_to_u_points(tr, mass_flux_u, limiter_fn=limiter_fn, open_faces=gu)
+            tr_v = tvd_to_v_points(tr, mass_flux_v, grid=grid, limiter_fn=limiter_fn, open_faces=gv)
         else:
             tr_u = upwind_to_u_points(tr, mass_flux_u)
             tr_v = upwind_to_v_points(tr, mass_flux_v, grid=grid)
@@ -1148,8 +1150,11 @@ def compute_advection_flux_div_pair(
 
     if tracer_advection in ("tvd", "superbee"):
         limiter_fn = resolve_tvd_limiter(tracer_advection)
-        tr_u2 = tvd_to_u_points(trs, mfu2, limiter_fn=limiter_fn)
-        tr_v2 = tvd_to_v_points(trs, mfv2, grid=grid, limiter_fn=limiter_fn)
+        gu, gv = face_wall_gates(grid, nlev, trs.dtype)
+        if gu is not None:
+            gu, gv = (jnp.concatenate([g, g], axis=-1) for g in (gu, gv))
+        tr_u2 = tvd_to_u_points(trs, mfu2, limiter_fn=limiter_fn, open_faces=gu)
+        tr_v2 = tvd_to_v_points(trs, mfv2, grid=grid, limiter_fn=limiter_fn, open_faces=gv)
     elif tracer_advection == "upwind":
         tr_u2 = upwind_to_u_points(trs, mfu2)
         tr_v2 = upwind_to_v_points(trs, mfv2, grid=grid)
@@ -4193,6 +4198,12 @@ class LatLonCGridOceanModel:
                 "A_h_merid, backscatter, surface masks, another lateral_friction_scheme, "
                 "lateral_side_bc or lateral_viscosity_operator would carry momentum "
                 "through them.")
+        if (getattr(self.grid, "face_nlev_u", None) is not None
+                and self.config.tracer_advection not in ("tvd", "superbee", "upwind", "centered", "none")):
+            raise ValueError(
+                f"depth-limited face walls: tracer_advection={self.config.tracer_advection!r} "
+                "reconstructs a face from water behind the walls; use 'tvd', 'superbee', "
+                "'upwind' or 'centered'.")
         _vm_walls = getattr(self.config.physics, "vertical_mixing", None)
         if (getattr(self.grid, "face_nlev_u", None) is not None
                 and _vm_walls is not None and _vm_walls.scheme == "tke"

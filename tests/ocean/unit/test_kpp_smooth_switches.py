@@ -37,7 +37,8 @@ NLEV = 12
 FIELDS = ("K_v", "A_v", "dT_dt", "dS_dt")
 SWITCHES = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
             "zeta_join_width", "n2_floor_width", "crossing_weight_floor", "crossing_linear_interp")
-# Widths OceanBench selects.
+# Widths of the OceanBench trainings up to abd92b3274 (in-situ N^2).  The gap and gradient
+# tests use them as shapes; the convective width for the adiabatic N^2 has its own test below.
 PROPOSED = {"conv_n2_width": 4e-6, "bl_edge_width": 0.3, "nonlocal_gate_width": 4e-8,
             "stability_branch_width": 4e-8, "zeta_join_width": 0.2,
             "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01, "crossing_linear_interp": True}
@@ -156,6 +157,27 @@ def test_gradient_through_the_switch(switch):
     check_grads(lambda d: loss(cfg, d), (0.0,), order=1, modes=("rev",), eps=1e-4, rtol=2e-3)
     g_hard = float(jax.grad(lambda d: loss(KPPConfig(), d))(0.0))
     assert g_soft != g_hard, switch   # the smooth form carries a derivative the hard one drops
+
+
+def test_convective_width_of_the_trainer_leaves_stable_water_alone():
+    """The trainer's width with the adiabatic N^2: water of N^2 near 1e-6 s^-2 (2000 m) is mixed as
+    by the hard switch, near 1e-7 s^-2 the switch acts and carries the right gradient."""
+    from scripts.run.train_ocean_wb_physics import KPP_TRAIN_WIDTHS
+    w = KPP_TRAIN_WIDTHS["conv_n2_width"]
+    k = jnp.arange(NLEV, dtype=jnp.float64)
+
+    def mixing(cfg, slope):
+        c = columns()                       # a stratified top keeps the boundary layer shallow
+        T = jnp.where(k < 4, 20.0 - 0.3 * k, 19.1 - slope * (k - 3)) * jnp.ones((5, 1))
+        S = jnp.full_like(T, 35.0)
+        return _kpp({**c, "T": T, "S": S, "rho": _RHO0 * (1.0 - _ALPHA * (T - 20.0)),
+                     "u": 0.0 * T, "v": 0.0 * T}, cfg).K_v[1, 6:]
+    hard, soft = KPPConfig(), KPPConfig(conv_n2_width=w)
+    np.testing.assert_array_equal(mixing(soft, 4e-3), mixing(hard, 4e-3))
+    weak = 3e-4
+    assert float(jnp.max(mixing(soft, weak) - mixing(hard, weak))) > 0.01
+    check_grads(lambda d: jnp.sum(mixing(soft, weak * (1.0 + d))), (0.0,), order=1, modes=("rev",),
+                eps=1e-5, rtol=2e-3)
 
 
 @pytest.mark.parametrize("width", (0.0, 1e-9, 1e-8, 1e-6))

@@ -484,6 +484,7 @@ def tvd_to_u_points(
     f: jnp.ndarray,
     mass_flux_u: jnp.ndarray,
     limiter_fn=_van_leer_limiter,
+    open_faces=None,
 ) -> jnp.ndarray:
     """TVD interpolation to u-points. Second-order, monotonic (#170).
 
@@ -491,6 +492,7 @@ def tvd_to_u_points(
     (used by ``tracer_advection="tvd"``). Pass
     :func:`legoesm.ocean.dynamics._flux_limiters.sweby_limiter` for
     Veros-compatible superbee (``tracer_advection="superbee"``).
+    ``open_faces``: per-level gates of the u-faces (``face_wall_gates``), ``None`` = no walls.
     """
     eps = 1e-30
     t_grad = ratio_grad_floor(f.dtype)
@@ -498,6 +500,10 @@ def tvd_to_u_points(
     f_right = f
     f_left2 = jnp.roll(f, 2, axis=1)
     f_right2 = jnp.roll(f, -1, axis=1)
+    if open_faces is not None:      # water behind a depth-limited wall counts as a coast
+        o = open_faces[:, :f.shape[1]] > 0
+        f_left2 = jnp.where(jnp.roll(o, 1, axis=1), f_left2, f_left)
+        f_right2 = jnp.where(jnp.roll(o, -1, axis=1), f_right2, f_right)
     delta_pos = f_right - f_left
     r_pos = grad_safe_ratio(
         f_left - f_left2,
@@ -525,10 +531,11 @@ def tvd_to_v_points(
     mass_flux_v: jnp.ndarray,
     grid=None,
     limiter_fn=_van_leer_limiter,
+    open_faces=None,
 ) -> jnp.ndarray:
     """TVD interpolation to v-points. Solid wall at poles (#170).
 
-    ``limiter_fn`` selects the flux limiter; see :func:`tvd_to_u_points`.
+    ``limiter_fn`` and ``open_faces``: see :func:`tvd_to_u_points`.
 
     Cell-pad-first (PR357 Bug-2 pattern; codex P2 review)
     -----------------------------------------------------
@@ -622,6 +629,10 @@ def tvd_to_v_points(
                 f_north2 = f_north2.at[n_lat - 1].set(_src[grid.fold.perm_T])
             else:
                 f_north2 = f_north2.at[n_lat - 1].set(f_north[n_lat - 1])
+    if open_faces is not None:
+        o = open_faces > 0
+        f_south2 = jnp.where(jnp.concatenate([o[:1], o[:-1]]), f_south2, f_south)
+        f_north2 = jnp.where(jnp.concatenate([o[1:], o[-1:]]), f_north2, f_north)
     t_grad = ratio_grad_floor(f.dtype)
     delta_pos = f_north - f_south
     r_pos = grad_safe_ratio(

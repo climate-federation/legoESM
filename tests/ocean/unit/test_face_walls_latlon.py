@@ -422,6 +422,62 @@ def test_walls_refuse_friction_that_ignores_them(flat):
         _model(grid, z, **flat)
 
 
+@pytest.mark.parametrize("sign", (1.0, -1.0))
+def test_tvd_faces_do_not_see_water_behind_a_wall(sign):
+    """The value carried through an open face does not change with the water behind a closed
+    one, for flow in either direction; behind an open face it does."""
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import tvd_to_u_points, tvd_to_v_points
+    f = np.random.default_rng(3).normal(10.0, 1.0, (N_LAT, N_LON, NLEV))
+    j, i = np.meshgrid(np.arange(N_LAT), np.arange(N_LON), indexing="ij")
+    f += (0.8 * j + 3.0 * np.minimum(i, N_LON - i))[..., None]         # slopes the limiter keeps
+    seen = {}
+    for axis in (0, 1):
+        n = (N_LAT, N_LON)[axis]
+        for c in range(2, n - 2):                                      # disturb one row of cells ...
+            g = f.copy(); g[(slice(None),) * axis + (c,)] += 0.7
+            shape = (N_LAT + (axis == 0), N_LON + (axis == 1), NLEV)
+            o = np.ones(shape); o[(slice(None),) * axis + ([c, c + 1],)] = 0.0   # ... behind two walls
+            for gates in (None, jnp.asarray(o)):
+                mf = jnp.full(shape, sign)
+                go = lambda q: np.asarray(tvd_to_v_points(jnp.asarray(q), mf, open_faces=gates) if axis == 0
+                                          else tvd_to_u_points(jnp.asarray(q), mf, open_faces=gates))
+                d = np.abs(go(g) - go(f)) * o                          # open faces only
+                seen[axis, gates is None] = max(seen.get((axis, gates is None), 0.0), d.max())
+    assert seen[0, False] == seen[1, False] == 0.0 and min(seen[0, True], seen[1, True]) > 1e-3
+
+
+@pytest.mark.parametrize("sign", (1.0, -1.0))
+@pytest.mark.parametrize("pair", (False, True))
+def test_advection_in_the_model_does_not_see_water_behind_a_wall(pair, sign):
+    """The same for the model's flux divergence of one tracer and of a tracer pair."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import face_wall_gates
+    from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as M
+    grid = _geom()
+    gu, gv = face_wall_gates(grid, NLEV, jnp.float64)
+    h, w = jnp.full((N_LAT, N_LON, NLEV), 500.0), jnp.zeros((N_LAT, N_LON, NLEV + 1))
+    args = ("tvd", sign * 50.0 * gu, sign * 50.0 * gv, w, h, 500.0 * gu, 500.0 * gv, grid, 600.0)
+
+    def div(T):
+        T = jnp.asarray(T)
+        return np.asarray(M.compute_advection_flux_div_pair(T, 2.0 * T, *args)[0][0] if pair
+                          else M._compute_advection_flux_div(T, *args)[0])
+    j, i = np.meshgrid(np.arange(N_LAT), np.arange(N_LON), indexing="ij")
+    T = np.random.default_rng(4).normal(10.0, 0.3, (N_LAT, N_LON, NLEV)) + (2.0 * j + 2.0 * (i % 4))[..., None]
+    east, north = T.copy(), T.copy()
+    east[:, 4:, K_WALL:] += 0.7                     # the other zonal basin
+    north[3, 1, K_WALL:] += 0.7                     # the cell behind the meridional sill
+    np.testing.assert_array_equal(div(east)[:, :4, K_WALL:], div(T)[:, :4, K_WALL:])
+    np.testing.assert_array_equal(div(north)[1:3, 1, K_WALL:], div(T)[1:3, 1, K_WALL:])
+    assert np.abs(div(east) - div(T)).max() > 0 and np.abs(div(north) - div(T)).max() > 0
+
+
+@pytest.mark.parametrize("scheme", ("ppm", "dst3", "weno5"))
+def test_walls_refuse_wide_tracer_stencils(scheme):
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="tracer_advection"):
+        _model(grid, z, tracer_advection=scheme)
+
+
 def test_walls_refuse_step_entry_tke_shear():
     from legoesm.ocean.physics.combined import OceanPhysicsConfig
     ph = OceanPhysicsConfig()
