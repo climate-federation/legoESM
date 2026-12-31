@@ -119,7 +119,7 @@ def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
             raise ValueError(f"{hwsd_soil_nc}: not the soil {base_nc} was made of ({v})")
     here = base["organic_carbon_pct"]
     units, long_name = SURFDATA_VARS["organic_matter_kg_m3"]
-    out = base.assign(organic_matter_kg_m3=(here.dims, matter.astype(here.dtype), dict(units=units, long_name=long_name)))
+    out = base.assign(organic_matter_kg_m3=(here.dims, matter.astype(np.float32), dict(units=units, long_name=long_name)))
     out.to_netcdf(out_path)
     return out_path
 

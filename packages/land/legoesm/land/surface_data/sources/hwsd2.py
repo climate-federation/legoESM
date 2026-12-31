@@ -137,9 +137,13 @@ def organic_matter_density(carbon, bulk, coarse, wrb):
     then averaged: a cell of half peat (40 %, 0.2 g/cm3) and half mineral soil (1 %, 1.4)
     holds 81 kg/m3; the product of its means, 20.5 % x 0.8, is 283.  Stones hold none, nor does
     a layer below the end of a shallow soil.  NaN: no soil or no data."""
-    density = (_with_fill(carbon, wrb, "ORG_CARBON") / 100.0 * _with_fill(bulk, wrb, "BULK")
-               * _GCM3_TO_KGM3 / OC_PER_OM * (1.0 - np.maximum(np.nan_to_num(coarse), 0.0) / 100.0))
-    return np.where((carbon == HWSD2_ABSENT_LAYER) | (bulk == HWSD2_ABSENT_LAYER), 0.0, density)
+    code = np.fmin(carbon, bulk)                       # some rows carry it in the density only, their carbon is empty
+    coded = code < HWSD2_NONSOIL_MAX
+    carbon, bulk = (_with_fill(np.where(coded, code, v), wrb, col)
+                    for v, col in ((carbon, "ORG_CARBON"), (bulk, "BULK")))
+    stones = np.where(coded, 0.0, np.where(coarse >= 0.0, coarse, np.nan))       # the fills are without stones
+    density = carbon / 100.0 * bulk * _GCM3_TO_KGM3 / OC_PER_OM * (1.0 - stones / 100.0)
+    return np.where(code == HWSD2_ABSENT_LAYER, 0.0, density)
 
 
 def build_smu_lookup(df) -> SmuLookup:

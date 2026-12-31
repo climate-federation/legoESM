@@ -159,11 +159,14 @@ def test_no_organic_matter_in_stones_and_below_the_soil():
         (8, 100, "D3", -7.0, -7.0, -7.0, "CR"),
         (9, 50, "D1", *_MINERAL, 0.0, "CM"), (9, 50, "D1", -1.0, -1.0, -1.0, "WR"),   # water is no soil: left out
         (10, 100, "D1", -4.0, -4.0, -4.0, "AR"),            # dunes: the representative soil of the group
-        (11, 100, "D1", 1.0, 1.4, -9.0, "CM")))             # stones not known: none
+        (12, 50, "D1", *_MINERAL, 0.0, "CM"), (12, 50, "D1", np.nan, -4.0, -4.0, "AR"),   # the code in one column only
+        (13, 50, "D3", *_MINERAL, 0.0, "CM"), (13, 50, "D3", np.nan, -7.0, -7.0, "LP"),
+        (11, 100, "D1", 1.0, 1.4, -9.0, "CM")))             # stones not known: no density
     m, whole = _PROP_NAMES.index("organic_matter_kg_m3"), 0.01 * 1400.0 / 0.58
     np.testing.assert_allclose([lut.table[5, 0, m], lut.table[6, 2, m], lut.table[8, 2, m], lut.table[9, 0, m],
-                                lut.table[10, 0, m], lut.table[11, 0, m]],
-                               [0.75 * whole, 0.6 * whole, 0.0, whole, 0.003 * 1550.0 / 0.58, whole], rtol=1e-6)
+                                lut.table[10, 0, m], lut.table[12, 0, m], lut.table[13, 2, m], lut.table[11, 0, m]],
+                               [0.75 * whole, 0.6 * whole, 0.0, whole, 0.003 * 1550.0 / 0.58,
+                                0.5 * (whole + 0.003 * 1550.0 / 0.58), 0.5 * whole, np.nan], rtol=1e-6)
 
 
 def test_layers_from_sqlite_and_csv_are_the_same(tmp_path):
