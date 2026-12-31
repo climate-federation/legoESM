@@ -1112,6 +1112,11 @@ def build_parser():
                              "solve (default where the vertical mixing is implicit); "
                              "--no-gm-implicit-k33 names the explicit form of runs "
                              "before #3468, which is unstable in thin top layers.")
+    parser.add_argument("--ocean-normalize-freshwater", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="MPAS ocean (--grid voronoi). Remove the global mean of the water the "
+                             "ocean receives, as in forced ocean runs. In a coupled run this makes "
+                             "or destroys water; it names runs before #3438.")
     parser.add_argument(
         "--fold-convention", default="auto",
         choices=["auto", "n_lon-1-i", "(n_lon-i)%n_lon"],
@@ -1390,6 +1395,10 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and (args.tripole_mesh or args.grid_type == "voronoi")):
         raise SystemExit("--gm-implicit-k33 is wired for the tripole and the MPAS ocean only "
                          "(--ocean dynamic with --tripole-mesh or --grid voronoi).")
+    if args.ocean_normalize_freshwater and not (
+            args.ocean == "dynamic" and args.grid_type == "voronoi"):
+        raise SystemExit("--ocean-normalize-freshwater is wired for the MPAS dynamic "
+                         "ocean only (--ocean dynamic --grid voronoi).")
     if args.ocean_vertical_mixing is not None and not (
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
@@ -1469,6 +1478,7 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
         if args.gm_implicit_k33 is not None and args.grid_type == "voronoi":
             overrides["mpas_gm_implicit_k33"] = args.gm_implicit_k33
+        overrides["mpas_normalize_freshwater"] = args.ocean_normalize_freshwater
         if args.ice_freeze_scheme is not None:
             overrides["ice_freeze_scheme"] = args.ice_freeze_scheme
         if args.ocean_tracer_dt_level_ratio is not None:

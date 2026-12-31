@@ -251,10 +251,9 @@ def water_inventory_residual(store_integral_now, store_integral_prev,
     ``store_integral_now``/``_prev`` are the area-INTEGRATED atm-grid water
     inventory [kg] (vapour[+condensate] + whole-cell land + whole-cell ice;
     lake=0) at consecutive diagnostic segment boundaries.
-    ``f_ocean_applied_integral`` [kg/s] is the ocean-grid integral of the
-    freshwater the OCEAN MODEL actually applied POST wet-mask,
-    ``INT(precip) - INT(evap) + INT(runoff_applied) + INT(ice_fw)``, with
-    +into ocean = water LEAVING the tracked inventory.
+    ``f_ocean_applied_integral`` [kg/s] is the water the OCEAN MODEL actually
+    received, ``rho_0 * d/dt INT[eta]`` over its wet cells, with +into ocean =
+    water LEAVING the tracked inventory.
 
     Because storage tendencies are IN the budget, a land/ice cell with a
     legitimate ``P - E - outflow != 0`` CANCELS (no false land/ice-storage
