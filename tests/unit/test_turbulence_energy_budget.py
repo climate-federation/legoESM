@@ -220,8 +220,26 @@ def test_tke_gradient_of_the_heat_matches_finite_differences():
     np.testing.assert_allclose(slope, fd, rtol=1e-3)
 
 
+def test_tke_mixes_dry_static_energy_so_a_dry_adiabat_stays(monkeypatch):
+    """What is mixed, not only that it is conserved: mixing T would also conserve,
+    but moves a dry adiabat by kelvins."""
+    monkeypatch.setattr(tke, "ke_dissipation_heating", lambda u, *a: jnp.zeros_like(u))
+    monkeypatch.setattr(tke, "column_energy_fixer_heating", lambda r, mass, w: jnp.zeros_like(mass))
+    kw = tke_column("neutral")
+    q = jnp.zeros_like(kw["q_v"])
+    z_full, z_half = compute_heights_from_sigma(kw["T"], kw["p_half"])    # dry
+    kw = dict(kw, q_v=q, q_sfc=q[:, -1], z_full=z_full, z_half=z_half,
+              rho=compute_rho(kw["T"], kw["p_full"]), tke=jnp.full_like(q, 1.0))
+    cfg = TKEConfig(surface=SurfaceLayerConfig(prescribed_shflx_w_m2=0.0,
+                                               prescribed_lhflx_w_m2=0.0))
+    out, _ = tke.tke_turbulence(dt=DT, config=cfg, **kw)
+    assert float(jnp.max(out.Kh)) > 1.0                                   # it does mix
+    assert float(jnp.max(jnp.abs(out.dT_dt))) * DT < 2e-2
+
+
+@pytest.mark.parametrize("profile", list(PROFILES))
 @pytest.mark.parametrize("form", ["dry_static_energy", "wrf_theta_e"])
-def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
+def test_tke_heat_mixing_keeps_the_column_enthalpy(form, profile, monkeypatch):
     """Without friction heat and without the spread remainder, on MYJ's own
     layer masses (rho dz), the air gains exactly the heat flux it booked.
     WRF's theta_e mixing does not."""
@@ -234,7 +252,7 @@ def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
         cfg = cfg._replace(surface=SurfaceLayerConfig(prescribed_shflx_w_m2=100.0))
     step = jax.jit(lambda c: tke.tke_turbulence(dt=DT, config=cfg, **c))
     left = []
-    for c, out, _ in tke_steps(tke_column("convective"), 6, step=step):
+    for c, out, _ in tke_steps(tke_column(profile), 6, step=step):
         rho = c["p_full"] / (constants.R_d * c["T"] * (1.0 + (constants.R_v / constants.R_d - 1.0) * c["q_v"]))
         mass = rho * (c["z_half"][:, :-1] - c["z_half"][:, 1:])
         air = out.shflx if form == "dry_static_energy" else (
@@ -244,7 +262,7 @@ def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
         assert np.max(np.abs(left)) < 1e-6, left
         # and the flux it booked is the flux it was given
         np.testing.assert_allclose(out.shflx, 100.0, rtol=1e-12)
-    else:
+    elif profile == "convective":
         assert np.max(np.abs(left)) > 1.0, left
 
 
