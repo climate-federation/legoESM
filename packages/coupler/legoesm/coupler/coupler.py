@@ -110,6 +110,7 @@ class _TileContext(NamedTuple):
     ocean_u: jnp.ndarray
     ocean_v: jnp.ndarray
     land_params: Any  # materialized LandSurfaceParams, or None
+    tile_config: TileConfig
     # Freezing point [K] of the sea at its own surface salinity; None: the ice
     # model's fixed value (an ocean without salinity).
     ocean_freezing_temperature_K: jnp.ndarray | None = None
@@ -820,14 +821,15 @@ def make_coupler(
     # Jitted for the same reason: multi-category ice maps its column step over
     # the categories, and the ice dynamics iterate, on fresh closures.
     @functools.partial(jax.jit, static_argnames=("dt",))
-    def _ice_kernel(ice, forcing, sst, u, v, dt, T_freeze):
+    def _ice_kernel(ice, forcing, sst, u, v, dt, T_freeze, tile_config):
+        water = compute_tile_fractions(tile_config, 0.0).f_ocean    # the ice is per water area
         return step_sea_ice(ice, forcing, sst, u, v, ice_config, U_min, dt, grid=_grid,
-                            ocean_freezing_temperature_K=T_freeze)
+                            ocean_freezing_temperature_K=T_freeze, ocean_mask=water)
 
     def _step_ice_tile(ctx: _TileContext):
         ice_new, ice_resp = _ice_kernel(
             ctx.sfc_state.ice, ctx.atm_forcing, ctx.ocean_sst, ctx.ocean_u,
-            ctx.ocean_v, ctx.dt, ctx.ocean_freezing_temperature_K)
+            ctx.ocean_v, ctx.dt, ctx.ocean_freezing_temperature_K, ctx.tile_config)
         return ice_resp, {"ice": ice_new}
 
     def _step_lake_tile(ctx: _TileContext):
@@ -869,7 +871,7 @@ def make_coupler(
             sw_down=owned.sw_net_lake / (1.0 - a_lake),
             lw_down=owned.lw_abs_lake / e_lake)
         ice1, ice_r = _ice_kernel(ice0, f_ice_forcing, ocean_sst, ocean_u,
-                                  ocean_v, dt, ocean_freezing_temperature_K)
+                                  ocean_v, dt, ocean_freezing_temperature_K, tile_config)
         lake1, lake_r = step_lake(lake0, f_lake_forcing, lake_config, U_min, dt)
 
         fr0 = compute_tile_fractions(tile_config, ice0.concentration.data)
@@ -973,7 +975,7 @@ def make_coupler(
         ctx = _TileContext(
             sfc_state=sfc_state, atm_forcing=atm_forcing, doy=doy, dt=dt,
             ocean_sst=ocean_sst, ocean_u=ocean_u_sfc, ocean_v=ocean_v_sfc,
-            land_params=_lp,
+            land_params=_lp, tile_config=tile_config,
             ocean_freezing_temperature_K=ocean_freezing_temperature_K,
         )
         responses: dict = {}

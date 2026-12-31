@@ -97,6 +97,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
+  onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
+  `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry
+  cells as they are; `run_omip_core2.py`, `run_omip.py` and the coupled model (with the water part of each
+  cell) pass it. Results of runs with moving ice change. In 23 January days on the 1 degree tripole grid about
+  a tenth of the ice had been lost onto land.
+
 - **Sea ice: the ocean melts the snow it gets from ice that retreats, melts away or ridges (#3503).** The
   water arrived as liquid and nobody paid `L_f` per kg. Ridging now uses the density of the run's own snow
   (`SnowConfig.rho_snow`), too. Results of runs with the snow model change.
