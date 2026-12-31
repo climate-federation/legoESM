@@ -140,6 +140,27 @@ def test_run_omip_defaults_to_the_open_water_budget():
         ["--ice-lead-freeze-source", "ice_skin"]).ice_lead_freeze_source == "ice_skin"
 
 
+def test_run_omip_lead_heat_includes_the_snow_that_falls_in_the_open_water(monkeypatch):
+    """NEMO zqld counts the heat of rain, snow and evaporation: snow on open
+    water at 0 degC takes its heat of fusion from the top cell."""
+    from legoesm.ocean import vertical
+    from scripts.run import run_omip
+
+    h = jnp.full((3, 2), DZ)
+    monkeypatch.setattr(vertical, "compute_layer_thickness", lambda *a: h)
+    inputs = run_omip._lead_heat_budget_inputs(
+        SimpleNamespace(config=SimpleNamespace(), z_coord=None))
+    zero, snow = jnp.zeros(3), jnp.full(3, 1e-4)
+    state = SimpleNamespace(eta=SimpleNamespace(data=zero), H_bathy=SimpleNamespace(data=zero))
+    at_0 = jnp.full(3, constants.T_freeze)
+    out = inputs(state, SimpleNamespace(q_net=zero, sw_down=None, chl=None),
+                 FreshwaterForcing(precip=snow, evap=zero, runoff=zero, ice_fw=zero),
+                 False, precip_total=snow, precip_snow=snow, T_air_K=at_0,
+                 ocean_sst_K=at_0)
+    np.testing.assert_allclose(out["q_open_top"], -constants.L_f * snow, rtol=1e-9)
+    np.testing.assert_allclose(out["ocean_dz_top_m"], DZ)
+
+
 @pytest.mark.parametrize("new_physics", [False, True])
 def test_two_categories_full_cover_frazil_is_not_lost(new_physics):
     """The thick category covers the cell, the thin one is empty: supercooled
@@ -183,7 +204,8 @@ def test_top_cell_heat_is_what_the_core_puts_there(scheme, water_type, skin):
     differs from column to column (0 = land)."""
     nz = 4
     dz = jnp.array([2.0, 10.0, 25.0, 0.0])
-    h_k = jnp.broadcast_to(dz[:, None], (4, nz))
+    # column 1 has one wet cell only: all the light stays in it
+    h_k = dz[:, None] * jnp.ones((4, nz)).at[1, 1:].set(0.0)
     q_net, sw = jnp.full(4, -100.0), jnp.full(4, 200.0)
     chl = jnp.full(4, 0.3) if scheme in ("sweeney_2band", "ohlmann_2003") else None
     mask = (dz > 0.0).astype(h_k.dtype)
@@ -196,7 +218,7 @@ def test_top_cell_heat_is_what_the_core_puts_there(scheme, water_type, skin):
         mask[:, None] * jnp.ones((4, nz)), shortwave_scheme=scheme,
         shortwave_water_type=water_type, shortwave_skin_fraction=skin)
     core = out[2][:, 0] * constants.rho_ocean * constants.c_sw * dz
-    mine = top_cell_surface_heat(q_net, sw, dz, scheme=scheme, water_type=water_type,
+    mine = top_cell_surface_heat(q_net, sw, h_k, scheme=scheme, water_type=water_type,
                                  skin_fraction=skin, chl=chl)
     np.testing.assert_allclose(mine[:3], core[:3], rtol=1e-9)
     assert mine.dtype == q_net.dtype
@@ -204,5 +226,5 @@ def test_top_cell_heat_is_what_the_core_puts_there(scheme, water_type, skin):
 
 def test_top_cell_heat_keeps_float32():
     q = jnp.full(3, -100.0, jnp.float32)
-    out = top_cell_surface_heat(q, q * -2.0, jnp.full(3, 10.0, jnp.float64))
+    out = top_cell_surface_heat(q, q * -2.0, jnp.full((3, 2), 10.0, jnp.float64))
     assert out.dtype == jnp.float32

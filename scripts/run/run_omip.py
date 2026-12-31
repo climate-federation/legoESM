@@ -3820,24 +3820,26 @@ def _seed_mass_flux_for_scan(model, state):
 
 
 def _lead_heat_budget_inputs(model):
-    """``(state, open-water sf) -> q_open_top, ocean_dz_top_m`` for the sea
-    ice's lead heat budget: the heat the model's own surface forcing puts into
-    its top cell, at that cell's live thickness."""
+    """``(state, open-water sf, open-water fw) -> q_open_top, ocean_dz_top_m``
+    for the sea ice's lead heat budget: the heat the model's own surface forcing
+    and the rain, snow and evaporation put into its top cell (NEMO icesbc zqld),
+    at that cell's live thickness."""
     from legoesm.ocean.physics.shortwave_penetration import top_cell_surface_heat
+    from legoesm.coupler.ocean_forcing import surface_water_heat
     from legoesm.ocean.vertical import compute_layer_thickness
     cfg = getattr(getattr(model.config, "physics", None), "surface_forcing", None)
 
-    def inputs(state, sf, zero_fluxes):
-        dz_top = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, model.z_coord)[..., 0]
+    def inputs(state, sf, fw, zero_fluxes, **water):
+        h = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, model.z_coord)
         heat = top_cell_surface_heat(
-            sf.q_net, sf.sw_down, dz_top,
+            sf.q_net + surface_water_heat(fw, **water)[0], sf.sw_down, h,
             scheme=getattr(cfg, "shortwave_scheme", "auto"),
             water_type=getattr(cfg, "shortwave_water_type", "II"),
             skin_fraction=getattr(cfg, "shortwave_skin_fraction", None),
             chl=sf.chl)
         return dict(q_open_top=(0.0 if zero_fluxes else 1.0) * heat,
-                    ocean_dz_top_m=dz_top)
+                    ocean_dz_top_m=h[..., 0])
 
     return inputs
 
@@ -4089,7 +4091,10 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                     ocean_mask=state_in.land_mask.data,
                     ocean_freezing_temperature_K=ice_freezing_temperature_K(
                         state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
-                    **lead_heat(state_in, sf, zero_fluxes),
+                    **lead_heat(
+                        state_in, sf, fw, zero_fluxes, precip_total=atm.precip_total,
+                        precip_snow=atm.precip_snow, T_air_K=atm.T_lowest,
+                        ocean_sst_K=sst_K),
                 )
             else:
                 # Ice off: fill the vertical-mixing buoyancy channel the blend
@@ -4477,7 +4482,10 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                         ocean_mask=state_in.land_mask.data,
                         ocean_freezing_temperature_K=ice_freezing_temperature_K(
                             state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
-                        **lead_heat(state_in, sf, zero_fluxes),
+                        **lead_heat(
+                            state_in, sf, fw, zero_fluxes, precip_total=atm.precip_total,
+                            precip_snow=atm.precip_snow, T_air_K=atm.T_lowest,
+                            ocean_sst_K=sst_K),
                     )
                 else:
                     # Ice off: same buoyancy-channel fill as the block path

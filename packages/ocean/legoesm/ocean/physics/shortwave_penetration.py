@@ -1235,10 +1235,11 @@ def shortwave_penetration_tendency(
 _TOP_FRACTION_DEEP_LAYER_M = 1.0e4
 
 
-def top_cell_surface_heat(q_net, sw_down, dz_top, *, scheme="auto",
+def top_cell_surface_heat(q_net, sw_down, h, *, scheme="auto",
                           water_type="II", skin_fraction=None, chl=None):
     """Heat [W/m2] that an external ``OceanSurfaceForcing`` puts into the TOP
-    cell (live thickness ``dz_top`` [m], 0 on land): the column cores' split of
+    cell of the column with live layer thicknesses ``h`` [m] (..., nlev; 0 below
+    the seabed and on land): the column cores' split of
     ``q_net`` and ``sw_down`` (``_bc_external_surface_forcing``,
     ``mpas_physics``) for their ``surface_forcing.shortwave_scheme``.  All of
     ``q_net`` except the penetrating light that passes below the cell.  Read by
@@ -1246,11 +1247,16 @@ def top_cell_surface_heat(q_net, sw_down, dz_top, *, scheme="auto",
     """
     if sw_down is None:
         return q_net
-    dz_top = jnp.asarray(dz_top)
-    dz = jnp.stack([dz_top, jnp.full_like(dz_top, _TOP_FRACTION_DEEP_LAYER_M)], axis=-1)
+    dz = jnp.asarray(h)
+    dz_top = dz[..., 0]
     wet = jnp.asarray(dz > 0.0, dtype=dz.dtype)
     unit = jnp.ones_like(dz_top)
-    if scheme in ("auto", "jerlov_2band"):
+    if scheme == "auto" and chl is not None:
+        penetrating = 1.0
+        tend = shortwave_penetration_rgb_tendency(
+            unit, chl, dz, wet, config=ShortwavePenetrationConfig(scheme="rgb_chl"),
+            rho_0=1.0, c_sw=1.0)
+    elif scheme in ("auto", "jerlov_2band"):
         cfg = (ShortwavePenetrationConfig() if scheme == "auto"
                else ShortwavePenetrationConfig(water_type=water_type))
         if scheme == "auto" or skin_fraction is None:
