@@ -481,6 +481,7 @@ def test_precompute_cache_cli_flags_roundtrip(monkeypatch):
     assert q.precompute_cache_dir == ""
 
 
+@pytest.mark.slow   # about 90 min on processors, nearly all compiling
 def test_chunked_grad_equals_single_batch_slow():
     """EXACTness gate: on a tiny 4-archetype table where the SINGLE-batch
     slow-spinup-grad works, the CHUNKED value-and-grad (chunk in {2,3} -- an even
