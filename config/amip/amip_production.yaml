@@ -536,11 +536,17 @@ land_soil_init: aridity
 # --target-grid mpas --target-resolution 6 --target-clm-surfdata <the run's
 # CLM surfdata> (soil water carried as relative wetness between dry floor and
 # saturation, rebuilt on this run's soil, user 2026-11-12), then
-# --era5-soil-t; file md5 0d3a2af0a438c1653ddc3f5c122966c9; provenance is in
-# the file's metadata. data/ is gitignored:
+# --era5-soil-t; provenance is in the file's metadata. data/ is gitignored:
 # stage the file in the launch directory.
 # _v3 (2026-11-15): rebuilt with --vg-air-entry-m -0.02 against main's moved
 # dry floor (re-land of #2497/#2526; supersedes the _v2 lift-only file).
+# Two builds exist; their values have not been compared (#3498).  File md5:
+#   0d3a2af0a438c1653ddc3f5c122966c9  the original, built on Ginsburg
+#   20c184a48b9e369ae8ca67ceedd9afda  rebuilt on Levante, the file its runs read;
+#     source commit 06bd48db91 of 2026-11-16, which contains 66b25cb399
+# The metadata differ, so compare the arrays alone (names, types, shapes, bytes; Levante
+# file: c62513dd1bf30f0d574ae5118dd6d50f; a last-digit difference changes it too):
+#   python -c 'import numpy as n,hashlib as h,sys;z=n.load(sys.argv[1]);d=h.md5();[d.update(f"{k}{z[k].dtype.str}{z[k].shape}".encode()+z[k].tobytes()) for k in sorted(z.files) if k[-4:]!="json"];print(d.hexdigest())' FILE
 land_ic: data/lmip_soil_ic/soil_ic_mpas6_era5T_19790101_v3.npz
 
 # ---- moisture smoothing / clamps (unchanged) -----------------------------------

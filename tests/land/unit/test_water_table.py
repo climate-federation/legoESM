@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from jax.test_util import check_grads
 
-from legoesm.land.richards import RichardsConfig, solve_richards
+from legoesm.land.richards import RichardsConfig, dry_floor, solve_richards
 from legoesm.land.soil_grid import CLM5_GRID, CLM5_SOIL_LAYERS, SoilGridConfig, above_bedrock, make_soil_grid
 from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulics_beside_ice, least_liquid, psi_from_theta, theta_from_psi)
@@ -183,6 +183,32 @@ def test_drainage_leaves_hard_frozen_soil_its_last_liquid():
             lost = jnp.sum((liquid - new.theta_new) * GRID.dz, 1) - new.surface_water
             assert (new.refill <= bare.refill).all() and (jnp.sum(out * GRID.dz, 1) > 0.0).any()
             np.testing.assert_allclose(lost, DT * jnp.sum((out + roots) * GRID.dz, 1), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("rain_mm, wet", [(5.0, 1.0), (0.05, 0.0)], ids=["heavy rain", "drizzle on dust"])
+def test_a_step_that_does_not_settle_leaves_rock_alone(rain_mm, wet):
+    """Too few rounds: what the solve lost goes to the soil or the ground, what it created or took too
+    much from the ground comes from the soil; without the mask rock (here half full) gains or loses.
+    The water adds up either way."""
+    soil, rock, liquid, ice, _ = _case(5, 200)
+    assert not rock[:, :5].any()                                          # no column is all rock
+    soil = soil._replace(theta_sat=jnp.where(rock, 0.02, soil.theta_sat), b_ch=jnp.where(rock, 1.0, soil.b_ch))
+    dry = dry_floor(soil)[1]
+    start = jnp.where(rock, 0.01, jnp.clip(wet * (liquid + ice), dry, 0.98 * soil.theta_sat))
+    rain, none = jnp.full(200, 1e-3 * rain_mm / DT), jnp.zeros_like(start)
+    change = {}
+    for name, mask in (("without", None), ("with", rock)):
+        for rounds in (1, 2, 4) if wet else (1, 2):                       # drizzle settles in 4
+            new = solve_richards(psi_from_theta(start, soil), start, GRID, soil, RichardsConfig(
+                interface_conductivity="mean_wetness", bottom_bc="zero_flux", pond_max=jnp.inf, max_iter=rounds),
+                rain, none, DT, surface_water=jnp.zeros(200), log_impedance=jnp.where(rock, -600.0, 0.0), rock=mask)
+            stored = jnp.sum((new.theta_new - start) * GRID.dz, 1) + new.surface_water
+            np.testing.assert_allclose(stored, rain * DT + new.water_created + new.refill, rtol=0, atol=1e-13)
+            assert not new.converged.all(), (name, rounds)
+            gain = jnp.where(rock, new.theta_new - start, 0.0) * GRID.dz
+            gain = jnp.abs(gain) if mask is not None else gain if wet else -gain
+            change[name] = max(change.get(name, 0.0), float(gain.max()))
+    assert change["with"] == 0.0 and change["without"] > 1e-12, change
 
 
 def test_a_start_file_with_water_in_the_rock_is_refused():
