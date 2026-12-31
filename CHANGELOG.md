@@ -104,6 +104,20 @@ All notable changes to legoESM. Format roughly follows
   cell) pass it. Results of runs with moving ice change. In 23 January days on the 1 degree tripole grid about
   a tenth of the ice had been lost onto land.
 
+- **Sea ice: the ocean melts the snow it gets from ice that retreats, melts away or ridges (#3503).** The
+  water arrived as liquid and nobody paid `L_f` per kg. Ridging now uses the density of the run's own snow
+  (`SnowConfig.rho_snow`), too. Results of runs with the snow model change.
+
+- **Sea ice: sea water that freezes in flooded snow (#3502) and pond water that refreezes give their latent
+  heat to the ocean.** The first gave it to nobody (`L_f` per kg lost), the second charged the ocean for it
+  (`2 L_f` per kg lost). Results of runs with the snow model and flooding, or with melt ponds, change.
+
+- **Sea ice: water that freezes in a lead gives its latent heat to the ocean (#3504).** With
+  `lead_freeze_source="ice_skin"` (the default of `SeaIceConfig`, `run_omip.py --jra55-sea-ice` and the
+  coupled model; the only form of the slab and the older dynamic path) the ocean was charged that heat
+  instead, so ocean plus ice lost `2 L_f` per kg of new ice more than the air took. Results of these runs
+  change; `run_omip_core2.py` runs `nemo_qlead` by default and does not.
+
 - **Sea ice in `run_omip_core2.py`: sea water freezes at the point of its own surface salinity by default
   (#3483).** The fixed -1.8 C cooled water fresher than about 32.8 PSU below its freezing point. New
   default `unesco` for `--prognostic-sea-ice` (both time loops) and for `--freeze-floor` / `--ice-thermo`

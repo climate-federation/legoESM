@@ -7233,9 +7233,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "ice forms from the open-water cooling BEYOND the "
                         "freezing deficit and its latent heat returns to the "
                         "ocean, so the top cell never drops below T_freeze. "
-                        "ice_skin: legacy ice-skin-deficit lead freeze with the "
-                        "ocean debited L_f (double-counts the coupler's open-water "
-                        "cooling; polar SST reached -3 C by day 105 on every grid).")
+                        "ice_skin: legacy, lead ice from the heat loss at the ice "
+                        "skin; the latent heat returns to the ocean, too (since "
+                        "#3504), but nothing holds the top cell at T_freeze.")
     p.add_argument("--forcing-time-interp", choices=("hold", "linear"),
                    default="hold",
                    help="Time treatment of the MONTHLY forcing climatologies "
