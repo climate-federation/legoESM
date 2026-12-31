@@ -12169,6 +12169,12 @@ class LatLonCGridOceanModel:
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 _F_fw_rate_now, state_new.S.data, state_new.T.data,
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)
+            if _nemo_ws_tracer_content_rhs is not None:
+                # NEMO's literal vertical solve starts from the content of the
+                # stages, not from state_new: give it the heat of the water too.
+                _content_T, _content_S = _nemo_ws_tracer_content_rhs
+                _nemo_ws_tracer_content_rhs = (
+                    _content_T + dt * _entry_heat, _content_S)
             state_new = state_new._replace(
                 S=state_new.S.replace(
                     data=state_new.S.data + (dt * _dS_dil).astype(_S_dtype)),

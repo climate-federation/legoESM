@@ -132,16 +132,17 @@ def test_a_malformed_content_pair_raises():
                 runoff_tracer_content=(np.zeros(shape),)))
 
 
+@pytest.mark.parametrize("solve", [False, True])
 @pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
-def test_the_river_water_does_not_bring_its_heat_a_second_time(closure):
-    """``runoff_tracer_content`` is the heat of the river water: with both given it enters once.
-
-    Without the implicit solve, which starts from the content of the stages."""
+def test_the_river_water_brings_its_heat_once(closure, solve):
+    """``runoff_tracer_content`` is the heat of the river water: with both given it enters once,
+    and without it the water brings its heat alone, also through the implicit solve, which
+    starts from the content of the stages (#3497).  The water brings no salt."""
     set_policy(PrecisionPolicy.fp64())
     card = build_lock_exchange_zco_card()
     recipe, state = card.recipe, card.recipe.initial_state
     config = recipe.model_config._replace(freshwater_closure=closure,
-                                          implicit_vertical_mixing=False)
+                                          implicit_vertical_mixing=solve)
     model = model_module.LatLonCGridOceanModel(
         recipe.grid, recipe.z_coord, config,
         _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks())
@@ -150,18 +151,53 @@ def test_the_river_water_does_not_bring_its_heat_a_second_time(closure):
     runoff = zero + 1.0e-3
     content = runoff * np.asarray(state.T.data)[..., 0] / config.rho_0
 
-    def heat(x):
+    def content_of(x, name="T"):
         h = compute_layer_thickness(x.eta.data, x.H_bathy.data, recipe.z_coord,
                                     min_water_column_m=config.min_water_column_m)
-        return np.sum(weight[..., None] * np.asarray(x.T.data) * np.asarray(h))
+        return np.sum(weight[..., None] * np.asarray(getattr(x, name).data) * np.asarray(h))
 
     def gain(**forcing):
-        return heat(model.step(state, dt=card.dt_s, **forcing)) - heat(state)
+        new = model.step(state, dt=card.dt_s, **forcing)
+        water = np.sum(weight * np.asarray(new.eta.data - state.eta.data))
+        assert water == pytest.approx(card.dt_s * np.sum(weight * runoff) / config.rho_0, rel=1e-9)
+        assert abs(content_of(new, "S") - content_of(state, "S")) < 1e-13 * content_of(state, "S")
+        return content_of(new) - content_of(state)
 
     given = card.dt_s * np.sum(weight * content)
     rivers = FreshwaterForcing(zero, zero, runoff, zero)
     carried = OceanSurfaceForcing(runoff_tracer_content=(content, zero))
-    round_off = 1e-13 * heat(state)
+    round_off = 1e-13 * content_of(state)
     assert round_off < 1e-3 * given
     assert abs(gain(freshwater=rivers) - given) < round_off      # the water brings it alone
     assert abs(gain(freshwater=rivers, surface_forcing=carried) - given) < round_off
+
+
+def test_the_solve_keeps_the_heat_of_rivers_and_of_the_water_the_normalisation_takes():
+    """A river in the warm half of the tank, the same volume taken from everywhere at the local
+    temperature: with and without the implicit solve the same heat arrives."""
+    set_policy(PrecisionPolicy.fp64())
+    card = build_lock_exchange_zco_card()
+    recipe, state = card.recipe, card.recipe.initial_state
+    weight = np.asarray(recipe.grid.area_T) * np.asarray(state.land_mask.data)
+    top = np.asarray(state.T.data)[..., 0]
+    runoff = 1.0e-3 * (top > np.sum(weight * top) / np.sum(weight)) * np.asarray(state.land_mask.data)
+    zero = np.zeros(weight.shape)
+
+    def heat(solve):
+        config = recipe.model_config._replace(
+            freshwater_closure="real_freshwater", normalize_freshwater=True,
+            implicit_vertical_mixing=solve)
+        model = model_module.LatLonCGridOceanModel(
+            recipe.grid, recipe.z_coord, config,
+            _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks())
+        new = model.step(state, dt=card.dt_s, freshwater=FreshwaterForcing(zero, zero, runoff, zero))
+        return [np.sum(weight[..., None] * np.asarray(x.T.data) * np.asarray(compute_layer_thickness(
+            x.eta.data, x.H_bathy.data, recipe.z_coord,
+            min_water_column_m=config.min_water_column_m))) for x in (state, new)]
+
+    mean = np.sum(weight * runoff) / np.sum(weight)
+    given = card.dt_s * np.sum(weight * (runoff - mean) * top) / recipe.model_config.rho_0
+    assert given > 0
+    for solve in (False, True):
+        old, new = heat(solve)
+        assert abs(new - old - given) < 1e-13 * old + 1e-6 * given, solve
