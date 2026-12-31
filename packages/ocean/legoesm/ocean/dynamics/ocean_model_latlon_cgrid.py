@@ -16872,7 +16872,9 @@ class LatLonCGridOceanModel:
         With a fixed thickness (``barotropic_solver="rigid_lid"``, Veros) this is the
         extrapolation of ``T`` itself.  The thickness ``h^{n+1}`` is the barotropic
         solve's and is not extrapolated, so a uniform tracer is not kept exactly
-        while the surface accelerates: the price of exact conservation.
+        as layer thickness changes: the price of exact conservation. The measured
+        departure in a 400 m box is 5e-3 PSU at step 1 and 6e-5 PSU at step 48;
+        these are case-specific values, not bounds for other depths or time steps.
 
         K-PROFILE FIDELITY: the implicit-once solve reuses the diffusivity profiles
         returned by ``tendencies`` (from the pre-step state u^n) when the vmix scheme

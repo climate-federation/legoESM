@@ -992,6 +992,24 @@ def test_restart_loader_receives_the_resolved_ocean_config():
         assert ast.dump(configs[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
 
 
+@pytest.mark.parametrize("integrator", ["forward_euler", "ab2", "leapfrog", "nemo_mlf"])
+def test_restart_digest_ignores_only_inactive_tracer_combine(integrator):
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from scripts.run.run_omip_core2 import _restart_model_config_repr
+
+    cfg = LatLonCGridOceanConfig(outer_integrator=integrator)
+    old = cfg._replace(tracer_combine="concentration")
+    if integrator in ("leapfrog", "nemo_mlf"):
+        assert _restart_model_config_repr(cfg) == repr(cfg)
+        assert _restart_model_config_repr(cfg) != _restart_model_config_repr(old)
+    else:
+        # Exact pre-change repr, hence the same digest, not a new canonical hash.
+        assert _restart_model_config_repr(cfg) == repr(old)
+        assert cfg.tracer_combine == "thickness_weighted"
+    # Planted active change must never disappear under the normalisation.
+    assert _restart_model_config_repr(cfg._replace(ab2_epsilon=0.2)) != _restart_model_config_repr(cfg)
+
+
 def test_freezing_point_in_the_restart_archive_and_digest():
     """#3483: save and load both hand the scheme over; the digest separates the schemes, and
     naming the fixed value gives the digest of an archive written when it was the default."""

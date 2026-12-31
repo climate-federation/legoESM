@@ -32,7 +32,7 @@ def _fp64():
         set_policy(prev)
 
 
-def _run(stepper, rain, n_steps=12, uniform=False, **cfg_kw):
+def _run(stepper, rain, n_steps=12, uniform=False, restart_path=None, **cfg_kw):
     """Contents [K m3, PSU m3] and sea volume [m3] before and after, final state."""
     grid = create_latlon_grid(8, 16)
     z_coord = create_ocean_z_star(n_levels=4, H_max=DEPTH)
@@ -67,8 +67,15 @@ def _run(stepper, rain, n_steps=12, uniform=False, **cfg_kw):
         return [float((area[..., None] * h * np.asarray(x)).sum())
                 for x in (s.T.data, s.S.data, np.ones_like(h))]
     before = budget(state)
-    for _ in range(n_steps):
+    for i in range(n_steps):
         state = model.step(state, dt=DT, freshwater=water)
+        if restart_path is not None and i + 1 == n_steps // 2:
+            from legoesm.ocean.restart import load_run_restart, save_run_restart
+
+            save_run_restart(restart_path, state, step=i + 1,
+                             time_days=0.0, grid_type="latlon")
+            state, _, _ = load_run_restart(restart_path, state, grid_type="latlon",
+                                           ocean_config=cfg)
     return before, budget(state), state
 
 
@@ -92,9 +99,21 @@ def test_moving_surface_changes_no_heat_and_no_salt(stepper):
 @pytest.mark.parametrize("stepper", STEPPERS)
 def test_uniform_salt_stays_nearly_uniform(stepper):
     """The thickness itself is not extrapolated, so AB2 keeps a uniform tracer
-    only up to the acceleration of the surface: 5e-4 PSU here."""
+    only approximately as thickness changes: 5e-4 PSU after 12 steps in this box."""
     _, _, s = _run(stepper, rain=0.0, uniform=True)
     wet = np.asarray(s.land_mask.data) > 0
     off = np.abs(np.asarray(s.S.data)[wet] / 35.0 - 1).max()
     print(f"MEASURED {stepper} uniform salt off by {35 * off:.3e} PSU, eta {np.abs(np.asarray(s.eta.data)[wet]).max():.3f} m")
     assert off < (1e-4 if stepper.startswith("ab2") else 1e-12)
+
+
+@pytest.mark.parametrize("stepper", ["ab2", "ab2_advective"])
+def test_content_carry_restart_continues_the_same_trajectory(tmp_path, stepper):
+    """A live content carry survives save/load and the next two rainy steps."""
+    before, continuous, state = _run(stepper, rain=60.0 / (12 * DT), n_steps=4)
+    _, resumed, got = _run(stepper, rain=60.0 / (12 * DT), n_steps=4,
+                           restart_path=tmp_path / "restart.npz")
+    assert abs(resumed[1] / before[1] - 1) < 1e-13
+    np.testing.assert_array_equal(resumed, continuous)
+    for name in ("T", "S", "u", "v", "eta", "T_incr_prev", "S_incr_prev"):
+        np.testing.assert_array_equal(getattr(got, name).data, getattr(state, name).data)

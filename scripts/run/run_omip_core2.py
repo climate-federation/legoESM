@@ -4618,6 +4618,19 @@ def _restart_reads_rk3_after_ssh(model_config) -> bool:
     return nemo_rk3_after_ssh_is_carried(model_config)
 
 
+def _restart_model_config_repr(model_config) -> str:
+    """Keep the old digest for schemes that never read ``tracer_combine``.
+
+    Only leapfrog and nemo_mlf consume this field. Canonicalising its inactive
+    value to the historical default preserves existing continuation digests
+    without changing the model configuration or masking any active setting.
+    """
+    if (hasattr(model_config, "tracer_combine")
+            and model_config.outer_integrator not in ("leapfrog", "nemo_mlf")):
+        model_config = model_config._replace(tracer_combine="concentration")
+    return repr(model_config)
+
+
 def _source_revision(start_dir=None) -> str:
     """Git revision of the checkout this driver is RUNNING FROM.
 
@@ -10315,7 +10328,7 @@ def main() -> int:
             _fp_items.append(f"{_k}={_v!r}")
         # The resolved model + sea-ice configs too: they capture defaults and
         # preset expansions that never appear as an explicit CLI value.
-        _fp_items.append(f"model_config={model.config!r}")
+        _fp_items.append(f"model_config={_restart_model_config_repr(model.config)}")
         _fp_items.append(f"ice_config={ice_config!r}")
         _fp_items.append(f"grid_type={app_grid_type}")
         # RESOLVED forcing archive, not the raw flag (codex r8 MEDIUM): with
