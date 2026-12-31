@@ -2968,6 +2968,10 @@ class ExperimentConfig(NamedTuple):
     # clm_surface_map.clm5_soil_thermal_config).  Use it together with
     # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
     # January nights, against 10 in CESM2.
+    # "calibrated_organic" = "calibrated" with the organic matter of the CLM surface file
+    # mixed into its minerals (clm_surface_map.calibrated_organic_soil_thermal_config).
+    # The owner decided on 27 December 2026 that production's soil gets its organic matter;
+    # which map it comes from is open, and the production deck follows with that (#3455).
     land_soil_heat_scheme: str = "calibrated"
     # Evaporation and heat exchange of the ground under the two-leaf canopy:
     # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
@@ -4066,11 +4070,11 @@ class ExperimentConfig(NamedTuple):
                 "surface_albedo_by_band requires radiation='rrtmg' (the solver that "
                 "takes it), land_canopy_two_stream_albedo and "
                 "sea_ice_albedo_scheme='snow_ponds' (the surfaces that give it).")
-        if self.land_soil_heat_scheme not in ("calibrated", "clm5"):
+        if self.land_soil_heat_scheme not in ("calibrated", "calibrated_organic", "clm5"):
             errors.append(f"Unknown land_soil_heat_scheme {self.land_soil_heat_scheme!r}; "
-                          "expected 'calibrated' or 'clm5'.")
-        if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
-            errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
+                          "expected 'calibrated', 'calibrated_organic' or 'clm5'.")
+        if self.land_soil_heat_scheme != "calibrated" and not self.use_multilayer_land:
+            errors.append(f"land_soil_heat_scheme={self.land_soil_heat_scheme!r} requires use_multilayer_land: "
                           "no other land has soil layers.")
         if self.land_snow_ground_heat not in ("shared", "own"):
             errors.append(f"Unknown land_snow_ground_heat {self.land_snow_ground_heat!r}; "

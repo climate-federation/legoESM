@@ -18,7 +18,8 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
-from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config, with_clm5_bedrock
+from legoesm.land.clm_surface_map import (
+    calibrated_organic_soil_thermal_config, clm5_soil_hydraulics_config, with_clm5_bedrock)
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
@@ -69,6 +70,16 @@ def _clm5_soil(cfg, n):
     soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
     return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
         enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
+
+
+def _organic_soil(cfg, n, density=100.0):
+    """``cfg`` with ``density`` kg/m3 of organic matter at the top, none at depth, on the calibrated minerals."""
+    pft = np.zeros((n, 17))
+    pft[:, 2] = 1.0
+    soil = calibrated_organic_soil_thermal_config(dict(
+        pft_fractions=pft, pct_sand=np.full(n, 40.0), pct_clay=np.full(n, 20.0), glacier_frac=np.zeros(n),
+        organic=np.tile(np.linspace(density, 0.0, 10), (n, 1))), make_soil_grid(cfg.soil_grid).z_interface)
+    return cfg._replace(thermal=soil._replace(enable_freeze_thaw=True))
 
 
 def _state(cfg, n, *, T_soil, swe):
@@ -470,7 +481,9 @@ def test_water_closes_and_albedo_contract_holds_through_melt_and_refreeze(clm5_s
     ("two_leaf_implicit", True),
     ("seb", True),
     ("two_leaf_implicit", "clm5_soil"),
-    ("seb", "clm5_soil")])
+    ("seb", "clm5_soil"),
+    ("two_leaf_implicit", "organic"),
+    ("seb", "organic")])
 def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     """Full land step, both surface schemes, through cold snowfall, rain on snow
     and a warm melt: pack enthalpy + soil energy change by exactly
@@ -479,7 +492,7 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
     two, implicit = scheme != "seb", scheme == "two_leaf_implicit"
     cfg = _cfg(scheme=TwoLeafCanopyConfig(implicit_ground_flux=implicit) if two else None)
     n = 2
-    cfg = (_clm5_soil(cfg, n) if ft == "clm5_soil"
+    cfg = (_clm5_soil(cfg, n) if ft == "clm5_soil" else _organic_soil(cfg, n) if ft == "organic"
            else cfg._replace(thermal=cfg.thermal._replace(enable_freeze_thaw=ft)))
     lp = bare_canopy_params(n)._replace(LAI=jnp.asarray([0.3, 2.0])) if two else None
     s = _state(cfg, n, T_soil=270.0, swe=15.0)
@@ -516,6 +529,27 @@ def test_land_step_closes_pack_plus_soil_energy(scheme, ft):
             s = s_new
     assert all(saw.values()), saw
     assert moved          # water moved through the (frozen) soil
+
+
+def test_restart_from_a_soil_without_organic_matter():
+    """A state made before the soil had its organic matter (``calibrated``) goes on with it: temperature and water
+    stay, so the heat stored changes by the new heat capacity times the distance to freezing, exactly, once; from
+    then on every step closes."""
+    n, dt = 2, 1800.0
+    old, new = (_organic_soil(_cfg(), n, d) for d in (0.0, 100.0))
+    grid, hc = make_soil_grid(old.soil_grid), old.hydraulics
+    s, _ = _run(old, _state(old, n, T_soil=272.0, swe=15.0), _forcing(n, T_air=262.0, q=0.0015), 6, dt)
+    E = lambda st, cfg: soil_layer_enthalpy(st.T_soil, st.theta_soil, grid.dz, hc, cfg.thermal)   # noqa: E731
+    solids = (1.0 - hc.theta_sat) * (new.thermal.C_soil - old.thermal.C_soil) * grid.dz
+    jump = E(s, new) - E(s, old)
+    np.testing.assert_allclose(jump, solids * (s.T_soil - TF), rtol=0, atol=1e-6)
+    assert float(jnp.abs(jump.sum(-1)).min()) > 1e3                                 # J/m2: not nothing
+    for _ in range(4):
+        s1, ((_, _, sfc),) = _run(new, s, _forcing(n, T_air=276.0, rain=5e-4, lw=320.0), 1, dt)
+        dE = column_enthalpy(_pack(s1)) - column_enthalpy(_pack(s)) + _soil_dE(s, s1, grid, hc, new.thermal)
+        np.testing.assert_allclose(dE, dt * (sfc.snow_ground_heat_applied + new.thermal.Q_geothermal)
+                                   + sfc.snow_advected_heat, rtol=1e-9, atol=1e-3)
+        s = s1
 
 
 def test_bare_frozen_ground_evaporates_its_ice_and_closes():

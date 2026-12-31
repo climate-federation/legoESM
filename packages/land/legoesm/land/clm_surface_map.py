@@ -644,6 +644,32 @@ def _file_level(z_interface):
     return np.minimum(level, len(_SURFDATA_LEVEL_BOTTOM_M) - 1)
 
 
+def calibrated_organic_soil_thermal_config(surface_map: dict, z_interface):
+    """:func:`clm_multilayer_thermal_config` with the organic matter of the surface file mixed into its calibrated
+    minerals, per layer: conductivity and heat capacity of the solids here, the dry conductivity in
+    :func:`legoesm.land.soil_thermal.compute_thermal_conductivity`.  Formulas and minerals stay the calibrated ones.
+
+    A layer between the depths ``z_interface`` [m] holds the MEAN organic matter of its depth (share = density /
+    130 kg/m3; below the file, its last level), so the column holds what the file holds.  The calibrated minerals
+    read a mean too (one texture per column, the file's top five levels).  KNOWN DIFFERENCE to CLM5 and to
+    :func:`clm5_soil_thermal_config`: they read the one level at the layer's bottom (:func:`_file_level`), which on
+    this land's ten layers of doubling thickness would lose 37 % of the file's organic matter.  Glacier shares hold none."""
+    from legoesm.land.soil_thermal import C_ORGANIC_SOLID, K_ORGANIC_SOLID
+    if surface_map.get("organic") is None:
+        raise ValueError("the calibrated_organic soil heat scheme needs ORGANIC in the CLM surface file")
+    edges, bottom = np.asarray(z_interface, np.float64), np.array((*_SURFDATA_LEVEL_BOTTOM_M[:-1], np.inf))
+    overlap = np.maximum(np.minimum(bottom[:, None], edges[1:]) - np.maximum(np.r_[0.0, bottom[:-1]][:, None], edges[:-1]), 0.0)
+    organic = (jnp.clip(jnp.asarray(surface_map["organic"]) @ (overlap / np.diff(edges)) / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
+               * (1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]))
+    base = clm_multilayer_thermal_config(surface_map)
+    k_mineral, c_mineral = (x[:, None] for x in multilayer_thermal_arrays(      # without the ice of glacier shares
+        surface_map["pft_fractions"], surface_map["pct_sand"], surface_map["pct_clay"],
+        jnp.zeros_like(jnp.asarray(surface_map["glacier_frac"])), _TUNED_PFT_KSCALE_MULTILAYER,
+        _TUNED_PFT_CSCALE_MULTILAYER, TUNED_GLACIER_CBOOST_MULTILAYER))
+    return base._replace(organic_frac=organic, k_solid=base.k_solid + organic * (K_ORGANIC_SOLID - k_mineral),
+                         C_soil=base.C_soil + organic * (C_ORGANIC_SOLID - c_mineral))
+
+
 def clm5_soil_thermal_config(surface_map: dict, z_interface):
     """Per-column, per-layer :class:`SoilThermalConfig` with CLM5's soil heat formulas (``scheme="clm5"``).
 

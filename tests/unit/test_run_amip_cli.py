@@ -6392,7 +6392,10 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     assert on.land_soil_heat_scheme == "clm5"
     assert (on.land_snow_scheme, on.land_snow_layers, on.land_snow_insulation) == ("layered", "clm5", False)
     assert on.land_canopy_snow and on.land_canopy_implicit_ground_flux
-    assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
+    for scheme in ("calibrated", "calibrated_organic"):
+        assert build("--land-soil-heat-scheme", scheme).land_soil_heat_scheme == scheme
+    assert "land_soil_heat_scheme='calibrated_organic' requires" in _errors_of(
+        on._replace(use_multilayer_land=False, land_soil_heat_scheme="calibrated_organic"))
     assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow ", "land_snow_"))
     assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
