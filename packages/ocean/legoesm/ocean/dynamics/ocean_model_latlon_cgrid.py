@@ -3315,8 +3315,9 @@ def _forward_backward_coriolis_3d(
     -------
     u_new, v_new : updated velocities with Coriolis applied
     """
-    # an fp64 dt or tendency must not carry the passes below into fp64
-    u, v, dt = (jnp.asarray(x, eta.dtype) for x in (u, v, dt))
+    # an fp64 dt, tendency or old velocity must not carry the passes below into fp64
+    u, v, dt, u_old, v_old = (
+        None if x is None else jnp.asarray(x, eta.dtype) for x in (u, v, dt, u_old, v_old))
 
     u_mask_3d = u_mask[..., jnp.newaxis]
     v_mask_3d = v_mask[..., jnp.newaxis]

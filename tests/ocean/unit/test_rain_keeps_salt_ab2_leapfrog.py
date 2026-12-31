@@ -90,6 +90,17 @@ def test_rain_changes_no_salt(stepper):
 
 
 @pytest.mark.parametrize("stepper", STEPPERS)
+def test_every_step_runs_in_single_precision(stepper):
+    """With 64-bit types allowed AB2 hands its old velocity over in fp64, and the
+    Coriolis passes refused to mix the two."""
+    set_policy(PrecisionPolicy.fp32())
+    before, after, _ = _run(stepper, rain=60.0 / (12 * DT), n_steps=4)
+    print(f"MEASURED {stepper} fp32 salt {after[1] / before[1] - 1:.3e} volume {after[2] / before[2] - 1:.3e}")
+    assert after[2] / before[2] - 1 > 3e-5
+    assert abs(after[1] / before[1] - 1) < 1e-6
+
+
+@pytest.mark.parametrize("stepper", STEPPERS)
 def test_moving_surface_changes_no_heat_and_no_salt(stepper):
     before, after, _ = _run(stepper, rain=0.0)
     print(f"MEASURED {stepper} dry heat {after[0] / before[0] - 1:.3e} salt {after[1] / before[1] - 1:.3e}")
