@@ -412,6 +412,30 @@ def test_smagorinsky_friction_does_not_cross_walls():
     assert dv[True].max() == 0.0
 
 
+def test_variable_friction_beside_walls_only_removes_energy():
+    """sum(u tend_u) + sum(v tend_v) = -sum(A D_T^2) - sum(A D_S^2) for a viscosity that varies in
+    space, with the shear closed at the walls."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import strain_rate_cgrid, viscous_tendency_cgrid
+    from tests.test_smagorinsky_biharmonic_comprehensive import compute_dual_areas, vertex_area_1d
+    grid = _geom()
+    um, vm = (np.asarray(m) for m in compute_face_masks_3d(jnp.ones((N_LAT, N_LON, NLEV), bool), grid))
+    rng = np.random.default_rng(8)
+    u, v = rng.normal(0.0, 0.3, um.shape), rng.normal(0.0, 0.3, vm.shape)
+    u[:, -1] = u[:, 0]
+    u, v = jnp.asarray(u * um), jnp.asarray(v * vm)
+    A_h, A_q = 1e4 * rng.random((N_LAT, N_LON, NLEV)), 1e4 * rng.random((N_LAT + 1, N_LON + 1, NLEV))
+    A_q[:, -1] = A_q[:, 0]
+    D_T, D_S = strain_rate_cgrid(u, v, grid)
+    tu, tv = viscous_tendency_cgrid(u, v, grid, jnp.asarray(A_h), jnp.asarray(A_q))
+    au, av = compute_dual_areas(grid)
+    work = (jnp.sum((u * tu)[:, :-1] * au[:, None, None]) + jnp.sum(v * tv * av[:, None, None]))
+    loss = (jnp.sum(A_h * D_T ** 2 * grid.area.reshape(N_LAT, -1)[..., None])
+            + jnp.sum((A_q * D_S ** 2)[:, :-1] * vertex_area_1d(grid)[:, None, None]))
+    assert float(loss) > 0.0
+    np.testing.assert_allclose(float(work), -float(loss), rtol=1e-6)     # grid areas are fp32
+    assert float(jnp.abs(D_S[:, 4, K_WALL:]).max()) == 0.0 < float(jnp.abs(D_S[1:-1, 2, :K_WALL]).max())
+
+
 def test_momentum_does_not_see_the_basin_behind_a_full_wall():
     """With OceanBench's momentum options and frictions the tendency of the western basin is bit
     for bit the same whatever the current, density and sea level of the eastern basin."""

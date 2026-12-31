@@ -1403,6 +1403,9 @@ class LatLonCGridGeometry(NamedTuple):
     # each u-face ``(n_lat, n_lon+1)`` / v-face ``(n_lat+1, n_lon)``, ANDed into
     # the cell-derived face masks and face thicknesses (a 1-deg face between two
     # wet cells can still be blocked below a sub-grid sill).  ``None`` = no walls.
+    # KNOWN LIMITS, the same across walls as across land: the polar filter smooths currents along
+    # whole latitude rows, and the implicit sea-level solve spreads its mass residual (and water
+    # moved by the eta floor) over all wet cells.
     face_nlev_u: jax.Array | None = None
     face_nlev_v: jax.Array | None = None
 
