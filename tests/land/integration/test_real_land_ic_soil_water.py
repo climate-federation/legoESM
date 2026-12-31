@@ -96,9 +96,12 @@ def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone(float64):
     before = water(pick(st.theta_soil), z)
     np.testing.assert_allclose(water(*first[1:3]) + np.asarray(first[3]), before, rtol=0, atol=1e-6)
     assert abs((np.asarray(first[1]) @ dz_mm - before).mean()) < 1.0
-    # A day from the converted state: the budget closes and the lowest layer keeps its water.
+    # A day from the converted state: the soil drains (measured 13 mm), the budget closes and
+    # the lowest layer keeps the water it has in the file.
     day = jax.jit(lambda c: jax.lax.scan(step, c, None, length=288)[0])(start(conv))
     np.testing.assert_allclose(water(*day[1:3]) + np.asarray(day[3]),
                                water(pick(conv.theta_soil), pick(conv.surface_water)), rtol=0, atol=1e-6)
-    change = float((day[1] - pick(conv.theta_soil))[:, -1].mean())
-    assert abs(change) < 0.005
+    gone = float(np.asarray(day[3]).mean())
+    assert 1.0 < gone < 50.0, gone
+    change = float((day[1] - pick(st.theta_soil))[:, -1].mean())
+    assert abs(change) < 0.005, change
