@@ -307,6 +307,7 @@ def solve_richards(
     ice_volume: jnp.ndarray | None = None,
     evap_slope: jnp.ndarray | None = None,
     T_top: jnp.ndarray | None = None,
+    rock: jnp.ndarray | None = None,
 ) -> RichardsOutput:
     """Solve the Richards equation for one time step.
 
@@ -353,6 +354,9 @@ def solve_richards(
         layer of 2 cm against 3 mm here.  None = ``flux_top`` as given.
     T_top : jnp.ndarray, optional
         Temperature of the top layer [K] for that humidity.
+    rock : jnp.ndarray, optional
+        Same shape as ``theta``, True for layers of rock: water that an unconverged solve lost or
+        created is not settled there.  ``log_impedance`` must keep the flow out of them.
 
     Returns
     -------
@@ -894,6 +898,8 @@ def solve_richards(
     # floor would be refilled by the next step's psi clamp, i.e. created water.
     theta_floor = theta_from_psi(_psi_dry_floor, hydro_config)
     avail = jnp.maximum((theta_final - theta_floor) * dz[None, :], 0.0)  # (ncol,nlayers) [m]
+    if rock is not None:
+        avail = jnp.where(rock, 0.0, avail)
     avail_total = jnp.sum(avail, axis=1)                             # (ncol,) [m]
     # The derivative of x / 1e-30 with respect to the divisor is NaN in float32,
     # so an empty column divides by the constant instead.  The fraction itself is
@@ -965,7 +971,7 @@ def solve_richards(
     # Excess comes out of each layer's water above the dry floor; a deficit goes
     # into each layer's room below saturation; both in proportion, capped so no
     # layer leaves [theta_floor, theta_sat].
-    unsat = psi_final < _h_sat
+    unsat = psi_final < _h_sat if rock is None else (psi_final < _h_sat) & ~rock
     unsat_avail = jnp.where(
         unsat, jnp.maximum((theta_final - theta_floor) * dz[None, :], 0.0), 0.0)
     unsat_room = jnp.where(
