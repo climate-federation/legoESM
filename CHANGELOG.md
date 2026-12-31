@@ -97,6 +97,10 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Sea ice: sea water that freezes in flooded snow (#3502) and pond water that refreezes give their latent
+  heat to the ocean.** The first gave it to nobody (`L_f` per kg lost), the second charged the ocean for it
+  (`2 L_f` per kg lost). Results of runs with the snow model and flooding, or with melt ponds, change.
+
 - **Sea ice: water that freezes in a lead gives its latent heat to the ocean (#3504).** With
   `lead_freeze_source="ice_skin"` (the default of `SeaIceConfig`, `run_omip.py --jra55-sea-ice` and the
   coupled model; the only form of the slab and the older dynamic path) the ocean was charged that heat

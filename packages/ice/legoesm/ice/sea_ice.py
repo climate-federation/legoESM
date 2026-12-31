@@ -3551,26 +3551,20 @@ def _thermo_v2(
     #     ice holds -L_f per kg and the ocean gets the open water's heat loss
     #     from the coupler, so ocean + ice change by that loss alone, for
     #     either ``lead_freeze_source`` (#3504; NEMO icesbc.F90:398).
-    #   * Melt-pond REFREEZE re-forms ice and must RELEASE its latent heat of
-    #     fusion, otherwise the melt->pond->refreeze cycle destroys energy: the
-    #     surface melt that filled the pond already CREDITED the ocean via
-    #     ``surface_melt_ocean_gain`` (ocean gained L_f), so refreezing that
-    #     water must DEBIT the same L_f back (positive extraction) to close the
-    #     cycle (audit HIGH: pond refreeze deleted latent every diurnal cycle).
-    #     ``refreeze_ice_m`` is per-ice-area; weight by ``conc_new`` so the heat
-    #     frame MATCHES the volume/salt budget (``delta_V_fresh_refreeze =
-    #     refreeze_ice_m * conc_new`` above) — using the pre-step ``conc`` would
-    #     over/under-charge the latent when the ice area changed this step
-    #     (codex).
-    #     ponytail: the physically-exact sink is the atmosphere (refreeze is
-    #     driven by cold air); routing to the ocean mirrors the melt-surplus
-    #     channel and closes the energy budget without a skin re-solve — upgrade
-    #     to an atmospheric credit if/when the 0-layer skin gains an enthalpy
-    #     channel.
+    #   * Pond water that refreezes and sea water that freezes in the flooded
+    #     snow (``-fw_from_flooding_per_cell``) GIVE the ocean L_f per kg, like
+    #     lead ice (negative; #3502): the melt that filled the pond was paid by
+    #     the air, and the snow of the snow ice keeps its -L_f per kg.  Both
+    #     per cell with ``conc_new``, the frame of the volume/salt budget.
+    #     ponytail: the exact sink is the ice (NEMO icethd_dh.F90:445-477 keeps
+    #     the heat in warmer, brinier snow ice) or the air above; this ice has
+    #     one fixed -L_f per kg, so the ocean holds the heat and gives it back
+    #     at the ice base through ``F_ocean``.
     ocean_heat_extraction = (
         F_ocean * conc * ocean_heat_scale
         - delta_V_lead_freeze * config.rho_ice * config.L_f / dt
-        + refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
+        - refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
+        + fw_from_flooding_per_cell * config.L_f
         + snow_off_fw_per_cell * config.L_f
         # Surplus surface-melt heat from a melt-out step warms the ocean
         # (ocean GAINS -> NEGATIVE extraction); previously this energy was
