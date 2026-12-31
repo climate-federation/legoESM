@@ -69,12 +69,10 @@ DIAG=${DIAG:-36}
 # reduction poisons every cell in a single step, which erases the origin of a
 # blowup.  FIXER=0 keeps a failure local so it can be located.
 FIXER=${FIXER:-1}
-# Vertical mixing on the latlon path is EXPLICIT by default, and the KPP
-# cfl_cap_dt_s ceiling is only applied on the MPAS path
-# (vertical_mixing/mpas_integration.py:449), so nothing bounds K here.  With
-# K_conv = 1 m^2/s, a 5 m top layer and dt = 2400 s the diffusion number is
-# K*dt/dz^2 = 96 (>> 0.5).  FESOM2 mixes implicitly.  VMIX=implicit tests that.
-VMIX=${VMIX:-explicit}
+# FESOM2 uses implicit tracer diffusion (i_vert_diff) and momentum viscosity
+# (i_vert_visc in oce.core2; use_ivertvisc in current source), as does our flag.
+# Avoid explicit KPP instability at dt=2400 s; VMIX=explicit remains available.
+VMIX=${VMIX:-implicit}
 # --north-cap-lat DEFAULTS TO 90.0 (its help text claiming "default 80" is
 # wrong), so a global lat-lon ocean runs with an OPEN North Pole: meridians
 # converge to dx ~ 970 m at 89.5N.  FESOM2's unstructured CORE2 mesh has no
