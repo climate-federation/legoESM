@@ -107,6 +107,8 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **FESOM2 comparison card:** default to implicit vertical mixing for tracers and momentum at 2400 s; `VMIX=explicit` remains available. Older runs with the explicit default are not comparable (#3570).
+
 - **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5
   --ice-lead-freeze-source ice_skin` stopped with a shape error: the open water of a cell was formed from the
   cover of each category, not from their sum.
