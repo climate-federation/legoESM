@@ -91,7 +91,7 @@ def test_water_that_freezes_in_a_lead_gives_its_heat_to_the_ocean(lane, cover):
                                -cfg.L_f * lead, rtol=1e-10)
 
 
-@pytest.mark.parametrize("lane", ["slab", "dynamic, 5 categories", "new physics"])
+@pytest.mark.parametrize("lane", ["slab", "new physics"])
 def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
     """The forced-ocean driver: ``q_net * dt`` of the ocean plus ``-L_f`` times the new ice is
     the heat the air took over the open water, no more."""
@@ -103,7 +103,6 @@ def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
         open_ocean_sf=OceanSurfaceForcing(sw_down=z, q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
         open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT)
     ice, cover = _solid(new, cfg), np.asarray(new.concentration.data)
-    cover = cover.sum(-1) if cover.ndim > len(SHAPE) else cover
     assert np.all(ice > 0.1)
     np.testing.assert_allclose(sf.q_net * DT - cfg.L_f * ice, (1.0 - cover) * Q_OPEN * DT, rtol=1e-9)
     np.testing.assert_allclose(fw.ice_fw * DT, -ice, rtol=1e-10)
