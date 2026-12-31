@@ -10,7 +10,7 @@ Pipeline (host-side, run once):
 
   1. :func:`build_smu_lookup` — for every ``(SMU, layer)`` collapse the component
      set to a single ``SHARE``-weighted mean of sand / clay / organic-carbon /
-     bulk-density, masking the ``-9`` missing-data sentinel per property.  Result
+     organic-matter / bulk-density, masking the ``-9`` missing-data sentinel per property.  Result
      is a dense lookup indexed by SMU id and layer.
   2. :func:`aggregate_hwsd2_soil` — stream the SMU raster, map each pixel through
      the lookup, and ``cos(lat)`` area-weight to the coarse grid (per-layer,
@@ -39,7 +39,7 @@ import numpy as np
 
 from legoesm.land.surface_data.raster import open_bil_memmap
 from legoesm.land.surface_data.aggregate import aggregate_raster_streaming
-from legoesm.grids.surfdata_schema import write_surfdata
+from legoesm.grids.surfdata_schema import OC_PER_OM, write_surfdata
 
 # FAO HWSD v2.0 fixed depth layers D1..D7 thicknesses [m] (0-20-40-60-80-100-150-200 cm).
 HWSD2_LAYER_DZ = np.array([0.20, 0.20, 0.20, 0.20, 0.20, 0.50, 0.50], dtype=np.float64)
@@ -61,6 +61,7 @@ WRB_TEXTURE_FILL: dict[str, dict[str, float]] = {
 }
 # WR / GG / TC / ND and any other negative code -> no soil -> stays NaN.
 HWSD2_NONSOIL_MAX = 0.0  # after the WRB fill, valid soil property values are >= 0
+HWSD2_ABSENT_LAYER = -7.0  # code of a layer below the end of a shallow soil (rock, permafrost)
 # Fixed depth-layer labels D1..D7.
 HWSD2_LAYER_LABELS = ("D1", "D2", "D3", "D4", "D5", "D6", "D7")
 _N_LAYER = len(HWSD2_LAYER_LABELS)
@@ -73,12 +74,13 @@ _PROP_SPEC = (
     ("clay_pct", "CLAY", 1.0),
     ("organic_carbon_pct", "ORG_CARBON", 1.0),
     ("bulk_density", "BULK", _GCM3_TO_KGM3),
+    ("organic_matter_kg_m3", None, 1.0),                 # no column: :func:`organic_matter_density`
 )
 _PROP_NAMES = tuple(spec[0] for spec in _PROP_SPEC)
 
 # Columns we actually read from the (wide) HWSD2_LAYERS table.
 _USECOLS = ["HWSD2_SMU_ID", "SEQUENCE", "SHARE", "LAYER", "SAND", "CLAY",
-            "ORG_CARBON", "BULK", "WRB2"]
+            "ORG_CARBON", "BULK", "COARSE", "WRB2"]
 
 
 class SmuLookup(NamedTuple):
@@ -95,7 +97,7 @@ class SmuLookup(NamedTuple):
 
 
 def read_hwsd2_layers(path: str):
-    """Read the ``HWSD2_LAYERS`` table into a DataFrame from ``.mdb`` or ``.csv``.
+    """Read the ``HWSD2_LAYERS`` table into a DataFrame from ``.mdb``, ``.sqlite`` or ``.csv``.
 
     A ``.mdb`` is exported on the fly via ``mdb-export`` (mdbtools); a ``.csv`` is
     read directly (e.g. a previously cached export).  Only the columns needed for
@@ -109,7 +111,35 @@ def read_hwsd2_layers(path: str):
             check=True, capture_output=True, text=True,
         )
         return pd.read_csv(io.StringIO(out.stdout), usecols=_USECOLS, low_memory=False)
+    if path.lower().endswith(".sqlite"):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as con:
+            df = pd.read_sql(f"select {', '.join(_USECOLS)} from HWSD2_LAYERS", con)
+        return df.assign(**{c: pd.to_numeric(df[c]) for c in _USECOLS if c not in ("LAYER", "WRB2")})
     return pd.read_csv(path, usecols=_USECOLS, low_memory=False)
+
+
+def _with_fill(v, wrb, col):
+    """``v`` with the negative special-unit codes of soil-bearing WRB groups replaced by
+    :data:`WRB_TEXTURE_FILL` and the other negative codes by NaN."""
+    fill = np.full(v.shape, np.nan)
+    for grp, props in WRB_TEXTURE_FILL.items():
+        fill[wrb == grp] = props[col]
+    return np.where(v < HWSD2_NONSOIL_MAX, fill, v)
+
+
+def organic_matter_density(carbon, bulk, coarse, wrb):
+    """Organic matter [kg/m3 of ground] of each HWSD2 row (one soil in one layer).
+
+    ``carbon`` [mass percent], ``bulk`` [g/cm3] and ``coarse`` [volume percent of stones] are
+    the raw columns with their codes, ``wrb`` the soil groups.  Multiplied here, soil by soil, and only
+    then averaged: a cell of half peat (40 %, 0.2 g/cm3) and half mineral soil (1 %, 1.4)
+    holds 81 kg/m3; the product of its means, 20.5 % x 0.8, is 283.  Stones hold none, nor does
+    a layer below the end of a shallow soil.  NaN: no soil or no data."""
+    density = (_with_fill(carbon, wrb, "ORG_CARBON") / 100.0 * _with_fill(bulk, wrb, "BULK")
+               * _GCM3_TO_KGM3 / OC_PER_OM * (1.0 - np.maximum(np.nan_to_num(coarse), 0.0) / 100.0))
+    return np.where((carbon == HWSD2_ABSENT_LAYER) | (bulk == HWSD2_ABSENT_LAYER), 0.0, density)
 
 
 def build_smu_lookup(df) -> SmuLookup:
@@ -137,16 +167,12 @@ def build_smu_lookup(df) -> SmuLookup:
 
     table = np.full((max_smu + 1, _N_LAYER, len(_PROP_SPEC)), np.nan, dtype=np.float32)
     for p, (_field, col, scale) in enumerate(_PROP_SPEC):
-        v = df[col].to_numpy(dtype=np.float64)[keep]
-        # Fill negative special-unit codes for soil-bearing WRB groups with a
-        # representative texture; other negatives stay missing.
-        neg = v < 0.0
-        if neg.any():
-            fill = np.full(v.shape, np.nan)
-            for grp, props in WRB_TEXTURE_FILL.items():
-                fill[wrb == grp] = props[col]
-            v = np.where(neg, fill, v)
-        present = np.isfinite(v) & (v >= HWSD2_NONSOIL_MAX)
+        if col is None:
+            v = organic_matter_density(
+                *(df[c].to_numpy(dtype=np.float64)[keep] for c in ("ORG_CARBON", "BULK", "COARSE")), wrb)
+        else:
+            v = _with_fill(df[col].to_numpy(dtype=np.float64)[keep], wrb, col)
+        present = np.isfinite(v)
         wv = np.where(present, share * v, 0.0)
         wm = np.where(present, share, 0.0)
         num = np.bincount(key, weights=wv, minlength=n_cell)
@@ -174,7 +200,7 @@ def aggregate_hwsd2_soil(
     ``soil_data_frac (nlat, nlon)`` (the area fraction of the cell with *valid
     soil data* — excludes non-soil land like dunes/ice, so it is NOT the true
     land fraction), ``lat``, ``lon``.  Memory is bounded by the chunk size: only a
-    strip of fine rows (times the 7x4 property channels) is resident.
+    strip of fine rows (times the 7x5 property channels) is resident.
     """
     mm, hdr = open_bil_memmap(bil_path)
     nodata = hdr.nodata
@@ -225,7 +251,8 @@ def build_hwsd2_surfdata(
     write_surfdata(
         out_path, lat=soil["lat"], lon=soil["lon"], soil_dz=HWSD2_LAYER_DZ,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"],
+        organic_matter_kg_m3=soil["organic_matter_kg_m3"], bulk_density=soil["bulk_density"],
         source="FAO HWSD v2.0 (SHARE-weighted, area-aggregated)",
     )
     return soil

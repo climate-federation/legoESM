@@ -27,6 +27,7 @@ def _write_base_surfdata(path, lat, lon):
         lat=lat, lon=lon, soil_dz=np.array([1.0]),
         sand_pct=np.full((1, ny, nx), 40.0), clay_pct=np.full((1, ny, nx), 20.0),
         organic_carbon_pct=np.full((1, ny, nx), 5.0), bulk_density=np.full((1, ny, nx), 1300.0),
+        organic_matter_kg_m3=np.full((1, ny, nx), 70.0),
         soil_color=np.full((ny, nx), 4.0), cell_area=np.full((ny, nx), 1.0e10),
         year=np.array([2000.0]),
         f_land=np.full((1, ny, nx), 50.0),
@@ -87,6 +88,7 @@ def test_build_luh2_transient_surfdata(tmp_path, old_label):
         assert ds["f_lake"].dims == ("year", "lat", "lon")     # broadcast over years
         np.testing.assert_allclose(ds["sand_pct"].values, 40.0)
         np.testing.assert_allclose(ds["organic_carbon_pct"].values, 5.0)
+        np.testing.assert_allclose(ds["organic_matter_kg_m3"].values, 70.0)
         assert ds.sizes.get("month", 12) == 12
     finally:
         ds.close()

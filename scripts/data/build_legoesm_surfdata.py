@@ -28,11 +28,14 @@ under the ``"legoesm_surfdata"`` preset.
 Inputs (paths required)
 -----------------------
 * ``--hwsd-bil``   : HWSD2.bil raster (FAO HWSD v2.0).
-* ``--hwsd-attr``  : HWSD2.mdb attribute database OR a previously-exported
+* ``--hwsd-attr``  : HWSD2.mdb or HWSD2.sqlite attribute database OR a previously-exported
                      ``HWSD2_LAYERS.csv`` (``.mdb`` requires ``mdbtools``).
 * ``--clm-surfdata`` : a CLM5 surfdata NetCDF (e.g.
                      ``surfdata_1.9x2.5_*.nc``); supplies cover, PFT and
                      monthly LAI.
+* ``--add-organic-to`` : instead of ``--clm-surfdata``, a finished surfdata of the same
+                     soil that lacks ``organic_matter_kg_m3``; ``--out`` is that file
+                     with the variable added.
 
 Outputs
 -------
@@ -60,7 +63,7 @@ import sys
 import time
 from pathlib import Path
 
-from legoesm.land.surface_data.assemble import build_v1_surfdata
+from legoesm.land.surface_data.assemble import add_organic_matter, build_v1_surfdata
 from legoesm.land.surface_data.sources.hwsd2 import build_hwsd2_surfdata
 
 
@@ -87,8 +90,12 @@ def main() -> None:
     ap.add_argument("--hwsd-attr", default=None,
                     help="HWSD2_LAYERS attribute table (.mdb or .csv); "
                          "required unless --skip-hwsd")
-    ap.add_argument("--clm-surfdata", required=True, type=_existing,
-                    help="CLM5 surfdata NetCDF (cover/PFT/LAI source for v1)")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--clm-surfdata", type=_existing,
+                        help="CLM5 surfdata NetCDF (cover/PFT/LAI source for v1)")
+    source.add_argument("--add-organic-to", type=_existing,
+                        help="finished legoesm_surfdata of the same soil: write it with "
+                             "organic_matter_kg_m3 added, all else as it is")
     ap.add_argument("--intermediate", default=str(_DEFAULT_INTERMEDIATE),
                     help="path for the 0.25 deg HWSD soil intermediate "
                          "(reusable cache)")
@@ -131,10 +138,13 @@ def main() -> None:
             sys.exit(f"--skip-hwsd set but intermediate {args.intermediate!r} not found")
         print(f"[1/2] reusing existing intermediate {args.intermediate}")
 
-    print(f"[2/2] CLM5 cover/PFT/LAI + {Path(args.intermediate).name} -> "
+    print(f"[2/2] {Path(args.add_organic_to or args.clm_surfdata).name} + {Path(args.intermediate).name} -> "
           f"{Path(args.out).name} ...")
     t0 = time.time()
-    build_v1_surfdata(args.clm_surfdata, args.intermediate, args.out)
+    if args.add_organic_to:
+        add_organic_matter(args.add_organic_to, args.intermediate, args.out)
+    else:
+        build_v1_surfdata(args.clm_surfdata, args.intermediate, args.out)
     print(f"     done in {time.time() - t0:.1f}s")
     print(f"wrote {args.out}")
 
