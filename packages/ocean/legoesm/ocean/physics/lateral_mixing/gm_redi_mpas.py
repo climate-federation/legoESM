@@ -53,6 +53,8 @@ from legoesm.ocean.physics.lateral_mixing._gm_redi_common import (
     validate_treguier_cfg,
     vertical_flux_divergence,
 )
+from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import redi_k33_for_solve
+from legoesm.ocean.physics.vertical_mixing.implicit_solver import build_dz_half
 from legoesm.ocean.vertical import compute_layer_thickness, compute_ocean_jacobian
 
 if TYPE_CHECKING:
@@ -362,6 +364,22 @@ def _perot_inner_product_cell(
     return jnp.sum(contrib, axis=0) / mesh.areaCell[:, None]
 
 
+def _wet_cells(shape, mask, z_coord):
+    wet = jnp.broadcast_to(mask[:, None] > 0, shape)
+    return wet & z_coord.is_active if hasattr(z_coord, "is_active") else wet
+
+
+def centred_redi_k33_mpas(S_n, edge_mask, mesh, kappa_Redi):
+    """Vertical diagonal ``kappa_Redi * |S|^2`` at the interfaces of the cells [m^2/s].
+
+    The one definition for both places that can apply it: the explicit vertical flux of
+    :func:`gm_redi_tracer_tendency_centered_mpas` and, with ``implicit_K33``, the solve in
+    the ocean step.
+    """
+    S_n_oc = S_n * edge_mask[:, None]
+    return kappa_Redi * _perot_inner_product_cell(S_n_oc, S_n_oc, mesh)
+
+
 def gm_redi_tracer_tendency_centered_mpas(
     q: jnp.ndarray,
     S_n: jnp.ndarray,
@@ -374,6 +392,7 @@ def gm_redi_tracer_tendency_centered_mpas(
     kappa_Redi: float,
     *,
     layer_thickness: jnp.ndarray,
+    implicit_K33: bool = False,
 ) -> jnp.ndarray:
     """Centred GM+Redi tracer tendency on Voronoi (Phase 2).
 
@@ -419,14 +438,14 @@ def gm_redi_tracer_tendency_centered_mpas(
     kappa_Redi : float
     layer_thickness : (nCells, nlev)
         Live tracer-storage thickness, positive in wet cells.
+    implicit_K33 : bool
+        Leave ``κ_R · |S|²_c · ∂_z q`` out: the caller solves for it.
 
     Returns
     -------
     tendency : (nCells, nlev)
     """
-    wet = jnp.broadcast_to(mask[:, None] > 0, q.shape)
-    if hasattr(z_coord, "is_active"):
-        wet = wet & z_coord.is_active
+    wet = _wet_cells(q.shape, mask, z_coord)
     h_safe = jnp.where(wet, layer_thickness, 1.0)
     dz_half = z_coord.dz_half_ref * jacobian[:, jnp.newaxis]  # (nCells, nlev-1)
 
@@ -506,9 +525,6 @@ def gm_redi_tracer_tendency_centered_mpas(
     S_dot_grad_cell = _perot_inner_product_cell(
         S_n_oc, dq_dn_half_oc, mesh,
     )                                                          # (nCells, nlev-1)
-    S_sq_cell = _perot_inner_product_cell(
-        S_n_oc, S_n_oc, mesh,
-    )                                                          # (nCells, nlev-1)
 
     # κ_GM may be (nCells,) — broadcast to interface axis.
     if isinstance(kappa_GM_cell, jnp.ndarray) and kappa_GM_cell.ndim == 1:
@@ -516,10 +532,9 @@ def gm_redi_tracer_tendency_centered_mpas(
     else:
         kappa_GM_cell_b = kappa_GM_cell
 
-    F_z = (
-        (kappa_Redi + kappa_GM_cell_b) * S_dot_grad_cell
-        + kappa_Redi * S_sq_cell * dq_dz_cell
-    )                                                          # (nCells, nlev-1)
+    F_z = (kappa_Redi + kappa_GM_cell_b) * S_dot_grad_cell     # (nCells, nlev-1)
+    if not implicit_K33:
+        F_z = F_z + centred_redi_k33_mpas(S_n, edge_mask, mesh, kappa_Redi) * dq_dz_cell
 
     # Close the seafloor interface before differencing. Dry rows use the
     # dummy divisor above, so every wet row can use its exact thickness.
@@ -606,7 +621,8 @@ def gm_redi_tracer_tendency_mpas(
     edge_mask: jnp.ndarray | None = None,
     f_coriolis: jnp.ndarray | None = None,
     omega: float = constants.Omega,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
+    return_K33: bool = False,
+) -> tuple[jnp.ndarray, ...]:
     """Top-level MPAS GM/Redi entry point.
 
     Composes density → slopes → optional Visbeck → centred tracer
@@ -633,10 +649,16 @@ def gm_redi_tracer_tendency_mpas(
     f_coriolis : (nCells,) — default 2·Ω·sin(latCell).
     min_water_column_m : float
         Water-column floor used by the caller's tracer storage.
+    return_K33 : bool
+        Must equal ``cfg.implicit_K33``: the caller then gets, as a third value, the
+        vertical diagonal the tendencies leave out and has to solve for it.
 
     Returns
     -------
     dT_dt, dS_dt : (nCells, nlev)
+    K33 : (nCells, nlev-1), only with ``return_K33``
+        [m^2/s], zero at the seafloor and on land, for a vertical solve over
+        ``build_dz_half`` of the live layer thickness.
     """
     # Dispatch hardening (static config values, at function entry): the MPAS
     # path builds isoneutral slopes from in-situ density only.  A 'neutral'
@@ -644,10 +666,11 @@ def gm_redi_tracer_tendency_mpas(
     if cfg.redi_coefficient != "constant" or cfg.redi_f_f is not None:
         raise ValueError("MPAS does not support the selected redi_coefficient")
     _validate_slope_density(cfg)
-    if cfg.implicit_K33:
-        raise NotImplementedError(
-            "GMRediConfig.implicit_K33 is implemented on the lat-lon C-grid only; the MPAS "
-            "GM/Redi applies the vertical diagonal explicitly and would silently ignore it.")
+    if cfg.implicit_K33 != return_K33:
+        raise ValueError(
+            f"GMRediConfig.implicit_K33={cfg.implicit_K33} but return_K33={return_K33}: the "
+            "vertical diagonal of Redi would be lost or applied twice. Take the third "
+            "return value and solve for it, as MPASOceanModel.step does.")
     if getattr(cfg, "slope_limit", "dm95_taper") != "dm95_taper":
         raise NotImplementedError(
             f"GMRediConfig.slope_limit={cfg.slope_limit!r} is implemented "
@@ -839,10 +862,12 @@ def gm_redi_tracer_tendency_mpas(
         dT_dt = gm_redi_tracer_tendency_centered_mpas(
             T_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
             kappa_GM, cfg.kappa_Redi, layer_thickness=h,
+            implicit_K33=cfg.implicit_K33,
         )
         dS_dt = gm_redi_tracer_tendency_centered_mpas(
             S_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
             kappa_GM, cfg.kappa_Redi, layer_thickness=h,
+            implicit_K33=cfg.implicit_K33,
         )
     elif scheme == "triads":
         raise NotImplementedError(
@@ -856,4 +881,9 @@ def gm_redi_tracer_tendency_mpas(
             f"expected 'centered' or 'triads'."
         )
 
-    return dT_dt, dS_dt
+    if not return_K33:
+        return dT_dt, dS_dt
+    wet = _wet_cells(T.shape, mask, z_coord)
+    K33 = jnp.where(wet[:, :-1] & wet[:, 1:],
+                    centred_redi_k33_mpas(S_n, edge_mask, mesh, cfg.kappa_Redi), 0.0)
+    return dT_dt, dS_dt, redi_k33_for_solve(K33, build_dz_half(h), jacobian, z_coord, cfg)

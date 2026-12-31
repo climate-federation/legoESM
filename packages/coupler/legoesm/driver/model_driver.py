@@ -2519,13 +2519,13 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(thermal={
             "clm5": clm_surface_map.clm5_soil_thermal_config,
             "calibrated_organic": clm_surface_map.calibrated_organic_soil_thermal_config,
-        }[config.land_soil_heat_scheme](surface_map, make_soil_grid(cfg.soil_grid).z_node))
+        }[config.land_soil_heat_scheme](surface_map, make_soil_grid(cfg.soil_grid).z_interface))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
         _soil = clm5_soil_hydraulics_config(
-            surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+            surface_map, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
         # an ice sheet holds no supercooled water
         _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
         cfg = cfg._replace(
@@ -3696,10 +3696,10 @@ class ModelDriver:
         if self._land_ml_state is not None and _ckpt_organic is not (
                 getattr(self.config, "land_soil_heat_scheme", None) == "calibrated_organic"):
             logger.warning(
-                "The checkpoint's land ran %s organic matter on its calibrated soil heat values, "
-                "this run has land_soil_heat_scheme=%r. Soil temperatures and water are kept, so the "
-                "heat stored in the soil changes at this restart; budgets start here.",
-                "with" if _ckpt_organic else "without", getattr(self.config, "land_soil_heat_scheme", None))
+                "The checkpoint's land was %swritten with land_soil_heat_scheme='calibrated_organic', "
+                "this run has %r. Soil temperatures and water are kept, so the heat stored in the soil "
+                "changes at this restart; budgets start here.",
+                "" if _ckpt_organic else "not ", getattr(self.config, "land_soil_heat_scheme", None))
         # Pop the namespaced keys regardless of land type so a stray land_ml_*
         # (e.g. a slab run chained off a multilayer checkpoint) is never left to
         # leak forward into the next _checkpoint_carry_aux() re-save.
