@@ -281,6 +281,7 @@ def test_on_even_layers_the_operators_are_the_plain_laplacians():
     old = laplacian_cgrid(q, g, mask=wet)
     faces = (min_cell_to_uface(wet[..., None])[..., 0], min_cell_to_vface(wet[..., None], g)[..., 0])
     new, _, _ = _bc_tracer_tendencies(
-        q, q, SimpleNamespace(K_h=1.0, K_bih=0.0, K_v=0.0), g, wet, jnp.ones_like(wet),
-        SimpleNamespace(), jnp.full_like(q, 7.0), faces)
+        q, q, SimpleNamespace(K_h=1.0, K_bih=0.0, K_v=0.0,
+                              polar_filter=SimpleNamespace(use_polar_filter=False)),
+        g, wet, jnp.ones_like(wet), SimpleNamespace(), jnp.full_like(q, 7.0), faces, 1.0)
     np.testing.assert_allclose(new, old, atol=1e-13 * float(jnp.max(jnp.abs(old))))
