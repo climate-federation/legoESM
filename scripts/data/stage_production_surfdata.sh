@@ -7,7 +7,8 @@
 # Zenodo and FAO's Harmonized World Soil Database (HWSD v2.0), and adds the organic matter of the soil to the map with
 # build_legoesm_surfdata.py.  Run again it changes nothing.
 #
-# Compute nodes often have no internet: run it once on a login or transfer node.  (cost: see below)
+# Compute nodes often have no internet: run it once on a login or transfer node.  Measured on Levante: 9 minutes on
+# one core, 3.5 GB of memory, 110 MB of downloads, 2 GB of disk space while it builds.
 # Where that is too much for a login node: --download-only there, then the same command without it inside a batch job,
 # which needs no internet any more.
 #
