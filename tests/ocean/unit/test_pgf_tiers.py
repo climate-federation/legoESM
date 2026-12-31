@@ -700,12 +700,14 @@ class TestTier4:
     # Re-measured when the vertical momentum term became -w du/dz (until 2026-12 a
     # flux next to the vector-invariant terms, a source of kinetic energy):
     # from 24.99, 21.62 and 2.46 m/s.
+    # Re-measured when the tvd limiter got the right sign for flow to the west and
+    # south (the case advects temperature with tvd): -0.27 %, -0.06 % and -0.03 %.
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 2.556989015863,
-        "smc03": 2.568958101128,
+        "adcroft": 2.550104564516,
+        "smc03": 2.567361841538,
     }
-    FLAT_BOTTOM_REGRESSION_MS = 1.300704326370
+    FLAT_BOTTOM_REGRESSION_MS = 1.300272086741
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier4_seamount_cosine_wind(self, grid, z_coord, pgf_scheme):

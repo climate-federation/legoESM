@@ -14,17 +14,38 @@ node.  ``JAX_ENABLE_X64=1``; forced CPU here.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("JAX_ENABLE_X64", "1")
 
+import equinox as eqx
 import numpy as np
 import numpy.testing as npt
 import pytest
 
 from scripts.run import train_carbon_params as tcp
+
+
+_PRECOMPUTED = {}
+
+
+@pytest.fixture
+def shared_precompute(monkeypatch):
+    """The --quick runs below build the same synthetic world, and its one-time
+    spin-up takes over 20 minutes: run it once and hand the result to the others
+    (keyed like the trainer's own disk cache, which --quick switches off)."""
+    real = tcp._load_or_precompute
+
+    def once(table, spin, **kw):
+        key = tcp._precompute_cache_key(table, spin)
+        if key not in _PRECOMPUTED:
+            _PRECOMPUTED[key] = real(table, spin, **kw)
+        return copy.deepcopy(_PRECOMPUTED[key])   # no run sees another's edits
+
+    monkeypatch.setattr(tcp, "_load_or_precompute", once)
 
 
 def test_cover_weighted_mse_matches_hand_value():
@@ -105,7 +126,7 @@ def test_som_only_filter_selects_exactly_seven_and_excludes_q10():
     assert "permafrost_frozen_fraction_threshold" in names
 
 
-def test_quick_dry_run_writes_wellformed_json(tmp_path):
+def test_quick_dry_run_writes_wellformed_json(tmp_path, shared_precompute):
     """One optimizer step on a 2-3-archetype synthetic world changes the loss
     finitely and writes a well-formed tuned_carbon_parameters.json + scorecard."""
     outdir = tmp_path / "carbon_calib"
@@ -461,6 +482,55 @@ def test_precompute_cache_cli_flags_roundtrip(monkeypatch):
     assert q.precompute_cache_dir == ""
 
 
+@pytest.mark.parametrize("chunk", [2, 3])
+def test_chunk_accumulation_equals_single_batch_with_a_cheap_forward(monkeypatch, chunk):
+    """The split arithmetic alone (weights, masks, sums, one normalisation, uneven
+    last block) on the trainer's own chunked and single-batch builders, with the
+    spin-up replaced by a per-archetype formula; the slow test below holds the
+    real one."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.land.carbon import global_init
+    from legoesm.land.carbon.config import CarbonState
+
+    largest = [5]   # places one call may see; the reference takes all five
+
+    def cheap(table, overrides, **spin):
+        assert table.mat_k.shape[0] <= largest[0], "batch larger than the chunk"
+        x = jnp.asarray(table.mat_k) / 300.0
+        pools = {name: jnp.zeros(x.shape[0]) for name in CarbonState._fields}
+        for i, value in enumerate(overrides.values()):   # every parameter, per place
+            pools["C_som_active"] += 1000.0 * jnp.sin((i + 1) * x + value)
+        return CarbonState(**pools)
+
+    monkeypatch.setattr(global_init, "equilibrate_archetypes_traced", cheap)
+    args = tcp._finalize_args(tcp.build_arg_parser().parse_args(
+        ["--dry-run-synthetic", "--slow-spinup-grad", "--max-archetypes", "0"]))
+    full = tcp.build_target(args)
+    table = tcp._slice_table(full["table"], np.arange(5))
+    cover = jnp.asarray([0.1, 2.0, 0.5, 3.0, 1.5])
+    losses = {"soc": tcp.LossTerm(
+        target=jnp.asarray([3.0, 9.0, 1.0, 7.0, 5.0]), extractor=tcp._soc_extractor,
+        weight=0.7, mask=jnp.asarray([1.0, 1.0, 0.0, 1.0, 1.0]))}
+    bundle = {"table": table, "losses": losses, "cover_weight": cover}
+    params = tcp.build_carbon_trainables(som_only=True)
+    spin = dict(n_spinup=1, n_verify=1, dt=1.0, n_layers=1, soil_depth=1.0)  # unused
+
+    loss, grad = jax.value_and_grad(
+        lambda raw: tcp.make_loss_fn(table=table, losses=losses, cover_weight=cover,
+                                     **spin)(
+            eqx.tree_at(lambda p: p.raw_values, params, raw)))(params.raw_values)
+    largest[0] = chunk
+    value_and_grad, loss_only = tcp._make_chunked_slow(bundle, spin, chunk=chunk)
+    c_loss, c_grad = value_and_grad(params)
+    npt.assert_allclose(c_loss, loss, rtol=1e-12)
+    npt.assert_allclose(loss_only(params), loss, rtol=1e-12)
+    for name, g in grad.items():
+        assert float(jnp.abs(g)) > 0, name
+        npt.assert_allclose(c_grad.raw_values[name], g, rtol=1e-12, err_msg=name)
+
+
+@pytest.mark.slow   # about 90 min on processors, nearly all compiling
 def test_chunked_grad_equals_single_batch_slow():
     """EXACTness gate: on a tiny 4-archetype table where the SINGLE-batch
     slow-spinup-grad works, the CHUNKED value-and-grad (chunk in {2,3} -- an even
@@ -670,7 +740,7 @@ def test_with_sif_all_gap_sif_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_sif_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_sif_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-sif: the registry sums
     soc + sif, the 1-step line-search never increases the summed loss, and the tuned JSON
     + scorecard carry the trained SIF params + a SIF RMSE (fast-analytic default mode)."""
@@ -798,7 +868,7 @@ def test_with_biomass_real_path_requires_biomass_obs():
     assert args.with_biomass is True
 
 
-def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-lai --with-biomass: the
     registry sums soc + biomass + lai, the line-search is monotone, and the tuned JSON +
     scorecard carry the trained live-pool params + biomass/LAI RMSEs (fast default mode)."""
@@ -952,7 +1022,7 @@ def test_with_d13c_all_gap_d13c_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-d13c: the registry sums
     soc + d13c, the 1-step line-search never increases the summed loss, and the tuned JSON +
     scorecard carry the trained stomata WUE params + a delta13C RMSE (fast default mode)."""

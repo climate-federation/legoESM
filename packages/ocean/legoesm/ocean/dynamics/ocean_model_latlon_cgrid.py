@@ -168,6 +168,8 @@ from legoesm.ocean.eos import make_eos_fn as _make_mle_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.freshwater import (
+    check_moving_volume_takes_the_water,
+    fixer_config,
     freshwater_eta_tendency,
     net_freshwater_flux,
     normalize_freshwater_net,
@@ -179,6 +181,7 @@ from legoesm.ocean.freshwater import (
     runoff_spread_virtual_salt_tendency_3d,
     virtual_closure_temperature_twin,
     virtual_salt_flux,
+    volume_is_fixed,
 )
 from legoesm.ocean.physics.combined import make_ocean_physics
 
@@ -3933,7 +3936,8 @@ class LatLonCGridOceanModel:
             _config_input._replace(eos_depth="insitu")
             if _oracle_endpoint_diagnostic_eos_bypass else _config_input
         )
-        self.config = self._validate_config(_config_for_validation)
+        self.config = self._validate_config(
+            _config_for_validation, z_coord)
         if _oracle_endpoint_diagnostic_eos_bypass:
             self.config = self.config._replace(eos_depth="geometric")
         if _budget_hook and (
@@ -4517,7 +4521,7 @@ class LatLonCGridOceanModel:
 
     @staticmethod
     def _validate_config(
-        config: LatLonCGridOceanConfig,
+        config: LatLonCGridOceanConfig, z_coord=None,
     ) -> LatLonCGridOceanConfig:
         """Resolve conditional defaults, then validate configuration ranges."""
         validate_smoothing_width("open_boundary_smooth_width",
@@ -4833,7 +4837,9 @@ class LatLonCGridOceanModel:
                 f"{config.min_water_column_m!r}",
             )
         _valid_fw = {"none", "virtual_salt_flux", "real_freshwater"}
-        if config.freshwater_closure == "real_freshwater":
+        _takes_water = (config.freshwater_closure != "none"
+                        and not volume_is_fixed(config, z_coord))
+        if config.freshwater_closure == "real_freshwater" or _takes_water:
             if (bool(getattr(config, "normalize_freshwater", False))
                     and bool(getattr(config, "barotropic_forcing_centred",
                                      False))):
@@ -4846,7 +4852,7 @@ class LatLonCGridOceanModel:
                 # (it is also seeded on the restart paths, so this is not a
                 # one-line change).
                 raise ValueError(
-                    "freshwater_closure='real_freshwater' with "
+                    f"freshwater_closure={config.freshwater_closure!r} with "
                     "normalize_freshwater=True is not yet supported together "
                     "with barotropic_forcing_centred=True: the centred carry "
                     "(freshwater_eta_prev) stores the UN-normalized flux, so "
@@ -4866,6 +4872,11 @@ class LatLonCGridOceanModel:
                     "closure, so P-E+R+ice would be silently ignored. Use a "
                     "free-surface solver, or freshwater_closure="
                     "'virtual_salt_flux'.")
+            if getattr(z_coord, "linear_free_surface", False):
+                raise ValueError(
+                    "freshwater_closure='real_freshwater' is incompatible "
+                    "with a linear_free_surface coordinate: its layers do not "
+                    "take the water. Use freshwater_closure='virtual_salt_flux'.")
             if getattr(config, "prescribed_flow", None) is not None:
                 raise ValueError(
                     "freshwater_closure='real_freshwater' is incompatible "
@@ -4880,6 +4891,8 @@ class LatLonCGridOceanModel:
         # C-grid was missed, and it is reachable on either barotropic solver
         # with any explicit filter. fix_volume=False is safe for VOLUME (the
         # fixer mutates eta only inside that branch), so that stays allowed.
+        # virtual_salt_flux, the default, also covers runs without water: there
+        # the fixer leaves the volume alone when water arrives (fixer_config).
         if (config.freshwater_closure == "real_freshwater"
                 and getattr(config, "use_conservation_fixer", False)
                 and getattr(config, "fix_volume", True)):
@@ -4936,12 +4949,12 @@ class LatLonCGridOceanModel:
                 f"freshwater_salinity must be one of {_valid_fw_sal}, "
                 f"got {getattr(config, 'freshwater_salinity', 's_ref')!r}",
             )
-        if (config.freshwater_closure != "real_freshwater"
+        if (not _takes_water
                 and getattr(config, "freshwater_salinity", "s_ref") == "local"
                 and bool(getattr(config, "normalize_freshwater", False))):
-            # Under `real_freshwater` no salinity multiplies the freshwater
-            # flux at all (the VSF block is skipped), so this combination is
-            # inert rather than unsound -- do not reject a legitimate config.
+            # On a moving volume no salinity multiplies the freshwater flux
+            # (no virtual flux), so this combination is inert there rather than
+            # unsound -- do not reject a legitimate config.
             # normalize_freshwater promises ZERO global salt tendency, which
             # holds only for a SCALAR S_ref (S_ref*∫F' dA = 0).  With the
             # local-S field the covariance ∫S_local·F' dA is generally
@@ -8425,19 +8438,15 @@ class LatLonCGridOceanModel:
         F_slow_eta = None
         _F_fw_rate_now = None
         if freshwater is not None and _cfg_b.freshwater_closure != "none":
+            if not volume_is_fixed(_cfg_b, _zc):
+                check_moving_volume_takes_the_water(_cfg_b)
             F_slow_eta = freshwater_eta_tendency(
                 freshwater, _cfg_b.rho_0,
             ) * state.land_mask.data
-            if (_cfg_b.freshwater_closure == "real_freshwater"
-                    and bool(getattr(_cfg_b, "normalize_freshwater",
-                                     False))):
-                # codex RED: lat-lon's ONLY freshwater normalizer lives inside
-                # the virtual-salt block, which `real_freshwater` skips -- so
-                # without this, normalize_freshwater=True silently became a
-                # no-op in the new mode.  Normalize the eta/VOLUME forcing
-                # instead, which is what the flag must mean once there is no
-                # virtual-salt channel to normalize.  Scoped to real mode ONLY,
-                # so virtual-mode runs stay bit-identical.
+            if (bool(getattr(_cfg_b, "normalize_freshwater", False))
+                    and not volume_is_fixed(_cfg_b, _zc)):
+                # The virtual-salt block normalizes only its own salt flux; here
+                # the water itself is normalized.
                 #
                 # REUSE the shared normalizer rather than a hand-rolled mean
                 # (codex RED round 2): it already carries the lat-band SPMD
@@ -8449,8 +8458,7 @@ class LatLonCGridOceanModel:
                 F_slow_eta = remove_global_water_mean(
                     F_slow_eta, freshwater, _cfg_b.rho_0,
                     lambda F: normalize_freshwater_net(
-                        F, _g_eta.area_T, state.land_mask.data),
-                    _cfg_b.freshwater_closure)
+                        F, _g_eta.area_T, state.land_mask.data))
             # barotropic_forcing_centred (#1226 item 3; NEMO ln_bt_fw=.FALSE.,
             # dynspg_ts.F90:415-421 ssh_frc = ((emp+emp_b) -
             # (rnf+rnf_b))/(2*rho0)): centre ONLY this eta/barotropic channel — NEMO's
@@ -11697,8 +11705,8 @@ class LatLonCGridOceanModel:
                             _h_ref, state.land_mask.data,
                             _gdept0, _e3u0, _e3v0)
                     elif _cfg_b.bbl_adv_option == 2:
-                        _bbl_geom = bbl_static_geometry(
-                            _h_ref, state.land_mask.data)
+                        _bbl_geom = bbl_static_geometry(    # a tank with walls
+                            _h_ref, state.land_mask.data, periodic=False)
                     _diffusive_geom = None
                     if _cfg_b.bbl_diffusive_option == 1:
                         _gdept0 = getattr(_zc, "nemo_gdept_0", None)
@@ -12116,17 +12124,15 @@ class LatLonCGridOceanModel:
         # the barotropic continuity equation (via F_slow_eta), so no
         # post-hoc eta correction is needed.  Only the virtual salt
         # flux remains here, applied to the top layer of S.
-        # `real_freshwater` (NEMO variable-volume convention): the eta/volume
-        # channel above ALREADY represents dilution -- the z-star tracer step
-        # hS_new = h_old*S - dt*div  then  S_new = hS_new/h_new preserves h*S
-        # while the column stretches.  Adding a virtual salt flux on top of
-        # that is a SEPARATE salt-content source that NEMO does not have; it
-        # was measured at +10.109 psu.m of spurious Arctic salt over 60 days
-        # (docs/dev-notes/ocean_real_freshwater_design.md).  So skip ONLY this
-        # block; the genuine surface_forcing.salt_flux pathway is untouched.
+        # On a free surface the eta channel above ALREADY represents dilution:
+        # the z-star tracer step hS_new = h_old*S - dt*div, S_new = hS_new/h_new
+        # preserves h*S and h*T while the column stretches.  A virtual salt flux
+        # and its temperature twin on top of that are a second source of salt
+        # and heat, so both closures take the water through the volume there.
+        # The virtual flux stays where the volume is fixed.
         if (freshwater is not None
-                and _cfg_b.freshwater_closure
-                not in ("none", "real_freshwater")):
+                and _cfg_b.freshwater_closure == "virtual_salt_flux"
+                and volume_is_fixed(_cfg_b, _zc)):
             dz_0 = h_k_new[..., 0]
             _S_dtype = state_new.S.data.dtype
             # Salinity entering the virtual-salt closure: the fixed scalar
@@ -12193,9 +12199,7 @@ class LatLonCGridOceanModel:
                 T=state_new.T.replace(data=state_new.T.data.at[..., 0].add(
                     (dt * _dT_twin).astype(state_new.T.data.dtype))),
             )
-        elif (freshwater is not None
-                and _cfg_b.freshwater_closure == "real_freshwater"
-                and _F_fw_rate_now is not None):
+        elif _F_fw_rate_now is not None:
             # 8-real. Surface dilution of the volume closure (2026-09-05):
             # the water entered the TOP cell, the z-star step spread it over
             # the column; pair that with the downward transport of the
@@ -12212,7 +12216,11 @@ class LatLonCGridOceanModel:
                 freshwater, _F_fw_rate_now, h_k_new, mask, _cfg_b.rho_0,
                 state_new.T.data,
                 runoff_spread_m=resolve_runoff_spread_arg(_cfg_b),
-                runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness)
+                runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness,
+                # the rk3_ws stages deposit rnf_tsc themselves
+                river_heat=(
+                    _cfg_b.tracer_time_integrator != "rk3_ws"
+                    or getattr(surface_forcing, "runoff_tracer_content", None) is None))
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 _F_fw_rate_now, state_new.S.data, state_new.T.data,
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)
@@ -12533,7 +12541,7 @@ class LatLonCGridOceanModel:
             _gains = self._fixer_global_gains(_fixer_columns, stored, _grid)
             # ``stored``: close in the dtype the last cast keeps
             state_new = ocean_conservation_fixer(
-                state_new, stored, _grid, _zc, _cfg_b,
+                state_new, stored, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1],
             )
 
@@ -17180,7 +17188,7 @@ class LatLonCGridOceanModel:
                         state.T.data.dtype))
             _gains = self._fixer_global_gains(_columns, state, _grid)
             state_ab2 = ocean_conservation_fixer(
-                state_ab2, state, _grid, _zc, _cfg_b,
+                state_ab2, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # Prescribed-flow lever: FINAL re-pin from state_expl (which carries
@@ -17897,7 +17905,7 @@ class LatLonCGridOceanModel:
                         naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
             _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b,
+                naa, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter on the NOW fields (plain RA — DINO, not
@@ -18284,7 +18292,7 @@ class LatLonCGridOceanModel:
                         naa_expl, rdt, surface_tracer_forcing, tracer_source, _zc, _cfg_b)
             _gains = self._fixer_global_gains(_columns, state, _grid)
             naa = ocean_conservation_fixer(
-                naa, state, _grid, _zc, _cfg_b,
+                naa, state, _grid, _zc, fixer_config(_cfg_b, freshwater, _zc),
                 expected_dHeat=_gains[0], expected_dSalt=_gains[1])
 
         # 5. Robert-Asselin filter -- identical to ``_leapfrog_step``. This IS

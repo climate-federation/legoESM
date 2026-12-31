@@ -2277,6 +2277,8 @@ class LatLonCGridOceanConfig(NamedTuple):
     fix_eta_drift: bool = True
     min_water_column_m: float = 0.5
     runtime_checks: RuntimeChecksConfig = RuntimeChecksConfig()
+    # "virtual_salt_flux" acts as such only where the volume is fixed (rigid lid,
+    # prescribed flow); with a free surface it is "real_freshwater".
     freshwater_closure: str = "virtual_salt_flux"
     S_ref: float = 35.0          # Reference salinity for virtual salt flux [PSU]
     # When True, remove the area-mean of the net freshwater flux from the

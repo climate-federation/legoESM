@@ -3468,6 +3468,9 @@ _PA_PER_DBAR = 1.0e4            # exact unit conversion (1 dbar = 1e4 Pa)
 # Single source of truth for the dispatchable liquidus schemes; referenced by
 # both ``freezing_point`` (unknown-scheme ValueError) and the consumer configs.
 VALID_FREEZE_SCHEMES = frozenset({"constant", "linear_S", "unesco"})
+# What the ocean drivers use unless told otherwise: water freezes at the point of its
+# own surface salinity (as in NEMO/SI3: eos_fzp(sss_m)), not at a fixed -1.8 C (#3483).
+DRIVER_FREEZE_SCHEME = "unesco"
 
 
 class FreezingPointConfig(NamedTuple):
@@ -3495,10 +3498,11 @@ def freezing_point(S, p=0.0, *, scheme="constant"):
     Parameters
     ----------
     S : array or float
-        Practical salinity [PSU] / (g/kg).  Floored at 0 (a negative-salinity
-        advection overshoot would otherwise put ``sqrt(S)`` in the complex
-        plane); the floor sits at the physical wet-domain edge and leaves
-        gradients intact for the physical ``S > 0`` range.
+        Practical salinity [PSU] / (g/kg).  A small negative salinity (advection
+        overshoot) continues the curve with the slope it has at 0, so value and
+        derivative are continuous there.  KNOWN DIFFERENCE for ``S < 0`` only: NEMO's
+        EOS-80 branch returns NaN; a floor at 0 would give 0 C, this gives
+        ``0.0575 |S|`` K more (0.6 mK at -0.01 PSU).
     p : array or float, optional
         Sea pressure [Pa] (default ``0.0`` = surface), converted to dbar via
         ``p / 1e4``.  Used ONLY by ``"unesco"``; ``"constant"``/``"linear_S"``
@@ -3531,25 +3535,45 @@ def freezing_point(S, p=0.0, *, scheme="constant"):
         # callers get a per-cell field and scalar callers get a scalar.
         return jnp.broadcast_to(jnp.asarray(constants.T_freeze_ocean), S_arr.shape)
 
-    # S >= 0 guard (shared by linear_S and unesco).
-    S_safe = jnp.maximum(S_arr, 0.0)
-
     if scheme == "linear_S":
         # MOM6 linear liquidus: T_f[K] = T0 + a*S, a < 0 => T_f decreases with S.
-        depression_c = _TFRZ_S_LINEAR * S_safe
+        depression_c = _TFRZ_S_LINEAR * S_arr
         return constants.T_freeze + depression_c
 
     # scheme == "unesco": UNESCO 1983 / Millero 1978 (NEMO eos_fzp EOS-80 branch).
-    # ``S_safe ** 1.5`` (analytic pow-JVP 1.5*S**0.5) is grad-safe at S=0, unlike
-    # ``S_safe * sqrt(S_safe)`` whose sqrt node yields a 0*inf NaN gradient there.
+    # ``|S| ** 1.5`` (analytic pow-JVP 1.5*|S|**0.5) is grad-safe at S=0, unlike
+    # ``S * sqrt(S)`` whose sqrt node yields a 0*inf NaN gradient there.
     p_dbar = jnp.asarray(p) / _PA_PER_DBAR
     depression_c = (
-        _TFRZ_S_LINEAR * S_safe
-        + _TFRZ_S_ONEHALF * (S_safe ** 1.5)     # S^{3/2}
-        + _TFRZ_S_SQUARE * (S_safe * S_safe)    # S^2
+        _TFRZ_S_LINEAR * S_arr
+        + _TFRZ_S_ONEHALF * (jnp.abs(S_arr) ** 1.5)  # S^{3/2}
+        + _TFRZ_S_SQUARE * (S_arr * S_arr)      # S^2
         + _TFRZ_P_DBAR * p_dbar                 # pressure lowering (<= 0)
     )
     return constants.T_freeze + depression_c
+
+
+def ice_freezing_temperature_K(surface_salinity, scheme, ocean_mask):
+    """Freezing point [K] of the surface water, the one field a driver hands to its sea ice
+    (growth, basal temperature, ice-ocean heat, melt, lead source); ``None`` for
+    ``"constant"``, which leaves ``SeaIceConfig``'s fixed value in place.
+
+    Cells without water (``ocean_mask`` 0) keep the fixed value: their salinity is a filler,
+    and with ``S = 0`` ice would grow on land at 0 degC and drift into the sea.  Fresh SEA
+    water keeps its own point: the mask decides, not the salinity.
+
+    ``"nemo_teos10"`` expects absolute salinity: no conversion from practical salinity is
+    made here.  Surface value, no pressure term.
+    """
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
+
+    if scheme == "constant":
+        return None
+    sea = jnp.asarray(ocean_mask) > 0.5
+    S = jnp.where(sea, surface_salinity, constants.S_ocean_ref)  # a filler, NaN included, has no gradient
+    T_f = (constants.T_freeze + nemo_eos_fzp(S) if scheme == "nemo_teos10"
+           else freezing_point(S, scheme=scheme))
+    return jnp.where(sea, T_f, constants.T_freeze_ocean)
 
 
 def nemo_eos_fzp_eos80(S_psu):

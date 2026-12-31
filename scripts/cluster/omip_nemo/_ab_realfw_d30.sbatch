@@ -50,7 +50,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid tripole \
   --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
   --freshwater-closure real_freshwater --sss-restore-channel water_flux \
   --sss-restore-normalization live_s \
-  --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --years 0.0822 --snapshot-every-days 10 --diag-every-days 5 \
   --tracer-advection superbee --runoff-depth-nemo-ini --river-mouth-restoring-gate \
   --bottom-drag-scheme nemo_quadratic \

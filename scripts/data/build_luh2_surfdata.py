@@ -10,16 +10,15 @@ from the base.
 The output is read at run time by :func:`legoesm.land.global_surface_data.load_global_surface_data`
 under the ``"legoesm_surfdata"`` preset.  Years after the last one keep its cover.
 
-Usage (GCB2026: LUH3 until LUH2-GCB2026 is public; the base map is CLM5's of the year 2000)
+Usage (GCB2026: https://zenodo.org/records/21307170 with the static file of
+https://luh.umd.edu/LUH2/LUH2_v2h; the base map is CLM5's of the year 2000)
 -----
 ::
 
-  L=/pool/data/INPUT4MIP/data/input4MIPs/CMIP7/CMIP/UofMD
   python scripts/data/build_luh2_surfdata.py \\
       --base-surfdata data/legoesm_surfdata_c260716.nc --anchor-year 2000 \\
-      --luh2-states $L/UofMD-landState-3-1-1/land/yr/multiple-states/gn/*/multiple-states_*_0850-2024.nc \\
-      --luh2-static $L/UofMD-landState-3-1/land/fx/multiple-static/gn/*/multiple-static_*_gn.nc \\
-      --year-start 1700 --year-end 2024 --out surfdata_luh3_1700_2024.nc
+      --luh2-states states_LUH2_GCB2026.nc --luh2-static staticData_quarterdeg.nc \\
+      --year-start 1700 --year-end 2025 --out surfdata_luh2gcb2026_1700_2025.nc
 """
 
 from __future__ import annotations

@@ -594,12 +594,12 @@ class SeaIceConfig(NamedTuple):
     sw_transmittance_const: float = 0.0
     # Lead / open-water ice formation source (new-physics path only):
     #  * "ice_skin" (legacy): lead ice grows from the ICE-skin atmospheric
-    #    deficit max(-Q_sfc, 0) x (1-A), gated on SST <= T_freeze_ocean, and
-    #    the ocean is DEBITED its latent heat.  Under a prognostic ocean that
-    #    separately receives the open-water flux (1-A)*q_open this double-
-    #    counts the cooling and nothing caps the ocean at the freezing point:
-    #    measured 2026-09-02 on both OMIP grids, the polar top cell reaches
-    #    -3 C (min -8 C) by day 105 while NEMO never drops below freezing.
+    #    deficit max(-Q_sfc, 0) x (1-A), gated on SST <= T_freeze_ocean; its
+    #    latent heat is returned to the ocean, too.  The amount is not tied to
+    #    the open water's own heat loss, so nothing holds the ocean at the
+    #    freezing point.  Until #3504 the ocean was DEBITED the latent heat
+    #    (2 L_f per kg lost): on both OMIP grids the polar top cell reached
+    #    -3 C (min -8 C) by day 105 (measured 2026-09-02, with that defect).
     #  * "nemo_qlead": NEMO SI3 lead heat budget (icesbc.F90:357-405).
     #    zqld = (1-A)*q_open*dt is the open-water cooling; zqfr = rho0*cp*
     #    dz_top*(Tf-SST) the energy that brings the top cell to freezing;

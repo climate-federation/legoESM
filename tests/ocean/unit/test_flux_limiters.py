@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 jax.config.update("jax_enable_x64", True)
@@ -165,6 +166,117 @@ class TestLatLonTvdParameterization:
         # psi < 1 — so Sweby's face values are systematically further
         # from the donor cell value.
         assert float(jnp.max(jnp.abs(sweby - van_leer))) > 1e-3
+
+
+# ---------------------------------------------------------------------------
+# 2b. The same scheme in every flow direction (#3480)
+# ---------------------------------------------------------------------------
+# The slope ratio of flow to the west and to the south had the wrong sign: plain
+# upwind on smooth slopes, and colder water out of a cell warmer than its neighbours.
+
+_LIMITERS = ("tvd", "superbee")
+
+
+def _faces(name, f, sign, axis):
+    """Limited face values for a uniform flow ``sign`` along ``axis`` (0 north, 1 east)."""
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import tvd_to_u_points, tvd_to_v_points
+    n = list(f.shape)
+    n[axis] += 1
+    fn = tvd_to_u_points if axis else tvd_to_v_points
+    return fn(f, sign * jnp.ones(n), limiter_fn=resolve_tvd_limiter(name))
+
+
+def _random(shape, seed=0):
+    return jnp.asarray(np.random.default_rng(seed).uniform(10.0, 15.0, shape))
+
+
+class TestTvdInEveryFlowDirection:
+
+    @pytest.mark.parametrize("axis", [0, 1])
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_mirrored_field_and_flow_give_the_mirrored_face_value(self, name, axis):
+        """Every face, the periodic seam and the rows beside the poles included."""
+        f = _random((9, 12, 3))
+        ahead = _faces(name, f, 1.0, axis)
+        back = jnp.flip(_faces(name, jnp.flip(f, axis), -1.0, axis), axis)
+        np.testing.assert_allclose(back, ahead, atol=1e-13)
+        assert float(jnp.max(jnp.abs(ahead - _faces(name, f, -1.0, axis)))) > 0.1
+
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_a_smooth_wave_has_the_same_error_in_all_four_directions(self, name):
+        n = 48
+        # symmetric about the middle, so all four directions see the same slopes
+        wave = lambda x: 10.0 + 3.0 * np.cos(2.0 * np.pi * (x - (n - 1) / 2) / n)
+        rms = []
+        for axis in (0, 1):
+            shape = [1, 1, 1]
+            shape[axis] = n
+            f = jnp.asarray(np.broadcast_to(wave(np.arange(n)).reshape(shape), (n, n, 2)))
+            shape[axis] = n + 1
+            exact = wave(np.arange(n + 1) - 0.5).reshape(shape)
+            for sign in (1.0, -1.0):
+                e = jnp.moveaxis(_faces(name, f, sign, axis) - exact, axis, 0)[6:-6]
+                rms.append(float(jnp.sqrt(jnp.mean(e**2))))
+        np.testing.assert_allclose(rms, rms[0], rtol=1e-9)
+        assert rms[0] < 0.02                                     # upwind: 0.12
+
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_face_values_lie_between_the_two_cells(self, name):
+        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import tvd_to_u_points, tvd_to_v_points
+        f, rng, lim = _random((9, 12, 3)), np.random.default_rng(1), resolve_tvd_limiter(name)
+        u = tvd_to_u_points(f, jnp.asarray(rng.normal(size=(9, 13, 3))), limiter_fn=lim)[:, :12]
+        v = tvd_to_v_points(f, jnp.asarray(rng.normal(size=(10, 12, 3))), limiter_fn=lim)[1:-1]
+        for face, a, b in ((u, jnp.roll(f, 1, 1), f), (v, f[:-1], f[1:])):
+            assert bool(jnp.all(face >= jnp.minimum(a, b) - 1e-13))
+            assert bool(jnp.all(face <= jnp.maximum(a, b) + 1e-13))
+
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_flow_from_the_tripolar_fold_sees_the_partner_row(self, name):
+        """Southward flow at the last row takes its second neighbour from across the fold,
+        where the same water flows north; the fold row repeats its partner's face value."""
+        from legoesm.grids.latlon import FoldDescriptor, create_latlon_geometry
+        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import tvd_to_v_points
+        rev = jnp.arange(12)[::-1]
+        grid = create_latlon_geometry(9, 12)._replace(fold=FoldDescriptor(
+            is_active=True, fold_j=8, cap_j=8, perm_T=rev, perm_v=rev, vector_sign_u=-1.0, vector_sign_v=-1.0))
+        f, lim = _random((9, 12, 3)), resolve_tvd_limiter(name)
+        got = tvd_to_v_points(f, -jnp.ones((10, 12, 3)), grid=grid, limiter_fn=lim)
+        unfolded = jnp.concatenate([f, jnp.flip(f[:, rev], 0)], axis=0)
+        np.testing.assert_allclose(got[8], _faces(name, unfolded, -1.0, 0)[8], atol=1e-13)
+        # the same faces, walked from the other side: north, over the fold
+        np.testing.assert_allclose(got[8], _faces(name, unfolded, 1.0, 0)[10][rev], atol=1e-13)
+        np.testing.assert_allclose(got[9], got[8][rev], atol=0)
+
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_a_corner_cell_does_not_get_warmer_than_the_water_it_gets(self, name):
+        """#3480: rock in the west and north, water in from the east, out to the south."""
+        from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+            neumann_fill_cgrid, tvd_to_u_points, tvd_to_v_points)
+        lim, wet = resolve_tvd_limiter(name), np.ones((7, 9, 1))
+        wet[3:, :3], wet[4:, 3] = 0.0, 0.0                       # the corner cell is (3, 3)
+        T = np.full((7, 9, 1), 24.0)
+        T[3, 3:], T[2, :] = 26.6, 23.5
+        mfu, mfv = jnp.zeros((7, 10, 1)).at[3, 4:].set(-1.0), jnp.zeros((8, 9, 1)).at[3, 3].set(-1.0)
+        for _ in range(60):                                      # its neighbours are held
+            f = neumann_fill_cgrid(jnp.asarray(T), jnp.asarray(wet))
+            came = tvd_to_u_points(f, mfu, limiter_fn=lim)[3, 4, 0]
+            left = tvd_to_v_points(f, mfv, limiter_fn=lim)[3, 3, 0]
+            T[3, 3, 0] += 0.25 * float(came - left)
+        assert T[3, 3, 0] <= 26.6 + 1e-9
+
+    @pytest.mark.parametrize("name", _LIMITERS)
+    def test_the_tracer_content_is_kept(self, name):
+        """One flux per face: the advective tendency of the model sums to zero over the globe."""
+        from legoesm.grids.latlon import create_latlon_geometry
+        from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _compute_advection_flux_div
+        grid, rng, f, h = create_latlon_geometry(9, 12), np.random.default_rng(2), _random((9, 12, 3)), jnp.ones((9, 12, 3))
+        u = jnp.asarray(rng.normal(size=(9, 13, 3))).at[:, 12].set(0.0)
+        u = u.at[:, 12].set(u[:, 0])
+        v = jnp.asarray(rng.normal(size=(10, 12, 3))).at[0].set(0.0).at[-1].set(0.0)
+        w = jnp.asarray(rng.normal(size=(9, 12, 4)) * 1e-4).at[..., 0].set(0.0).at[..., -1].set(0.0)
+        div, vert = _compute_advection_flux_div(f, name, u, v, w, h, None, None, grid, 100.0)
+        area = jnp.broadcast_to(jnp.asarray(grid.area_T).reshape(9, -1, 1), f.shape)
+        assert abs(float(jnp.sum(area * (div + vert)))) < 1e-12 * float(jnp.sum(area * jnp.abs(div + vert)))
 
 
 # ---------------------------------------------------------------------------

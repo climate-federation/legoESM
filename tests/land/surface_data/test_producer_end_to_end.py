@@ -39,10 +39,10 @@ def _write_hwsd_attr_csv(path, *, smu_id=5, sand=68.0, clay=16.0,
     """One mapping unit with a single soil component, present at all 7 layers."""
     rows = []
     for k, lab in enumerate(("D1", "D2", "D3", "D4", "D5", "D6", "D7")):
-        rows.append((smu_id, 1, 100, lab, sand, clay, organic, bulk, "LP"))
+        rows.append((smu_id, 1, 100, lab, sand, clay, organic, bulk, 20.0, "LP"))
     df = pd.DataFrame(rows, columns=[
         "HWSD2_SMU_ID", "SEQUENCE", "SHARE", "LAYER",
-        "SAND", "CLAY", "ORG_CARBON", "BULK", "WRB2",
+        "SAND", "CLAY", "ORG_CARBON", "BULK", "COARSE", "WRB2",
     ])
     df.to_csv(path, index=False)
 
@@ -146,9 +146,9 @@ def test_full_producer_chain(tmp_path):
                                    soil_grid=make_soil_grid(SoilGridConfig()))
     assert gsd.pft_frac.shape == (1, grid.ncol, N_PFT_CLM5)
     assert gsd.lai_monthly.shape == (12, grid.ncol, N_PFT_CLM5)
-    # 1.3 % organic carbon in 1400 kg/m3 of soil -> organic matter [kg/m3], 58 % carbon
+    # 1.3 % organic carbon in 1400 kg/m3 of soil, a fifth stones -> organic matter [kg/m3], 58 % carbon
     organic = np.asarray(gsd.organic)[np.isfinite(gsd.organic)]
-    assert organic.size and np.allclose(organic, 0.013 * 1400.0 / 0.58)
+    assert organic.size and np.allclose(organic, 0.8 * 0.013 * 1400.0 / 0.58)
     # BE-tropical PFT dominates everywhere with cover
     psum = jnp.sum(gsd.pft_frac[0], axis=-1)
     land = psum > 0.5

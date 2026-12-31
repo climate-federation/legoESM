@@ -479,8 +479,7 @@ def test_setup_with_woa_enables_all_closure_features(tmp_path):
     assert state["sponge_T_ref_3d"].shape == (8, 16, 4)
     assert state["sponge_S_ref_3d"].shape == (8, 16, 4)
     assert state["sss_target_2d"].shape == (8, 16)
-    # T_freeze_ocean (271.35 K) − T_freeze (273.15 K) = -1.8 °C.
-    assert state["T_freeze_ocean_C"] == pytest.approx(-1.8, abs=1e-9)
+    assert state["ice_freeze_scheme"] == "unesco"
     assert state["sss_piston_velocity"] == 5.0e-7
     assert state["dz_top"] > 0.0
 
@@ -664,10 +663,10 @@ def test_freeze_cap_raises_below_freeze_inside_sponge(tiny_jra55_run_full):
 
     sponge_mask = np.asarray(jra55_state["sponge_gamma_2d"]) > 0.0
     T_top_after = np.asarray(state_after.T.data[..., 0])
-    T_freeze_C = jra55_state["T_freeze_ocean_C"]
+    T_freeze_C = run_omip._freeze_cap_C(state, jra55_state["ice_freeze_scheme"])[sponge_mask]
 
     # Inside sponge: T must be >= T_freeze_C
-    assert np.all(T_top_after[sponge_mask] >= T_freeze_C - 1e-12)
+    assert np.all(T_top_after[sponge_mask] >= np.asarray(T_freeze_C) - 1e-12)
     # Outside sponge: T unchanged (= -5)
     assert np.all(T_top_after[~sponge_mask] == T_cold_C)
 

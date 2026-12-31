@@ -403,7 +403,8 @@ def run(
         )
         geom = bbl_static_geometry(
             card.recipe.z_coord.h_partial,
-            card.recipe.initial_state.land_mask.data)
+            card.recipe.initial_state.land_mask.data,
+            periodic=False)
         utr, vtr = bbl_transports(
             card.recipe.initial_state.T.data,
             card.recipe.initial_state.S.data,

@@ -213,6 +213,7 @@ def _make_stub_driver(tmp_path, ocfg, *, ocean_spmd: bool):
     drv._slab_open_water_frac = CoupledESMDriver._slab_open_water_frac.__get__(drv)
     drv._maybe_init_ocean_spmd = CoupledESMDriver._maybe_init_ocean_spmd.__get__(drv)
     drv._step_ocean = CoupledESMDriver._step_ocean.__get__(drv)
+    drv._ice_freeze_scheme = CoupledESMDriver._ice_freeze_scheme.__get__(drv)
     drv.coupled_checkpoint_arrays = CoupledESMDriver.coupled_checkpoint_arrays.__get__(drv)
     drv.load_coupled_checkpoint = CoupledESMDriver.load_coupled_checkpoint.__get__(drv)
     drv._maybe_init_ocean_spmd()

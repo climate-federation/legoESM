@@ -288,6 +288,8 @@ def _apply_from_config(args, p):
         "flat_bottom": "flat_bottom",
         "uniform_T": "uniform_T",
     }
+    if args.gm_implicit_k33 is None:        # a file without the key is an explicit run
+        args.gm_implicit_k33 = cfg.get("gm_implicit_k33", False)
     defaults = vars(p.parse_args([]))
     current = vars(args)
     for cfg_key, arg_key in mapping.items():
@@ -335,6 +337,9 @@ def main():
                    help="Override kappa_Redi [m²/s] (default: 600).")
     p.add_argument("--s-max", type=float, default=None,
                    help="Override GM/Redi S_max (default: 0.005).")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction, default=None,
+                   help="Vertical part of Redi mixing in an implicit vertical solve (default); "
+                        "--no-gm-implicit-k33 = explicit, as before #3487. --from-config: as in the file.")
     p.add_argument("--dt", type=float, default=None,
                    help="Override timestep [s] (default: 1200).")
     p.add_argument("--etopo",
@@ -459,6 +464,7 @@ def main():
             S_max=args.s_max if args.s_max is not None else S_MAX,
             visbeck=VisbeckConfig(enabled=False),
             slope_scheme="centered",
+            implicit_K33=args.gm_implicit_k33 is not False,
         ),
         physics=physics,
     )
@@ -533,6 +539,7 @@ def main():
         "tracer_advection": config.tracer_advection,
         "implicit_vertical_mixing": config.implicit_vertical_mixing,
         "kappa_GM": float(config.gm_redi.kappa_GM),
+        "gm_implicit_k33": config.gm_redi.implicit_K33,
         "kappa_Redi": float(config.gm_redi.kappa_Redi),
         "S_max": float(config.gm_redi.S_max),
         "slope_scheme": config.gm_redi.slope_scheme,

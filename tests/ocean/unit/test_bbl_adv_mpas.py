@@ -70,7 +70,7 @@ def test_two_cell_matches_structured():
     # --- structured version: (1, 2) domain, single i-face ---
     h2 = h[None, ...]                 # (1, 2, nlev)
     T2, S2 = T[None, ...], S[None, ...]
-    gs = bbl_static_geometry(h2, mask[None, :])
+    gs = bbl_static_geometry(h2, mask[None, :], periodic=False)
     utr, vtr = bbl_transports(T2, S2, gs, jnp.full((1, 1), width),
                               jnp.zeros((0, 2)), gamma_s=GAMMA, rho_0=RHO0)
     dT_s, dS_s = apply_bbl_adv_tendency(

@@ -145,6 +145,7 @@ def aggregate_state(
     h_ice: jnp.ndarray,
     T_ice: jnp.ndarray,
     concentration: jnp.ndarray,
+    T_freeze_ocean: float | jnp.ndarray = constants.T_freeze_ocean,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Aggregate multi-category fields to single-category equivalents.
 
@@ -156,6 +157,8 @@ def aggregate_state(
         Per-category surface temperature [K].
     concentration : array (..., n_cat)
         Per-category areal fraction.
+    T_freeze_ocean : float or array (...)
+        Temperature [K] given to columns without ice.
 
     Returns
     -------
@@ -195,7 +198,7 @@ def aggregate_state(
     h_agg = jnp.where(has_ice, _agg[..., 1] / conc_safe, 0.0)
 
     # Area-weighted mean temperature
-    T_agg = jnp.where(has_ice, _agg[..., 2] / conc_safe, constants.T_freeze_ocean)
+    T_agg = jnp.where(has_ice, _agg[..., 2] / conc_safe, T_freeze_ocean)
 
     return h_agg, T_agg, conc_total
 

@@ -36,7 +36,7 @@ R1=$?
 
 echo "=== [2/2] chunked==single-batch EXACTNESS gate (isolated) ==="
 $PY -m pytest tests/land/unit/test_train_carbon_params.py -q -s \
-    -k "test_chunked_grad_equals_single_batch_slow"
+    -m slow -k "test_chunked_grad_equals_single_batch_slow"
 R2=$?
 
 echo "=== RESULTS: cheap_quick=$R1 exactness_gate=$R2 ==="

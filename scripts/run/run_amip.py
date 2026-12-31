@@ -1672,11 +1672,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "increment. Requires --land-canopy-snow-masking "
                              "and the refresh of the land parameters.")
     parser.add_argument("--land-soil-heat-scheme", dest="land_soil_heat_scheme",
-                        choices=("calibrated", "clm5"),
+                        choices=("calibrated", "calibrated_organic", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_soil_heat_scheme,
                         help="Heat conductivity and capacity of the soil: texture "
                              "times the factors fitted offline per plant type "
-                             "(default), or CLM5's formulas with organic matter "
+                             "(default), the same with the surface file's organic "
+                             "matter mixed in, or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
     parser.add_argument("--land-snow-ground-heat", dest="land_snow_ground_heat",
                         choices=("shared", "own"),

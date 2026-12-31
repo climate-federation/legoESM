@@ -94,6 +94,8 @@ class CoupledConfig(NamedTuple):
     # Vertical part of Redi mixing of that ocean in the implicit vertical solve; False =
     # explicit, as before #3468 (unstable in thin top layers).
     tripole_gm_implicit_k33: bool = True
+    # The same for the MPAS ocean; False = before #3487.
+    mpas_gm_implicit_k33: bool = True
     # Land
     land_mode: str = "slab"
     land_config: LandConfig | MultiLayerLandConfig = LandConfig()
@@ -225,6 +227,11 @@ class CoupledConfig(NamedTuple):
     # (MPASOceanConfig.tracer_dt_level_ratio, MITgcm dTtracerLev): one
     # ratio per ocean level, None = off.  Appended: positional calls unchanged.
     ocean_tracer_dt_level_ratio: tuple | None = None
+    # Freezing point of the sea for the ice over a dynamic ocean: "unesco"
+    # (from the ocean's surface salinity, as NEMO), "linear_S", or "constant"
+    # (fixed -1.8 C, the only behaviour before #3483).  A slab ocean has no
+    # salinity and keeps the fixed value.
+    ice_freeze_scheme: str = "unesco"
 
 
 # ============================================================================
