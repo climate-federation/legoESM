@@ -190,6 +190,23 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(monkeypatch
         np.testing.assert_allclose(per_open + per_cell, 0.0, atol=1e-9)
 
 
+def test_run_omip_lead_thickness_uses_the_density_the_mpas_core_applies(monkeypatch):
+    """MPAS physics heats with the EOS density, whatever config.rho_0 says."""
+    from legoesm.ocean import eos, vertical
+    from scripts.run import run_omip
+
+    h, zero = jnp.full((3, 2), DZ), jnp.zeros(3)
+    monkeypatch.setattr(vertical, "compute_layer_thickness", lambda *a: h)
+    inputs = run_omip._lead_heat_budget_inputs(SimpleNamespace(
+        config=SimpleNamespace(rho_0=1100.0), z_coord=None, mesh=object()))
+    state = SimpleNamespace(eta=SimpleNamespace(data=zero), H_bathy=SimpleNamespace(data=zero))
+    fw = FreshwaterForcing(precip=zero, evap=zero, runoff=zero, ice_fw=zero)
+    at = jnp.full(3, constants.T_freeze)
+    out = inputs(state, SimpleNamespace(q_net=zero, sw_down=None, chl=None), fw, False,
+                 precip_total=zero, precip_snow=zero, T_air_K=at, ocean_sst_K=at)
+    np.testing.assert_allclose(out["ocean_dz_top_m"], DZ * eos.rho_0 * eos.c_sw / RC)
+
+
 def test_heat_given_to_the_whole_cell_freezes_ice_under_full_cover():
     """q_cell_top is not weighted by the open area."""
     cfg = _cfg()

@@ -3849,8 +3849,12 @@ def _lead_heat_budget_inputs(model):
     from legoesm.ocean.vertical import compute_layer_thickness
     from legoesm import constants
     cfg = getattr(getattr(model.config, "physics", None), "surface_forcing", None)
-    heat_capacity = (model.config.rho_0 * ocean_heat_capacity(model.config)
-                     / (constants.rho_ocean * constants.c_p_seawater))
+    if getattr(model, "mesh", None) is None:
+        rho_c = model.config.rho_0 * ocean_heat_capacity(model.config)
+    else:                   # MPAS physics applies heat with the EOS constants
+        from legoesm.ocean.eos import c_sw, rho_0
+        rho_c = rho_0 * c_sw
+    heat_capacity = rho_c / (constants.rho_ocean * constants.c_p_seawater)
 
     def inputs(state, sf, fw, zero_fluxes, **water):
         h = compute_layer_thickness(
