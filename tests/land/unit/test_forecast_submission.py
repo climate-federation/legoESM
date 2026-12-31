@@ -47,8 +47,8 @@ def runs(tmp_path, monkeypatch):
     return tmp_path
 
 
-def convert(root, folders, years, name):
-    F.main(["--config", str(root / "run.yaml"), "--folders", *(str(root / f) for f in folders), "--years", *map(str, years), "--name", name, "--out", str(root / "out")])
+def convert(root, folders, years, name, last_month=12):
+    F.main(["--config", str(root / "run.yaml"), "--folders", *(str(root / f) for f in folders), "--years", *map(str, years), "--last-month", str(last_month), "--name", name, "--out", str(root / "out")])
     return lambda v: xr.open_dataset(root / "out" / f"legoESM_{name}_{v}.nc", decode_times=False)
 
 
@@ -60,7 +60,7 @@ def test_the_output_block_holds_what_the_files_need_and_the_driver_takes_it():
 
 
 def test_a_forecast_joins_the_shared_months_and_its_own(runs):
-    read = convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07")
+    read = convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07", 6)
     kg_per_s, start = 1e-3 / 86400, 66 * 365
     for name, value in {"gpp": 1e-7, "ra": 3.5 * kg_per_s, "rh": 2 * kg_per_s, "fFire": 0.3 * kg_per_s, "nbp": 2.64 * kg_per_s, "evapotrans": 3 / 86400,
                         "skinT": 290.0, "hfls": 80.0, "hfss": 30.0}.items():
@@ -72,25 +72,26 @@ def test_a_forecast_joins_the_shared_months_and_its_own(runs):
     with read("lai_daily") as ds:                                                                                     # days in their order across the seam and the year
         np.testing.assert_allclose(ds.lai.values[:, 2, 0], np.r_[np.arange(365), np.arange(181)] + 0.5)
         np.testing.assert_allclose(ds.time.values, start + np.arange(546) + 0.5)
-        assert ds.time.units == "days since 1960-01-01 00:00:00"
+        assert ds.time.units == "days since 1960-01-01 00:00:00" and "area of land" in ds.attrs["area"]
     with read("lai") as ds:
         np.testing.assert_allclose(ds.time.values[[0, 11, 12, 17]], start + np.array([15.5, 349.5, 380.5, 365 + 166]))
         np.testing.assert_allclose(ds.lai.values[[0, 11, 12, 17], 2, 0], [15.5, 349.5, 15.5, 166])
     with read("burntArea") as ds:                                                                                     # per cent of the cell, in the months of the run
-        assert ds.burntArea.units == "%" and "in proportion" in ds.burntArea.comment
+        assert ds.burntArea.units == "%" and "in proportion" in ds.burntArea.comment and "whole cell" in ds.attrs["area"]
         np.testing.assert_allclose(ds.burntArea.values[:, 2, 0], 50 * np.r_[2026e-5 + np.arange(12) * 1e-3, 2027e-5 + np.arange(6) * 1e-3], rtol=1e-6)
     with read("landCoverFrac") as ds:                                                                                 # the plants of 2010 in every year
         np.testing.assert_allclose(ds.landCoverFrac.values[:, :, 2, 0], 50 * 2010 / 17000, rtol=1e-6)
         assert ds.sizes["time"] == 2 and tuple(ds.pft.values) == tuple(CLM5_PFT_NAMES)
 
 
-@pytest.mark.parametrize("folders, years, message", [
-    (("S2",), (2025, 2027), "2026 has the months"),                                       # S2 ends in November
-    (("S2_m07",), (2026, 2026), "do not follow each other from January 1 on"),             # the shared months are missing
-    (("S2",), (2024, 2025), "no monthly means of 2024")])
-def test_a_run_with_a_gap_is_refused(runs, folders, years, message):
+@pytest.mark.parametrize("folders, years, last_month, message", [
+    (("S2",), (2025, 2027), 6, "2026 has the months"),                                    # S2 ends in November
+    (("S2", "S2_m07"), (2026, 2027), 7, "2027 has the months"),                           # the forecast stopped a month early
+    (("S2_m07",), (2026, 2026), 12, "do not follow each other from January 1 on"),        # the shared months are missing
+    (("S2",), (2024, 2025), 12, "no monthly means of 2024")])
+def test_a_run_with_a_gap_is_refused(runs, folders, years, last_month, message):
     with pytest.raises(ValueError, match=message):
-        convert(runs, folders, years, "S2")
+        convert(runs, folders, years, "S2", last_month)
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -117,4 +118,4 @@ def test_a_part_of_another_year_or_other_places_is_refused(runs):
     for wrong in (good.assign_attrs(year_label="2027"), good.assign(land_fraction=good.land_fraction[::-1])):
         wrong.to_netcdf(part)
         with pytest.raises(ValueError, match="places are not those of the first part"):
-            convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07")
+            convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07", 6)

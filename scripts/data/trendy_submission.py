@@ -69,6 +69,7 @@ _ONE_POOL = "Leaf and root litter share one pool, which is all in cLitter: cSoil
 _CLEARED = "Without the plants cleared on 1 January, whose carbon goes to the litter and the products at once."
 NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, "oceanCoverFrac": "1 in Antarctica, too: the weather data have no land south of 60 S, and the runs leave it out.",
          **dict.fromkeys(("fVegLitter", "fLeafLitter", "fWoodLitter", "fRootLitter"), _CLEARED)}
+OF_THE_CELL = ("oceanCoverFrac", "burntArea", "landCoverFrac")
 BALANCE = {"gpp": 1, "ra": -1, "rh": -1, "fFire": -1, "fLuc": -1}
 
 
@@ -97,7 +98,7 @@ class VariableFiles:
             raise ValueError(f"{self.stem}{name}: no value at {gaps.sum()} places around day {times[0]:.0f}")
         if name not in self.open:
             f = self.open[name] = netCDF4.Dataset(f"{self.stem}{name}.nc", "w")
-            f.setncatts(self.attrs)
+            f.setncatts({**self.attrs, **({"area": "per area of the whole cell"} if name in OF_THE_CELL else {})})
             for dim, size in (("time", None), ("latitude", len(self.lat)), ("longitude", len(self.lon))):
                 f.createDimension(dim, size)
             f.createVariable("time", "f8", "time").setncatts({"units": f"days since {self.since}-01-01 00:00:00", "calendar": "noleap", "axis": "T"})

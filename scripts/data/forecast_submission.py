@@ -3,12 +3,11 @@
 of 6 December 2026: ``<MODEL>_<NAME>_<variable>.nc`` with the mean of every month, and for ten variables ``..._daily.nc``.
 
     forecast_submission.py --config RUN.yaml --folders S2 --years 1960 2025 --name S2 --out FILES
-    forecast_submission.py --config RUN.yaml --folders S2 S2_m07 --years 2026 2027 --name S2_m07 --out FILES
+    forecast_submission.py --config RUN.yaml --folders S2 S2_m07 --years 2026 2027 --last-month 6 --name S2_m07 --out FILES
 
 ``--folders``: what the driver wrote with ``config/output/elnino_forecast_runs.yaml``.  Together they hold every month once:
 S2 goes on to the end of November 2026, which all forecasts share, and S2_m07 has the months of one forecast.
-``--config``: the settings of one of these runs, for its burned area and its plants.  Per area of land; the last year may
-end after any month.  hfls is the latent and hfss the sensible heat flux, as in CMIP; the protocol's table has them the
+``--config``: the settings of one of these runs, for its burned area and its plants.  hfls is the latent and hfss the sensible heat flux, as in CMIP; the protocol's table has them the
 other way round.
 
 Not available: values per plant type (all plants of a cell share one set of carbon pools), soil water by layer, rivers.
@@ -66,8 +65,8 @@ def read_year(folders, tape, year, names):
     return {name: (np.concatenate([p[name][0] for p in parts]), parts[0][name][1]) for name in names}, days
 
 
-def convert(config, folders, first, last, name, out, model="legoESM"):
-    """Writes all files; raises unless every month and place is there, the fluxes add up to ``nbp`` and the days to the months."""
+def convert(config, folders, first, last, name, out, model="legoESM", last_month=12):
+    """Writes all files, from January ``first`` to ``last_month`` of ``last``; raises unless every month and place is there, the fluxes add up to ``nbp`` and the days to the months."""
     import xarray as xr
     from legoesm.land.forcing.burned_area import load_burned_area
     from legoesm.land.surface_params import CLM5_PFT_NAMES
@@ -79,12 +78,12 @@ def convert(config, folders, first, last, name, out, model="legoESM"):
     modelled = land > config.get("land_frac_min", 0.0)                       # the driver's own rule
     Path(out).mkdir(parents=True, exist_ok=True)
     files = T.VariableFiles(out, model, name, lat, lon, np.ones_like(modelled), "El Nino forecast project, 6 December 2026", 1960)
-    files.write("oceanCoverFrac", "Fractional Ocean Cover", "1", (1.0 - land)[None], [(first - 1960) * 365.0])
+    files.write("oceanCoverFrac", "Fractional Ocean Cover", "1", (1.0 - land)[None], [(first - 1960) * 365.0], comment="1 also where the run leaves land out: Antarctica.")
     files.modelled = modelled
     for year in range(first, last + 1):
         start = (year - 1960) * 365.0
         month, days = read_year(folders, "monthly", year, MONTHLY)
-        if not np.array_equal(days, MONTH_DAYS[:len(days)]) or (len(days) < 12 and year < last):
+        if not np.array_equal(days, MONTH_DAYS[:last_month if year == last else 12]):
             raise ValueError(f"{year} has the months {days.tolist()} [days] in {folders}")
         off = month["nbp"][0] - sum(sign * month[k][0] for k, sign in T.BALANCE.items())
         if not np.nanmax(np.abs(off)) <= 1e-5 * np.nanmax(np.abs(month["gpp"][0])):
@@ -112,11 +111,12 @@ def main(argv=None):
     p.add_argument("--config", required=True)
     p.add_argument("--folders", nargs="+", required=True)
     p.add_argument("--years", nargs=2, type=int, required=True, metavar=("FIRST", "LAST"))
+    p.add_argument("--last-month", type=int, choices=range(1, 13), default=12, metavar="MONTH", help="of the last year")
     p.add_argument("--name", required=True, help="of the simulation, with its member: S2 or S2_m07")
     p.add_argument("--out", required=True)
     p.add_argument("--model", default="legoESM")
     a = p.parse_args(argv)
-    print(f"{a.name}: {len(convert(a.config, a.folders, *a.years, a.name, a.out, a.model))} files")
+    print(f"{a.name}: {len(convert(a.config, a.folders, *a.years, a.name, a.out, a.model, a.last_month))} files")
 
 
 if __name__ == "__main__":
