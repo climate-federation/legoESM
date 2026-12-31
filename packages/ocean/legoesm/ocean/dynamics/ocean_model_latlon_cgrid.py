@@ -13318,7 +13318,7 @@ class LatLonCGridOceanModel:
         lm = state.land_mask.data
         nlev = state.T.data.shape[-1]
         dtype = state.T.data.dtype
-        is_active = getattr(self._coordinate(None, state), "is_active", None)
+        is_active = getattr(self.z_coord, "is_active", None)
         if is_active is None:
             wet_w = ((lm[..., None] > 0.5)
                      * jnp.ones((1, 1, nlev - 1), dtype=bool))
@@ -13360,7 +13360,7 @@ class LatLonCGridOceanModel:
         self, state, *, z_coord=None, config=None,
     ):
         """Build NEMO's pre-``zdf_phy`` rn2/rn2b/live-geometry bundle."""
-        _zc = self._coordinate(z_coord, state)
+        _zc = self.z_coord if z_coord is None else z_coord
         _cfg_b = self.config if config is None else config
         vmix = getattr(getattr(_cfg_b, "physics", None),
                        "vertical_mixing", None)
@@ -13523,7 +13523,7 @@ class LatLonCGridOceanModel:
         z_coord=None, config=None, grid=None, return_face_metrics=False,
     ):
         """Freeze NEMO ``p_sh2`` from the selected step-entry face levels."""
-        _zc = self._coordinate(z_coord, state)
+        _zc = self.z_coord if z_coord is None else z_coord
         _cfg_b = self.config if config is None else config
         vmix = getattr(getattr(_cfg_b, "physics", None),
                        "vertical_mixing", None)
@@ -15986,7 +15986,8 @@ class LatLonCGridOceanModel:
         bn2 hook also returns the exact ``rn2/rn2b`` bundle consumed here.
         """
         _grid = grid if grid is not None else self.grid
-        _tke_n2_bundle = self._tke_step_entry_n2_bundle(state)
+        _tke_n2_bundle = self._tke_step_entry_n2_bundle(
+            state, z_coord=self._coordinate(None, state))
         state_expl, (K_v_phys, A_v_phys, k33_implicit,
                      surface_tracer_forcing, tke_source,
                      diss_incr, tracer_source) = self._step_impl(
