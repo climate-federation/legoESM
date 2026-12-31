@@ -128,6 +128,14 @@ def test_files_with_the_old_label_read_the_same(tmp_path):
         organic_matter_of_surfdata(files[1], _ToyGrid())
     with pytest.raises(FileNotFoundError, match="no surfdata file"):
         organic_matter_of_surfdata(str(tmp_path / "none.nc"), _ToyGrid())
+    # ... and one that knows the soil of a cell but not its organic matter
+    gap = str(tmp_path / "gap.nc")
+    with xr.open_dataset(new) as ds:
+        ds = ds.load()
+        ds["organic_matter_kg_m3"][0, 3, 3] = np.nan
+        ds.to_netcdf(gap)
+    with pytest.raises(ValueError, match="no organic matter in 1 cells"):
+        organic_matter_of_surfdata(gap, _ToyGrid())
     # the density can be added to the old file from the soil it was made of, and only from that
     added, other = str(tmp_path / "added.nc"), str(tmp_path / "other.nc")
     add_organic_matter(files[1], soil, added)

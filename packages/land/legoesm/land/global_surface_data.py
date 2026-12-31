@@ -576,6 +576,9 @@ def organic_matter_of_surfdata(path, grid) -> dict:
             raise ValueError(
                 f"land_soil_organic_source='surfdata': {path} holds no organic_matter_kg_m3. Maps have it since "
                 "legoesm_surfdata_c261231.nc; scripts/data/build_legoesm_surfdata.py --add-organic-to adds it to an older one.")
+        gaps = int((np.isfinite(ds["sand_pct"]) & ~np.isfinite(ds["organic_matter_kg_m3"])).sum())
+        if gaps:
+            raise ValueError(f"land_soil_organic_source='surfdata': {path} has texture but no organic matter in {gaps} cells")
         layers = make_soil_grid_custom(np.asarray(ds["soil_dz"].values, dtype=np.float64))
     density = np.asarray(load_global_surface_data(
         get_surfdata_preset("legoesm_surfdata")._replace(surf_path=path), grid, soil_grid=layers).organic)
