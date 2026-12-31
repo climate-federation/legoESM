@@ -108,7 +108,8 @@ All notable changes to legoESM. Format roughly follows
 ### Fixed
 
 - **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5
-  --ice-lead-freeze-source ice_skin` stopped with a shape error: the open water of a cell was formed from the cover of each category, not from their sum.
+  --ice-lead-freeze-source ice_skin` stopped with a shape error: the open water of a cell was formed from the
+  cover of each category, not from their sum.
 - **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
   compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
   the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now

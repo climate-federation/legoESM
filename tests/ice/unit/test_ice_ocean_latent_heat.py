@@ -44,7 +44,7 @@ def _air(T_air=250.0, wind=8.0, lw_down=180.0):
 
 LANES = {   # the three code paths of the lead term
     "slab": dict(),
-    "dynamic": dict(),
+    "dynamic": dict(dynamics="free_drift"),
     "dynamic, 5 categories": dict(n_categories=5),
     "new physics": dict(brine=BrineConfig(enabled=True)),
     "new physics, 5 categories": dict(brine=BrineConfig(enabled=True), n_categories=5,
@@ -234,6 +234,7 @@ def test_omip_one_category_is_bitwise_unchanged(monkeypatch, lane, source):
               open_ocean_fw=FreshwaterForcing(precip=z, evap=_full(1e-5), runoff=z, ice_fw=z), dt=DT,
               q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
     result = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
+    assert type(result[0]) is type(st)  # a dynamic carrier must not silently take the slab path
     monkeypatch.setattr(ocean_forcing, "_cell_ice_cover", lambda cover, ndim: cover, raising=False)
     reference = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
     digest = hashlib.sha256()
