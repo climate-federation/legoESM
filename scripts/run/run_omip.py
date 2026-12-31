@@ -4760,9 +4760,10 @@ def _append_diagnostics(diag, day, step, scalars):
     """Append one row to the diagnostics table (a dict of columns).
 
     The table is written by row index, so every column gets a value in every
-    row: None, an empty cell, where a quantity has none (``chi`` and the place
-    of the largest current are not computed for the initial state).  NaN is
-    kept for a value that was computed and is not finite."""
+    row: None, an empty cell, where a quantity has none (``chi`` needs the
+    snapshots before and after; the place of the largest current is not
+    computed for the initial state).  NaN is kept for a value that was computed
+    and is not finite."""
     row = {"day": day, "step": step, **scalars}
     n_rows = len(diag["day"])
     for name in row:
@@ -5874,7 +5875,9 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     num_sq = float(np.sum(diff * diff))
                     den_sq = float(np.sum(den * den))
                     chi = num_sq / max(den_sq, 1e-30)
-            scalars["chi"] = chi
+                    # of the middle snapshot, whose row is the last one written
+                    diag["chi"][-1] = chi
+            scalars["chi"] = None
 
             # Convert max|u| location indices → lat/lon for readability
             if grid_type == "latlon" and "j_maxu" in scalars and scalars["j_maxu"] >= 0:
