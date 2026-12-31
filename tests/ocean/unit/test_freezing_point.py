@@ -228,7 +228,7 @@ def test_unesco_derivative_matches_finite_differences(S):
                               order=2, atol=1e-6, rtol=1e-6)
 
 
-def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch):
+def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch, capsys):
     """--freeze-floor / --ice-thermo without --freeze-scheme: the drivers' default; the fixed
     value where it is named and where nothing reads the scheme (the cube has no floor)."""
     from legoesm.ocean.eos import DRIVER_FREEZE_SCHEME
@@ -243,7 +243,13 @@ def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch):
     for named in (["--freeze-scheme", "constant"], ["--freeze-scheme=constant"]):
         assert res("--freeze-floor", *named) == "constant"
     assert res() == "constant" and res("--freeze-floor", "--grid", "cubed_sphere") == "constant"
+    assert "--freeze-floor does nothing" in capsys.readouterr().out
     assert res("--ice-thermo", "--grid", "cubed_sphere") == "unesco"
+    for scheme in ("constant", "unesco"):                  # named where nothing reads it
+        with pytest.raises(ValueError, match="no consumer"):
+            res("--freeze-scheme", scheme)
+        with pytest.raises(ValueError, match="cubed_sphere"):
+            res("--freeze-floor", "--grid", "cubed_sphere", "--freeze-scheme", scheme)
     # a FESOM run carries no trace of the option, so its stage gate (raises) accepts it
     monkeypatch.setattr("sys.argv", ["run"])
     for ice in ([], ["--prognostic-sea-ice"]):
@@ -602,9 +608,9 @@ def test_run_omip_core2_freeze_scheme_wiring():
     src = inspect.getsource(R.main) + "\n" + inspect.getsource(R._build_arg_parser)
     # Choices come from the single eos source of truth (no copied literal set).
     assert "sorted(VALID_FREEZE_SCHEMES)" in src
-    # Fail-loud guards: no consumer / the unwired cube builder.
-    assert "has no consumer without" in src
-    assert "--freeze-scheme is not wired for --grid cubed_sphere" in src
+    # Fail-loud guards (no consumer, the cube) live in the resolver, run by
+    # test_ice_surrogates_follow_the_salinity_by_default.
+    assert "args.freeze_scheme = _resolve_freeze_scheme(args)" in src
     # Model-config threading: tripole + latlon_bathy + mpas call sites.
     assert src.count("freezing=_freezing_ovr") == 3
     # The under-ice relaxation receives the LOCAL surface salinity + scheme.
