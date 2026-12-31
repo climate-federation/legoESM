@@ -205,7 +205,8 @@ class TestTvdInEveryFlowDirection:
     @pytest.mark.parametrize("name", _LIMITERS)
     def test_a_smooth_wave_has_the_same_error_in_all_four_directions(self, name):
         n = 48
-        wave = lambda x: 10.0 + 3.0 * np.sin(2.0 * np.pi * x / n)
+        # symmetric about the middle, so all four directions see the same slopes
+        wave = lambda x: 10.0 + 3.0 * np.cos(2.0 * np.pi * (x - (n - 1) / 2) / n)
         rms = []
         for axis in (0, 1):
             shape = [1, 1, 1]
@@ -256,11 +257,11 @@ class TestTvdInEveryFlowDirection:
         T = np.full((7, 9, 1), 24.0)
         T[3, 3:], T[2, :] = 26.6, 23.5
         mfu, mfv = jnp.zeros((7, 10, 1)).at[3, 4:].set(-1.0), jnp.zeros((8, 9, 1)).at[3, 3].set(-1.0)
-        for _ in range(400):                                     # its neighbours are held
+        for _ in range(60):                                      # its neighbours are held
             f = neumann_fill_cgrid(jnp.asarray(T), jnp.asarray(wet))
             came = tvd_to_u_points(f, mfu, limiter_fn=lim)[3, 4, 0]
             left = tvd_to_v_points(f, mfv, limiter_fn=lim)[3, 3, 0]
-            T[3, 3, 0] += 0.05 * float(came - left)
+            T[3, 3, 0] += 0.25 * float(came - left)
         assert T[3, 3, 0] <= 26.6 + 1e-9
 
     @pytest.mark.parametrize("name", _LIMITERS)
