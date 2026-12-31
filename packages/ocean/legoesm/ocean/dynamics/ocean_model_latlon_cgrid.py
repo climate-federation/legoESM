@@ -227,6 +227,7 @@ from legoesm.ocean.vertical import (
     flux_form_vertical_tracer_advection,
     flux_form_vertical_tracer_advection_centered,
     flux_form_vertical_tracer_advection_tvd,
+    land_is_rock,
     nemo_ldf_reference_e3f,
     nemo_qco_card_mesh_operands,
     nemo_qco_live_face_geometry_cgrid,
@@ -4173,6 +4174,9 @@ class LatLonCGridOceanModel:
         # model instance).
         self._vertex_mask = None
         self._vertex_mask_src = None
+        # The coordinate with land as rock, built with the vertex mask under the same
+        # contract; ``self.z_coord`` itself where no land carries a depth.
+        self._rock_coord = None
 
         # Surface-forcing IMPLICIT routing (Veros placement): when enabled, the
         # combined physics is built with surface_forcing.scheme="none" so the
@@ -4320,6 +4324,14 @@ class LatLonCGridOceanModel:
 
         self._vertex_mask = compute_vertex_mask(m, grid=self.grid)
         self._vertex_mask_src = m
+        active = getattr(self.z_coord, "is_active", None)
+        if isinstance(active, _jax.core.Tracer):
+            return
+        with _jax.ensure_compile_time_eval():      # ``step`` may run inside a caller's jit
+            rock = land_is_rock(self.z_coord, m)
+            if active is None or np.array_equal(rock.is_active, active):
+                rock = self.z_coord
+        self._rock_coord = rock
 
     def prime_step_caches(self, state) -> None:
         """Eagerly fill build-once step caches from CONCRETE state.
@@ -6741,6 +6753,17 @@ class LatLonCGridOceanModel:
             )
         return fdt_max
 
+    def _coordinate(self, z_coord, state):
+        """The coordinate of one call (``None`` = the model's own), land as rock (#3479).
+
+        A band of the coordinate, or a model that never saw a concrete state, is masked in
+        the graph."""
+        own = z_coord is None or z_coord is self.z_coord or z_coord is self._rock_coord
+        if own and self._rock_coord is not None:
+            return self._rock_coord
+        return land_is_rock(
+            self.z_coord if z_coord is None else z_coord, state.land_mask.data)
+
     def tendencies(self, state: LatLonCGridOceanState, surface_forcing=None,
                    sponge=None, dt=300.0, momentum_only=False,
                    precomputed_geom_density=None, *, grid=None,
@@ -6792,7 +6815,7 @@ class LatLonCGridOceanModel:
         :func:`latlon_cgrid_ocean_baroclinic_tendencies` — see its docstring.
         ``None`` (every existing caller) ⇒ bit-identical.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
         _vmask = vertex_mask if vertex_mask is not None else self._vertex_mask
@@ -6888,7 +6911,7 @@ class LatLonCGridOceanModel:
         non-leapfrog card or when the now/before distinction is genuinely
         irrelevant.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
         _vmask = vertex_mask if vertex_mask is not None else self._vertex_mask
@@ -7010,7 +7033,7 @@ class LatLonCGridOceanModel:
         threaded into every tendency / barotropic / GM-Redi / EKE / TKE /
         conservation call this method makes that itself reads ``self.grid``.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _budget_forcing = (_cfg_b.use_conservation_fixer
                            and (_cfg_b.fix_heat or _cfg_b.fix_salt))
@@ -12913,7 +12936,7 @@ class LatLonCGridOceanModel:
         matching the barotropic solver's depth average
         (``_depth_average_to_faces``) so imposition restores exactly the mean
         the barotropic solve set."""
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, st)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = self.grid if grid is None else grid  # SPMD band override
         h_k = compute_layer_thickness(
@@ -13113,7 +13136,7 @@ class LatLonCGridOceanModel:
         the drag rate needs is re-formed here with the SAME expression the
         caller uses, so the drag path stays bit-identical.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = self.grid if grid is None else grid  # SPMD band override
         vmix = getattr(getattr(_cfg_b, "physics", None),
@@ -13803,7 +13826,7 @@ class LatLonCGridOceanModel:
         carry. Raises ``ValueError`` on an unknown scheme literal (dispatch
         hardening; construction validation is the first gate).
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         from legoesm.ocean.advection import (
             wgrid_advection_tendency_latlon_cgrid,
@@ -14003,7 +14026,7 @@ class LatLonCGridOceanModel:
           jacobian-scaled cell-centred ``A_v`` is the same profile the implicit
           momentum solve uses, plus the config background floor).
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         from legoesm.ocean.physics.vertical_mixing import build_dz_half
 
@@ -14362,7 +14385,7 @@ class LatLonCGridOceanModel:
         (bit-identical single-device path); a band-local grid is injected
         by a future ``shard_map`` wrapper.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _iwm = (self._iwm_forcing if iwm_fields is None else iwm_fields)  # SPMD band override
         _top_drag_rCdu = (
@@ -15974,7 +15997,8 @@ class LatLonCGridOceanModel:
         bn2 hook also returns the exact ``rn2/rn2b`` bundle consumed here.
         """
         _grid = grid if grid is not None else self.grid
-        _tke_n2_bundle = self._tke_step_entry_n2_bundle(state)
+        _tke_n2_bundle = self._tke_step_entry_n2_bundle(
+            state, z_coord=self._coordinate(None, state))
         state_expl, (K_v_phys, A_v_phys, k33_implicit,
                      surface_tracer_forcing, tke_source,
                      diss_incr, tracer_source) = self._step_impl(
@@ -16306,9 +16330,11 @@ class LatLonCGridOceanModel:
             # then swaps it into Nbb after stage 3 (compiled stprk3.f90:
             # 204-210,278-284,360-366). Preserve those boundaries through the
             # certified JIT stage kernel.
+            zc = self._coordinate(None, state)
             return swe_rk3_step(
-                state, dt, surface_forcing, self.grid, self.z_coord,
-                self.config, stage_runner=self.replay_swe_rk3_stage)
+                state, dt, surface_forcing, self.grid, zc, self.config,
+                stage_runner=self.replay_swe_rk3_stage if zc is self.z_coord else partial(
+                    self.replay_swe_rk3_stage, land_mask=state.land_mask.data))
         if self.config.polar_filter.use_polar_filter and not isinstance(dt, jax.core.Tracer):
             narrow_rows(self.config, self.grid, dt)       # says once which rows
         return self._step_jitted(
@@ -16322,8 +16348,11 @@ class LatLonCGridOceanModel:
 
     @partial(jax.jit, static_argnums=(0, 3))
     def replay_swe_rk3_stage(self, entry, dt: float, stage: int,
-                             before_entry=None):
+                             before_entry=None, land_mask=None):
         """Execute one landed SWE RK3 stage through the production JIT path.
+
+        ``step`` hands in ``land_mask`` where land carries a depth (#3479); an entry
+        alone does not know its land.
 
         The SWG fidelity ladder supplies NEMO's recorded stage entry.  The
         selector is production configuration, while the stage number is a
@@ -16338,10 +16367,12 @@ class LatLonCGridOceanModel:
         if stage != 1 and before_entry is None:
             raise ValueError(
                 "SWE RK3 stages 2 and 3 require the whole-step before entry")
+        zc = (self.z_coord if land_mask is None
+              else land_is_rock(self.z_coord, land_mask))
         return swe_rk3_stage(
             entry, entry if before_entry is None else before_entry,
-            dt, stage, self.grid, self.z_coord,
-            jnp.any(self.z_coord.is_active, axis=-1), self.config)
+            dt, stage, self.grid, zc,
+            jnp.any(zc.is_active, axis=-1), self.config)
 
     @partial(jax.jit, static_argnums=(0,))
     def _step_live_operand_reference_jitted(
@@ -16404,7 +16435,8 @@ class LatLonCGridOceanModel:
                 raise ValueError(
                     "SWE RK3 accepts only its grid-native surface stress input")
             return swe_rk3_step(
-                state, dt, surface_forcing, self.grid, self.z_coord, self.config)
+                state, dt, surface_forcing, self.grid,
+                self._coordinate(None, state), self.config)
         if self._nemo_ws_test_hooks.expose_barotropic_substeps:
             if _oi != "forward_euler":
                 raise ValueError(
@@ -16589,7 +16621,7 @@ class LatLonCGridOceanModel:
             return state
         if not isinstance(dt, jax.core.Tracer):         # scan drivers do not pass ``step``
             narrow_rows(cfg, self.grid, dt)
-        zc = self.z_coord if z_coord is None else z_coord
+        zc = self._coordinate(z_coord, state)
         if grid is None or grid is self.grid:
             grid = self.grid
             rows = np.flatnonzero(may_be_narrow(grid))
@@ -16891,7 +16923,7 @@ class LatLonCGridOceanModel:
         only inside ``_step_impl``/``tendencies`` (this method's own body
         reads only the grid), so it is passed straight through.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
         _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
@@ -17285,7 +17317,7 @@ class LatLonCGridOceanModel:
         transient auxiliary from ``_step_impl``; it never enters the model
         state or restart schema.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         scheme = validate_after_reconcile(
             _cfg_b.barotropic.barotropic_after_reconcile)
@@ -17535,7 +17567,7 @@ class LatLonCGridOceanModel:
         core-dynamics amplification). Residual #2 (tracer RA filter) is now
         CLOSED (thickness-weighted content form, see residual #2 above).
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
@@ -18092,7 +18124,7 @@ class LatLonCGridOceanModel:
         ``_leapfrog_step`` already threads to
         ``_apply_implicit_vertical_mixing``.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
@@ -18410,7 +18442,7 @@ class LatLonCGridOceanModel:
         Opt-in via ``barotropic_solver='implicit_unsplit'`` (requires
         ``outer_integrator='ab2'``); the split ``implicit_cn`` path is untouched.
         """
-        _zc = self.z_coord if z_coord is None else z_coord  # SPMD band override
+        _zc = self._coordinate(z_coord, state)  # SPMD band override
         _cfg_b = self.config if config is None else config  # SPMD band override
         from legoesm.ocean.dynamics.barotropic_implicit_latlon_cgrid import (
             solve_unsplit_freesurface,

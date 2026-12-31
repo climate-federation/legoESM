@@ -220,6 +220,7 @@ def _bottom_bc_production_case(flag: bool, fold: bool = True):
     model = SimpleNamespace(
         config=cfg,
         z_coord=z,
+        _coordinate=lambda z_coord, state: z,
         grid=grid,
         _iwm_forcing=None,
         _nemo_ws_test_hooks=SimpleNamespace(

@@ -1235,6 +1235,50 @@ def shortwave_penetration_tendency(
 _TOP_FRACTION_DEEP_LAYER_M = 1.0e4
 
 
+def top_cell_surface_heat(q_net, sw_down, h, *, scheme="auto",
+                          water_type="II", skin_fraction=None, chl=None):
+    """Heat [W/m2] that an external ``OceanSurfaceForcing`` puts into the TOP
+    cell of the column with live layer thicknesses ``h`` [m] (..., nlev; 0 below
+    the seabed and on land): the column cores' split of
+    ``q_net`` and ``sw_down`` (``_bc_external_surface_forcing``,
+    ``mpas_physics``) for their ``surface_forcing.shortwave_scheme``.  All of
+    ``q_net`` except the penetrating light that passes below the cell.  Read by
+    the sea-ice lead heat budget (``lead_freeze_source="nemo_qlead"``).
+    """
+    if sw_down is None:
+        return q_net
+    dz = jnp.asarray(h)
+    dz_top = dz[..., 0]
+    wet = jnp.asarray(dz > 0.0, dtype=dz.dtype)
+    unit = jnp.ones_like(dz_top)
+    if scheme == "auto" and chl is not None:
+        penetrating = 1.0
+        tend = shortwave_penetration_rgb_tendency(
+            unit, chl, dz, wet, config=ShortwavePenetrationConfig(scheme="rgb_chl"),
+            rho_0=1.0, c_sw=1.0)
+    elif scheme in ("auto", "jerlov_2band"):
+        cfg = (ShortwavePenetrationConfig() if scheme == "auto"
+               else ShortwavePenetrationConfig(water_type=water_type))
+        if scheme == "auto" or skin_fraction is None:
+            penetrating = JERLOV_PENETRATING_FRACTION
+        else:
+            penetrating = 1.0 - float(skin_fraction)
+        tend = shortwave_penetration_tendency(
+            unit, None, None, None, cfg, rho_0=1.0, c_sw=1.0, dz_live=dz)
+    elif scheme == "sweeney_2band":
+        penetrating = SWEENEY_VISIBLE_FRACTION
+        tend = shortwave_penetration_sweeney_tendency(unit, chl, dz, wet, 1.0, 1.0)
+    elif scheme == "ohlmann_2003":
+        penetrating = 1.0
+        tend = shortwave_penetration_ohlmann_tendency(unit, chl, dz, wet, 1.0, 1.0)
+    else:
+        raise ValueError(
+            f"Unknown shortwave penetration scheme {scheme!r} for the top cell's heat")
+    below = 1.0 - tend[..., 0] * dz_top
+    heat = q_net - penetrating * sw_down * jnp.where(dz_top > 0.0, below, 0.0)
+    return heat.astype(jnp.result_type(q_net))
+
+
 def top_layer_absorbed_fraction(dz_top, chl_surface=None,
                                 config: ShortwavePenetrationConfig | None = None):
     """Fraction of the net surface shortwave absorbed in the TOP ocean layer

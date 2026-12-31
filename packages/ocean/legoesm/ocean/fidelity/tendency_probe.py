@@ -52,6 +52,7 @@ from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     compute_ocean_jacobian,
+    land_is_rock,
 )
 
 
@@ -179,6 +180,7 @@ def probe_latlon_cgrid(
     -------
     LatLonProbeResult
     """
+    z_coord = land_is_rock(z_coord, state.land_mask.data)      # as the model step
     tendencies, diag = latlon_cgrid_ocean_baroclinic_tendencies(
         state, grid, z_coord, config,
         physics_fn=physics_fn,
