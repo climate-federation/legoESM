@@ -3,6 +3,8 @@ the forced-ocean blend (#3520).  Each case is an analytic heat ledger."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -16,7 +18,9 @@ from legoesm.grids.latlon import create_latlon_grid
 from legoesm.ice.config import SeaIceConfig, SnowConfig
 from legoesm.ice.sea_ice import step_sea_ice
 from legoesm.ice.state import SeaIceState, slab_to_dynamic
+from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import _bc_external_surface_forcing
 from legoesm.ocean.freshwater import FreshwaterForcing
+from legoesm.ocean.physics.shortwave_penetration import top_cell_surface_heat
 from legoesm.ocean.state import OceanSurfaceForcing
 
 jax.config.update("jax_enable_x64", True)
@@ -169,3 +173,36 @@ def test_two_categories_full_cover_frazil_is_not_lost(new_physics):
     deficit = RC * DZ * 0.5
     np.testing.assert_allclose(m_cold - m0, deficit / cfg.L_f, rtol=1e-8)
     np.testing.assert_allclose(q_cold - q0, -deficit / DT, rtol=1e-8)
+
+
+@pytest.mark.parametrize("scheme, water_type, skin", [
+    ("auto", "II", None), ("jerlov_2band", "I", None), ("jerlov_2band", "III", 0.3),
+    ("sweeney_2band", "II", None), ("ohlmann_2003", "II", None)])
+def test_top_cell_heat_is_what_the_core_puts_there(scheme, water_type, skin):
+    """Against the lat-lon core's own surface forcing, at a live thickness that
+    differs from column to column (0 = land)."""
+    nz = 4
+    dz = jnp.array([2.0, 10.0, 25.0, 0.0])
+    h_k = jnp.broadcast_to(dz[:, None], (4, nz))
+    q_net, sw = jnp.full(4, -100.0), jnp.full(4, 200.0)
+    chl = jnp.full(4, 0.3) if scheme in ("sweeney_2band", "ohlmann_2003") else None
+    mask = (dz > 0.0).astype(h_k.dtype)
+    z = SimpleNamespace(dz_ref=jnp.full(nz, 10.0), z_half_ref=-10.0 * jnp.arange(nz + 1.0))
+    zero = jnp.zeros((4, nz))
+    out = _bc_external_surface_forcing(
+        zero, zero, zero, zero,
+        SimpleNamespace(tau_x=None, tau_y=None, q_net=q_net, sw_down=sw, salt_flux=None, chl=chl),
+        zero, zero, zero, zero, h_k, z, jnp.ones(4), None, constants.rho_ocean, mask,
+        mask[:, None] * jnp.ones((4, nz)), shortwave_scheme=scheme,
+        shortwave_water_type=water_type, shortwave_skin_fraction=skin)
+    core = out[2][:, 0] * constants.rho_ocean * constants.c_sw * dz
+    mine = top_cell_surface_heat(q_net, sw, dz, scheme=scheme, water_type=water_type,
+                                 skin_fraction=skin, chl=chl)
+    np.testing.assert_allclose(mine[:3], core[:3], rtol=1e-9)
+    assert mine.dtype == q_net.dtype
+
+
+def test_top_cell_heat_keeps_float32():
+    q = jnp.full(3, -100.0, jnp.float32)
+    out = top_cell_surface_heat(q, q * -2.0, jnp.full(3, 10.0, jnp.float64))
+    assert out.dtype == jnp.float32

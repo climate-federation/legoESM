@@ -151,8 +151,8 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, lead
     from legoesm import constants
     from legoesm.ocean.vertical import compute_layer_thickness
 
-    def run(frazil):
-        model, state, js = _setup(tmp_path / str(frazil), frazil=frazil, lead=lead)
+    def run(frazil, lead=lead):
+        model, state, js = _setup(tmp_path / f"{frazil}{lead}", frazil=frazil, lead=lead)
         model = type(model)(model.grid, model.z_coord,
                             model.config._replace(fix_volume=False))
         if frazil:
@@ -176,18 +176,19 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, lead
                 float(np.asarray(s.S.data)[3, 5].mean()))
 
     ice, water, salt, heat, S = run(True)
-    none, water0, salt0, heat0, _ = run(False)
-    # under "nemo_qlead" the ice step freezes some of it without the closure too
-    if lead == "nemo_qlead":
-        # the ice step freezes the supercooled top cell; the closure, after it,
-        # finds nothing left: the water is frozen once, not twice
-        assert none > 0.0
-        assert ice == pytest.approx(none, rel=1e-6)
-        return
+    # reference: the same step forming no ice at all ("ice_skin" over open water, no closure)
+    none, water0, salt0, heat0, _ = run(False, "ice_skin")
     assert none == 0.0 < ice
     assert water - water0 == pytest.approx(-ice, rel=1e-6)
     assert abs(salt - salt0) < 1e-2 * (1e-3 * S * ice)
     assert heat - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
+    if lead == "nemo_qlead":
+        # the ice step alone freezes the supercooled top cell; the closure after
+        # it finds nothing left, so the water is frozen once, not twice
+        alone = run(False, lead)
+        assert alone[0] == pytest.approx(ice, rel=1e-6)
+        assert alone[1] - water0 == pytest.approx(-ice, rel=1e-6)
+        assert alone[3] - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
 
 
 @pytest.mark.parametrize("closure", ["none", "real_freshwater"])

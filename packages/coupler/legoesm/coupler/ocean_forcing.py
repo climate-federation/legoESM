@@ -45,7 +45,6 @@ Sign conventions (verified against ``tests/unit/test_ice_ocean_two_way.py``):
 """
 from __future__ import annotations
 
-import jax
 import jax.numpy as jnp
 
 from legoesm import constants
@@ -362,14 +361,8 @@ def open_water_top_heat(q_non_sw, sw_absorbed, dz_top_m, chl=None):
     from legoesm.ocean.physics.shortwave_penetration import (
         top_layer_absorbed_fraction,
     )
-    if chl is None:
-        # a constant of the grid; the two-band optics reads it as a Python float,
-        # also when the caller is being compiled
-        with jax.ensure_compile_time_eval():
-            frac = top_layer_absorbed_fraction(dz_top_m)
-    else:
-        frac = top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
-    return q_non_sw + sw_absorbed * frac
+    frac = top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
+    return (q_non_sw + sw_absorbed * frac).astype(jnp.result_type(q_non_sw))
 
 
 def omip_sea_ice_surface_forcing(
@@ -397,7 +390,7 @@ def omip_sea_ice_surface_forcing(
     ``f_ocean = 1 - A`` and the ice fraction ``A`` (post-step concentration;
     with ``lead_freeze_source="nemo_qlead"`` the cover the ice thermodynamics
     used, so the ocean receives the cooling the lead budget assumed;
-    ``q_open_top``/``ocean_dz_top_m``: see :func:`open_water_top_heat`):
+    ``q_open_top``: ``shortwave_penetration.top_cell_surface_heat``):
 
     * Heat / wind stress / penetrative SW from the atmosphere act only on the
       OPEN-OCEAN fraction (the ice intercepts them over its own area, handling
