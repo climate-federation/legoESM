@@ -3095,10 +3095,10 @@ def _apply_sss_restoring(state, jra55_state, dt):
     return state._replace(S=state.S.replace(data=S_new))
 
 
-def _freeze_cap_C(S_top, scheme):
-    """Freezing point [degC] of the surface water (the state's T is in degC)."""
+def _freeze_cap_C(state, scheme):
+    """Freezing point [degC] of the state's surface water (its T is in degC)."""
     from legoesm import constants as _consts
-    T_f = ice_freezing_temperature_K(S_top, scheme)
+    T_f = ice_freezing_temperature_K(state.S.data[..., 0], scheme, state.land_mask.data)
     return (_consts.T_freeze_ocean if T_f is None else T_f) - _consts.T_freeze
 
 
@@ -3125,7 +3125,7 @@ def _apply_freeze_cap(state, jra55_state):
     T = state.T.data
     T_top = T[..., 0]
     T_freeze_C = jnp.asarray(_freeze_cap_C(
-        state.S.data[..., 0], jra55_state.get("ice_freeze_scheme", DRIVER_FREEZE_SCHEME)), dtype=T.dtype)
+        state, jra55_state.get("ice_freeze_scheme", DRIVER_FREEZE_SCHEME)), dtype=T.dtype)
     T_top_capped = jnp.where(
         freeze_mask,
         jnp.maximum(T_top, T_freeze_C),
@@ -4052,7 +4052,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                     dt=dt, grid=ice_grid,
                     ocean_mask=state_in.land_mask.data,
                     ocean_freezing_temperature_K=ice_freezing_temperature_K(
-                        state_in.S.data[..., 0], freeze_scheme),
+                        state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
                 )
             else:
                 # Ice off: fill the vertical-mixing buoyancy channel the blend
@@ -4093,7 +4093,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             if enable_freeze:
                 T = new_state.T.data
                 T_freeze_C = jnp.asarray(_freeze_cap_C(
-                    new_state.S.data[..., 0], freeze_scheme), dtype=T.dtype)
+                    new_state, freeze_scheme), dtype=T.dtype)
                 T_top = T[..., 0]
                 T_top_capped = jnp.where(
                     _freeze_mask,
@@ -4435,7 +4435,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                         dt=dt, grid=ice_grid,
                         ocean_mask=state_in.land_mask.data,
                         ocean_freezing_temperature_K=ice_freezing_temperature_K(
-                            state_in.S.data[..., 0], freeze_scheme),
+                            state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
                     )
                 else:
                     # Ice off: same buoyancy-channel fill as the block path
@@ -4471,7 +4471,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                     T_top = jnp.where(
                         _freeze_mask,
                         jnp.maximum(T[..., 0], jnp.asarray(_freeze_cap_C(
-                            new_state.S.data[..., 0], freeze_scheme), dtype=T.dtype)),
+                            new_state, freeze_scheme), dtype=T.dtype)),
                         T[..., 0],
                     )
                     new_state = new_state._replace(

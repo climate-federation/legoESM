@@ -63,7 +63,7 @@ def _new_ice(scheme):
     ice, fw, sf = omip_sea_ice_surface_forcing(
         ice_state=ice0, ice_config=cfg, atm=atm, ocean_sst_K=jnp.full(tile.SHAPE, constants.T_freeze - 1.0),
         open_ocean_sf=sf0, open_ocean_fw=fw0, dt=tile.DT,
-        ocean_freezing_temperature_K=ice_freezing_temperature_K(S, scheme))
+        ocean_freezing_temperature_K=ice_freezing_temperature_K(S, scheme, 1.0))
     return np.asarray(ice.h_ice.data * ice.concentration.data) * cfg.rho_ice, ice, fw, sf, sf0, cfg
 
 

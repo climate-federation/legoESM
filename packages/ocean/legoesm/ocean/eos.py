@@ -3553,10 +3553,14 @@ def freezing_point(S, p=0.0, *, scheme="constant"):
     return constants.T_freeze + depression_c
 
 
-def ice_freezing_temperature_K(surface_salinity, scheme):
+def ice_freezing_temperature_K(surface_salinity, scheme, ocean_mask):
     """Freezing point [K] of the surface water, the one field a driver hands to its sea ice
     (growth, basal temperature, ice-ocean heat, melt, lead source); ``None`` for
     ``"constant"``, which leaves ``SeaIceConfig``'s fixed value in place.
+
+    Cells without water (``ocean_mask`` 0) keep the fixed value: their salinity is a filler,
+    and with ``S = 0`` ice would grow on land at 0 degC and drift into the sea.  Fresh SEA
+    water keeps its own point: the mask decides, not the salinity.
 
     ``"nemo_teos10"`` expects absolute salinity: no conversion from practical salinity is
     made here.  Surface value, no pressure term.
@@ -3565,9 +3569,11 @@ def ice_freezing_temperature_K(surface_salinity, scheme):
 
     if scheme == "constant":
         return None
-    if scheme == "nemo_teos10":
-        return constants.T_freeze + nemo_eos_fzp(surface_salinity)
-    return freezing_point(surface_salinity, scheme=scheme)
+    sea = jnp.asarray(ocean_mask) > 0.5
+    S = jnp.where(sea, surface_salinity, constants.S_ocean_ref)  # a filler, NaN included, has no gradient
+    T_f = (constants.T_freeze + nemo_eos_fzp(S) if scheme == "nemo_teos10"
+           else freezing_point(S, scheme=scheme))
+    return jnp.where(sea, T_f, constants.T_freeze_ocean)
 
 
 def nemo_eos_fzp_eos80(S_psu):
