@@ -221,22 +221,25 @@ def test_heat_given_to_the_whole_cell_freezes_ice_under_full_cover():
     np.testing.assert_allclose(mass[1] - mass[0], 40.0 * DT / cfg.L_f, rtol=1e-8)
 
 
-@pytest.mark.parametrize("new_physics", [False, True])
-def test_two_categories_full_cover_frazil_is_not_lost(new_physics):
-    """The thick category covers the cell, the thin one is empty: supercooled
-    water still freezes, and the ice mass gains what the ocean is given."""
+@pytest.mark.parametrize("n_cat, new_physics", [(2, False), (2, True), (5, True)])
+def test_two_categories_full_cover_frazil_is_not_lost(n_cat, new_physics):
+    """The thicker categories cover the cell, the thinnest is empty: supercooled
+    water still freezes, the ice mass gains what the ocean is given (so the
+    compaction keeps the other categories' volume) and the cover stays 1."""
     # "simple" keeps the legacy dynamic path; "lipscomb2001" alone leaves it
-    kw = dict(n_categories=2, dynamics="free_drift", itd_remap="simple")
+    kw = dict(n_categories=n_cat, dynamics="free_drift", itd_remap="simple")
     if new_physics:
         kw.update(itd_remap="lipscomb2001", snow=SnowConfig(enabled=True))
     cfg = _cfg(**kw)
     ice = slab_to_dynamic(_ice(1.0, 1.0))
-    cats = lambda f, a, b: f.replace(data=jnp.stack(
-        [jnp.full(SHAPE, a), jnp.full(SHAPE, b)], axis=-1))
-    zeros2 = lambda f: cats(f, 0.0, 0.0)
+    cats = lambda f, *v: f.replace(data=jnp.stack(
+        [jnp.full(SHAPE, x) for x in v], axis=-1))
+    zeros2 = lambda f: cats(f, *[0.0] * n_cat)
+    h = [0.0, 2.0] if n_cat == 2 else [0.0, 0.4, 1.0, 2.0, 4.0]
+    full = [0.0] + [1.0 / (n_cat - 1)] * (n_cat - 1)
     ice = ice._replace(
-        h_ice=cats(ice.h_ice, 0.0, 2.0), T_ice=cats(ice.T_ice, 250.0, 250.0),
-        concentration=cats(ice.concentration, 0.0, 1.0), h_snow=zeros2(ice.h_snow),
+        h_ice=cats(ice.h_ice, *h), T_ice=cats(ice.T_ice, *[250.0] * n_cat),
+        concentration=cats(ice.concentration, *full), h_snow=zeros2(ice.h_snow),
         S_ice=zeros2(ice.S_ice), pond_area=zeros2(ice.pond_area),
         pond_depth=zeros2(ice.pond_depth))
     zero = jnp.zeros(SHAPE)
