@@ -110,12 +110,14 @@ def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
     np.testing.assert_allclose(fw.ice_fw * DT, -ice, rtol=1e-10)
 
 
-def test_response_without_diagnostics_has_the_same_sign():
-    """The aggregate fallback of the response, for callers that hand over no diagnostics."""
+@pytest.mark.parametrize("h_old, h_new, paid", [(0.0, 0.01, 0.01), (2.0, 2.001, 0.0)])
+def test_response_without_diagnostics_has_the_same_sign(h_old, h_new, paid):
+    """The aggregate fallback of the response, for callers that hand over no diagnostics: new
+    ice on open water gives its heat to the ocean, growth at the ice base (paid by conduction) not."""
     cfg, z = SeaIceConfig(), _full(0.)
-    r = _build_response(_full(.01), _full(cfg.T_freeze_ocean), _full(1.), z, z, _air(), cfg, 1.0, h_old=z,
-                        conc_old=z, ocean_sst=_full(cfg.T_freeze_ocean), dt=DT)
-    np.testing.assert_allclose(r.ocean_heat_extraction * DT, -.01 * cfg.rho_ice * cfg.L_f, rtol=1e-12)
+    r = _build_response(_full(h_new), _full(cfg.T_freeze_ocean), _full(1.), z, z, _air(), cfg, 1.0, h_old=_full(h_old),
+                        conc_old=_full(float(h_old > 0)), ocean_sst=_full(cfg.T_freeze_ocean), dt=DT)
+    np.testing.assert_allclose(r.ocean_heat_extraction * DT, -paid * cfg.rho_ice * cfg.L_f, rtol=1e-12)
 
 
 def _still_air(cfg):
