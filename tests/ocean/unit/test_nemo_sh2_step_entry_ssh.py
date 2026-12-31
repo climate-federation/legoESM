@@ -68,7 +68,8 @@ def _shear_eta_at_call_site(flag):
         raise _ShearSeen(eta_now)
 
     model = SimpleNamespace(
-        config=cfg, z_coord=None, _iwm_forcing=None,
+        config=cfg, z_coord=None, _coordinate=lambda z_coord, state: None,
+        _iwm_forcing=None,
         grid=SimpleNamespace(lat_T=jnp.zeros((1, 1))),
         _nemo_ws_test_hooks=SimpleNamespace(zdf_momentum_observer=None),
         _tke_post_mixing_active=lambda: False,
@@ -124,7 +125,8 @@ def _htau_lat_at_call_site(evaluation, monkeypatch):
                           eos_nemo_seos=None, implicit_ice_ocean_top_drag=False,
                           A_v=1e-4, K_v=1e-5)
     model = SimpleNamespace(
-        config=cfg, z_coord=None, _iwm_forcing=None,
+        config=cfg, z_coord=None, _coordinate=lambda z_coord, state: None,
+        _iwm_forcing=None,
         grid=SimpleNamespace(lat_T=jnp.asarray([[0.5]]),
                              native_lat_T_deg=GPHIT),
         _nemo_ws_test_hooks=SimpleNamespace(zdf_momentum_observer=None),
