@@ -21,7 +21,7 @@ from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 impor
 
 NLEV = 16
 UP = nh.SpectralNHConfig(theta_vertical_transport="upwind3")
-CENTRED = nh.SpectralNHConfig()
+CENTRED = nh.SpectralNHConfig(theta_vertical_transport="centred")
 
 
 class _Heights:
@@ -179,7 +179,9 @@ def test_stretched_levels_are_refused():
     config = core.model.config._replace(theta_vertical_transport="upwind3")
     with pytest.raises(ValueError, match="uniform"):
         nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, config)
-    nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, core.model.config)
+    nh.SpectralCompressibleEulerModel(                   # the way out it names
+        core.grid, hc, core.tm,
+        core.model.config._replace(theta_vertical_transport="centred"))
 
 
 @pytest.mark.parametrize("bad", [dict(theta_coef_3rd_order=-0.25),
@@ -259,3 +261,7 @@ def test_the_upwind_energy_rate_is_what_the_update_does():
     rate = nh.theta_upwind_energy_rate(theta, rho, omega, _Heights(), UP)
     assert np.abs(rate).min() > 0.0
     np.testing.assert_allclose(rate, measured, rtol=1e-4)
+
+
+def test_the_default_is_upwind3():
+    assert nh.SpectralNHConfig().theta_vertical_transport == "upwind3"

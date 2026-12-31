@@ -5,6 +5,13 @@ All notable changes to legoESM. Format roughly follows
 
 ## Unreleased
 
+### Changed
+
+- **Spectral nonhydrostatic core: `theta_vertical_transport` defaults to
+  `"upwind3"`** (flux form on the acoustic mass flux, #3459). Runs of this core
+  change. The former `"centred"` form is still selectable and is required for
+  stretched levels, which the default refuses at construction.
+
 ### Added
 
 - **ePBL vertical mixing (`VerticalMixingConfig(scheme="epbl")`).** A JAX

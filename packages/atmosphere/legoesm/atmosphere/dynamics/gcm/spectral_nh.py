@@ -260,8 +260,9 @@ class SpectralNHConfig(NamedTuple):
     # n_acoustic_substeps a multiple of 6).
     outer_integrator: str = "ssp_rk3"
     # Vertical transport of theta in the sound loop (_theta_vertical_update):
-    # "centred" or "upwind3" (#3459).  The next two only act on "upwind3".
-    theta_vertical_transport: str = "centred"
+    # "upwind3" (default) or "centred" (#3459).  "upwind3" needs uniform
+    # levels; stretched ones take "centred".  The next two only act on "upwind3".
+    theta_vertical_transport: str = "upwind3"
     theta_coef_3rd_order: float = 0.25    # upwind share, MPAS-A's value
     # |mass flux| in the upwind part is hypot(F, width) - width [kg/m^2/s];
     # 0 gives |F|.
@@ -808,7 +809,7 @@ def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
     bottom levels.  It cannot see a saw-tooth from level to level, so nothing
     removes one (#3459).
 
-    ``"upwind3"``: the flux form on the mass flux ``rho_w`` [kg/m^2/s, upward]
+    ``"upwind3"`` (default): the flux form on the mass flux ``rho_w`` [kg/m^2/s, upward]
     that moves the density, with MPAS-A's upwind-biased 3rd-order interface
     values (``mpas_vertical_flux_ho``; unlimited, ``|omega|`` smoothed):
     ``J rho theta`` then changes by interface fluxes only, none through the

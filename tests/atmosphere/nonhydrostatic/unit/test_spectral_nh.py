@@ -546,7 +546,8 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
     theta_p = 0.5 * jax.random.normal(k1, (3, 4, nlev))
     rho_p = 1e-3 * jax.random.normal(k2, (3, 4, nlev))
     w = jnp.zeros((3, 4, nlev + 1))
-    cfg = SpectralNHConfig()
+    # the shared column kernel is the centred form; "upwind3" needs uniform levels
+    cfg = SpectralNHConfig(theta_vertical_transport="centred")
     dt_s = 2.0
 
     w_s, th_s, rho_s = _acoustic_substeps_grid_semi_implicit(
