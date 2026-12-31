@@ -97,7 +97,8 @@ def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
 
     For files made before the variable existed.  Everything else stays as it is; ``hwsd_soil_nc``
     must be the soil the base was made of: its layers and every other soil field have to come out equal
-    on the base's grid.
+    on the base's grid.  The base cannot tell the stones, which it never held; they come from
+    ``hwsd_soil_nc``, so that file has to be built from the HWSD2 release of the base.
     """
     import os
 
