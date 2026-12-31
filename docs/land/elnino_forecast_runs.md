@@ -7,10 +7,10 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
 | | the project asks | our runs |
 |---|---|---|
 | grid | half a degree wanted | half a degree, first column at 0.25 E, no Antarctica |
-| weather | daily, ERA5 and bias-corrected ECMWF | made six-hourly (below) |
-| CO2 | yearly, as in the budget; 1960 in the spin-up; for the forecasts NOAA's latest annual mean | the same |
-| land cover | LUH2 v2h of 2010, fixed | the same, with the wood and crop harvest of 2010 every year |
-| burned area | monthly, half a degree, without fires on fields | the same hectares, spread evenly over the land of the cell; which share of the trees dies is ours |
+| weather | daily, ERA5 and bias-corrected ECMWF | the same days made six-hourly (below); 29 February is left out, every year has 365 days |
+| CO2 | yearly, as in the budget; 1960 in the spin-up; for the forecasts NOAA's latest annual mean | the budget's file; 316.67 ppm in the spin-up; 425.64 ppm (2025) for 2026 and 2027 |
+| land cover | LUH2 v2h of 2010, fixed | that, and the wood and crop harvest of 2010 every year |
+| burned area | monthly, half a degree, without fires on fields | the project's hectares, spread evenly over the land of the cell; which share of the trees dies is ours. The files end in 2025; those of 2026 and of the forecasts are still to come |
 | spin-up | weather of 1960-1969 and burned area of 1940-1959 again and again | 40 years, wood and soil carbon set to the balance of their flows twice (below) |
 | S2 | 1960-2025 | goes on to 30 November 2026, because all forecasts share these months |
 | forecasts | 51, January 2026 to June 2027 | 51, from the state of 1 December 2026 |
@@ -26,8 +26,17 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
    photosynthesis changes by +1.2 % and evaporation by +1.4 %; the difference between an El Nino year and the year before stays the same
    (+2.80 against +2.71 PgC).
 4. **Settings**: `config/lmip/elnino_forecast_spinup.yaml`; its head says what S2 and the forecasts change.
-5. **Spin-up**: five years; wood and soil at the balance of the flows of the last three (`scripts/data/spinup_slow_pool_reset.py`); 15 years;
-   balance again, of the last ten; 20 years. At rest: net uptake of the last ten years within 0.1 PgC a year of zero.
+5. **Spin-up** in three legs, each in the calendar years up to 1959, with the burned area of the year itself and the weather of 1960-1969 in turn
+   (1959 has 1969's). It starts from a state of January 2011 of a run at half a degree, whose plants are those of 2010.
+
+   | leg | years | afterwards |
+   |---|---|---|
+   | a | 1955-1959 | wood and soil carbon set to the balance of the flows of the last three years (`scripts/data/spinup_slow_pool_reset.py`) |
+   | b | 1945-1959 | the same with the flows of the last ten years, one round of the weather |
+   | c | 1940-1959 | at rest: net uptake of the last ten years within 0.1 PgC a year of zero |
+
+   Wood products that last about a century are not set to a balance: they start at 0.3 PgC, would come to rest at about 3.7, and still take up
+   about 0.03 PgC a year at the end.
 6. **Files**: `scripts/data/forecast_submission.py`, output block `config/output/elnino_forecast_runs.yaml`.
 
 ## Measured

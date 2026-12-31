@@ -1,9 +1,10 @@
 # Spin-up of the runs for the El Nino forecast project (protocol of 6 December 2026, https://xxmengdu.github.io/elnino-carbon-outlook/;
 # docs/land/elnino_forecast_runs.md), half a degree: CO2 of 1960, plants and harvest of 2010, burned area of 1940-1959, ERA5's weather of
-# 1960-1969 again and again, in step with the calendar (1950 and 1940 have that of 1960), so that the last year has 1969's and S2 goes on with 1960.
-# S2 differs in forcing.year_start/year_end (1960 to 30 November 2026), forcing.recycled_weather: null, forcing.co2_file instead of co2_fixed_ppm,
-# and output (config/output/elnino_forecast_runs.yaml); a forecast besides in forcing.data_dir, forcing.burned_area_file, restart.from and
-# time.start_doy: 334.
+# 1960-1969 twice, in step with the calendar: 1959 has 1969's, so that S2 goes on with 1960.  This is its last leg of 20 years; the two before
+# it differ in forcing.year_start (1955, then 1945), time.n_steps and restart.from.
+# S2 differs in forcing.year_start and year_end (1960 to 30 November 2026), forcing.recycled_weather: null, forcing.co2_file instead of
+# co2_fixed_ppm, restart.from and output (config/output/elnino_forecast_runs.yaml); a forecast besides in forcing.data_dir,
+# forcing.burned_area_file and time.start_doy: 334.
 template_name: elnino/forecast_spinup
 template_version: 1.0.0
 description: El Nino forecast project, spin-up at the conditions of 1960 with the plants of 2010, half a degree
@@ -51,7 +52,7 @@ physics:
 forcing:
   source: prepared_columns        # six-hourly columns made of the project's daily weather (scripts/data/prepare_daily_weather.py)
   data_dir: /scratch/b/b381103/gcb2026_forecast/ready_era5_0p5
-  year_start: 1955
+  year_start: 1940
   year_end: 1959
   recycled_weather: [1960, 1969]
   co2_fixed_ppm: 316.67           # 1960 in the budget's global_co2_ann_1700_2025.txt
@@ -65,10 +66,10 @@ land_use_change:
   harvest_file: /work/bb1596/b381103/diffESM/data/gcb2026/forecast/wood_harvest_luh2v2h_2010_0p5.nc
 time:
   dt: 3600.0
-  n_steps: 43800                  # five years
+  n_steps: 175200                 # 20 years of 365 days
   start_doy: 0.0
 restart:
-  from: /work/bb1596/b381103/diffESM/data/gcb2026/runs/forecast_spin/start.npz
+  from: /work/bb1596/b381103/diffESM/data/gcb2026/runs/forecast_spin/b/balanced.npz   # wood and soil at the balance of their flows (scripts/data/spinup_slow_pool_reset.py)
   carbon_ic: ''
 land_frac_min: 0.0
 land_lat_min: -60.0               # as in the budget's runs: no Antarctica
