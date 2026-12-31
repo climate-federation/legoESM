@@ -259,7 +259,7 @@ def test_no_place_keeps_the_fixed_point(monkeypatch, ncat, heat, lead):
 def test_the_skin_of_open_water_is_no_input(ncat, transport):
     """The "ice_skin" lead source takes the open water's heat loss at the skin temperature,
     a label where there is no ice: whatever it was, the water's own point is used.  Water,
-    salt and heat of the new ice close (this source debits the ocean for the heat)."""
+    salt and heat of the new ice close."""
     st, forcing, cfg, s = _case(ncat, empty=True)
     cfg = cfg._replace(lead_freeze_source="ice_skin", transport=transport)
     sst = jnp.asarray(_reference(s, "unesco") - 0.1)
@@ -272,7 +272,7 @@ def test_the_skin_of_open_water_is_no_input(ncat, transport):
     assert np.all(mass > 0)
     np.testing.assert_allclose(resp.freshwater_flux * DT, -mass, rtol=1e-10)
     np.testing.assert_allclose(resp.salt_flux * DT, -_ice_mass(cold[0], cfg, salt=True), rtol=1e-10)
-    np.testing.assert_allclose(resp.ocean_heat_extraction * DT, mass * cfg.L_f, rtol=1e-10)
+    np.testing.assert_allclose(resp.ocean_heat_extraction * DT, -mass * cfg.L_f, rtol=1e-10)
     for a, b in zip(jax.tree_util.tree_leaves(cold), jax.tree_util.tree_leaves(warm)):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 

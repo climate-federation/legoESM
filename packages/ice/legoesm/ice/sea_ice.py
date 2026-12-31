@@ -1596,14 +1596,15 @@ def _step_slab(
     #      = F_ocean minus the latent of any UNREALIZED basal melt: when the
     #      over-ablation cap fires the ocean cannot melt ice that is gone, so the
     #      unrealized latent stays in the ocean and is not extracted (#28).
-    #   2) lead-freeze latent heat ``L_f*rho_ice`` per m^3 of new lead ice;
-    #      ``vlead_freeze`` is per-cell so this also charges partial-cover cells
-    #      that the old ``~ice_mask`` gate silently skipped.
+    #   2) lead freezing GIVES the ocean ``L_f*rho_ice`` per m^3 of new ice
+    #      (negative extraction): the new ice holds -L_f per kg and the open
+    #      water already pays its heat loss to the air (#3504).
+    #      ``vlead_freeze`` is per-cell, so partial-cover cells count too.
     # Basal-growth latent heat is released UPWARD through the ice (conduction),
     # not drawn from the ocean, so it is intentionally absent.  Audit F8.
     ocean_heat_extraction = (
         diag["ocean_heat_basal_per_ice_area"] * conc
-        + config.rho_ice * config.L_f * diag["vlead_freeze"]
+        - config.rho_ice * config.L_f * diag["vlead_freeze"]
         # Surplus surface-melt heat WARMS the ocean (energy closure, finding
         # #6): negative contribution to extraction (+sign = ocean loses heat).
         - diag["surface_melt_ocean_gain_per_ice_area"] * conc
@@ -2437,8 +2438,8 @@ def _ocean_exchange_from_diag(diag, conc_in, config):
     already per-grid-cell (weighted by the ice fraction / lead area inside the
     kernel); ``ocean_heat_basal_per_ice_area`` is per-ice-area so it is weighted
     here by the INPUT ice fraction ``conc_in`` (the area over which the ocean
-    lost turbulent heat during the step).  Lead-freeze latent heat is drawn from
-    the ocean; basal-growth latent heat is released upward by conduction (absent).
+    lost turbulent heat during the step).  Lead freezing gives its latent heat to
+    the ocean (#3504); that of basal growth goes up by conduction (absent).
 
     With the volume-based V=h*A thermo-state update (#28) ``_thermo_single`` now
     folds the lead-freeze volume into ``h`` and uses ONE set of capped process
@@ -2454,7 +2455,7 @@ def _ocean_exchange_from_diag(diag, conc_in, config):
         # Surplus surface-melt heat WARMS the ocean (energy closure, finding
         # #6): negative contribution (+sign = ocean loses heat to the ice).
         - diag["surface_melt_ocean_gain_per_ice_area"] * conc_in
-        + rho * Lf * diag["vlead_freeze"]
+        - rho * Lf * diag["vlead_freeze"]
     )
     # Realized ice->atmosphere sublimation mass, PER-GRID-CELL: the capped
     # per-ice-area mass weighted by the INPUT ice fraction so it survives
@@ -2663,7 +2664,7 @@ def _build_response(
         )
         dh_dt_freeze_open = jnp.where(~ice_mask_init, h / dt, 0.0)
         open_freeze_flux = config.rho_ice * config.L_f * dh_dt_freeze_open
-        ocean_heat_extraction = (F_ocean + open_freeze_flux) * exch_conc
+        ocean_heat_extraction = (F_ocean - open_freeze_flux) * exch_conc
     else:
         ocean_heat_extraction = jnp.zeros_like(h)
 
@@ -3095,8 +3096,7 @@ def _thermo_v2(
         #   zqfr = rho0*rcp*e3t_m*(t_bo - sst)      energy to reach freezing
         #   qlead = MIN(0, zqld - zqfr)             -> ice_thd_do new ice
         # The ocean cools at most to Tf: the coupler hands it zqld, and the
-        # lead term of ocean_heat_extraction RETURNS -qlead (see the sign
-        # switch at the composition).  A supercooled cell (zqfr > 0) freezes
+        # lead term of ocean_heat_extraction RETURNS -qlead.  A supercooled cell (zqfr > 0) freezes
         # back toward Tf even at A = 1 (frazil).  Only the NON-solar
         # open-water flux enters zqld here: SW over leads reaches the ocean
         # through the coupler's SW channel and NEMO's frq_m surface share is
@@ -3545,11 +3545,12 @@ def _thermo_v2(
     # Ocean heat extraction [W/m², PER-GRID-CELL-AREA].
     #   * Turbulent basal heat (``F_ocean``) is per-cat-area
     #     → multiply by ``conc``.
-    #   * Open-water lead freeze (``delta_V_lead_freeze`` already
-    #     per-cell) releases latent heat L_f back to / removes from
-    #     the ocean — sign convention: positive = ocean LOSES energy
-    #     to the ice tile.  The lead-freeze contribution removes L_f
-    #     per kg of ice formed from the ocean.
+    #   * Open-water lead freeze (``delta_V_lead_freeze`` already per-cell)
+    #     GIVES the ocean L_f per kg of new ice — sign convention: positive =
+    #     ocean LOSES energy to the ice tile, so the term is negative.  The
+    #     ice holds -L_f per kg and the ocean gets the open water's heat loss
+    #     from the coupler, so ocean + ice change by that loss alone, for
+    #     either ``lead_freeze_source`` (#3504; NEMO icesbc.F90:398).
     #   * Melt-pond REFREEZE re-forms ice and must RELEASE its latent heat of
     #     fusion, otherwise the melt->pond->refreeze cycle destroys energy: the
     #     surface melt that filled the pond already CREDITED the ocean via
@@ -3566,14 +3567,9 @@ def _thermo_v2(
     #     channel and closes the energy budget without a skin re-solve — upgrade
     #     to an atmospheric credit if/when the 0-layer skin gains an enthalpy
     #     channel.
-    # Lead-freeze latent sign: "ice_skin" DEBITS the ocean (legacy; correct
-    # only where the ocean does not separately receive the open-water flux);
-    # "nemo_qlead" RETURNS it (-qlead/dt), so the coupler's (1-A)*q_open
-    # cooling nets to at most the freezing deficit (NEMO icesbc.F90:398).
-    _lead_latent_sign = -1.0 if config.lead_freeze_source == "nemo_qlead" else 1.0
     ocean_heat_extraction = (
         F_ocean * conc * ocean_heat_scale
-        + _lead_latent_sign * delta_V_lead_freeze * config.rho_ice * config.L_f / dt
+        - delta_V_lead_freeze * config.rho_ice * config.L_f / dt
         + refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
         + snow_off_fw_per_cell * config.L_f
         # Surplus surface-melt heat from a melt-out step warms the ocean
