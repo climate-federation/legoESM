@@ -56,9 +56,13 @@ def summarize(path):
     dates = receipt["protocol"]["dates"]
     if [r["date"] for r in rows] != dates or len(set(dates)) != len(dates):
         raise ValueError("receipt dates differ from protocol or contain duplicates")
+    definition = receipt.get("tracer_coastal_definition")
+    if any("tracer_errors_daily" in row for row in rows) and (
+            not isinstance(definition, str) or not definition.strip()):
+        raise ValueError("measured tracer receipt lacks coastal definition")
     days = receipt["protocol"]["deterministic_days"]
     out = dict(path=str(path.resolve()), source=receipt["protocol"].get("source"),
-               status=receipt["status"], n_expected=len(rows), last_day=days, per_date=[])
+               coastal_definition=definition, status=receipt["status"], n_expected=len(rows), last_day=days, per_date=[])
     for row in rows:
         if row["status"] != "COMPLETE":
             out["per_date"].append(dict(date=row["date"], status=row["status"]))
@@ -70,7 +74,10 @@ def summarize(path):
             raise ValueError("nonfinite or failed scoring date")
         out["per_date"].append(dict(date=row["date"], status="COMPLETE",
             energy=row["energy_loss"], deterministic=row["deterministic_loss"],
-            tracers=tracer_summary(row)))
+            tracers=tracer_summary(row),
+            tracer_weights=({f: {region: row["tracer_errors_daily"][f][region]["weight"]
+                for region in REGIONS} for f in ("T", "S")}
+                if "tracer_errors_daily" in row else None)))
     complete = bool(rows) and all(r["status"] == "COMPLETE" for r in rows)
     if receipt["status"] == "COMPLETE" and not complete:
         raise ValueError("COMPLETE receipt has missing dates")
@@ -104,6 +111,36 @@ def summarize(path):
     return out
 
 
+def paired_difference(baseline, candidate):
+    """Candidate minus baseline, paired by date with identical region weights."""
+    if baseline["coastal_definition"] != candidate["coastal_definition"]:
+        raise ValueError("paired receipts have different coastal definitions")
+    if (baseline["last_day"] != candidate["last_day"] or
+            [r["date"] for r in baseline["per_date"]] !=
+            [r["date"] for r in candidate["per_date"]]):
+        raise ValueError("paired receipts have different dates or day windows")
+    rows = []
+    for before, after in zip(baseline["per_date"], candidate["per_date"]):
+        if before["status"] != "COMPLETE" or after["status"] != "COMPLETE":
+            rows.append(dict(date=before["date"], status="UNMEASURED"))
+            continue
+        if before["tracer_weights"] != after["tracer_weights"]:
+            raise ValueError(f'paired region weights differ on {before["date"]}')
+        tracers = None
+        if before["tracers"] is not None and after["tracers"] is not None:
+            tracers = {f: {region: {metric: {window:
+                (after["tracers"][f][region][metric][window] -
+                 before["tracers"][f][region][metric][window]
+                 if after["tracers"][f][region][metric][window] is not None and
+                    before["tracers"][f][region][metric][window] is not None else None)
+                for window in ("daily_mean", "last_day")} for metric in METRICS}
+                for region in REGIONS} for f in ("T", "S")}
+        rows.append(dict(date=before["date"], status="COMPLETE",
+            energy=after["energy"] - before["energy"],
+            deterministic=after["deterministic"] - before["deterministic"], tracers=tracers))
+    return dict(baseline=baseline["path"], candidate=candidate["path"], per_date=rows)
+
+
 def format_row(label, row, metric, window):
     values = [label, f'{row["energy"]:.6g}', f'{row["deterministic"]:.6g}']
     for f in ("T", "S"):
@@ -120,10 +157,12 @@ def main(argv=None):
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args(argv)
     reports = [summarize(path) for path in args.paths]
+    for report in reports[1:]:
+        report["paired_difference"] = paired_difference(reports[0], report)
     for report in reports:
         print(f'\n{report["path"]} status={report["status"]} source={report["source"]}')
         print(f'{args.metric.upper()}: T [K], S [psu]; volume: area x partial thickness; '
-              'surface: area; coasts: wet cells incident to a closed face at that level.')
+              f'surface: area; coastal definition: {report["coastal_definition"] or "UNMEASURED"}.')
         print(f'Tracers: day {report["last_day"]}. Energy: ten-day statistical score; '
               'deterministic: mean six-day normalized loss (unchanged).')
         header = ["date / summary", "energy", "deterministic"] + [
@@ -132,11 +171,22 @@ def main(argv=None):
         for row in report["per_date"]:
             print(format_row(row["date"], row, args.metric, "last_day")
                   if row["status"] == "COMPLETE" else f'{row["date"]} | UNMEASURED')
+        print('Campaign summaries are means over dates of per-date statistics; '
+              'RMSE is mean of per-date RMS, not period RMS. '
+              'daily_mean also averages the daily statistics within each date.')
         for label, row in report["summaries"].items():
             print(format_row(f'{label} n={row["n"]} last_day', row, args.metric, "last_day"))
             print(format_row(f'{label} n={row["n"]} daily_mean', row, args.metric, "daily_mean"))
         if not report["summaries"]:
             print("Campaign means: UNMEASURED (scoring incomplete)")
+        if "paired_difference" in report:
+            print(f'Paired differences: candidate minus {reports[0]["path"]}; '
+                  f'tracers: day {report["last_day"]}; measured region weights checked on '
+                  'paired complete dates; historical weights UNMEASURED.')
+            print(" | ".join(header))
+            for row in report["paired_difference"]["per_date"]:
+                print(format_row(row["date"], row, args.metric, "last_day")
+                      if row["status"] == "COMPLETE" else f'{row["date"]} | UNMEASURED')
     if args.json_out:
         args.json_out.write_text(json.dumps(reports, indent=2, allow_nan=False) + "\n")
     print("TRACER_REPORT_DONE")

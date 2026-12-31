@@ -1353,17 +1353,29 @@ def test_tracer_errors_use_thickness_area_and_fixed_coasts():
     assert float(changed['T']['surface']['mae']) == float(t['surface']['mae'])
 
 
-def test_tracer_coasts_follow_level_faces_including_an_interior_wall():
-    wet = jnp.ones((2, 3, 2), dtype=bool)
-    u, v = jnp.ones((2, 4, 2)), jnp.ones((3, 3, 2))
-    assert not np.asarray(T.tracer_coastal_mask(wet, u, v)).any()
-    u = u.at[0, 1, 1].set(0.)
-    expected = np.zeros((2, 3, 2), bool)
-    expected[0, :2, 1] = True
-    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, u, v), expected)
-    wet = wet.at[0, 0, 1].set(False)
-    expected[0, 0, 1] = False
-    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, u, v), expected)
+def test_tracer_coasts_exclude_seafloor_steps_without_land():
+    wet = jnp.ones((3, 5, 2), dtype=bool).at[1, 2, 1].set(False)
+    land_mask = jnp.ones((3, 5))
+    # The former closed-face mask selects these wet neighbours of a dry deep cell.
+    old_closed_face = wet & ~jnp.roll(wet, 1, axis=1)
+    assert bool(old_closed_face[1, 3, 1])
+    assert not np.asarray(jax.jit(T.tracer_coastal_mask)(wet, land_mask)).any()
+
+
+def test_tracer_coasts_follow_land_columns_with_periodic_longitude():
+    land_mask = jnp.ones((4, 5)).at[1, 0].set(0.)
+    wet = jnp.broadcast_to((land_mask > 0)[..., None], (4, 5, 2))
+    wet = wet.at[1, 1, 1].set(False)
+    expected = np.zeros((4, 5, 2), bool)
+    expected[0, 0] = expected[2, 0] = expected[1, 4] = True
+    expected[1, 1, 0] = True
+    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, land_mask), expected)
+    # Land on the first row does not wrap across the pole to the final row.
+    land_mask = jnp.ones((4, 5)).at[0, 2].set(0.)
+    wet = jnp.broadcast_to((land_mask > 0)[..., None], (4, 5, 2))
+    expected = np.zeros((4, 5, 2), bool)
+    expected[0, 1] = expected[0, 3] = expected[1, 2] = True
+    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, land_mask), expected)
 
 
 def test_tracer_errors_propagate_measured_nan_and_mark_empty_region():
@@ -1391,5 +1403,7 @@ def test_energy_eval_saves_tracers_without_changing_scores(tmp_path):
         lambda p, x: ({k: 2. for k in T.STAT_TERMS}, {'T': jnp.ones(6, dtype=bool)}),
         lambda j, d: j, {k: 2. for k in T.STAT_TERMS}, {}, tmp_path)
     assert result['energy_mean'] == 1. and result['deterministic_mean'] == 1.
-    row = json.loads((tmp_path / 'energy_eval.json').read_text())['per_date'][0]
+    saved = json.loads((tmp_path / 'energy_eval.json').read_text())
+    assert saved['tracer_coastal_definition'] == T.TRACER_COASTAL_DEFINITION
+    row = saved['per_date'][0]
     assert row['tracer_errors_daily']['T']['surface']['mae'] == [2.] * 6

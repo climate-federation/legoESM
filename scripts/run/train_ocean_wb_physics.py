@@ -763,19 +763,24 @@ def energy_cached_gradient(cache, vg, params, sample):
     return vg(params, sample)
 
 
-def tracer_coastal_mask(wet3, um, vm):
-    """Wet cells incident to a closed face at their level (including face walls)."""
-    return jnp.asarray(wet3, dtype=bool) & (
-        (jnp.asarray(um)[:, :-1] <= 0) | (jnp.asarray(um)[:, 1:] <= 0)
-        | (jnp.asarray(vm)[:-1] <= 0) | (jnp.asarray(vm)[1:] <= 0))
+TRACER_COASTAL_DEFINITION = "land_column_4neighbor_periodic_lon_v1"
+
+
+def tracer_coastal_mask(wet3, land_mask):
+    """Wet cells beside land columns; longitude wraps, polar edges are not land."""
+    land = jnp.asarray(land_mask) <= 0
+    neighbours = (jnp.roll(land, 1, axis=1) | jnp.roll(land, -1, axis=1)
+                  | jnp.pad(land[:-1], ((1, 0), (0, 0)))
+                  | jnp.pad(land[1:], ((0, 1), (0, 0))))
+    return jnp.asarray(wet3, dtype=bool) & neighbours[..., None]
 
 
 def tracer_errors(pred, target, weights, area, coastal):
     """Physical T/S errors, without mean removal; empty regions return NaN.
 
     Volume weights reuse the deterministic loss's valid area x partial thickness.
-    Surface weights use area alone. Coastal cells touch a closed model face at
-    their level; this fixed geometry includes bottom topography and face walls.
+    Surface weights use area alone. Coastal cells neighbour a land column;
+    sea-floor steps and explicit face walls alone do not define coast.
     """
     out = {}
     for field in ("T", "S"):
@@ -822,6 +827,7 @@ def energy_evaluate(params, samples, dates, deterministic, statistical, build_st
                            finite_6d={k: np.asarray(v).tolist() for k, v in finite6.items()},
                            finite_10d={k: np.asarray(v).tolist() for k, v in finite10.items()})
             if len(deterministic_result) == 3:
+                receipt["tracer_coastal_definition"] = TRACER_COASTAL_DEFINITION
                 rows[j]["tracer_errors_daily"] = jax.tree.map(
                     lambda v: np.asarray(v).tolist(), deterministic_result[2])
             rows[j]["all_fields_finite"] = all(
@@ -1730,7 +1736,7 @@ def main(argv=None):
             return scan_days(day, O.set_state_fields(state0, x["ic"]),
                              (x["tgt"], x["w"], day_inputs(x)))[1]
 
-        coastal = tracer_coastal_mask(wet3, um, vm)
+        coastal = tracer_coastal_mask(wet3, state0.land_mask.data)
 
         def heldout_stat(j, date):
             return dict(build_stat_sample(O, a.store, date, a.stat_spinup_days,

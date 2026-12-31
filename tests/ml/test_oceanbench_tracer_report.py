@@ -18,7 +18,7 @@ def receipt():
         deterministic_loss=score / 2, deterministic_daily=[score / 2] * 2,
         all_fields_finite=True, tracer_errors_daily=copy.deepcopy(diagnostics))
         for date, score in (('2018-01-05', 1.), (R.SEAM, 3.))]
-    return dict(status='COMPLETE', protocol=dict(dates=[r['date'] for r in rows],
+    return dict(status='COMPLETE', tracer_coastal_definition='land_column_4neighbor_periodic_lon_v1', protocol=dict(dates=[r['date'] for r in rows],
         deterministic_days=2, source=dict(commit='fixture', dirty=0)),
         per_date=rows, energy_mean=2.)
 
@@ -78,3 +78,87 @@ def test_empty_coasts_are_unmeasured_and_json_safe(tmp_path):
     out = R.summarize(write(tmp_path, d))
     assert out['summaries']['all_dates']['tracers']['S']['coastal_volume']['rmse'] == dict(daily_mean=None, last_day=None)
     json.dumps(out, allow_nan=False)
+
+
+@pytest.mark.parametrize('definition', [None, '', 42])
+def test_measured_receipt_requires_named_coastal_definition(tmp_path, definition):
+    d = receipt()
+    d['tracer_coastal_definition'] = definition
+    with pytest.raises(ValueError, match='coastal definition'):
+        R.summarize(write(tmp_path, d))
+
+
+def test_paired_differences_are_signed_and_printed(tmp_path, capsys):
+    before = write(tmp_path, receipt())
+    baseline = R.summarize(before)
+    d = receipt()
+    for i, row in enumerate(d['per_date']):
+        for f in ('T', 'S'):
+            for region in R.REGIONS:
+                for metric in R.METRICS:
+                    row['tracer_errors_daily'][f][region][metric] = [v + i + 1
+                        for v in row['tracer_errors_daily'][f][region][metric]]
+        row['energy_loss'] += i + 1
+        row['deterministic_loss'] += i + 1
+        row['deterministic_daily'] = [row['deterministic_loss']] * 2
+    d['energy_mean'] = 3.5
+    after = tmp_path / 'after.json'
+    after.write_text(json.dumps(d))
+    paired = R.paired_difference(baseline, R.summarize(after))
+    assert [r['energy'] for r in paired['per_date']] == [1., 2.]
+    assert [r['deterministic'] for r in paired['per_date']] == [1., 2.]
+    for i, row in enumerate(paired['per_date']):
+        for f in ('T', 'S'):
+            for region in R.REGIONS:
+                for metric in R.METRICS:
+                    assert row['tracers'][f][region][metric] == dict(daily_mean=i+1., last_day=i+1.)
+    R.main([str(before), str(after), '--metric', 'rmse', '--json-out', str(tmp_path / 'paired.json')])
+    output = capsys.readouterr().out
+    assert 'mean of per-date RMS, not period RMS' in output
+    assert 'Paired differences: candidate minus' in output
+    assert '2018-01-05 | 1 | 1 | 1 | 1' in output
+    assert '2020-12-29 | 2 | 2 | 2 | 2' in output
+    assert json.loads((tmp_path / 'paired.json').read_text())[1]['paired_difference'] == paired
+
+
+@pytest.mark.parametrize('bad', ['definition', 'weight', 'dates', 'window', 'missing_tracers'])
+def test_pairing_refuses_incompatible_receipts(tmp_path, bad):
+    d = receipt()
+    baseline = R.summarize(write(tmp_path, d))
+    if bad == 'definition': d['tracer_coastal_definition'] = 'beside_closed_face_v0'
+    if bad == 'weight': d['per_date'][1]['tracer_errors_daily']['S']['coastal_surface']['weight'][0] += 1.
+    if bad == 'dates':
+        d['per_date'].reverse()
+        d['protocol']['dates'].reverse()
+    if bad == 'window':
+        d['protocol']['deterministic_days'] = 1
+        for row in d['per_date']:
+            row['deterministic_daily'].pop()
+            for f in ('T', 'S'):
+                for region in R.REGIONS:
+                    for metric in (*R.METRICS, 'weight'):
+                        row['tracer_errors_daily'][f][region][metric].pop()
+    if bad == 'missing_tracers': del d['per_date'][1]['tracer_errors_daily']
+    candidate = R.summarize(write(tmp_path, d))
+    with pytest.raises(ValueError, match='paired'):
+        R.paired_difference(baseline, candidate)
+
+
+def test_paired_historical_empty_and_partial_receipts(tmp_path):
+    d = receipt()
+    for row in d['per_date']:
+        for f in ('T', 'S'):
+            raw = row['tracer_errors_daily'][f]['coastal_volume']
+            raw['weight'] = [0., 0.]
+            for k in R.METRICS: raw[k] = [float('nan')] * 2
+    report = R.summarize(write(tmp_path, d))
+    delta = R.paired_difference(report, report)
+    assert delta['per_date'][0]['tracers']['T']['coastal_volume']['rmse']['last_day'] is None
+    for row in d['per_date']: del row['tracer_errors_daily']
+    del d['tracer_coastal_definition']
+    report = R.summarize(write(tmp_path, d))
+    assert R.paired_difference(report, report)['per_date'][0]['tracers'] is None
+    d['status'] = 'UNMEASURED'
+    d['per_date'][1] = dict(date=R.SEAM, status='UNMEASURED')
+    partial = R.summarize(write(tmp_path, d))
+    assert R.paired_difference(report, partial)['per_date'][1]['status'] == 'UNMEASURED'
