@@ -85,14 +85,15 @@ forcing:
   burned_area_file: /work/bb1596/b381103/diffESM/data/gcb2026/burned_area/burned_area_2deg_1700_2025.nc   # GFED5 and BB4CMIP7
   burned_area_year: 1700
 surfdata:
-  # Yearly plant cover 1700-2024, equal to legoesm_surfdata_c260716.nc in 2000 (scripts/data/build_luh2_surfdata.py)
-  path: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/surfdata_luh3_1700_2024.nc
-  land_cover_dataset: luh3        # until LUH2-GCB2026 is public
+  # Yearly plant cover 1700-2025, equal to legoesm_surfdata_c260716.nc in 2000 (scripts/data/build_luh2_surfdata.py),
+  # from the land use that the budget's models get: LUH2-GCB2026 v1.1, https://zenodo.org/records/21307170
+  path: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/surfdata_luh2gcb2026_1700_2025.nc
+  land_cover_dataset: luh2
   cover_year: 1700
 land_use_change:
   scheme: clearing                # clears nothing at a fixed cover; its restarts are what runs with land-use change continue from
   # Wood harvest, shifting cultivation and crop harvest of the year of the plant cover (user 2026-12-29)
-  harvest_file: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/wood_harvest_luh3_2deg_1700_2025.nc
+  harvest_file: /work/bb1596/b381103/diffESM/data/gcb2026/land_use/wood_harvest_luh2gcb2026_2deg_1700_2025.nc
 time:
   dt: 3600.0                      # 1 h
   n_steps: 43800                  # one 5-year segment hourly (5 * 8760, noleap)

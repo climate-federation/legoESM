@@ -14,10 +14,9 @@ A year holds what leads from its plant cover to that of the next.  The years aft
 
 Usage::
 
-    L=/pool/data/INPUT4MIP/data/input4MIPs/CMIP7/CMIP/UofMD/UofMD-landState-3-1-1/land
-    python scripts/data/build_land_use_harvest.py --transitions $L/yr/multiple-transitions/gn/*/*.nc \\
-        --management $L/yr/multiple-management/gn/*/*.nc --states $L/yr/multiple-states/gn/*/*.nc \\
-        --static $L/fx/multiple-static/gn/*/*.nc --out wood_harvest_luh3_2deg_1700_2025.nc
+    python scripts/data/build_land_use_harvest.py --transitions transitions_LUH2_GCB2026.nc \\
+        --management management_LUH2_GCB2026.nc --states states_LUH2_GCB2026.nc \\
+        --static staticData_quarterdeg.nc --out wood_harvest_luh2gcb2026_2deg_1700_2025.nc
 """
 from __future__ import annotations
 
