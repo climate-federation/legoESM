@@ -1296,6 +1296,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   ke_gradient_scheme=None, partial_cell=False,
                   nemo_een_coriolis=False,
                   vertical_momentum_scheme=None,
+                  zad_bottom_face_mask=None,
                   lateral_side_bc=None, barotropic_coriolis=None,
                   lateral_viscosity_mask_levels=None, lateral_shlat=None,
                   adaptive_implicit_vertadv=None, bathy_smoothing_passes=0,
@@ -1421,6 +1422,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("A_h_eq_sigma_deg", A_h_eq_sigma_deg),
                               ("ke_gradient_scheme", ke_gradient_scheme),
                               ("vertical_momentum_scheme", vertical_momentum_scheme),
+                              ("zad_bottom_face_mask", zad_bottom_face_mask),
                               ("lateral_side_bc", lateral_side_bc),
                               ("lateral_viscosity_mask_levels", lateral_viscosity_mask_levels),
                               ("lateral_shlat", lateral_shlat),
@@ -6911,6 +6913,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "with --adaptive-implicit-vertadv it is the explicit part of "
                         "the Courant split, as ln_zad_Aimp). Default (None) keeps the "
                         "1st-order upwind of the baroclinic perturbation.")
+    p.add_argument("--zad-bottom-face-mask", type=str, default=None,
+                   choices=["min_rule", "nemo_faithful"],
+                   help="Tripole with --vertical-momentum-scheme nemo_advective: vertical "
+                        "flow at a velocity face that ends on a step of the sea floor. "
+                        "'nemo_faithful' keeps the flow of the deeper neighbour, as NEMO "
+                        "dynzad; 'min_rule' sets it to zero, which takes kinetic energy "
+                        "out at the steps. Default None keeps the model default (min_rule).")
     p.add_argument("--dm2dc-hold-s", type=float, default=None,
                    help="With --dm2dc: average the diurnal shortwave over blocks of "
                         "this many seconds aligned at 00 UTC and hold it (NEMO "
@@ -8365,6 +8374,14 @@ def main() -> int:
                          "on fesom for nemo_advective only "
                          f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}); "
                          "it would be silently ignored.")
+    if args.zad_bottom_face_mask is not None and not (
+            args.grid == "tripole" and args.vertical_momentum_scheme == "nemo_advective"
+            and args.momentum_advection in (None, "vector_invariant")):
+        raise SystemExit("--zad-bottom-face-mask needs --grid tripole with "
+                         "--vertical-momentum-scheme nemo_advective and no WENO "
+                         "--momentum-advection "
+                         f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}, "
+                         f"{args.momentum_advection!r}); it would be silently ignored.")
     if args.dm2dc_hold_s is not None:
         _h = float(args.dm2dc_hold_s)
         if (not args.dm2dc or _h <= 0 or 86400.0 % _h != 0.0
@@ -9021,6 +9038,7 @@ def main() -> int:
             ke_gradient_scheme=args.ke_gradient_scheme,
             nemo_een_coriolis=args.nemo_een_coriolis,
             vertical_momentum_scheme=args.vertical_momentum_scheme,
+            zad_bottom_face_mask=args.zad_bottom_face_mask,
             lateral_side_bc=args.lateral_side_bc,
             lateral_viscosity_mask_levels=args.lateral_viscosity_mask_levels,
             lateral_shlat=args.lateral_shlat,
