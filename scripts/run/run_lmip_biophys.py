@@ -900,7 +900,14 @@ def run(args) -> int:
     _BYTES_PER_ELEM = 8                           # float64
     _STEPS_PER_YEAR_MAX = int(365.0 * 86400.0 / max(float(args.dt), 1.0))
     peak_year_steps = min(int(args.n_steps), _STEPS_PER_YEAR_MAX)
-    share = -(-ncol // jax.process_count())       # a process stages the weather of its own columns only
+    n_devices = int(getattr(args, "n_devices", 1))
+    if n_devices < 1:
+        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
+
+    def share_of(columns):
+        """Columns that each process steps, and stages the weather of: an equal share for each of its devices."""
+        return -(-columns // (jax.process_count() * n_devices)) * n_devices
+    share = share_of(ncol)
     est_bytes = peak_year_steps * share * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
     est_gib = est_bytes / (1024 ** 3)
     _FORCING_BUDGET_GIB = 24.0
@@ -1193,16 +1200,13 @@ def run(args) -> int:
     # Columns do not see each other, so ocean stays out: half of the columns, and of the forcing on the device,
     # at 2 degrees.  Tapes are blank there, and the restart file keeps the state this run started from.  The
     # last land column of a process, repeated, fills its shares.
-    n_devices = int(getattr(args, "n_devices", 1))
-    if n_devices < 1:
-        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
     rank, ranks = jax.process_index(), jax.process_count()
     n_all = int(land.sum())
     if n_all < ranks:
         raise SystemExit(f"{n_all} columns have more land than land_frac_min={args.land_frac_min}: fewer than processes ({ranks})")
     stepped = np.flatnonzero(land)[rank::ranks]
     n_land = stepped.size
-    ncol_step = -(-n_all // (ranks * n_devices)) * n_devices
+    ncol_step = share_of(n_all)
     stepped = np.append(stepped, np.full(ncol_step - n_land, stepped[-1]))
 
     def everyone(a, axis=0):

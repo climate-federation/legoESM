@@ -313,9 +313,11 @@ def test_oversize_forcing_estimate_fails_fast(tmp_path, monkeypatch):
     def next_step(*_):
         raise Passed
     monkeypatch.setattr(mod, "build_land_model", next_step)
-    monkeypatch.setattr(mod.jax, "process_count", lambda: 32)   # each stages its own columns: 17 GiB
-    with pytest.raises(Passed):
-        _run_config(mod, cfg_path, out)
+    monkeypatch.setattr(mod.jax, "process_count", lambda: 23)
+    argv = ["--config", str(cfg_path), "--output-dir", str(out)]
+    with pytest.raises(Passed):                               # 23 processes stage 705 columns each: 23 GiB
+        mod.main(argv)
+    assert mod.main([*argv, "--n-devices", "64"]) == 2        # filled up to 768, 12 for each device: 25 GiB
 
 
 def test_missing_forcing_year_fails_fast_not_synthetic(tmp_path):
