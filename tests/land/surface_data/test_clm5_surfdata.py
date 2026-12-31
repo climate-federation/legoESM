@@ -124,6 +124,22 @@ def test_clm5_reader_pft_axis_matches_surface_params():
     assert list(d["pft_names"]) == list(CLM5_PFT_NAMES)
 
 
+def test_the_64_crops_of_a_78_pft_file_become_rainfed_and_irrigated():
+    """The same land with 64 crops (rainfed and irrigated in turn) and 79 vegetation types gives what the file with 16 types gives."""
+    few = _synthetic_clm()
+    few["PCT_CFT"][:, 0, 0] = [70.0, 30.0]
+    split = np.random.default_rng(0).dirichlet(np.ones(32), (2, *few["PCT_CFT"].shape[1:])).transpose(3, 0, 1, 2)      # (crop, watered, lat, lon)
+    crops = (split * few["PCT_CFT"].values).reshape(64, *few["PCT_CFT"].shape[1:])
+    veg = {k: np.concatenate([few[k].values, np.full((12, 62, *few[k].shape[2:]), 9.0)], axis=1)
+           for k in ("MONTHLY_LAI", "MONTHLY_SAI", "MONTHLY_HEIGHT_TOP", "MONTHLY_HEIGHT_BOT")}
+    many = few.drop_vars(["PCT_CFT", *veg]).assign(
+        PCT_CFT=(("crop", *few["PCT_CFT"].dims[1:]), crops), **{k: (("time", "type", *few[k].dims[2:]), v) for k, v in veg.items()})
+    a, b = read_clm5_cover_veg(dataset=few), read_clm5_cover_veg(dataset=many)
+    np.testing.assert_allclose(b["pft_frac"][15:, 0, 0], [14.0, 6.0])                    # of 20 % crops
+    for k in ("pft_frac", "monthly_lai", "monthly_sai", "monthly_height_top", "monthly_height_bot"):
+        np.testing.assert_allclose(b[k], a[k], rtol=1e-12, err_msg=k)
+
+
 def test_reconstruct_clm5_pft_frac_crop_split():
     """The shared landunit→17-PFT reconstruction (used by BOTH the surfdata reader
     and the coupled-AMIP LAI loader) splits crop cover across cft (crop_c3/crop_c4)

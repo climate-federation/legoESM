@@ -103,13 +103,16 @@ U_MIN = 1.0
 _SEC_PER_DAY = 86400.0
 
 
-def make_grid(grid_type: str, resolution: int):
+def make_grid(grid_type: str, resolution: int, lon_start: float = 0.0):
     """Model grid with the ModelDriver/run_amip ``--resolution N`` convention
     (latlon -> N x 2N; cubed_sphere -> CN; gaussian -> TN).  Mirrors
     ``run_lmip_smoke.make_grid`` (kept separate so that smoke driver is untouched).
+    ``lon_start``: degrees east of the first cell centre of a latlon grid.
     """
     from legoesm.driver.config import normalize_grid_type
     gt = normalize_grid_type(grid_type)
+    if lon_start and gt != "latlon":
+        raise ValueError(f"lon_start is for a latlon grid, not {grid_type!r}")
     if gt == "cubed_sphere":
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         return create_cubed_sphere(resolution)
@@ -117,8 +120,10 @@ def make_grid(grid_type: str, resolution: int):
         from legoesm.grids.gaussian import create_gaussian_grid
         return create_gaussian_grid(resolution)
     if gt == "latlon":
-        from legoesm.grids.latlon import create_latlon_grid
-        return create_latlon_grid(resolution)
+        from legoesm.grids.latlon import build_uniform_latlon_grid_from_axes, create_latlon_grid
+        grid = create_latlon_grid(resolution)
+        return grid if not lon_start else build_uniform_latlon_grid_from_axes(
+            grid.lat, grid.lon + np.deg2rad(lon_start), grid.dlat, grid.dlon)._replace(global_poles=True)
     if gt == "mpas":                                  # voronoi / icosahedral
         from legoesm.grids.voronoi import create_voronoi_mesh
         return create_voronoi_mesh(resolution)       # N = SCVT subdivision level
@@ -155,6 +160,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         multicontroller=bool(getattr(cli_args, "multicontroller", False)),
         grid_type=cfg.grid["type"],
         resolution=int(cfg.grid["resolution"]),
+        lon_start=float(cfg.grid["lon_start"]),
         land_mode=cfg.physics["land_mode"],
         surface_scheme=cfg.physics["surface_scheme"],
         bulk=cfg.physics["bulk_scheme"],
@@ -869,7 +875,7 @@ def run(args) -> int:
     if args.multicontroller and not jax.distributed.is_initialized():
         raise SystemExit("--multicontroller is for this script started by srun; other code that calls main() has to start jax.distributed itself")
     out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
-    grid = make_grid(args.grid_type, args.resolution)
+    grid = make_grid(args.grid_type, args.resolution, args.lon_start)
     lat_rad, lon_rad = grid_latlon_rad(grid)
     ncol = lat_rad.shape[0]
 

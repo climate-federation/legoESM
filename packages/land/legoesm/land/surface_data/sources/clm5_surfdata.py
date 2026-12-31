@@ -39,6 +39,9 @@ from typing import NamedTuple
 import numpy as np
 
 
+_N_CFT_78PFTS = 64                       # crops of the 78-PFT files, rainfed and irrigated in turn
+
+
 class CLM5SurfdataConfig(NamedTuple):
     """Variable names for a CLM5 surfdata NetCDF (defaults match c250612 files)."""
 
@@ -99,7 +102,9 @@ def reconstruct_clm5_pft_frac(natveg, crop, nat_pft, cft):
     ----------
     natveg, crop : (lat, lon) — gridcell natural-veg / crop cover [percent].
     nat_pft : (15, lat, lon) — natural-PFT split within natveg [percent].
-    cft : (2, lat, lon) — crop-functional-type split within crop [percent].
+    cft : (2, lat, lon) — crop-functional-type split within crop [percent].  Files with
+        78 plant types have 64 crops, each rainfed and irrigated in turn; they are
+        merged into the two crops of the files with 16: rainfed, irrigated.
 
     Returns
     -------
@@ -114,6 +119,8 @@ def reconstruct_clm5_pft_frac(natveg, crop, nat_pft, cft):
     crop = np.asarray(crop, dtype=np.float64)
     nat_pft = np.asarray(nat_pft, dtype=np.float64)
     cft = np.asarray(cft, dtype=np.float64)
+    if cft.shape[0] == _N_CFT_78PFTS:
+        cft = np.stack([cft[0::2].sum(axis=0), cft[1::2].sum(axis=0)])
     # Landunit axes must be EXACTLY 15 natural + 2 crop in CLM5 order; a reordered or
     # merged source (e.g. natpft=16, cft=1) would still sum to 17 but silently
     # mis-align the concatenated per-PFT rows.  Guard the axis lengths + spatial shapes.
@@ -184,9 +191,10 @@ def read_clm5_cover_veg(
         # Tripwire: gated cover must be bounded by 100*landfrac (fires if gating regresses).
         assert_cover_within_landfrac(f_land, f_lake, f_glacier, landfrac)
 
-        # Monthly veg already on lsmpft=17 (time, lsmpft, lat, lon). Physical per-PFT
-        # values (LAI/SAI/height) -- NOT fractions, so NOT gated by landfrac.
-        veg = {k: arr(v) for k, v in (
+        # Monthly veg (time, lsmpft, lat, lon) on lsmpft=17, or on 79 types, the first 17
+        # of which are the same. Physical per-PFT values (LAI/SAI/height) -- NOT
+        # fractions, so NOT gated by landfrac.
+        veg = {k: np.asarray(ds[v][:, :len(CLM5_PFT_NAMES)].values, dtype=np.float64) for k, v in (
             ("monthly_lai", config.lai_var), ("monthly_sai", config.sai_var),
             ("monthly_height_top", config.htop_var), ("monthly_height_bot", config.hbot_var),
         )}
