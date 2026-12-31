@@ -156,6 +156,8 @@ def _check_relaxation():
     state = state._replace(H_bathy=state.H_bathy.replace(data=jnp.asarray(depth)))
     model = SimpleNamespace(z_coord=z_coord, config=SimpleNamespace(rho_0=1025.0))
     gamma = compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)
+    # the small grid keeps its metric in 32 bit, whose sum is good to 2e-7 only
+    grid = SimpleNamespace(area=jnp.asarray(grid.area, jnp.float64))
     by_level = 1.0 + jnp.arange(_NLEV)          # a cell below the floor would count
     refs = {"sponge_gamma_2d": jnp.asarray(gamma),
             "sponge_T_ref_3d": state.T.data + by_level,
