@@ -2985,8 +2985,6 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             if _v is not None:
                 _ice_kw[_field] = int(_v) if _field == "N_evp" else float(_v)
         state["ice_config"] = SeaIceConfig(**_ice_kw)
-        # top-cell thickness for the lead heat budget (nemo_qlead)
-        state["ice_dz_top_m"] = float(np.asarray(z_coord.dz_ref)[0])
         # Ice state lives on the full ocean-surface 2-D grid: lat_2d/lon_2d are
         # broadcast factors ((n_lat,1) x (1,n_lon) for lat-lon; (nCells,) for
         # MPAS), so the surface shape is their broadcast — matching SST
@@ -3852,7 +3850,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     # forces enable_freeze_cap=False when ice is on (no double-capping).
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
-    ice_dz_top_m = jra55_state.get("ice_dz_top_m")
+    # top-cell thickness for the lead heat budget (nemo_qlead)
+    ice_dz_top_m = (float(np.asarray(model.z_coord.dz_ref)[0])
+                    if enable_sea_ice else None)
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -4209,7 +4209,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     # Prognostic slab sea ice (opt-in) — see _build_jra55_block_fn.
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
-    ice_dz_top_m = jra55_state.get("ice_dz_top_m")
+    # top-cell thickness for the lead heat budget (nemo_qlead)
+    ice_dz_top_m = (float(np.asarray(model.z_coord.dz_ref)[0])
+                    if enable_sea_ice else None)
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
