@@ -147,6 +147,28 @@ def test_biophys_driver_synthetic_smoke(tmp_path):
         assert ds[v].attrs.get("long_name"), f"{v} missing long_name"
 
 
+def test_the_grid_begins_at_lon_start(tmp_path):
+    """The columns begin there, take the map's land there and are written there; other grids know no such start."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["f_land"][:, :, :3] = 0.0                                              # none from 0 to 45 degrees east: the first cell
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=["grid.lon_start=22.5"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        np.testing.assert_allclose(ds.lon, 22.5 + 45.0 * np.arange(8), rtol=1e-6)
+        assert ds.land_fraction[:, 0].max() == 0 and ds.land_fraction[:, 1:].min() > 0
+        assert np.isnan(ds.T_sfc[:, :, 0]).all() and np.isfinite(ds.T_sfc[:, :, 1:]).all()
+    state = max((tmp_path / "out").glob("restart_*.npz"))
+    with pytest.raises(SystemExit, match="begins at 22.5 degrees east, this run's at 0.0"):
+        _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "other", restart_from=str(state))
+    shifted, plain = mod.make_grid("latlon", 4, 22.5), mod.make_grid("latlon", 4)
+    np.testing.assert_allclose(shifted.area, plain.area, rtol=1e-6)
+    with pytest.raises(ValueError, match="lon_start"):
+        mod.make_grid("gaussian", 4, 22.5)
+
+
 def test_canopy_run_tapes_gpp_and_et(tmp_path):
     """A two-leaf-canopy run tapes GPP [gC/m2/day] and ET [mm/day]: GPP is finite,
     never negative (gross uptake), and positive where the lit canopy photosynthesises;

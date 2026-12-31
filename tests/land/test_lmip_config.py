@@ -29,6 +29,16 @@ def test_minimal_config_validates():
     assert cfg.land_frac_min == 0.0                        # default: any surfdata land (no arbitrary cutoff)
 
 
+def test_the_first_longitude_lies_in_the_first_cell_of_a_latlon_grid():
+    assert validate_config(_minimal()).grid["lon_start"] == 0.0                    # default applied
+    size = _minimal()["grid"]
+    half = {**size, "resolution": 360, "lon_start": 0.25}
+    assert validate_config({**_minimal(), "grid": half}).grid["lon_start"] == 0.25
+    for bad in ({**half, "lon_start": 0.5}, {**half, "lon_start": -0.25}, {**half, "lon_start": float("nan")}, {**half, "type": "gaussian"}):
+        with pytest.raises(ValueError, match="lon_start"):
+            validate_config({**_minimal(), "grid": bad})
+
+
 def test_land_south_of_a_latitude_can_be_left_out():
     assert validate_config(_minimal()).land_lat_min == -90.0                       # default applied: no land is left out
     assert validate_config({**_minimal(), "land_lat_min": -60}).land_lat_min == -60.0

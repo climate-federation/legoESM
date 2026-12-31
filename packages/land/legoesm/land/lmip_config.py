@@ -5,6 +5,8 @@ An experiment is fully described by a YAML file with this schema::
     grid:
       type: latlon | gaussian | cubed_sphere
       resolution: int
+      lon_start: float                 # degrees east of the first cell centre of a latlon grid (default 0;
+                                       # 0.25 puts a 0.5-degree grid on that of CRU-JRA, ERA5 and LUH2)
 
     physics:
       land_mode: multilayer | slab
@@ -186,6 +188,10 @@ def validate_config(data: dict) -> LMIPConfig:
     grid = data["grid"]
     if grid["type"] not in _GRID_TYPES:
         raise ValueError(f"grid.type={grid['type']!r} not in {_GRID_TYPES}")
+    grid = {"lon_start": 0.0, **grid}
+    spacing = 180.0 / int(grid["resolution"])
+    if grid["lon_start"] and not (grid["type"] == "latlon" and 0.0 < grid["lon_start"] < spacing):
+        raise ValueError(f"grid.lon_start={grid['lon_start']} must be from 0 to below the {spacing} degrees of a cell, and the grid latlon")
 
     req("physics", ("land_mode", "surface_scheme", "bulk_scheme"))
     physics = data["physics"]

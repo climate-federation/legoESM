@@ -167,7 +167,7 @@ def plant_cover(root, run):
     base = yaml.safe_load((Path(root) / "spinup.yaml").read_text())
     config = validate_config(configuration(run, FIRST_OWN_YEAR, FIRST_OWN_YEAR, "", base, yaml.safe_load(TAPES.read_text())))
     args = driver.args_from_config(config, argparse.Namespace(output_dir="", restart_from=""))
-    gsd = driver.build_land_model(args, driver.make_grid(args.grid_type, args.resolution))[2]
+    gsd = driver.build_land_model(args, driver.make_grid(args.grid_type, args.resolution, args.lon_start))[2]
     return lambda year: np.asarray(cover_fracs(gsd, driver.cover_year_of(args, year)))
 
 

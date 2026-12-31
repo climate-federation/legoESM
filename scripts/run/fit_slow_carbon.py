@@ -241,7 +241,7 @@ def main(argv=None):
     args = args_from_config(load_config(a.run_config), argparse.Namespace(output_dir='', restart_from=''))
     if args.cover_year is not None or Path(args.carbon_parameters or '').resolve() != a.fitted.resolve():
         raise ValueError(f'{a.run_config}: needs yearly plant cover and the parameters of {a.fitted}')
-    grid = make_grid(args.grid_type, args.resolution)
+    grid = make_grid(args.grid_type, args.resolution, args.lon_start)
     _, _, gsd, *_ = build_land_model(args, grid)
 
     known = [int(f.name.split('.')[-2]) for f in a.years]

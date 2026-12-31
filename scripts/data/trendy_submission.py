@@ -119,10 +119,11 @@ class _Files:
 
 def cover_of_runs(config, lat):
     """``year -> (type, lat, lon)`` shares of the land under every plant type, on the grid of the runs."""
-    from legoesm.grids.latlon import create_latlon_grid
     from legoesm.land.boundary_data import cover_fracs
     from legoesm.land.global_surface_data import get_surfdata_preset, load_global_surface_data
-    data = load_global_surface_data(get_surfdata_preset("legoesm_surfdata")._replace(surf_path=config["surfdata"]["path"]), create_latlon_grid(len(lat)))
+    from scripts.run.run_lmip_biophys import make_grid
+    grid = make_grid("latlon", len(lat), config.get("grid", {}).get("lon_start", 0.0))
+    data = load_global_surface_data(get_surfdata_preset("legoesm_surfdata")._replace(surf_path=config["surfdata"]["path"]), grid)
     return lambda year: np.asarray(cover_fracs(data, year)).reshape(len(lat), -1, data.pft_frac.shape[-1]).transpose(2, 0, 1)
 
 
