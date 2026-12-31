@@ -294,6 +294,7 @@ def test_rock_stays_dry_under_plants_even_if_the_water_step_does_not_settle():
         s, drawn = tpt._start(cfg, T), 0.0
         for f in weather:
             new, _, _, so = step(s, f)
+            assert T > 273.0 or not so.soil_unconverged.any()                 # frozen: settled steps
             np.testing.assert_allclose(new.theta_soil[rock], s.theta_soil[rock], rtol=1e-12, err_msg=f"{T} K")
             drawn, s = drawn + jnp.abs(so.LE_canopy).sum(), new
         assert (drawn > 1.0 or T < 273.0) and (s.theta_soil[~rock] > 0.05).all()
