@@ -102,7 +102,7 @@ def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
     new, fw, sf = omip_sea_ice_surface_forcing(
         ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean),
         open_ocean_sf=OceanSurfaceForcing(sw_down=z, q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
-        open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z), dt=DT)
+        open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT)
     ice, cover = _solid(new, cfg), np.asarray(new.concentration.data)
     cover = cover.sum(-1) if cover.ndim > len(SHAPE) else cover
     assert np.all(ice > 0.1)
