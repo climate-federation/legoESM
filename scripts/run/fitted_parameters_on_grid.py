@@ -54,6 +54,14 @@ class Fit(NamedTuple):
     stamp: np.ndarray
 
 
+def places_of(args, grid, gsd, is_plant):
+    """The :class:`Places` of a run: the land of its map, none south of ``land_lat_min``."""
+    lat, lon = grid_latlon_rad(grid)
+    pft = dominant_pft_index(gsd)
+    land = (np.asarray(gsd.f_land)[0] > args.land_frac_min) & (np.rad2deg(np.asarray(lat)) >= args.land_lat_min)
+    return Places(lat, lon, pft, gsd.pft_frac.shape[-1], land, land & (np.asarray(is_plant)[pft] > 0))
+
+
 def standardised(numbers, of_fit):
     """Climate (place, number) on the scale of the fit's vegetated places ``of_fit``, held to their range; NaN where it is not finite."""
     held = np.where(np.isfinite(numbers), np.clip(numbers, of_fit.min(0), of_fit.max(0)), np.nan)
@@ -123,13 +131,9 @@ def main(argv=None):
     fits = [stored_fit(f, ex, own) for f in a.fits]
     turnover = None if a.second is None else stored_turnover(a.second, ex)
 
-    lmip = load_config(a.run_config)
-    args = args_from_config(lmip, argparse.Namespace(output_dir='', restart_from=''))
+    args = args_from_config(load_config(a.run_config), argparse.Namespace(output_dir='', restart_from=''))
     grid = make_grid(args.grid_type, args.resolution, args.lon_start)
-    _, _, gsd, *_ = build_land_model(args, grid)
-    lat, lon = grid_latlon_rad(grid)
-    pft, land = dominant_pft_index(gsd), np.asarray(gsd.f_land)[0] > lmip.land_frac_min
-    places = Places(lat, lon, pft, gsd.pft_frac.shape[-1], land, land & (np.asarray(ex.canopy.lut_isveg)[pft] > 0))
+    places = places_of(args, grid, build_land_model(args, grid)[2], ex.canopy.lut_isveg)
     first = None
     if a.second is not None:
         history = load_global_surface_data(get_surfdata_preset('legoesm_surfdata')._replace(surf_path=str(a.plants_since_1700)), grid)

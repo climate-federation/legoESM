@@ -66,6 +66,17 @@ def test_new_places_get_the_mean_answer_of_the_networks(tmp_path):
         G.write(tmp_path / 'none.npz', new, np.where(np.arange(50)[:, None] == land[0], np.nan, climate), fits)
 
 
+def test_land_that_the_run_leaves_out_gets_no_parameters():
+    cover = np.zeros((1, 32, N_TYPE))
+    cover[0, np.arange(32), np.tile([0, 4], 16)] = 1.                                            # bare ground and trees in turn
+    gsd = SimpleNamespace(f_land=np.where(np.arange(32) == 9, 0., 1.)[None], pft_frac=cover)
+    for south, first in ((-90., 0), (-60., 8)):                                                  # the southern row lies at 67.5 S
+        p = G.places_of(SimpleNamespace(land_frac_min=0., land_lat_min=south), G.make_grid('latlon', 4), gsd, np.arange(N_TYPE) > 0)
+        want = np.setdiff1d(np.arange(first, 32), [9])
+        np.testing.assert_array_equal(np.flatnonzero(p.land), want)
+        np.testing.assert_array_equal(np.flatnonzero(p.vegetated), want[want % 2 == 1])
+
+
 def test_a_climate_beyond_the_range_of_the_fit_counts_as_its_edge():
     of_fit = np.random.default_rng(0).uniform(-3., 9., (40, 6))
     inside = G.standardised(of_fit, of_fit)
