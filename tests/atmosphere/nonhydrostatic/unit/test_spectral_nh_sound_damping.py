@@ -100,10 +100,12 @@ def test_the_filter_pushes_the_wind_like_a_pressure():
     assert float(jnp.abs(dw[..., (0, -1)]).max()) == 0.0
 
 
-def _shortest_vertical_wave(damping, courant, n=40):
+def _shortest_vertical_wave(damping, courant, n=40, *, transport=None):
     """w changing sign from level to level: log of the wave's size after each of
     ``n`` substeps of ``courant * dz / c_s``."""
     core, cfg = _rest(sound_damping=damping)
+    if transport is not None:
+        cfg = cfg._replace(theta_vertical_transport=transport)
     hc = core.hc
     dz, c = float(hc.dz[0]), float(reference_sound_speed(hc).mean())
     nlev = hc.n_levels
