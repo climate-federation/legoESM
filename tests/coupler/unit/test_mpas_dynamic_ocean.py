@@ -133,6 +133,13 @@ class TestMPASDynamicOcean(unittest.TestCase):
         self.assertAlmostEqual(float(drv._ocean_received_ranklocal) / dt,
                                constants.rho_ocean * np.sum((area * rise)[own]) / dt, delta=tol)
 
+    def test_several_processes_are_refused(self):
+        """Without the global mean nothing else stops the ocean, which gets no halo exchange."""
+        from unittest import mock
+        with mock.patch("legoesm.parallel.reductions.mpi_world_size", return_value=2):
+            with self.assertRaisesRegex(NotImplementedError, "one process only"):
+                _build_mpas_driver()
+
     def test_cold_start_ic_finite_and_all_ocean(self):
         drv, mesh = _build_mpas_driver()
         st = drv._ocean_state

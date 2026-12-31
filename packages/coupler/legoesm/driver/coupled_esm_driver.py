@@ -1173,6 +1173,12 @@ class CoupledESMDriver:
         cfg = self.coupled_cfg
         if cfg.ocean_dt_s <= 0.0:
             raise ValueError(f"ocean_dt_s must be > 0, got {cfg.ocean_dt_s!r}")
+        from legoesm.parallel.reductions import is_multi_process, mpi_world_size
+        if is_multi_process() or mpi_world_size() > 1 or jax.process_count() > 1:
+            raise NotImplementedError(
+                "The coupled 3-D MPAS ocean runs on one process only: the driver steps it "
+                "without exchanging the halos, so several ranks would compute with stale "
+                "cells at the edges of their parts.")
         # Co-located: the ocean mesh IS the atmosphere's Voronoi mesh (identity
         # remap) — reuse it; never rebuild at a mismatched resolution.
         mesh = self._ocean_grid
