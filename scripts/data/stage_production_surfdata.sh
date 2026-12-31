@@ -51,7 +51,7 @@ TMP="$(mktemp -d "$DIR/hwsd2/build.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 "$PY" -m zipfile -e "$DIR/hwsd2/HWSD2_RASTER.zip" "$TMP"
 JAX_PLATFORMS=cpu "$PY" "$REPO/scripts/data/build_legoesm_surfdata.py" --hwsd-bil "$TMP/HWSD2.bil" \
-    --hwsd-attr "$DIR/hwsd2/HWSD2.sqlite" --intermediate "$TMP/soil.nc" \
+    --hwsd-attr "$DIR/hwsd2/HWSD2.sqlite" --intermediate "$TMP/soil.nc" --rows-per-chunk 1 \
     --add-organic-to "$DIR/legoesm_surfdata_c260716.nc" --out "$TMP/out.nc"
 mv "$TMP/out.nc" "$OUT"
 echo "made: $OUT"
