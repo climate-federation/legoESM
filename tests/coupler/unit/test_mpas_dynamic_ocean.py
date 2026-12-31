@@ -4,7 +4,7 @@ Exercises the driver-side wiring in isolation (no full atm/land/ice spin-up),
 mirroring ``test_tripole_dynamic_ocean`` for the MPAS path:
   * the dynamic-ocean dispatch ACCEPTS a VoronoiMesh ocean grid and builds the
     OMIP NEMO-match MPAS recipe with the two coupled overlays
-    (surface_forcing scheme='none' + normalize_freshwater=True);
+    (surface_forcing scheme='none', and it keeps the water it receives);
   * the stratified rest cold-start IC is finite, physical, all-ocean;
   * ``_ocean_surface_KuvC`` reads back (nCells,) SST [K] + Perot-reconstructed
     surface currents (geographic east/north);
@@ -34,7 +34,7 @@ _H_MAX = 4000.0
 _T_SFC_MEAN = 293.0          # K
 
 
-def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX):
+def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX, **coupled):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.driver.coupled_config import CoupledConfig
@@ -43,6 +43,7 @@ def _build_mpas_driver(level=2, ocean_ic="rest", H_max=_H_MAX):
     cfg = CoupledConfig(
         ocean_mode="dynamic", ocean_ic=ocean_ic,
         ocean_nlev=_NLEV, ocean_H_max_m=H_max, ocean_dt_s=300.0,
+        **coupled,
     )
     drv = CoupledESMDriver.__new__(CoupledESMDriver)
     # production always builds _atm first; no-geography stub
@@ -88,7 +89,38 @@ class TestMPASDynamicOcean(unittest.TestCase):
         cfg = drv._ocean_model.config
         # The two coupled-run overlays on the proven OMIP recipe.
         self.assertEqual(cfg.physics.surface_forcing.scheme, "none")
-        self.assertTrue(cfg.normalize_freshwater)
+        self.assertFalse(cfg.normalize_freshwater)
+
+    def test_the_coupled_ocean_keeps_its_water_and_the_ledger_counts_what_it_got(self):
+        """One coupling step (two ocean steps) under rain, evaporation and rivers
+        that do not balance.  With the option named, the mean is gone and the
+        ledger says so instead of the fluxes handed over."""
+        from legoesm import constants
+        from legoesm.ocean.freshwater import FreshwaterForcing
+        from legoesm.ocean.state import OceanSurfaceForcing
+        dt = 600.0
+        for normalize in (False, True):
+            drv, mesh = _build_mpas_driver(mpas_normalize_freshwater=normalize)
+            n, area = mesh.nCells, np.asarray(mesh.areaCell)
+            z = jnp.zeros(n)
+            lat = np.asarray(mesh.latCell)
+            fw = FreshwaterForcing(precip=jnp.asarray(1e-4 * (1 + np.cos(lat))),
+                                   evap=jnp.asarray(3e-5 * np.cos(lat) ** 2),
+                                   runoff=jnp.asarray(2e-5 * (lat > 1.0)), ice_fw=z)
+            sf = OceanSurfaceForcing(q_net=z, sw_down=z, tau_x=z, tau_y=z, salt_flux=z)
+            drv._ocean_spmd_mesh = drv._sharded_ocean_step = None
+            drv._ocean_area_w = mesh.grid_area
+            drv._assemble_ocean_forcing = lambda atm: (sf, fw)
+            drv._add_water_heat = lambda sf, fw, atm: sf
+            eta0 = np.asarray(drv._ocean_state.eta.data, dtype=np.float64)
+            drv._step_ocean(None, dt)
+            got = constants.rho_ocean * np.sum(
+                area * (np.asarray(drv._ocean_state.eta.data, dtype=np.float64) - eta0)) / dt
+            handed = np.sum(area * np.asarray(fw.precip - fw.evap + fw.runoff))
+            ledger = float(drv._last_f_ocean_applied_integral_ranklocal)
+            tol = 1e-4 * handed          # the ocean state is stored in 32 bit
+            self.assertAlmostEqual(got, 0.0 if normalize else handed, delta=tol)
+            self.assertAlmostEqual(ledger, got, delta=tol)
 
     def test_cold_start_ic_finite_and_all_ocean(self):
         drv, mesh = _build_mpas_driver()

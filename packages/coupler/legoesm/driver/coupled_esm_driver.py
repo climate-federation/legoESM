@@ -343,8 +343,8 @@ class CoupledESMDriver:
         # segment-boundary area integral of W_atm[+condensate]+W_land+W_ice on
         # the atm grid [kg], stored between segments so the residual first
         # appears on the SECOND diag.  ``_last_f_ocean_applied_integral_ranklocal``
-        # is the ocean-grid freshwater-applied integral [kg/s], stashed in
-        # ``_assemble_ocean_forcing`` (dynamic ocean only).  All rank-local.
+        # is the water the ocean received [kg/s], from its volume change over the
+        # coupling step, stashed in ``_step_ocean`` (dynamic ocean only).  All rank-local.
         self._water_store_prev_integral_ranklocal = None
         self._last_f_ocean_applied_integral_ranklocal = None
 
@@ -1182,21 +1182,20 @@ class CoupledESMDriver:
                 f"grid; got {type(mesh).__name__}.")
         z_coord = create_ocean_z_star(cfg.ocean_nlev, H_max=cfg.ocean_H_max_m)
         # Proven OMIP NEMO-match MPAS dycore + coefficients (locked by
-        # tests/ocean/unit/test_recipes.py), with ONLY the two coupled-run
+        # tests/ocean/unit/test_recipes.py), with ONLY the coupled-run
         # overlays:
         #   * surface_forcing scheme='none' so the coupler's air-sea tau/q_net
         #     (assembled in _assemble_ocean_forcing) is the SOLE surface forcing,
         #     NOT the recipe's idealized prescribed-wind + restoring default;
-        #   * normalize_freshwater=True (the CORE-II net ~+0.65 Sv P-E+R input
-        #     would otherwise accumulate as a global fresh drift) — matching the
-        #     lat-lon/tripole from_flat(normalize_freshwater=True) path.
+        #   * the ocean keeps the water it receives (CoupledConfig field), as
+        #     the coupled lat-lon and tripole oceans do.
         base = nemo_match_mpas_model_config(
             NEMOMatchMPASRecipeConfig(gm_implicit_K33=cfg.mpas_gm_implicit_k33))
         config = base._replace(
             physics=base.physics._replace(
                 surface_forcing=base.physics.surface_forcing._replace(
                     scheme="none")),
-            normalize_freshwater=True,
+            normalize_freshwater=cfg.mpas_normalize_freshwater,
         )
         vmix = cfg.ocean_vertical_mixing
         if vmix == "tke":
@@ -1323,7 +1322,7 @@ class CoupledESMDriver:
             f"  Ocean: mode=dynamic (3D MPASOceanModel, voronoi), ic={cfg.ocean_ic}, "
             f"ocean_frac={_ocean_frac:.2f}, nlev={cfg.ocean_nlev}, "
             f"ocean_dt={cfg.ocean_dt_s}s, surface_forcing=none(coupled), "
-            "normalize_freshwater=True")
+            f"normalize_freshwater={config.normalize_freshwater}")
 
     def _init_coupler(self):
         """Initialize coupler, land, ice, lake surface states."""
@@ -2455,6 +2454,7 @@ class CoupledESMDriver:
         n_o = max(1, math.ceil(dt / self.coupled_cfg.ocean_dt_s))
         odt = dt / n_o
         _om = getattr(self, "_ocean_model", None)
+        eta_before = getattr(self._ocean_state, "eta", None)
         if self._sharded_ocean_step is not None and self._ocean_spmd_mesh is not None:
             from legoesm.ocean.dynamics.sharded_ocean_step import (
                 shard_forcing_latlon,
@@ -2539,6 +2539,16 @@ class CoupledESMDriver:
                 self._ocean_state = self._ocean_step(
                     self._ocean_state, odt, freshwater=fw, surface_forcing=sf,
                 )
+        # F2 water-INVENTORY residual: what the ocean RECEIVED, + into ocean, from
+        # its volume.  The fluxes handed over would hide water that the ocean model
+        # drops or adds (its wet mask, normalize_freshwater, a volume fixer).
+        _oa = getattr(self, "_ocean_area_w", None)
+        if _oa is not None and eta_before is not None:
+            from legoesm.diagnostics.water_budget import area_integral
+            _wet = getattr(self, "_ocean_land_mask", None)
+            _rise = self._ocean_state.eta.data - eta_before.data
+            self._last_f_ocean_applied_integral_ranklocal = area_integral(
+                _rise if _wet is None else _rise * _wet, _oa) * _om.config.rho_0 / dt
         # Optional WOA surface T/S restoring (coupled spin-up anchor) — applied
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
@@ -2996,33 +3006,6 @@ class CoupledESMDriver:
             precip=precip, evap=evap, runoff=river,
             ice_fw=surface_extra,
         )
-        # F2 closed water-INVENTORY residual (tripwire C, H2 class): stash the
-        # freshwater the OCEAN MODEL applies POST wet-mask as ONE rank-local
-        # integral [kg/s], +into ocean = water LEAVING the tracked atm+land+ice
-        # inventory.  Sign convention (ocean-consumer frame, +into ocean):
-        #   F_ocean_applied = INT(precip) - INT(evap) + INT(runoff_applied)
-        #                     + INT(ice_fw)
-        # precip/evap already carry the f_ocean open-water gate (0 on dry
-        # cells); runoff_applied reconstructs the ocean wet-mask gating
-        # (river*clip(owet)) exactly as the M2 runoff tripwire below (river is
-        # the a2o-remapped runoff, identity on the shared grid where owet is
-        # None).  precip/runoff/ice_fw are +into ocean; evap is +up (removed
-        # from ocean) -> enters with -evap.  Dynamic-ocean only (this assembly
-        # never runs on the storage-free slab -- _step_ocean returns at the slab
-        # branch before calling this).  RANK-LOCAL sums (diagnostics-only; a
-        # sharded run must route the SUM through global_sum_mpi).
-        _oa_fw = getattr(self, "_ocean_area_w", None)
-        if _oa_fw is not None:
-            from legoesm.diagnostics.water_budget import area_integral
-            _owet_fw = getattr(self, "_ocean_land_mask", None)
-            _runoff_applied = (river if _owet_fw is None
-                               else river * jnp.clip(_owet_fw, 0.0, 1.0))
-            self._last_f_ocean_applied_integral_ranklocal = (
-                area_integral(precip, _oa_fw)
-                - area_integral(evap, _oa_fw)
-                + area_integral(_runoff_applied, _oa_fw)
-                + area_integral(surface_extra, _oa_fw)
-            )
         # F2 (M2) runoff-conservation tripwire: the conservative a2o remap
         # preserves the river-runoff INTEGRAL; the dry->wet map then moves the
         # dry-cell share onto wet cells, so the wet-mask gating below keeps all
