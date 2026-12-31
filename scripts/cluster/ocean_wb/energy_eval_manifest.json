@@ -1,0 +1,58 @@
+{
+  "dates": [
+    "2018-01-05",
+    "2018-01-30",
+    "2018-03-02",
+    "2018-03-15",
+    "2018-05-16",
+    "2018-11-11",
+    "2018-11-16",
+    "2019-04-29",
+    "2019-05-17",
+    "2019-07-06",
+    "2019-12-16",
+    "2020-06-26",
+    "2020-07-04",
+    "2020-09-08",
+    "2020-10-03",
+    "2020-10-08",
+    "2020-12-29",
+    "2021-02-14",
+    "2021-02-15",
+    "2021-03-14",
+    "2021-04-29",
+    "2021-08-09",
+    "2021-08-19",
+    "2021-10-21",
+    "2022-01-02",
+    "2022-01-16",
+    "2022-03-02",
+    "2022-03-20",
+    "2022-04-05",
+    "2022-07-01",
+    "2022-08-18",
+    "2022-10-17"
+  ],
+  "sources": [
+    {
+      "name": "eval5a",
+      "path": "/work/bb1596/b309178/diffESM/ocean_wb/train/eval5_after_6d/eval.json",
+      "sha256": "31ed5c261624c6db9921f493935b34d147d118b16b222144ba564977efd6f095",
+      "geometry_sha256": {
+        "dz.txt": "7e013e91f134c22e12cf67dae71aacb99cd324f4be3c040d262173ead8e4b380",
+        "oras5_depth_cap.npy": "7b627652d1beadd23dd383ce73d434ef1be73f5d367713ce22a6315ac73d4669",
+        "oras5_face_walls.npz": "f9cf54c9ccbcfb521e2666376d5238b9ab53f067b8c684af3eda42b6e3aa2c89"
+      }
+    },
+    {
+      "name": "eval5b",
+      "path": "/work/bb1596/b309178/diffESM/ocean_wb/train/eval5_before_6d/eval.json",
+      "sha256": "18545426c64076359f9900a6daaa2a0176b53d5bdb6e4367f7f48a34f6aa473f",
+      "geometry_sha256": {
+        "dz.txt": "7e013e91f134c22e12cf67dae71aacb99cd324f4be3c040d262173ead8e4b380",
+        "oras5_depth_cap.npy": "7b627652d1beadd23dd383ce73d434ef1be73f5d367713ce22a6315ac73d4669",
+        "oras5_face_walls.npz": "f9cf54c9ccbcfb521e2666376d5238b9ab53f067b8c684af3eda42b6e3aa2c89"
+      }
+    }
+  ]
+}

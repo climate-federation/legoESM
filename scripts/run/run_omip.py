@@ -233,6 +233,15 @@ def build_vertical_mixing_config_from_args(
             actual_buoyancy_flux=args.kpp_actual_buoyancy_flux,
             gradient_surrogates=args.kpp_gradient_surrogates,
             monin_obukhov_limit=args.kpp_monin_obukhov_limit,
+            conv_n2_width=args.kpp_conv_n2_width,
+            bl_edge_width=args.kpp_bl_edge_width,
+            nonlocal_gate_width=args.kpp_nonlocal_gate_width,
+            stability_branch_width=args.kpp_stability_branch_width,
+            zeta_join_width=args.kpp_zeta_join_width,
+            n2_floor_width=args.kpp_n2_floor_width,
+            crossing_weight_floor=args.kpp_crossing_weight_floor,
+            crossing_sharpness=args.kpp_crossing_sharpness,
+            crossing_linear_interp=args.kpp_crossing_linear_interp,
         ),
         iwm=build_iwm_config_from_args(args),
         ddm=build_ddm_config_from_args(args),
@@ -722,6 +731,14 @@ def parse_args(argv: list[str] | None = None):
                        "When provided, loads realistic topography instead "
                        "of a flat-bottom domain."
                    ))
+    p.add_argument("--depth-cap-file", type=str, default=None,
+                   help=("Lat-lon bathymetry only: .npy (n_lat, n_lon) maximum depth [m], "
+                         "0 = land.  Model depth = min(ETOPO-derived, cap); cells capped "
+                         "below --H-min become land."))
+    p.add_argument("--face-wall-file", type=str, default=None,
+                   help=("Lat-lon bathymetry only: .npz with face_nlev_u (n_lat, n_lon+1) and "
+                         "face_nlev_v (n_lat+1, n_lon), the number of open levels from the "
+                         "surface at each face (depth-limited walls, e.g. sub-grid sills)."))
     p.add_argument("--H-min", type=float, default=10.0,
                    help="Minimum ocean depth [m]; shallower cells become land (default 10).")
     p.add_argument("--smoothing-passes", type=int, default=2,
@@ -775,6 +792,10 @@ def parse_args(argv: list[str] | None = None):
                    ))
     p.add_argument("--A-h-eq-sigma", type=float, default=5.0,
                    help="Eq A_h boost Gaussian half-width [degrees]. Typical 3-7.")
+    p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default="outside",
+                   help="Latitude factors of A_h multiply the finished Laplacian (outside, default) "
+                        "or the divergence and curl (inside; only removes energy on full-thickness "
+                        "layers, not with --slope-foot-alpha > 0).")
     p.add_argument("--C-smag", type=float, default=None,
                    help="Smagorinsky biharmonic coefficient (dimensionless, OM4 uses 0.06).")
     p.add_argument("--C-smag-lap", type=float, default=None,
@@ -895,6 +916,35 @@ def parse_args(argv: list[str] | None = None):
     p.add_argument("--kpp-a-bg", type=float,
                    default=_DEFAULT_KPP_CONFIG.A_bg,
                    help="KPP background viscosity [m^2/s]")
+    # Smooth forms of five KPP switches on model state (RULE 5); 0 = hard switch.
+    p.add_argument("--kpp-conv-n2-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.conv_n2_width,
+                   help="KPP interior convective switch: N^2 width [1/s^2] (0 = hard)")
+    p.add_argument("--kpp-bl-edge-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.bl_edge_width,
+                   help="KPP inside/outside boundary-layer blend: sigma width (0 = hard)")
+    p.add_argument("--kpp-nonlocal-gate-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.nonlocal_gate_width,
+                   help="KPP non-local term gate: surface buoyancy flux width [m^2/s^3] (0 = hard)")
+    p.add_argument("--kpp-stability-branch-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.stability_branch_width,
+                   help="KPP stable/unstable velocity-scale blend: surface buoyancy flux "
+                        "width [m^2/s^3] (0 = hard)")
+    p.add_argument("--kpp-zeta-join-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.zeta_join_width,
+                   help="KPP weak-unstable/convective velocity-scale join: |zeta| width (0 = hard)")
+    p.add_argument("--kpp-n2-floor-width", type=float,
+                   default=_DEFAULT_KPP_CONFIG.n2_floor_width,
+                   help="KPP smooth positive part of N^2 in the unresolved shear: width [1/s^2] (0 = max(N^2, 1e-30))")
+    p.add_argument("--kpp-crossing-weight-floor", type=float,
+                   default=_DEFAULT_KPP_CONFIG.crossing_weight_floor,
+                   help="KPP boundary-layer crossing-weight normaliser floor (0 = max(w_sum, eps))")
+    p.add_argument("--kpp-crossing-sharpness", type=float,
+                   default=_DEFAULT_KPP_CONFIG.crossing_sharpness,
+                   help="KPP sigmoid sharpness of the Ri_b crossing-level selector of h_bl")
+    p.add_argument("--kpp-crossing-linear-interp", action="store_true",
+                   default=_DEFAULT_KPP_CONFIG.crossing_linear_interp,
+                   help="KPP: interpolate the Ri_b crossing depth linearly between levels (LMD94)")
     p.add_argument("--kpp-bld-structure", type=str,
                    default=_DEFAULT_KPP_CONFIG.bld_structure,
                    choices=("legacy", "cvmix"),
@@ -1857,6 +1907,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   K_h_override: float = None,
                   A_h_eq_boost: float = 1.0,
                   A_h_eq_sigma_deg: float = 5.0,
+                  A_h_scale_placement: str = "outside",
                   C_smag: float = None,
                   C_smag_lap: float | None = None,
                   A_h_floor: float = 2000.0,
@@ -2100,6 +2151,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                 A_h_floor=A_h_floor,
                 A_h_eq_boost=A_h_eq_boost,
                 A_h_eq_sigma_deg=A_h_eq_sigma_deg,
+                A_h_scale_placement=A_h_scale_placement,
                 K_h=_K_h, A_v=A_v, K_v=K_v,
                 B_h=_B_h,
                 # OMIP global freshwater correction: conserve global salt under
@@ -5001,6 +5053,62 @@ def _extract_scalars(state, grid_type, grid, z_coord):
 _PARTIAL_CELL_THIN_THRESHOLD = 0.3
 
 
+def check_geometry_file_flags(args):
+    """Depth-cap and face-wall files are consumed only on the lat-lon bathymetry path."""
+    if ((args.depth_cap_file or args.face_wall_file)
+            and (args.bathymetry is None or args.grid != "latlon")):
+        raise SystemExit("--depth-cap-file/--face-wall-file apply only to --grid latlon "
+                         "with --bathymetry")
+
+
+def attach_face_walls(grid, walls, config, *, dz_ref, H_min):
+    """Lat-lon geometry carrying depth-limited face walls (open-level counts).
+
+    A face whose open depth (``dz_ref`` summed over its open levels) is below the run's
+    minimum ocean depth ``H_min`` is closed entirely, as a column that shallow is land:
+    a 1 m slot between deep columns ran to 44.7 m/s in two steps."""
+    from legoesm.grids.latlon import ensure_geometry
+    if "face_nlev_u" not in walls or "face_nlev_v" not in walls:
+        raise ValueError("face walls need both face_nlev_u and face_nlev_v")
+    fu, fv = np.array(walls["face_nlev_u"]), np.array(walls["face_nlev_v"])
+    if fu.shape != (grid.n_lat, grid.n_lon + 1) or fv.shape != (grid.n_lat + 1, grid.n_lon):
+        raise ValueError(f"face walls shapes {fu.shape}/{fv.shape} do not match the "
+                         f"{grid.n_lat}x{grid.n_lon} grid's u/v faces")
+    if not np.array_equal(fu[:, 0], fu[:, -1]):
+        raise ValueError("face_nlev_u columns 0 and n_lon are the same periodic face and must agree")
+    if not (np.issubdtype(fu.dtype, np.integer) and np.issubdtype(fv.dtype, np.integer)):
+        raise ValueError("face wall open-level counts must be integers")
+    if min(fu.min(), fv.min()) < 0 or max(fu.max(), fv.max()) > len(dz_ref):
+        raise ValueError(f"face wall open-level counts must lie in [0, {len(dz_ref)}] "
+                         "(the run's level count)")
+    open_depth = np.concatenate([[0.0], np.cumsum(np.asarray(dz_ref, np.float64))])
+    n_closed = []
+    for f in (fu, fv):
+        thin = (f > 0) & (open_depth[f] < H_min)
+        f[thin] = 0
+        n_closed.append(int(thin.sum()))
+    print(f"  Face walls: {n_closed[0]} u-faces and {n_closed[1]} v-faces with an open depth "
+          f"below H_min={H_min} m closed entirely")
+    geom = ensure_geometry(
+        grid, metric_convention=config.metric_convention,
+        vface_zonal_metric_evaluation=config.vface_zonal_metric_evaluation,
+        coriolis_placement=config.coriolis_placement)
+    return geom._replace(face_nlev_u=jnp.asarray(fu, jnp.int32),
+                         face_nlev_v=jnp.asarray(fv, jnp.int32))
+
+
+def apply_depth_cap(H_bathy, land_mask, cap, H_min):
+    """Model depth = min(H_bathy, cap); wet cells whose cap is below ``H_min`` become land.
+    Returns ``(H, ocean_mask, n_new_land, n_made_shallower)``."""
+    H = np.asarray(H_bathy, np.float64)
+    if np.shape(cap) != H.shape:
+        raise ValueError(f"depth cap shape {np.shape(cap)} != grid {H.shape}")
+    was_wet = np.asarray(land_mask) > 0.5
+    ocean = was_wet & (np.asarray(cap) >= H_min)
+    H_new = np.minimum(H, cap)
+    return (H_new, ocean, int((was_wet & ~ocean).sum()), int((ocean & (H_new < H)).sum()))
+
+
 def _snap_thin_partial_cells(H_bathy, land_mask, z_coord,
                              thin_threshold: float = _PARTIAL_CELL_THIN_THRESHOLD):
     """Round bathymetry up to the interface above where the partial cell would
@@ -6570,6 +6678,7 @@ def run_omip_single(grid_type: str, args) -> dict:
         K_h_override=args.K_h,
         A_h_eq_boost=args.A_h_eq_boost,
         A_h_eq_sigma_deg=args.A_h_eq_sigma,
+        A_h_scale_placement=args.A_h_scale_placement,
         C_smag=args.C_smag,
         C_smag_lap=args.C_smag_lap,
         A_h_floor=args.A_h_floor,
@@ -6956,6 +7065,15 @@ def run_omip_single(grid_type: str, args) -> dict:
             print(f"  Narrow passage fill (min_width={min_w}): "
                   f"{n_filled} cells → land")
 
+        # --- Depth cap (e.g. the training reanalysis' own land) ---
+        if getattr(args, "depth_cap_file", None):
+            H_np, ocean_mask, n_land, n_shallower = apply_depth_cap(
+                H_bathy_init, land_mask_init, np.load(args.depth_cap_file), args.H_min)
+            land_mask_init = jnp.asarray(ocean_mask.astype(np.float64))
+            H_bathy_init = jnp.asarray(H_np, dtype=jnp.float64)
+            print(f"  Depth cap {Path(args.depth_cap_file).name}: {n_land} cells -> land, "
+                  f"{n_shallower} cells made shallower")
+
         # --- Remove small enclosed basins ---
         # After closing narrow passages and polar caps, some small bays
         # may remain connected to the open ocean only through 1-2 cells.
@@ -7018,7 +7136,20 @@ def run_omip_single(grid_type: str, args) -> dict:
         from legoesm.ocean.vertical import create_partial_cell_coordinate
         H_bathy_init, land_mask_init = _snap_thin_partial_cells(
             H_bathy_init, land_mask_init, z_coord)
+        if getattr(args, "depth_cap_file", None):
+            _wet = np.asarray(land_mask_init) > 0.5
+            _over = _wet & (np.asarray(H_bathy_init) > np.load(args.depth_cap_file) + 1e-6)
+            if _over.any():
+                raise RuntimeError(f"{int(_over.sum())} wet columns deeper than the depth cap "
+                                   "after bathymetry post-processing")
         z_coord_partial = create_partial_cell_coordinate(z_coord, H_bathy_init)
+        if getattr(args, "face_wall_file", None):
+            grid = attach_face_walls(grid, np.load(args.face_wall_file), config,
+                                     dz_ref=z_coord.dz_ref, H_min=args.H_min)
+            print(f"  Face walls {args.face_wall_file}: "
+                  f"{int((np.asarray(grid.face_nlev_u) < z_coord.n_levels).sum())} u-faces, "
+                  f"{int((np.asarray(grid.face_nlev_v) < z_coord.n_levels).sum())} v-faces "
+                  "limited (before AND with the cell-derived faces)")
         from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
         model = LatLonCGridOceanModel(
             grid, z_coord_partial, config,
@@ -7923,6 +8054,7 @@ def main():
     args = parse_args()
     if (getattr(args, "iwm_n2_mode", None) or getattr(args, "iwm_n2_eos_form", None)) and not args.iwm:
         raise SystemExit("--iwm-n2-mode/--iwm-n2-eos-form need --iwm")
+    check_geometry_file_flags(args)
 
     # Route-B multicontroller (jax.distributed cross-process NCCL): initialize
     # the federation BEFORE any device work (model build / device query), or

@@ -175,6 +175,13 @@ __param_spec__ = {
             "cfl_cap_dt_s": "numerics: solver/CFL/smoothing parameter",
             "crossing_sharpness": "numerics: solver/CFL/smoothing parameter",
             "crossing_threshold": "numerics: solver/CFL/smoothing parameter",
+            "conv_n2_width": "numerics: smoothing width of a switch on model state",
+            "bl_edge_width": "numerics: smoothing width of a switch on model state",
+            "nonlocal_gate_width": "numerics: smoothing width of a switch on model state",
+            "stability_branch_width": "numerics: smoothing width of a switch on model state",
+            "zeta_join_width": "numerics: smoothing width of a switch on model state",
+            "n2_floor_width": "numerics: smoothing width of a switch on model state",
+            "crossing_weight_floor": "numerics: floor/cap",
             "surrogate_width_sigma": "numerics: backward-pass surrogate width (gradients only, never fitted)",
             "surrogate_width_n2": "numerics: backward-pass surrogate width (gradients only, never fitted)",
             "mo_limit_width_m": "numerics: RULE 5 smoothing width of the Monin-Obukhov depth limit (0 = hard CVMix min)",
@@ -1106,6 +1113,20 @@ class KPPConfig(NamedTuple):
     # thickness (MOM6) by a C1 smooth max of this width, as a fraction of that
     # thickness (0 = MOM6's hard max).
     bl_min_depth_width_frac: float = 0.01
+    # Half-widths of the C2 quintic smooth forms of five switches on model state
+    # (kpp._smooth_step; RULE 5).  0.0 selects the hard switch exactly.
+    conv_n2_width: float = 0.0        # [1/s^2] N^2 width of the interior convective switch
+    bl_edge_width: float = 0.0        # [-] sigma width of the inside/outside boundary-layer blend
+    nonlocal_gate_width: float = 0.0  # [m^2/s^3] surface-buoyancy-flux width of the non-local gate
+    stability_branch_width: float = 0.0  # [m^2/s^3] B_f width of the stable/unstable velocity-scale blend
+    zeta_join_width: float = 0.0      # [-] |zeta| width of the weak-unstable/convective join
+    # Gradient-conditioning forms of the "legacy" boundary-layer depth search
+    # ("cvmix" has its own smooth forms and refuses these).  Off = unchanged.
+    n2_floor_width: float = 0.0       # [1/s^2] smooth positive part of N^2 in the V_t^2 N
+    crossing_weight_floor: float = 0.0  # [-] additive floor of the crossing-weight normaliser
+    # True: crossing depth linearly interpolated inside the selected level bracket
+    # (LMD94 form, continuous in the state); False: level depth z_k.
+    crossing_linear_interp: bool = False
 
 
 class CATKEConfig(NamedTuple):

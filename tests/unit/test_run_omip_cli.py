@@ -45,6 +45,33 @@ def test_issue484_new_omip_flags_flow_to_config():
     assert cfg.vertical_mixing.kpp.A_bg == 2e-4
 
 
+def test_kpp_smooth_switch_flags_flow_to_config():
+    """The KPP smoothing widths default to the hard switches and round-trip."""
+    off = build_config_from_args(parse_args(["--grid", "latlon"])).vertical_mixing.kpp
+    names = ("conv_n2_width", "bl_edge_width", "nonlocal_gate_width", "stability_branch_width",
+             "zeta_join_width", "n2_floor_width", "crossing_weight_floor")
+    assert all(getattr(off, n) == 0.0 for n in names)
+    assert off.crossing_linear_interp is False and off.crossing_sharpness == 20.0
+    vals = (1e-6, 0.1, 1e-8, 2e-8, 0.05, 1e-8, 0.01)
+    argv = ["--grid", "latlon", "--kpp-crossing-linear-interp", "--kpp-crossing-sharpness", "5"]
+    for n, v in zip(names, vals):
+        argv += ["--kpp-" + n.replace("_", "-"), str(v)]
+    on = build_config_from_args(parse_args(argv)).vertical_mixing.kpp
+    assert tuple(getattr(on, n) for n in names) == vals
+    assert on.crossing_linear_interp is True and on.crossing_sharpness == 5.0
+
+
+def test_A_h_scale_placement_flag_reaches_the_model_config():
+    """Default: the latitude factors multiply the finished Laplacian, as before the flag."""
+    from scripts.run.run_omip import _create_setup
+    assert parse_args([]).A_h_scale_placement == "outside"
+    assert parse_args(["--A-h-scale-placement", "inside"]).A_h_scale_placement == "inside"
+    for kw, want in (({}, "outside"), ({"A_h_scale_placement": "inside"}, "inside")):
+        cfg = _create_setup("latlon", "18x36", 4, 5000.0, physics_preset="full", water_type="II",
+                            use_bathymetry=True, **kw)[2]
+        assert cfg.lateral_viscosity.A_h_scale_placement == want
+
+
 def test_kpp_bld_structure_flag_flows_to_config():
     """--kpp-bld-structure selects KPPConfig.bld_structure (default legacy)."""
     off = build_config_from_args(parse_args(["--grid", "latlon"]))

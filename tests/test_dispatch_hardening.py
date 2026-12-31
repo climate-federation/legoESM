@@ -445,6 +445,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # e3-weighting variant, and when paired with any operator other than
         # nemo_div_curl).
         ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_horizontal_viscosity"),
+        ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "validate_A_h_scale_placement"),
         # shortwave_scheme guard of the external (JRA55 bulk) surface forcing
         ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_latlon_cgrid.py", "_bc_external_surface_forcing"),
         # VORTEX round 5: after_ssh_form dispatch of the FIRST wzv call.  The

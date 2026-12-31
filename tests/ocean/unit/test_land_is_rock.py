@@ -229,3 +229,29 @@ def test_the_mask_touches_land_alone():
     assert masked.h_partial is filled.h_partial and masked.bottom_level is filled.bottom_level
     z_star = create_ocean_z_star(n_levels=6, H_max=3000.0)
     assert land_is_rock(z_star, state.land_mask.data) is z_star
+
+
+@pytest.mark.parametrize("case", ["advection", "triads", "both", "kpp", "ab2"])
+def test_same_step_with_depth_limited_walls(case):
+    """Land carrying depth stays rock beside walls open only down to a level.
+
+    This combines the coast regression with depth-limited faces and partial bottom
+    cells; the separate wall tests compare walls between water columns instead.
+    Adapted from the coast-repair author's walls_case.py, read before adoption.
+    """
+    from legoesm.grids.latlon import ensure_geometry
+    grid, filled, rock, state, points = ocean()
+    rng = np.random.default_rng(7)
+    fu, fv = (np.where(rng.random(points[n].shape[:2]) < 0.4,
+                       rng.integers(0, 6, points[n].shape[:2]), 6)
+              for n in ("u", "v"))
+    fu[:, -1] = fu[:, 0]
+    grid = ensure_geometry(grid)._replace(
+        face_nlev_u=jnp.asarray(fu, jnp.int32), face_nlev_v=jnp.asarray(fv, jnp.int32))
+    u_open, v_open = (np.asarray(m) > 0 for m in compute_face_masks_3d(rock.is_active, grid))
+    assert (points["u"] & ~u_open).sum() > 50 and (points["v"] & ~v_open).sum() > 50
+    state = state._replace(u=state.u.replace(data=state.u.data * u_open),
+                           v=state.v.replace(data=state.v.data * v_open))
+    cfg = config(barotropic_solver="implicit_cn", **CASES[case])
+    a, b = (LatLonCGridOceanModel(grid, z, cfg).step(state, DT) for z in (filled, rock))
+    assert_same_water(a, b, dict(points, u=u_open, v=v_open))

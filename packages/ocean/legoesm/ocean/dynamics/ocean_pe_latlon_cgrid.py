@@ -137,6 +137,9 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     vertex_coriolis,
     vface_zonal_cos_lat,
     viscous_tendency_cgrid,
+    face_wall_gates,
+    wall_faces,
+    wall_vertex_gate,
     wkb_first_baroclinic_wave_speed,
 )
 from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight
@@ -308,6 +311,34 @@ VALID_VERTICAL_MOMENTUM_SCHEME = frozenset(
 # unknown -> ValueError (dispatch discipline).
 VALID_LATERAL_VISCOSITY_OPERATOR = frozenset(
     {"vector_laplacian", "flux_divergence", "nemo_div_curl"})
+# Where the latitude factors of A_h act (lateral_viscosity.A_h_scale_placement).
+VALID_A_H_SCALE_PLACEMENT = frozenset({"outside", "inside"})
+
+
+def _A_h_varies_with_latitude(lv) -> bool:
+    """True when an active A_h carries a latitude factor (else both placements agree)."""
+    return is_active(lv.A_h) and (
+        lv.A_h_lat_scaling or lv.A_h_eq_boost != 1.0
+        or lv.A_h_lat_profile is not None or lv.A_h_cap_boost > 1.0)
+
+
+def validate_A_h_scale_placement(config) -> str:
+    """Return the placement; raise on an unknown or unsupported selection."""
+    placement = config.lateral_viscosity.A_h_scale_placement
+    if placement not in VALID_A_H_SCALE_PLACEMENT:
+        raise ValueError(
+            f"Unknown A_h_scale_placement scheme {placement!r}; "
+            f"must be one of {sorted(VALID_A_H_SCALE_PLACEMENT)}")
+    if (placement == "inside" and config.lateral_viscosity_operator == "vector_laplacian"
+            and _A_h_varies_with_latitude(config.lateral_viscosity)
+            and config.slope_foot_alpha > 0.0):
+        raise ValueError(
+            "A_h_scale_placement='inside' does not support slope_foot_alpha > 0: "
+            "that factor multiplies the finished tendency. Select "
+            "A_h_scale_placement='outside' to use it.")
+    return placement
+
+
 # e3 (layer-thickness) weighting selector for the "nemo_div_curl" operator's
 # div/curl (config.lateral_viscosity_e3_weighting; #1455). "off" (default,
 # bit-identical) = the documented divergence_cgrid/curl_vertex_cgrid
@@ -453,6 +484,7 @@ def tvd_to_u_points(
     f: jnp.ndarray,
     mass_flux_u: jnp.ndarray,
     limiter_fn=_van_leer_limiter,
+    open_faces=None,
 ) -> jnp.ndarray:
     """TVD interpolation to u-points. Second-order, monotonic (#170).
 
@@ -460,6 +492,7 @@ def tvd_to_u_points(
     (used by ``tracer_advection="tvd"``). Pass
     :func:`legoesm.ocean.dynamics._flux_limiters.sweby_limiter` for
     Veros-compatible superbee (``tracer_advection="superbee"``).
+    ``open_faces``: per-level gates of the u-faces (``face_wall_gates``), ``None`` = no walls.
     """
     eps = 1e-30
     t_grad = ratio_grad_floor(f.dtype)
@@ -467,6 +500,10 @@ def tvd_to_u_points(
     f_right = f
     f_left2 = jnp.roll(f, 2, axis=1)
     f_right2 = jnp.roll(f, -1, axis=1)
+    if open_faces is not None:      # water behind a depth-limited wall counts as a coast
+        o = open_faces[:, :f.shape[1]] > 0
+        f_left2 = jnp.where(jnp.roll(o, 1, axis=1), f_left2, f_left)
+        f_right2 = jnp.where(jnp.roll(o, -1, axis=1), f_right2, f_right)
     delta_pos = f_right - f_left
     r_pos = grad_safe_ratio(
         f_left - f_left2,
@@ -494,10 +531,11 @@ def tvd_to_v_points(
     mass_flux_v: jnp.ndarray,
     grid=None,
     limiter_fn=_van_leer_limiter,
+    open_faces=None,
 ) -> jnp.ndarray:
     """TVD interpolation to v-points. Solid wall at poles (#170).
 
-    ``limiter_fn`` selects the flux limiter; see :func:`tvd_to_u_points`.
+    ``limiter_fn`` and ``open_faces``: see :func:`tvd_to_u_points`.
 
     Cell-pad-first (PR357 Bug-2 pattern; codex P2 review)
     -----------------------------------------------------
@@ -591,6 +629,10 @@ def tvd_to_v_points(
                 f_north2 = f_north2.at[n_lat - 1].set(_src[grid.fold.perm_T])
             else:
                 f_north2 = f_north2.at[n_lat - 1].set(f_north[n_lat - 1])
+    if open_faces is not None:
+        o = open_faces > 0
+        f_south2 = jnp.where(jnp.concatenate([o[:1], o[:-1]]), f_south2, f_south)
+        f_north2 = jnp.where(jnp.concatenate([o[1:], o[-1:]]), f_north2, f_north)
     t_grad = ratio_grad_floor(f.dtype)
     delta_pos = f_north - f_south
     r_pos = grad_safe_ratio(
@@ -1529,7 +1571,7 @@ def _bc_vertical_and_depthmean_velocity(
     # barotropic Helmholtz solver, the slow-forcing depth-average, and
     # the tracer mass flux — required for the H&A 2009 column-sum
     # invariant to hold.
-    h_u = min_cell_to_uface(h_k)
+    h_u = min_cell_to_uface(h_k, grid)
     h_v = min_cell_to_vface(h_k, grid)
     flux_div_k = divergence_cgrid(
         h_u * u * u_mask_3d, h_v * v * v_mask_3d, grid,
@@ -2003,6 +2045,13 @@ def hollingsworth_kinetic_energy(u, v, grid):
     v_s_ip1 = jnp.roll(v_s, shift=-1, axis=1)
     v_n_im1 = jnp.roll(v_n, shift=+1, axis=1)
     v_n_ip1 = jnp.roll(v_n, shift=-1, axis=1)
+    gu, gv = face_wall_gates(grid, u.shape[-1], u.dtype)
+    if gu is not None:      # a depth-limited wall ends the wide stencil like the domain edge
+        past = lambda gate, beyond, own: jnp.where(gate > 0, beyond, own)
+        u_l_jm1, u_r_jm1 = past(gv[:-1], u_l_jm1, u_l), past(gv[:-1], u_r_jm1, u_r)
+        u_l_jp1, u_r_jp1 = past(gv[1:], u_l_jp1, u_l), past(gv[1:], u_r_jp1, u_r)
+        v_s_im1, v_n_im1 = past(gu[:, :-1], v_s_im1, v_s), past(gu[:, :-1], v_n_im1, v_n)
+        v_s_ip1, v_n_ip1 = past(gu[:, 1:], v_s_ip1, v_s), past(gu[:, 1:], v_n_ip1, v_n)
     zu = 8.0 * (u_l ** 2 + u_r ** 2) \
          + (u_l_jm1 + u_l_jp1) ** 2 \
          + (u_r_jm1 + u_r_jp1) ** 2
@@ -2485,8 +2534,10 @@ def _bc_tracer_tendencies(T, S, config, grid, mask, J, z_coord, h_k, face_masks_
 
     _gops = latlon_sw_grid_operators(grid)
     _wet = mask[..., jnp.newaxis] * getattr(z_coord, "is_active", 1.0)
-    _h = _rep(h_k * _wet)
-    _hf = (min_cell_to_uface(_h), min_cell_to_vface(_h, grid))
+    _h = h_k * _wet
+    # Per level, before the tracers share the level axis: the walls count levels.
+    _hf = (_rep(min_cell_to_uface(_h, grid)), _rep(min_cell_to_vface(_h, grid)))
+    _h = _rep(_h)
     _open = explicit_row_weight(config, grid, dt) if row_weight is None else row_weight
     if _open is not None:       # narrow polar rows mix implicitly after the step
         _hf = (_hf[0] * _open[:, jnp.newaxis, jnp.newaxis], _hf[1])
@@ -2863,6 +2914,9 @@ def _bc_pv_flux(
         )
     else:
         zeta = curl_vertex_cgrid(u, v, grid)  # (n_lat+1, n_lon+1, nlev)
+    if getattr(grid, "face_nlev_u", None) is not None:
+        # The curl beside a depth-limited wall would difference the currents on its two sides.
+        zeta = zeta * wall_vertex_gate(*face_wall_gates(grid, zeta.shape[-1], zeta.dtype))
 
     # Layer thickness at vertices.  Use the min-rule (Adcroft-Hill-
     # Marshall 1997 / Pacanowski-Gnanadesikan 1998 / MITgcm convention)
@@ -3646,7 +3700,7 @@ def _bc_horizontal_viscosity(
         _lv = config.lateral_viscosity
         _has_reduction = (_lv.A_h_eq_boost < 1.0
                           or _lv.A_h_lat_profile is not None)
-        if _has_reduction and _lv.A_h_floor > 0.0 and _lv.A_h > 0:
+        if _has_reduction and is_active(_lv.A_h_floor) and is_active(_lv.A_h):
             _fr = _lv.A_h_floor / _lv.A_h
             return jnp.maximum(s_u, _fr), jnp.maximum(s_v, _fr)
         return s_u, s_v
@@ -3774,6 +3828,26 @@ def _bc_horizontal_viscosity(
             _vl_vertex_mask, _vl_u_mask, _vl_v_mask, _shlat, grid=grid)
     _kdiss_fluxdiv_cell = None  # set by the flux-div A_h branch when _want_kdiss_flux
 
+    _scale_inside = (validate_A_h_scale_placement(config) == "inside"
+                     and config.lateral_viscosity_operator == "vector_laplacian"
+                     and _A_h_varies_with_latitude(config.lateral_viscosity))
+    if _scale_inside and _want_kdiss_flux:
+        raise ValueError(
+            "A_h_scale_placement='inside' dissipates A_T*div^2 + A_F*zeta^2; the "
+            "flux-form K_diss_h credits A_T*(div^2 + zeta^2) and would not close "
+            "the energy budget. Select A_h_scale_placement='outside' to use it.")
+
+    def _scaled_laplacian(scale_u, scale_v, lap_u, lap_v):
+        """A_h term with latitude factors at cell (scale_u) / vertex (scale_v) rows."""
+        _A_h = config.lateral_viscosity.A_h
+        if _scale_inside:
+            return nemo_ldf_lap_viscosity_cgrid(
+                u, v, grid, _A_h * scale_u, _A_h * scale_v,
+                mask=_vl_mask, u_mask=_vl_u_mask, v_mask=_vl_v_mask,
+                vertex_mask=_vl_vertex_mask)
+        return (_A_h * scale_u[:, None, None] * lap_u,
+                _A_h * scale_v[:, None, None] * lap_v)
+
     def _biharmonic_op(uu, vv):
         """∇⁴ operator matched to the lateral-viscosity family: the component
         ``flux_divergence`` biharmonic (MITgcm-faithful per-component del4, stable)
@@ -3800,8 +3874,8 @@ def _bc_horizontal_viscosity(
             f"A_h={config.lateral_viscosity.A_h!r}).")
     if _use_nemo_div_curl and _ahm_source == "nemo_smag_blp":
         lv = config.lateral_viscosity
-        if (lv.A_h != 0.0 or lv.B_h != 0.0 or lv.C_smag <= 0.0
-                or lv.C_smag_lap != 0.0 or lv.C_leith != 0.0):
+        if (is_active(lv.A_h) or is_active(lv.B_h) or not is_active(lv.C_smag)
+                or is_active(lv.C_smag_lap) or lv.C_leith != 0.0):
             raise ValueError(
                 "lateral_viscosity_coefficient_source='nemo_smag_blp' "
                 "requires A_h=B_h=C_smag_lap=C_leith=0 and C_smag>0")
@@ -3857,7 +3931,7 @@ def _bc_horizontal_viscosity(
         du_dt = du_dt + diag_Cs_smag_u
         dv_dt = dv_dt + diag_Cs_smag_v
     elif _use_nemo_div_curl and (_file_nemo_fmask
-                                 or config.lateral_viscosity.A_h > 0):
+                                 or is_active(config.lateral_viscosity.A_h)):
         # NEMO dyn_ldf_lev_lap: coefficient ahmt(T)/ahmf(F) = ½·rn_Uv·MAX(e1,e2)
         # EMBEDDED inside div/curl (node 14). ``A_h`` here is NEMO's A_h_base =
         # ½·rn_Uv·R·Δλ (the DINO builder), so ½·rn_Uv = A_h / (R·Δλ). This branch
@@ -3868,14 +3942,14 @@ def _bc_horizontal_viscosity(
         if (config.lateral_viscosity.A_h_eq_boost != 1.0
                 or config.lateral_viscosity.A_h_lat_profile is not None
                 or config.lateral_viscosity.A_h_cap_boost > 1.0
-                or config.lateral_viscosity.A_h_floor > 0.0):
+                or is_active(config.lateral_viscosity.A_h_floor)):
             raise ValueError(
                 "lateral_viscosity_operator='nemo_div_curl' embeds NEMO's "
                 "ahmt/ahmf = ½·rn_Uv·MAX(e1,e2) coefficient and does not support "
                 "A_h_eq_boost / A_h_cap_boost / A_h_floor (vector-Laplacian "
                 "extensions). Set them to their defaults."
             )
-        if config.lateral_viscosity.B_h > 0:
+        if is_active(config.lateral_viscosity.B_h):
             raise ValueError(
                 "lateral_viscosity_operator='nemo_div_curl' implements only the "
                 "harmonic Laplacian (NEMO ln_dynldf_lap); B_h biharmonic is not "
@@ -4033,14 +4107,14 @@ def _bc_horizontal_viscosity(
             _ah_scale_center = _ahmt
         du_dt = du_dt + diag_Ah_lap_u
         dv_dt = dv_dt + diag_Ah_lap_v
-    elif _use_flux_div and config.lateral_viscosity.A_h > 0:
+    elif _use_flux_div and is_active(config.lateral_viscosity.A_h):
         # Veros component-wise harmonic friction (``flux_divergence_viscosity_cgrid``)
         # applies the cos(lat) A_h scaling INSIDE the flux (Veros
         # ``enable_hor_friction_cos_scaling`` / ``hor_friction_cosPower``).  The
         # legoESM-specific A_h boosts (eq / polar-cap) and the A_h_floor are NOT part
         # of Veros's harmonic friction, so reject those combinations rather than
         # silently ignoring them (they would change answers without effect here).
-        if config.lateral_viscosity.A_h_eq_boost != 1.0 or config.lateral_viscosity.A_h_lat_profile is not None or config.lateral_viscosity.A_h_cap_boost > 1.0 or config.lateral_viscosity.A_h_floor > 0.0:
+        if config.lateral_viscosity.A_h_eq_boost != 1.0 or config.lateral_viscosity.A_h_lat_profile is not None or config.lateral_viscosity.A_h_cap_boost > 1.0 or is_active(config.lateral_viscosity.A_h_floor):
             raise ValueError(
                 "lateral_viscosity_operator='flux_divergence' (Veros harmonic "
                 "friction) does not support A_h_eq_boost / A_h_cap_boost / A_h_floor "
@@ -4078,7 +4152,7 @@ def _bc_horizontal_viscosity(
         diag_Ah_lap_u, diag_Ah_lap_v = _apply_slope_foot(diag_Ah_lap_u, diag_Ah_lap_v)
         du_dt = du_dt + diag_Ah_lap_u
         dv_dt = dv_dt + diag_Ah_lap_v
-        if config.lateral_viscosity.B_h > 0:
+        if is_active(config.lateral_viscosity.B_h):
             # Biharmonic matched to the operator family (component for
             # flux_divergence — MITgcm-faithful + stable; vector otherwise).
             bilap_u, bilap_v = _biharmonic_op(u, v)
@@ -4093,7 +4167,7 @@ def _bc_horizontal_viscosity(
                 diag_Bh_bilap_u, diag_Bh_bilap_v)
             du_dt = du_dt + diag_Bh_bilap_u
             dv_dt = dv_dt + diag_Bh_bilap_v
-    elif config.lateral_viscosity.A_h > 0 and config.lateral_viscosity.B_h > 0:
+    elif is_active(config.lateral_viscosity.A_h) and is_active(config.lateral_viscosity.B_h):
         # Both A_h Laplacian and B_h biharmonic active: the biharmonic's
         # *inner* vector Laplacian is identical to the explicit A_h
         # vector Laplacian, so compute ∇²(u, v) ONCE and feed it to
@@ -4107,7 +4181,7 @@ def _bc_horizontal_viscosity(
             mask=_vl_mask, u_mask=_vl_u_mask, v_mask=_vl_v_mask,
             vertex_mask=_vl_vertex_mask)
         if config.lateral_viscosity.A_h_lat_scaling:
-            _floor = config.lateral_viscosity.A_h_floor / config.lateral_viscosity.A_h if config.lateral_viscosity.A_h_floor > 0 else 0.0
+            _floor = config.lateral_viscosity.A_h_floor / config.lateral_viscosity.A_h if is_active(config.lateral_viscosity.A_h_floor) else 0.0
             lap_scale_u, lap_scale_v = laplacian_scaling_factor(
                 grid, power=config.lateral_viscosity.A_h_cos_power, floor=_floor)
             if config.lateral_viscosity.A_h_eq_boost != 1.0:
@@ -4125,8 +4199,8 @@ def _bc_horizontal_viscosity(
                 lap_scale_u = lap_scale_u * cap_u
                 lap_scale_v = lap_scale_v * cap_v
             lap_scale_u, lap_scale_v = _floor_after_reduction(lap_scale_u, lap_scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * lap_scale_u[:, None, None] * _vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * lap_scale_v[:, None, None] * _vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                lap_scale_u, lap_scale_v, _vlap_u, _vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * lap_scale_u
         elif (config.lateral_viscosity.A_h_eq_boost != 1.0
@@ -4149,8 +4223,8 @@ def _bc_horizontal_viscosity(
                 scale_u = scale_u * cap_u
                 scale_v = scale_v * cap_v
             scale_u, scale_v = _floor_after_reduction(scale_u, scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * scale_u[:, None, None] * _vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * scale_v[:, None, None] * _vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                scale_u, scale_v, _vlap_u, _vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * scale_u
         else:
@@ -4176,13 +4250,13 @@ def _bc_horizontal_viscosity(
         diag_Bh_bilap_u, diag_Bh_bilap_v = _apply_slope_foot(diag_Bh_bilap_u, diag_Bh_bilap_v)
         du_dt = du_dt + diag_Bh_bilap_u
         dv_dt = dv_dt + diag_Bh_bilap_v
-    elif config.lateral_viscosity.A_h > 0:
+    elif is_active(config.lateral_viscosity.A_h):
         vlap_u, vlap_v = vector_laplacian_cgrid(
             u, v, grid,
             mask=_vl_mask, u_mask=_vl_u_mask, v_mask=_vl_v_mask,
             vertex_mask=_vl_vertex_mask)
         if config.lateral_viscosity.A_h_lat_scaling:
-            _floor = config.lateral_viscosity.A_h_floor / config.lateral_viscosity.A_h if config.lateral_viscosity.A_h_floor > 0 else 0.0
+            _floor = config.lateral_viscosity.A_h_floor / config.lateral_viscosity.A_h if is_active(config.lateral_viscosity.A_h_floor) else 0.0
             lap_scale_u, lap_scale_v = laplacian_scaling_factor(
                 grid, power=config.lateral_viscosity.A_h_cos_power, floor=_floor)
             if config.lateral_viscosity.A_h_eq_boost != 1.0:
@@ -4200,8 +4274,8 @@ def _bc_horizontal_viscosity(
                 lap_scale_u = lap_scale_u * cap_u
                 lap_scale_v = lap_scale_v * cap_v
             lap_scale_u, lap_scale_v = _floor_after_reduction(lap_scale_u, lap_scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * lap_scale_u[:, None, None] * vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * lap_scale_v[:, None, None] * vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                lap_scale_u, lap_scale_v, vlap_u, vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * lap_scale_u
         elif (config.lateral_viscosity.A_h_eq_boost != 1.0
@@ -4224,8 +4298,8 @@ def _bc_horizontal_viscosity(
                 scale_u = scale_u * cap_u
                 scale_v = scale_v * cap_v
             scale_u, scale_v = _floor_after_reduction(scale_u, scale_v)
-            diag_Ah_lap_u = config.lateral_viscosity.A_h * scale_u[:, None, None] * vlap_u
-            diag_Ah_lap_v = config.lateral_viscosity.A_h * scale_v[:, None, None] * vlap_v
+            diag_Ah_lap_u, diag_Ah_lap_v = _scaled_laplacian(
+                scale_u, scale_v, vlap_u, vlap_v)
             if _want_kdiss_flux:
                 _ah_scale_center = config.lateral_viscosity.A_h * scale_u
         else:
@@ -4237,7 +4311,7 @@ def _bc_horizontal_viscosity(
         diag_Ah_lap_u, diag_Ah_lap_v = _apply_slope_foot(diag_Ah_lap_u, diag_Ah_lap_v)
         du_dt = du_dt + diag_Ah_lap_u
         dv_dt = dv_dt + diag_Ah_lap_v
-    elif (config.lateral_viscosity.B_h > 0
+    elif (is_active(config.lateral_viscosity.B_h)
           or getattr(config.lateral_viscosity, "B_h_gamma0", 0.0) > 0):
         _validate_biharmonic_gamma0(config.lateral_viscosity, grid)
         if getattr(config.lateral_viscosity, "B_h_gamma0", 0.0) > 0:
@@ -4287,7 +4361,7 @@ def _bc_horizontal_viscosity(
             f"lateral_side_bc must be one of {sorted(VALID_LATERAL_SIDE_BC)}, "
             f"got {_side_bc!r}"
         )
-    if _side_bc == "no_slip" and config.lateral_viscosity.A_h > 0:
+    if _side_bc == "no_slip" and is_active(config.lateral_viscosity.A_h):
         if config.lateral_viscosity.A_h_eq_boost != 1.0:
             # codex 9430935 MAJOR-3: the side-drag takes a SCALAR A_h and
             # would silently ignore the equatorial shaping -- refuse rather
@@ -4315,7 +4389,7 @@ def _bc_horizontal_viscosity(
         du_dt = du_dt + diag_Cs_smag_u
         dv_dt = dv_dt + diag_Cs_smag_v
 
-    if config.lateral_viscosity.C_smag_lap > 0:  # #501: nested LateralViscosityConfig
+    if is_active(config.lateral_viscosity.C_smag_lap):  # #501: nested LateralViscosityConfig
         # Laplacian Smagorinsky: flow-adaptive viscosity via the
         # energy-stable stress-tensor operator.  A_smag = (C·dx)²·|D|
         # at both h-points (cell centers) and q-points (vertices).
@@ -4559,6 +4633,14 @@ def nemo_dynzdf_drag_rhs(zdt_2, pair_sum, u_b, e3):
         nemo_source_round(zdt_2 * pair_sum)[..., None] * u_b) / e3)
 
 
+def _wall_bottom_levels(bot_lev_u, bot_lev_v, grid):
+    """A depth-limited wall raises a face's bottom level to its last open level."""
+    if getattr(grid, "face_nlev_u", None) is None:
+        return bot_lev_u, bot_lev_v
+    return (jnp.minimum(bot_lev_u, jnp.asarray(grid.face_nlev_u) - 1),
+            jnp.minimum(bot_lev_v, jnp.asarray(grid.face_nlev_v) - 1))
+
+
 def nemo_bottom_drag_rate_faces(
     u, v, h_k, z_coord, config, grid, *, return_cell_rate=False,
 ):
@@ -4670,6 +4752,7 @@ def nemo_bottom_drag_rate_faces(
         [bot_lev_u_inner, bot_lev_u_inner[:, 0:1]], axis=1)
     bot_lev_v_int = jnp.minimum(bot_lev_cell[:-1], bot_lev_cell[1:])
     bot_lev_v = jnp.pad(bot_lev_v_int, ((1, 1), (0, 0)), constant_values=0)
+    bot_lev_u, bot_lev_v = _wall_bottom_levels(bot_lev_u, bot_lev_v, grid)
     is_bot_u_3d = (level_idx[jnp.newaxis, jnp.newaxis, :]
                     == bot_lev_u[..., jnp.newaxis]).astype(u.dtype)
     is_bot_v_3d = (level_idx[jnp.newaxis, jnp.newaxis, :]
@@ -4816,6 +4899,7 @@ def _bc_bottom_drag(du_dt, dv_dt, u, v, h_u, h_v, J, z_coord, config, grid,
             bot_lev_v_int = jnp.minimum(bot_lev_cell[:-1], bot_lev_cell[1:])
             bot_lev_v = jnp.pad(bot_lev_v_int, ((1, 1), (0, 0)),
                                  constant_values=0)
+            bot_lev_u, bot_lev_v = _wall_bottom_levels(bot_lev_u, bot_lev_v, grid)
             is_bot_u_3d = (level_idx[jnp.newaxis, jnp.newaxis, :]
                             == bot_lev_u[..., jnp.newaxis]).astype(u.dtype)
             is_bot_v_3d = (level_idx[jnp.newaxis, jnp.newaxis, :]
@@ -6029,8 +6113,9 @@ def _latlon_tendencies_outside_core(
     if isinstance(z_coord, OceanPartialCellCoordinate):
         u_mask_3d, v_mask_3d = compute_face_masks_3d(z_coord.is_active, grid)
     else:
-        u_mask_3d = u_mask[..., jnp.newaxis]
-        v_mask_3d = v_mask[..., jnp.newaxis]
+        u_mask_3d, v_mask_3d = wall_faces(
+            u_mask[..., jnp.newaxis], v_mask[..., jnp.newaxis], grid,
+            state.u.data.shape[-1])
 
     g_val = config.g
     rho_0 = config.rho_0
@@ -7288,7 +7373,7 @@ def latlon_ocean_pe_operators(state, grid, z_coord, config=None, dt: float = 300
         return J, h_k, rho_prime, p_prime
 
     def face_thickness(h_k, vel):
-        h = (min_cell_to_uface(h_k), min_cell_to_vface(h_k, grid))
+        h = (min_cell_to_uface(h_k, grid), min_cell_to_vface(h_k, grid))
         return h, h
 
     def kinetic_energy(vel):

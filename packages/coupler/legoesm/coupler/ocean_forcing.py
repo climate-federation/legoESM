@@ -15,6 +15,8 @@ Public entry points:
   ``blend_ice_ocean_forcing``, returning the BLENDED forcing + new ice state.
 * ``add_surface_water_heat(sf, fw, ...)`` — the heat of the rain, snow and
   evaporation the ocean receives, added to ``q_net`` after the ice blend.
+* ``open_water_bulk_forcing(atm, sst_K, runoff, ...)`` — full-cell bulk fluxes of
+  ice-free water, the input of the blend.
 
 Promoted out of ``coupler/_future/`` (2026-06-30) for the OMIP runner's
 prognostic sea-ice tile — the first forced-ocean use of the F11 ice->ocean
@@ -531,6 +533,29 @@ def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **wat
     return sf._replace(q_net=sf.q_net + q_water, q_water_dilution=q_dilution)
 
 
+def open_water_bulk_forcing(atm, sst_K, runoff, coupler_cfg):
+    """Full-cell open-ocean bulk forcing ``(fw, sf)`` from an :class:`AtmToSurface`.
+
+    ``ocean_tile_response`` with zero surface current (|u_o| << |u_a| at 1 deg), then
+    ``q_net = SW (1 - albedo) + LW_down - LW_up - SH - LH`` (positive into the ocean; SH/LH
+    positive up).  Evaporation (positive up) is the bulk law's own water flux, the one its
+    latent heat was charged for.  The caller applies the ice blend and then
+    :func:`add_surface_water_heat`.
+    """
+    from legoesm.coupler.coupler import ocean_tile_response
+
+    still = jnp.zeros_like(sst_K)
+    tile = ocean_tile_response(atm, sst_K, still, still, coupler_cfg)
+    fw = FreshwaterForcing(precip=atm.precip_total, evap=tile.surface_mass_flux,
+                           runoff=runoff, ice_fw=jnp.zeros_like(runoff))
+    sf = OceanSurfaceForcing(
+        sw_down=atm.sw_down,
+        q_net=(atm.sw_down * (1.0 - tile.albedo) + atm.lw_down
+               - tile.lw_up - tile.shflx - tile.lhflx),
+        tau_x=tile.tau_x, tau_y=tile.tau_y, freshwater=None)
+    return fw, sf
+
+
 __all__ = [
     "add_surface_water_heat",
     "ocean_heat_capacity",
@@ -539,4 +564,5 @@ __all__ = [
     "ice_mass_rate",
     "ice_ocean_forcing_from_ice_response",
     "omip_sea_ice_surface_forcing",
+    "open_water_bulk_forcing",
 ]
