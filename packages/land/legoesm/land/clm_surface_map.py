@@ -636,6 +636,31 @@ def clm_multilayer_thermal_config(surface_map: dict):
     return SoilThermalConfig(C_soil=c_eff.reshape(-1, 1), k_solid=k_eff.reshape(-1, 1))
 
 
+def _organic_share(surface_map: dict, z_mid, scheme: str):
+    """Organic share of the soil solids, (ncol, layer): the surface file's density / 130 kg/m3, from the file level
+    that holds the layer's middle ``z_mid`` [m].  Glacier shares hold none."""
+    if surface_map.get("organic") is None:
+        raise ValueError(f"the {scheme} soil heat scheme needs ORGANIC in the CLM surface file")
+    level = np.minimum(np.searchsorted(_SURFDATA_LEVEL_BOTTOM_M, np.asarray(z_mid)),
+                       len(_SURFDATA_LEVEL_BOTTOM_M) - 1)
+    share = jnp.clip(jnp.asarray(surface_map["organic"])[:, level] / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
+    return share * (1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None])
+
+
+def calibrated_organic_soil_thermal_config(surface_map: dict, z_mid):
+    """:func:`clm_multilayer_thermal_config` with the organic matter of the surface file mixed into its calibrated
+    minerals, per layer: conductivity and heat capacity of the solids here, the dry conductivity in
+    :func:`legoesm.land.soil_thermal.compute_thermal_conductivity`.  Formulas and minerals stay the calibrated ones."""
+    from legoesm.land.soil_thermal import C_ORGANIC_SOLID, K_ORGANIC_SOLID
+    organic, base = _organic_share(surface_map, z_mid, "calibrated_organic"), clm_multilayer_thermal_config(surface_map)
+    k_mineral, c_mineral = (x[:, None] for x in multilayer_thermal_arrays(      # without the ice of glacier shares
+        surface_map["pft_fractions"], surface_map["pct_sand"], surface_map["pct_clay"],
+        jnp.zeros_like(jnp.asarray(surface_map["glacier_frac"])), _TUNED_PFT_KSCALE_MULTILAYER,
+        _TUNED_PFT_CSCALE_MULTILAYER, TUNED_GLACIER_CBOOST_MULTILAYER))
+    return base._replace(organic_frac=organic, k_solid=base.k_solid + organic * (K_ORGANIC_SOLID - k_mineral),
+                         C_soil=base.C_soil + organic * (C_ORGANIC_SOLID - c_mineral))
+
+
 def clm5_soil_thermal_config(surface_map: dict, z_mid):
     """Per-column, per-layer :class:`SoilThermalConfig` with CLM5's soil heat formulas (``scheme="clm5"``).
 
@@ -646,13 +671,8 @@ def clm5_soil_thermal_config(surface_map: dict, z_mid):
         soil_solid_conductivity, soil_solid_heat_capacity)
     from legoesm.land.soil_thermal import (
         C_ORGANIC_SOLID, K_ORGANIC_SOLID, SoilThermalConfig)
-    if surface_map.get("organic") is None:
-        raise ValueError("the clm5 soil heat scheme needs ORGANIC in the CLM surface file")
+    organic = _organic_share(surface_map, z_mid, "clm5")
     sand, clay, glacier = (surface_map[k] for k in ("pct_sand", "pct_clay", "glacier_frac"))
-    level = np.minimum(np.searchsorted(_SURFDATA_LEVEL_BOTTOM_M, np.asarray(z_mid)),
-                       len(_SURFDATA_LEVEL_BOTTOM_M) - 1)
-    share = jnp.clip(jnp.asarray(surface_map["organic"])[:, level] / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
-    organic = share * (1.0 - jnp.clip(jnp.asarray(glacier), 0.0, 1.0)[:, None])
     k_eff, c_eff = (x[:, None] for x in multilayer_thermal_arrays(
         surface_map["pft_fractions"], sand, clay, glacier, (1.0,) * _N_PFT, (1.0,) * _N_PFT,
         TUNED_GLACIER_CBOOST_MULTILAYER))
