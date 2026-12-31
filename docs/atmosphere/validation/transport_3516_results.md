@@ -38,7 +38,7 @@ It is not a theorem about arbitrary amplitudes or arbitrarily long runs.
 There is **no shrink**: the lower endpoints rise by 0.46% (filtered) and 0.42%
 (unfiltered). The filtered refusal bound remains 5.183870 s, below both
 measured boundaries. At its corresponding 51.838698 s macro step, the smallest
-stable integer substep count remains 10 for both forms (9 exceeds both measured
+boundary-derived minimum integer substep count remains 10 for both forms (9 exceeds both measured
 boundaries). With the filter disabled the existing public contract has no
 sound-step refusal; this lane does not change it.
 
@@ -129,3 +129,52 @@ The reviewer withdrew the blocking claim after seeing that source and log.
 The negative first-step checks intentionally pin the current signed error;
 a future energy-conservation repair should remeasure them rather than allow
 an equally large positive source to pass silently.
+
+## Final verification and remaining guard debt
+
+The requested regression repair is complete. Production executable numerics
+and both defaults are unchanged. Final acceptance logs are `nh3516final` on
+5acbbc93d8; the later production-file edits are docstring-only. The measurement
+fixture cleanup and local budget/plot checks were repeated on e380828370.
+
+| Check | Pytest result |
+|---|---:|
+| sound damping file | 14 passed |
+| full-split file, including all eight energy cases | 36 passed |
+| theta transport file | 31 passed |
+| registered stability / balanced measurements | 6 / 6 passed |
+| final fixture cleanup checks | 2 passed |
+| final local heat-budget and plot unit checks | 2 passed |
+| actual figure rendered from all 66 measured records | 1 passed |
+| planted missing heat increment | 1 failed, at the intended update assertion |
+
+The planted defect omits a maximum 0.00280562 K heat increment; 168 of 192
+cells fail the new wiring assertion. This proves that merely calculating the
+heat without accumulating it cannot pass the control. The local energy
+closure alone is not used as evidence that the increment was applied.
+
+All top-level repository tests, plus the parameter reachability and bound
+checks, were run in separate CPU batches: **21,118 passed, 3,379 skipped,
+6 failed**. The global guard gate therefore remains **unmet**. All six
+failures were then reproduced on untouched main 52d95cec4f in the same worker
+environment, with the same failing assertions/errors:
+
+| Guard | Main-baseline result and cause |
+|---|---|
+| sigma-pressure guard | 317 passed, 1 failed: stale diagnostic allowlist positions 850 and 857 |
+| inline-import guard | 90 passed, 1 failed: multilayer_land has one inline import, budget zero |
+| public surface | 4 passed, 1 failed: installed legoesm distribution metadata missing |
+| cold device imports | 3 failed: subprocesses cannot import legoesm with their stripped environment |
+
+Baseline logs are `nh3516verify.baseline`, `.inline`, `.public`, and `.device`.
+The metadata and stripped-environment failures do not verify their intended
+installation/circular-import contracts; those checks remain unverified here.
+No allowlist, import budget, tolerance, fixture or installation was changed to
+hide these unrelated failures. The coordinator must disposition this existing
+repository/environment debt before treating the overall guard gate as green.
+
+Both independent reviewers approved the implementation and claims on
+e380828370 and voted to retain upwind3 and SSP. A blocking numerical objection
+was checked and withdrawn, as recorded above. The only subsequent change is
+this verification record. Code approval does not clear the unmet global guard
+gate or the separate production cases listed under Decision and limits.
