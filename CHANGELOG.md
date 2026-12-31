@@ -97,6 +97,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **WENO: flow to the west, south or upward is treated like flow to the east, north or downward (#3528).** The
+  smoothness weights for flow from the right were those of a cell one further on, in all three orders (5, 7, 9). There
+  is now one table, read on the reversed stencil for flow from the right. Changes the results of the ocean cases that
+  follow Oceananigans and of large-eddy runs with `weno5`; no OMIP or AMIP card uses it. Flow from the left keeps its
+  values, and nothing is lost or created: one flux per face, before and after.
+
 - **Ocean tracers, lat-lon grid: the parabolic scheme takes the zonal face value from the right edge (#3527).**
   `tracer_advection="ppm"` and `"ppm_fct"` (BENCH's recipe `legoesm_nemo_like_v1`) used the edge one cell further
   east: flow to the east carried the value of the downstream cell, flow to the west plain upwind. The zonal value is

@@ -291,11 +291,10 @@ def _advect(name, f, u, v, w):
 
 class TestEveryAdvectionSchemeInEveryFlowDirection:
     """Runs over the model's own list, so a new scheme is tested as soon as it is selectable.
-    ``none`` does nothing; ``som`` carries its own moments past this dispatch: last test;
-    ``weno5`` and ``weno7`` join with the repair of #3528."""
+    ``none`` does nothing; ``som`` carries its own moments past this dispatch: last test."""
 
     from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import VALID_TRACER_ADVECTION
-    schemes = pytest.mark.parametrize("name", sorted(VALID_TRACER_ADVECTION - {"none", "som", "weno5", "weno7"}))
+    schemes = pytest.mark.parametrize("name", sorted(VALID_TRACER_ADVECTION - {"none", "som"}))
 
     @schemes
     @pytest.mark.parametrize("axis", [0, 1, 2])
