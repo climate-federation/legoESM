@@ -289,7 +289,7 @@ def test_one_whole_year_gets_the_files_of_that_year(tmp_path):
     assert (tmp_path / "out" / "restart_2001_d000h00.npz").exists()
 
 
-def test_oversize_forcing_estimate_fails_fast(tmp_path):
+def test_oversize_forcing_estimate_fails_fast(tmp_path, monkeypatch):
     """Per-year forcing must fit in the soft budget (24 GiB).  Chunked scan
     caps peak memory at ONE year, so it's the year-size that matters — but
     even one year at a tiny dt on a 2° grid can blow the budget."""
@@ -306,6 +306,18 @@ def test_oversize_forcing_estimate_fails_fast(tmp_path):
     rc = _run_config(mod, cfg_path, out)
     assert rc == 2                                            # over-budget
     assert not list(out.glob("restart_*.npz"))
+
+    class Passed(Exception):
+        pass
+
+    def next_step(*_):
+        raise Passed
+    monkeypatch.setattr(mod, "build_land_model", next_step)
+    monkeypatch.setattr(mod.jax, "process_count", lambda: 23)
+    argv = ["--config", str(cfg_path), "--output-dir", str(out)]
+    with pytest.raises(Passed):                               # 23 processes stage 705 columns each: 23 GiB
+        mod.main(argv)
+    assert mod.main([*argv, "--n-devices", "64"]) == 2        # filled up to 768, 12 for each device: 25 GiB
 
 
 def test_missing_forcing_year_fails_fast_not_synthetic(tmp_path):
@@ -1165,19 +1177,34 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
     assert [mod.weather_year_of(always, y) for y in (1901, 1920, 1921, 2025)] == [1901, 1920, 1901, 1905]
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1902, 1903))
 
-    def run(name, first, *more):
+    def run(name, first, *more, start=""):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={first}", f"forcing.year_end={first + 1}",
             "time.dt=3600.0", "time.n_steps=48", "time.start_doy=364.0", *more])
-        code = _run_config(mod, cfg, folder / "out")
+        code = _run_config(mod, cfg, folder / "out", str(start))
         return code, code == 0 and np.load(max((folder / "out").glob("restart_*.npz")))
 
     (_, own), (_, again) = run("own", 1902), run("again", 1904, "forcing.recycled_weather=[1902,1903]")
     for k in ("T_soil", "theta_soil", "snow_depth"):
         np.testing.assert_array_equal(again[k], own[k], err_msg=k)
     assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    from legoesm.land.forcing import keep_forcing_columns, prepared_columns_file          # the same weather, prepared beforehand for the run's land
+    lat, lon = (np.asarray(a) for a in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    (tmp_path / "ready").mkdir()
+    for year in (1902, 1903):
+        with np.load(keep_forcing_columns(lat, lon, year=year, data_dir=tmp_path / "weather", cache_dir=tmp_path / "cache")) as z:
+            north = np.flatnonzero(np.rad2deg(lat) > -60)
+            np.savez(prepared_columns_file(tmp_path / "ready", year), column=north, lat_deg=np.rad2deg(lat)[north], lon_deg=np.rad2deg(lon)[north],
+                     **{k: v[:, north] if v.ndim == 2 else v for k, v in z.items()})
+    ready = ("land_lat_min=-60", "forcing.source=prepared_columns", f"forcing.data_dir={tmp_path / 'ready'}", "forcing.cache_dir=")
+    start = max((tmp_path / "own" / "out").glob("restart_*.npz"))
+    (_, plain), (_, same) = run("on", 1902, "land_lat_min=-60", start=start), run("prepared", 1902, *ready, start=start)
+    assert not np.array_equal(plain["T_soil"], own["T_soil"])
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(same[k], plain[k], err_msg=k)
+    assert run("missing", 1903, *ready)[0] == 2
     capsys.readouterr()
     assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
     assert "year 1905: missing" in capsys.readouterr().err

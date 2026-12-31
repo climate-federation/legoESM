@@ -579,6 +579,15 @@ def test_cache_dir_only_for_crujra_v4():
         validate_config(bad)
 
 
+def test_prepared_columns_need_their_folder_and_no_cache():
+    forcing = {"source": "prepared_columns", "data_dir": "/ready", "year_start": 2026, "year_end": 2027}
+    assert validate_config({**_minimal(), "forcing": dict(forcing)}).forcing["source"] == "prepared_columns"
+    with pytest.raises(ValueError, match="data_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "data_dir": ""}})
+    with pytest.raises(ValueError, match="cache_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "cache_dir": "/scratch/cache"}})
+
+
 def test_committed_trendy_spinup_config_validates():
     from pathlib import Path
     path = Path(__file__).resolve().parents[2] / "config/lmip/gcb2026_trendy_spinup.yaml"

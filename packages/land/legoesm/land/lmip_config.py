@@ -36,8 +36,9 @@ An experiment is fully described by a YAML file with this schema::
       theta_fc_per_pft: [17 floats]    #   MultiLayerLandConfig values)
 
     forcing:
-      source: cru_jra | crujra_v4_trendy | synthetic
-      data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root
+      source: cru_jra | crujra_v4_trendy | prepared_columns | synthetic
+      data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root; prepared_columns:
+                                       #   folder of columns_<year>.npz (scripts/data/prepare_daily_weather.py), for a run from a restart
       cache_dir: <path>                # crujra_v4_trendy only: where the .gz files are decompressed
       prefix: <cru-jra filename prefix>
       suffix: <optional after-year suffix>
@@ -130,7 +131,7 @@ _RETIRED_SELECTOR_KEYS = ("albedo_calibration", "root_calibration")
 _SOIL_N_LAYERS_DEFAULT = SoilGridConfig().n_layers
 _SOIL_DEPTH_M_DEFAULT = SoilGridConfig().total_depth
 _SOIL_GROWTH_FACTOR_DEFAULT = SoilGridConfig().growth_factor
-_FORCING_SOURCES = ("cru_jra", "crujra_v4_trendy", "synthetic")
+_FORCING_SOURCES = ("cru_jra", "crujra_v4_trendy", "prepared_columns", "synthetic")
 
 # --- Schema SANITY bounds for user-supplied stomatal overrides (name, lo, hi) ---
 # NOT physics coefficients: these only bracket obvious typos at config-load time.
@@ -473,10 +474,10 @@ def validate_config(data: dict) -> LMIPConfig:
     # data_dir non-emptiness, so a mismatch would silently run the OTHER forcing
     # than declared (source='cru_jra' + empty data_dir -> silent synthetic).
     _data_dir = str(forcing.get("data_dir") or "")
-    if forcing["source"] in ("cru_jra", "crujra_v4_trendy") and not _data_dir:
+    if forcing["source"] != "synthetic" and not _data_dir:
         raise ValueError(
             f"forcing.source={forcing['source']!r} requires a non-empty forcing.data_dir "
-            "(the staged CRU-JRA directory); use source='synthetic' for a "
+            "(the directory of the weather); use source='synthetic' for a "
             "no-data smoke run.")
     if forcing["source"] == "synthetic" and _data_dir:
         raise ValueError(
