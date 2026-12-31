@@ -8,7 +8,7 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
 |---|---|---|
 | grid | half a degree wanted | half a degree, first column at 0.25 E, no Antarctica |
 | weather | daily, ERA5 and bias-corrected ECMWF | the same days made six-hourly (below); 29 February is left out, every year has 365 days |
-| CO2 | yearly, as in the budget; 1960 in the spin-up; for the forecasts NOAA's latest annual mean | the budget's file; 316.67 ppm in the spin-up; 425.64 ppm (2025) for 2026 and 2027 |
+| CO2 | yearly, as in the budget; 1960 in the spin-up; for the forecasts NOAA's latest annual mean | 316.67 ppm in the spin-up; the budget's file, to which 2026 and 2027 are added with the value of 2025 (425.64 ppm) |
 | land cover | LUH2 v2h of 2010, fixed | that, and the wood and crop harvest of 2010 every year |
 | burned area | monthly, half a degree, without fires on fields | the project's hectares, spread evenly over the land of the cell; which share of the trees dies is ours. The files end in 2025; those of 2026 and of the forecasts are still to come |
 | spin-up | weather of 1960-1969 and burned area of 1940-1959 again and again | 40 years, wood and soil carbon set to the balance of their flows twice (below) |
@@ -46,5 +46,6 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
 - A year cut on 1 December ends in the state of the uncut year to the last bit.
 
 ## Differs from other models
-No values per plant type (all plants of a cell share one set of carbon pools), no nitrogen, no rivers, soil water as a total only. Fires on
-fields are not in the project's burned area, so they are missing here too.
+No values per plant type (all plants of a cell share one set of carbon pools), no nitrogen, no rivers, soil water as a total only. The
+project's burned area leaves out fires on fields, so their emissions are missing; the other fires of a cell burn the mean of all its plants, crops
+included.

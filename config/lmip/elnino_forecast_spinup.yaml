@@ -2,9 +2,10 @@
 # docs/land/elnino_forecast_runs.md), half a degree: CO2 of 1960, plants and harvest of 2010, burned area of 1940-1959, ERA5's weather of
 # 1960-1969 twice, in step with the calendar: 1959 has 1969's, so that S2 goes on with 1960.  This is its last leg of 20 years; the two before
 # it differ in forcing.year_start (1955, then 1945), time.n_steps and restart.from.
-# S2 differs in forcing.year_start and year_end (1960 to 30 November 2026), forcing.recycled_weather: null, forcing.co2_file instead of
-# co2_fixed_ppm, restart.from and output (config/output/elnino_forecast_runs.yaml); a forecast besides in forcing.data_dir,
-# forcing.burned_area_file and time.start_doy: 334.
+# S2 (1960 to 30 November 2026, two years at a time) differs in forcing.year_start and year_end, forcing.recycled_weather: null, forcing.co2_file
+# (the budget's file with two lines more, 2026 and 2027) instead of co2_fixed_ppm, time.n_steps, restart.from and output
+# (config/output/elnino_forecast_runs.yaml); a forecast besides in forcing.data_dir, forcing.burned_area_file, time.start_doy: 334 and
+# time.n_steps: 5088 (212 days).
 template_name: elnino/forecast_spinup
 template_version: 1.0.0
 description: El Nino forecast project, spin-up at the conditions of 1960 with the plants of 2010, half a degree
