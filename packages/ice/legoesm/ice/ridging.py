@@ -245,6 +245,7 @@ def _ridging_column_kernel(
     mu_rdg: float,
     H_star: float,
     snow_fraction_retained: float,
+    rho_snow: float,
 ) -> tuple[
     jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray
 ]:
@@ -376,7 +377,7 @@ def _ridging_column_kernel(
     snow_to_ocean_m_snow_per_m2 = (1.0 - snow_fraction_retained) * Vsnow_donated
     # Convert snow-depth volume [m of snow per m²] to mass [kg/m²] via
     # rho_snow (caller divides by dt for a flux):
-    snow_to_ocean_kg_m2 = snow_to_ocean_m_snow_per_m2 * constants.rho_snow
+    snow_to_ocean_kg_m2 = snow_to_ocean_m_snow_per_m2 * rho_snow
 
     # All ridged pond water drains to the ocean as fresh liquid water.
     pond_to_ocean_m_per_m2 = jnp.sum(dVpond_per_cat)
@@ -482,6 +483,7 @@ def apply_ridging(
     mu_rdg: float = _RIDGE_DEFAULTS.mu_rdg,
     H_star: float = _RIDGE_DEFAULTS.H_star,
     snow_fraction_retained: float = _RIDGE_DEFAULTS.snow_fraction_retained,
+    rho_snow: float = constants.rho_snow,
 ) -> dict:
     """Apply Lipscomb 2007 mechanical ridging to a multi-category state.
 
@@ -513,6 +515,8 @@ def apply_ridging(
     dt : float
     e_star, mu_rdg, H_star, snow_fraction_retained : float
         Closure parameters (see :class:`RidgingConfig`).
+    rho_snow : float
+        Density of the snow in ``V_snow_cat`` [kg/m3].
 
     Returns
     -------
@@ -540,7 +544,7 @@ def apply_ridging(
 
     vmapped = jax.vmap(
         _ridging_column_kernel,
-        in_axes=(0, 0, 0, 0, 0, 0, None, None, None, None, None, None, None),
+        in_axes=(0, 0, 0, 0, 0, 0, None, None, None, None, None, None, None, None),
     )
 
     a_f, h_f, Vsnow_f, S_f, Vpond_f, snow_to_ocean_f, pond_to_ocean_f = vmapped(
@@ -557,6 +561,7 @@ def apply_ridging(
         mu_rdg,
         H_star,
         snow_fraction_retained,
+        rho_snow,
     )
 
     full_shape = spatial_shape + (n_cat,)

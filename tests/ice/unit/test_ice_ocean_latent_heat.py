@@ -164,7 +164,7 @@ def test_pond_water_that_refreezes_gives_its_heat_to_the_ocean(ncat):
 
 @pytest.mark.parametrize("ncat", [1, 5])
 @pytest.mark.parametrize("h", [0.7, 0.002])
-def test_the_ocean_melts_the_snow_of_ice_that_goes(monkeypatch, ncat, h):
+def test_the_ocean_melts_the_snow_of_ice_that_goes(ncat, h):
     """Warm water melts the ice from below; the snow of the lost area goes into the water,
     partly (retreat) or all of it (the ice is gone: no flooding, no trace left)."""
     snow = SNOW if h > 0.1 else SNOW._replace(flooding=False)
@@ -176,15 +176,17 @@ def test_the_ocean_melts_the_snow_of_ice_that_goes(monkeypatch, ncat, h):
     _assert_ocean_pays(cfg, solid, resp)
 
 
-def test_the_ocean_melts_the_snow_that_ridging_drops(monkeypatch):
-    """Snow that falls into the water where ice ridges: water AND heat reach the ocean."""
+@pytest.mark.parametrize("rho_snow", [SNOW.rho_snow, 200.0])
+def test_the_ocean_melts_the_snow_that_ridging_drops(monkeypatch, rho_snow):
+    """Snow that falls into the water where ice ridges: water AND heat reach the ocean,
+    at the density of the run's own snow."""
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ice import sea_ice
     from legoesm.ice.config import RidgingConfig
     monkeypatch.setattr(sea_ice, "_closing_rate_from_velocity", lambda u, *a, **k: jnp.full_like(u, 1e-5))
     monkeypatch.setitem(globals(), "SHAPE", (8, 16))
     grid = create_latlon_grid(8, 16)
-    cfg = SeaIceConfig(n_categories=5, itd_remap="lipscomb2001", brine=BrineConfig(enabled=True), snow=SNOW,
+    cfg = SeaIceConfig(n_categories=5, itd_remap="lipscomb2001", brine=BrineConfig(enabled=True), snow=SNOW._replace(rho_snow=rho_snow),
                        ridging=RidgingConfig(enabled=True), ocean_heat_transfer_coeff=0.0)
     st = init_dynamic_ice_state(SHAPE + (5,), n_categories=5, T_ice_init=cfg.T_freeze_ocean)
     put = lambda f, v: f.replace(data=f.data.at[..., 1].set(v))

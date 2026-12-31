@@ -4208,6 +4208,7 @@ def _step_dynamic_v2(
             mu_rdg=config.ridging.mu_rdg,
             H_star=config.ridging.H_star,
             snow_fraction_retained=config.ridging.snow_fraction_retained,
+            rho_snow=config.snow.rho_snow,
         )
         conc = ridge_result["a"]
         h = ridge_result["h"]
