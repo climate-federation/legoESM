@@ -67,7 +67,8 @@ POOLS = {"cSoilPools": ("Carbon in individual soil pools", ("active", "slow", "p
          "rhPools": ("Carbon Flux from individual soil pools", ("litter", "soil", "dead wood"), ("r_het_lit", "r_het_som", "r_het_cwd"), "monthly")}
 _ONE_POOL = "Leaf and root litter share one pool, which is all in cLitter: cSoil holds no litter from below the ground."
 _CLEARED = "Without the plants cleared on 1 January, whose carbon goes to the litter and the products at once."
-NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, **dict.fromkeys(("fVegLitter", "fLeafLitter", "fWoodLitter", "fRootLitter"), _CLEARED)}
+NOTES = {"cLitter": _ONE_POOL, "cSoil": _ONE_POOL, "oceanCoverFrac": "1 in Antarctica, too: the weather data have no land south of 60 S, and the runs leave it out.",
+         **dict.fromkeys(("fVegLitter", "fLeafLitter", "fWoodLitter", "fRootLitter"), _CLEARED)}
 BALANCE = {"gpp": 1, "ra": -1, "rh": -1, "fFire": -1, "fLuc": -1}
 
 
@@ -118,10 +119,11 @@ class _Files:
 
 def cover_of_runs(config, lat):
     """``year -> (type, lat, lon)`` shares of the land under every plant type, on the grid of the runs."""
-    from legoesm.grids.latlon import create_latlon_grid
     from legoesm.land.boundary_data import cover_fracs
     from legoesm.land.global_surface_data import get_surfdata_preset, load_global_surface_data
-    data = load_global_surface_data(get_surfdata_preset("legoesm_surfdata")._replace(surf_path=config["surfdata"]["path"]), create_latlon_grid(len(lat)))
+    from scripts.run.run_lmip_biophys import make_grid
+    grid = make_grid("latlon", len(lat), config.get("grid", {}).get("lon_start", 0.0))
+    data = load_global_surface_data(get_surfdata_preset("legoesm_surfdata")._replace(surf_path=config["surfdata"]["path"]), grid)
     return lambda year: np.asarray(cover_fracs(data, year)).reshape(len(lat), -1, data.pft_frac.shape[-1]).transpose(2, 0, 1)
 
 

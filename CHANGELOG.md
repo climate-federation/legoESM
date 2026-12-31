@@ -97,6 +97,38 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
+  `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
+  a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
+  also handed its constant mixing over twice, which MPAS refuses. No numerics change. A test now reads every script
+  for this mistake.
+
+
+- **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
+  which does not exist, since the solver options moved into their own group (June 2026).
+
+- **WENO: flow to the west, south or upward is treated like flow to the east, north or downward (#3528).** The
+  smoothness weights for flow from the right were those of a cell one further on, in all three orders (5, 7, 9). There
+  is now one table, read on the reversed stencil for flow from the right. Changes the results of the ocean cases that
+  follow Oceananigans and of large-eddy runs with `weno5`; no OMIP or AMIP card uses it. Flow from the left keeps its
+  values, and nothing is lost or created: one flux per face, before and after.
+
+- **Ocean tracers, lat-lon grid: the parabolic scheme takes the zonal face value from the right edge (#3527).**
+  `tracer_advection="ppm"` and `"ppm_fct"` (BENCH's recipe `legoesm_nemo_like_v1`) used the edge one cell further
+  east: flow to the east carried the value of the downstream cell, flow to the west plain upwind. The zonal value is
+  now built like the meridional one. Heat and salt were and are conserved. New tests hold the
+  tracer schemes (all but WENO, see #3528) to the same result in the mirrored ocean.
+
+- **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
+  `lax` loop. Written out, XLA merged them into one kernel that took 125 s per
+  call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
+  0.7 ms. Values are unchanged.
+
+- **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
+  north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio
+  of westward and southward flow with the wrong sign: plain upwind on smooth slopes, and extremes that grew. Heat and
+  salt were and are conserved. Results of all lat-lon and tripole ocean runs with these schemes change; MPAS does not.
+
 - **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
   onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
   `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry

@@ -42,6 +42,7 @@ def test_deck_builds(deck, tmp_path):
     assert a.zm_land_fraction == ("none" if shape == "aquaplanet" else "required")
     assert a.ic == "standard" and a.T_init == 300.0
     assert c.ocean_vertical_mixing == "tke"
+    assert c.mpas_normalize_freshwater      # named: the family's own vote (#3438)
     r = c.ocean_tracer_dt_level_ratio
     if shape == "ridge":
         r = np.asarray(r)
