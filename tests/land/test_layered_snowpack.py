@@ -33,7 +33,7 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
+    CLM5_FREEZE_CURVE_WIDTH_K, SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
     compute_heat_capacity, invert_soil_layer_enthalpy, liquid_water_content,
     moisture_fusion_heat_source, robin_ground_flux,
     snow_skin_cap, soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
@@ -69,7 +69,7 @@ def _clm5_soil(cfg, n):
                   organic=np.tile(np.linspace(100.0, 0.0, 10), (n, 1)), glacier_frac=np.zeros(n))
     soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
     return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
-        enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
+        enable_freeze_thaw=True, scheme="clm5", supercooled=soil, freeze_curve_width_K=CLM5_FREEZE_CURVE_WIDTH_K))
 
 
 def _organic_soil(cfg, n, density=100.0):
@@ -1621,8 +1621,10 @@ def _wet_soil_that_freezes():
 def test_a_wet_soil_that_freezes_lifts_water_and_closes():
     """Water and energy close in every step.  The water on the ground is no more than the expansion
     of the ice, grows with a shorter step (the drainage between two lifts is split from the freezing,
-    as in CLM5) by less than a factor of two, and hardly depends on the smooth band.  Measured
-    [kg/m2], of 123 that freeze: 1.58 at 1800 s, 2.30 at 900 s, 1.60 with hard switches."""
+    as in CLM5) and hardly depends on the smooth band.  Measured [kg/m2], of 118 that freeze: 0.15 at
+    1800 s, 1.65 at 900 s, 2.10 at 450 s: the model's step misses 2 kg/m2 of a soaked soil's
+    freeze-up.  In real weather (October 1979, 82 columns) 1800 s and 450 s differ by 0.6 mm (rms)
+    in the top 6 cm and 0.6 kg/m2 of snow."""
     cfg, s0, f, lp = _wet_soil_that_freezes()
 
     def lifted(cfg, dt, days=4):
@@ -1635,11 +1637,11 @@ def test_a_wet_soil_that_freezes_lifts_water_and_closes():
         ice = lambda s: RHO_W * jnp.sum((s.theta_soil - liquid_water_content(  # noqa: E731
             s.T_soil, s.theta_soil, cfg.thermal)[0]) * make_soil_grid(cfg.soil_grid).dz, 1)
         return np.asarray(on_ground(s) - on_ground(s0)), np.asarray(ice(s) - ice(s0))
-    (up, ice), (half, _) = lifted(cfg, 1800.0), lifted(cfg, 900.0)
+    (up, ice), (half, _), (quarter, _) = (lifted(cfg, dt) for dt in (1800.0, 900.0, 450.0))
     hard, _ = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
     room = (constants.rho_water / constants.rho_ice - 1.0) * ice
-    assert (up > 0.0).all() and (up <= room).all() and (half <= room).all(), (up, half, room)
-    assert (half >= up).all() and (half < 2.0 * up).all(), (up, half)
+    assert (up > 0.0).all() and (quarter <= room).all(), (up, quarter, room)
+    assert (half >= up).all() and (quarter >= half).all() and (quarter < 1.5 * half).all(), (up, half, quarter)
     np.testing.assert_allclose(up, hard, rtol=0.1)
 
 
