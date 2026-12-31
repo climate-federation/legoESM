@@ -56,6 +56,7 @@ import numpy as np
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
 from legoesm.ocean.eos import (
     DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES, ice_freezing_temperature_K)
+from legoesm.ocean.state import TRACER_COMBINE_INTEGRATORS
 
 _SEC_PER_DAY = 86400.0
 _SEC_PER_6H = 21600.0
@@ -4626,7 +4627,7 @@ def _restart_model_config_repr(model_config) -> str:
     without changing the model configuration or masking any active setting.
     """
     if (hasattr(model_config, "tracer_combine")
-            and model_config.outer_integrator not in ("leapfrog", "nemo_mlf")):
+            and model_config.outer_integrator not in TRACER_COMBINE_INTEGRATORS):
         model_config = model_config._replace(tracer_combine="concentration")
     return repr(model_config)
 

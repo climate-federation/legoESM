@@ -21,6 +21,10 @@ from legoesm.ocean.eos import FreezingPointConfig
 # this module-level value instead.  = 271.35 - 273.15 = -1.8 C (no literal).
 _T_FREEZE_OCEAN_C: float = constants.T_freeze_ocean - constants.T_freeze
 
+# These integrators consume tracer_combine. Share the selection with validation
+# and restart fingerprinting so an active choice is never normalised away.
+TRACER_COMBINE_INTEGRATORS = ("leapfrog", "nemo_mlf")
+
 # FLAT kwarg name -> ``ConstantsConfig`` field, for the #501-style routing that
 # ``LatLonCGridOceanConfig.from_flat`` / ``replace_flat`` apply.  Within
 # ``LatLonCGridOceanConfig`` (and the physics pipeline it propagates into) the
@@ -2533,12 +2537,13 @@ class LatLonCGridOceanConfig(NamedTuple):
     # Robert-Asselin-Williams variant — dynatf_qco.F90:144 / traatf_qco.F90:209).
     # NEMO default rn_atfp=0.1. Ignored unless outer_integrator="leapfrog".
     asselin_gamma: float = 0.1
-    # How the leap-frog combine advances tracers (outer_integrator="leapfrog").
+    # How the leap-frog/nemo_mlf combine advances tracers.
     #   "concentration"      — T(Naa) = T(Nbb) + (T_expl - T(Nnn)) + diss, i.e.
     #       a bare CONCENTRATION increment.  Under a moving (z-star/vvl)
     #       coordinate this does NOT conserve tracer content: measured drift
     #       +8.6e-6 in globally-integrated heat over 200 forcing-free steps,
-    #       LINEAR in step count (#1226).
+    #       LINEAR in step count (#1226). Refused for moving layers; valid only
+    #       for fixed-thickness coordinates or a rigid lid, where the forms agree.
     #   "thickness_weighted" — NEMO ``trazdf.F90:271-278``:
     #           e3t(Kaa)·T(Kaa) = e3t(Kbb)·T(Kbb) + 2·rdt·e3t(Kmm)·RHS
     #       combine CONTENT, then divide by the after-thickness.  Trends carry

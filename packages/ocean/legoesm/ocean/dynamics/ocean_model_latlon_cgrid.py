@@ -211,6 +211,7 @@ from legoesm.ocean.physics.lateral_mixing.mle_latlon_cgrid import (
     mle_tracer_tendency_latlon_cgrid,
 )
 from legoesm.ocean.state import (
+    TRACER_COMBINE_INTEGRATORS,
     LatLonCGridOceanConfig,
     LatLonCGridOceanState,
     constants_equal,
@@ -4478,6 +4479,24 @@ class LatLonCGridOceanModel:
                 "Krhs tracer route)")
 
     @staticmethod
+    def _check_tracer_combine_geometry(config, z_coord):
+        """Reject nonconserving combines, including per-band config overrides."""
+        if config.prescribed_flow is not None:
+            raise ValueError(
+                f'outer_integrator={config.outer_integrator!r} does not support the '
+                "prescribed_flow lever (neither _leapfrog_step nor "
+                "_nemo_mlf_step re-pins the flow after the barotropic/"
+                "implicit solves, unlike _step_impl/_ab2_step). Use "
+                "forward_euler or ab2 with prescribed_flow.")
+        if (config.tracer_combine == "concentration"
+                and not volume_is_fixed(config, z_coord)):
+            raise ValueError(
+                f"outer_integrator={config.outer_integrator!r}: tracer_combine='concentration' "
+                "does not conserve heat and salt when layers move; use "
+                "tracer_combine='thickness_weighted'. The concentration form "
+                "is valid only for fixed-thickness coordinates or a rigid lid.")
+
+    @staticmethod
     def _validate_config(
         config: LatLonCGridOceanConfig, z_coord=None,
     ) -> LatLonCGridOceanConfig:
@@ -5616,7 +5635,7 @@ class LatLonCGridOceanModel:
                 f"got {_outer_int!r}")
         # The two outer steps that have NEMO's stpmlf.F90 stage layout. Defined
         # here because the first consumer is the guard immediately below.
-        _leapfrog_family = ("leapfrog", "nemo_mlf")
+        _leapfrog_family = TRACER_COMBINE_INTEGRATORS
         # barotropic_after_reconcile (NEMO mlf_baro_corr) has a site ONLY in
         # the two leap-frog-family outer steps. Selecting it on forward_euler
         # or ab2 would silently do NOTHING -- a card asking for a
@@ -5681,13 +5700,7 @@ class LatLonCGridOceanModel:
                     "at the same 2dt weight via its OWN internal "
                     '_ab2_scope_override="advective" -- the config-level '
                     "advective/dissipative split is AB2-only).")
-            if getattr(config, "prescribed_flow", None) is not None:
-                raise ValueError(
-                    f'outer_integrator={_outer_int!r} does not support the '
-                    "prescribed_flow lever (neither _leapfrog_step nor "
-                    "_nemo_mlf_step re-pins the flow after the barotropic/"
-                    "implicit solves, unlike _step_impl/_ab2_step). Use "
-                    "forward_euler or ab2 with prescribed_flow.")
+            LatLonCGridOceanModel._check_tracer_combine_geometry(config, z_coord)
         if _outer_int == "nemo_mlf":
             # Resolved decision 4 (spec §6-4/§7 P2): a transcription that still
             # permits a non-NEMO implicit-solve divisor stops being a
@@ -17571,6 +17584,7 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
+        self._check_tracer_combine_geometry(_cfg_b, _zc)
         # --- FIRST step: NEMO's l_1st_euler start.
         #
         # THIS IS THE SAME PROGRAM, NOT A SECOND PATH.  ``stp_MLF`` has no
@@ -18128,6 +18142,7 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
 
+        self._check_tracer_combine_geometry(_cfg_b, _zc)
         # --- FIRST step: NEMO's l_1st_euler start.  Handled exactly as in
         #     ``_leapfrog_step`` -- read that method's block for the full
         #     citation.  ``stp_MLF`` has no first-step variant: it sets
