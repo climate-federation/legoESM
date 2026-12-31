@@ -376,7 +376,8 @@ def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
             xsi = max(held[c, j] - eff[j], 0.0)
             held[c, j] = min(eff[j], held[c, j])
             held[c, j - 1] += xsi
-        ground[c] = max(held[c, 0] - eff[0], 0.0)
+        full = max(least[c, 0] * dz[0], pores[c, 0] * dz[0] - float(ice[c, 0]) * dz[0] * constants.rho_ice / constants.rho_water)
+        ground[c] = max(held[c, 0] - full, 0.0)            # xs1: the top layer's ice by its mass, h2osoi_ice
         held[c, 0] -= ground[c]
     out, onto = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.0)
     np.testing.assert_allclose(out * dz, held, atol=1e-10)
@@ -385,9 +386,10 @@ def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
     smooth, up = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.1)
     np.testing.assert_allclose((smooth * dz).sum(1) + up * 1e3, (np.asarray(liquid) * dz).sum(1), rtol=1e-13)
     gap = np.asarray(up) * 1e3 - ground
-    stored = {15: -0.00473505179, 18: -0.0128417764, 21: -0.489913444, 22: -8.95683371e-05, 23: -0.595479268,
-              25: -0.108697233, 30: -0.0210429981, 31: -0.00479060533, 32: -0.0168209204, 38: -5.2514169,
-              46: -0.309351609, 56: -0.071793529}                                         # mm; mean lift 7.2
+    stored = {1: -0.00100805744, 5: -0.00890796355, 15: -0.00473505179, 16: -0.0100686095, 18: -0.0128417764,
+              20: -0.0118564994, 21: -0.489913444, 22: -8.95683371e-05, 23: -0.595479268, 25: -0.108697233,
+              30: -0.0210429981, 31: -0.00479060533, 32: -0.0168209204, 38: -5.2514169, 46: -0.309351609,
+              56: -0.071793529}                                                           # mm; mean lift 7.2
     np.testing.assert_allclose(gap[list(stored)], list(stored.values()), rtol=1e-6, atol=1e-12)
     assert np.abs(np.delete(gap, list(stored))).max() < 1e-12
 
