@@ -353,7 +353,7 @@ class Test8m_F2FreshwaterClosure:
         per_cell_fw = rho * (diag["vmelt_ice"] - diag["vgrowth_basal"]
                              - diag["vlead_freeze"])
         per_cell_heat = (diag["F_ocean_per_ice_area"] * conc
-                         + rho * Lf * diag["vlead_freeze"])
+                         - rho * Lf * diag["vlead_freeze"])
         return per_cell_fw, per_cell_heat, conc, conc_new, diag
 
     def _blend(self, state, forcing, sst, f_land=0.0):
@@ -518,8 +518,8 @@ class Test8m_F2FreshwaterClosure:
 
     def test_lead_freeze_charges_partial_cover_cell(self):
         """Cold air over a PARTIALLY ice-covered cell freezes the open lead;
-        that latent heat + freshwater extraction must be charged to the ocean
-        (old ``~ice_mask`` gate skipped it; per-process budget charges it)."""
+        the ocean must lose that fresh water and get its latent heat (#3504)
+        (old ``~ice_mask`` gate skipped both; the per-process budget has them)."""
         state = make_ice_state(h=1.0, T_ice=250.0, conc=0.5)
         forcing = make_forcing(sw_down=0.0, lw_down=150.0, T_lowest=235.0,
                                q_lowest=1e-4, u_lowest=6.0)
@@ -527,8 +527,8 @@ class Test8m_F2FreshwaterClosure:
                                CONFIG, 1.0, DT)
         heat = float(jnp.ravel(resp.ocean_heat_extraction)[0])
         fw = float(jnp.ravel(resp.freshwater_flux)[0])
-        assert heat > 0.0, (
-            f"lead freeze on partial-cover cell must extract ocean heat, "
+        assert heat < 0.0, (
+            f"lead freeze on partial-cover cell must give the ocean its latent heat, "
             f"got {heat:.3e} (old ~ice_mask gate skipped it)"
         )
         assert fw < 0.0, f"lead freeze should remove ocean freshwater, got {fw:.3e}"
