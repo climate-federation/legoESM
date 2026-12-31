@@ -144,6 +144,8 @@ def _tvd_to_v_points_legacy(f, mass_flux_v, grid=None,
                             limiter_fn=van_leer_limiter):
     """Pre-fix serial implementation, copied VERBATIM (non-fold paths).
 
+    One later change: the sign of ``r_neg``, wrong in both versions (#3480).
+
     Reference for the bit-identity check: the cell-pad-first rewrite
     must reproduce this exactly on the local backend, including the
     edge clamps (``f_south2 := f[:1]``, ``f_north2 := f[-1:]``) and the
@@ -158,7 +160,7 @@ def _tvd_to_v_points_legacy(f, mass_flux_v, grid=None,
     r_pos = (f_south - f_south2) / jnp.where(
         jnp.abs(delta_pos) > eps, delta_pos, eps)
     delta_neg = f_south - f_north
-    r_neg = (f_north2 - f_north) / jnp.where(
+    r_neg = (f_north - f_north2) / jnp.where(
         jnp.abs(delta_neg) > eps, delta_neg, eps)
     f_pos = f_south + 0.5 * limiter_fn(r_pos) * delta_pos
     f_neg = f_north + 0.5 * limiter_fn(r_neg) * delta_neg

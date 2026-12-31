@@ -97,6 +97,11 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
+  north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio
+  of westward and southward flow with the wrong sign: plain upwind on smooth slopes, and extremes that grew. Heat and
+  salt were and are conserved. Results of all lat-lon and tripole ocean runs with these schemes change; MPAS does not.
+
 - **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
   onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
   `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry
