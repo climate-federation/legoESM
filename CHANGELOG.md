@@ -97,6 +97,9 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
+  which does not exist, since the solver options moved into their own group (June 2026).
+
 - **WENO: flow to the west, south or upward is treated like flow to the east, north or downward (#3528).** The
   smoothness weights for flow from the right were those of a cell one further on, in all three orders (5, 7, 9). There
   is now one table, read on the reversed stencil for flow from the right. Changes the results of the ocean cases that
