@@ -47,11 +47,13 @@ unsupported grid).
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from legoesm.atmosphere.forcing.idealized.column_forcing import ColumnLargeScaleState
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma,
@@ -60,6 +62,10 @@ from legoesm.atmosphere.physics._shared import (
 )
 from legoesm.core.field import Field
 from legoesm.core.operators_latlon import divergence, gradient
+from legoesm.grids.horizontal_kinematics import (
+    duo_scalar_gradient,
+    horizontal_deformation_divergence,
+)
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     SigmaCoordinate,
@@ -503,6 +509,21 @@ def extract_column_forcing_cubed_sphere(
     leading-order A-grid advection the collocated dycore uses and is adequate for
     a large-scale *forcing* tendency; it is NOT a conservation-critical flux.
     """
+    return _extract_on_faces(
+        T=T, q_v=q_v, u=u, v=v, p_s=p_s, grid=grid, sigma_coord=sigma_coord,
+        lat_rad=lat_rad, col_index=col_index, phis=phis,
+        grad_fn=_gradient_cubed_3d, geo_grad_fn=_gradient_cubed_geographic_3d,
+        div_fn=_divergence_cubed_3d,
+    )
+
+
+def _extract_on_faces(
+    *, T, q_v, u, v, p_s, grid, sigma_coord, lat_rad, col_index, phis,
+    grad_fn, geo_grad_fn, div_fn,
+) -> ColumnLargeScaleState:
+    """The ``(6, n, n, nlev)`` body shared by the two cubed spheres.  ``grad_fn``
+    gives the derivatives the advection uses, ``geo_grad_fn`` geographic
+    east/north ones (geostrophic wind), ``div_fn`` the divergence."""
     T = jnp.asarray(T)
     q_v = jnp.asarray(q_v, dtype=T.dtype)
     u = jnp.asarray(u, dtype=T.dtype)
@@ -514,12 +535,12 @@ def extract_column_forcing_cubed_sphere(
     p_full = jnp.asarray(sigma_coord.pressure_at_full(p_s), dtype=T.dtype)
 
     theta = T / exner_function(p_full)
-    th_x, th_y = _gradient_cubed_3d(theta, grid)
-    q_x, q_y = _gradient_cubed_3d(q_v, grid)
+    th_x, th_y = grad_fn(theta, grid)
+    q_x, q_y = grad_fn(q_v, grid)
     theta_adv_3d = advective_tendency(u, v, th_x, th_y)
     qv_adv_3d = advective_tendency(u, v, q_x, q_y)
 
-    div_3d = _divergence_cubed_3d(u, v, grid)
+    div_3d = div_fn(u, v, grid)
     omega_3d = omega_from_divergence(div_3d, p_s, sigma_coord)
 
     # Geostrophic reference wind from the cubed-sphere Φ gradient transformed to
@@ -529,7 +550,7 @@ def extract_column_forcing_cubed_sphere(
     # → the LES plane Coriolis uses f×V.
     u_geo, v_geo = _geostrophic_wind_column(
         T=T, q_v=q_v, p_s=p_s, grid=grid, sigma_coord=sigma_coord,
-        grad_fn=_gradient_cubed_geographic_3d, lat_rad=lat_rad, col_index=col_index,
+        grad_fn=geo_grad_fn, lat_rad=lat_rad, col_index=col_index,
         phis=phis,
     )
 
@@ -544,6 +565,88 @@ def extract_column_forcing_cubed_sphere(
         qv_adv=qv_adv_3d[f, i, j, :],
         u_geo=u_geo,
         v_geo=v_geo,
+    )
+
+
+@functools.lru_cache(maxsize=2)
+def _duo_grid_and_mesh(n: int):
+    """The FV3 duo grid at C``n`` and the column mesh its lane builds from it
+    (both depend on ``n`` alone)."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import build_duo_column_mesh
+    from legoesm.grids.factory import create_fv3_duo_grid
+
+    bundle = create_fv3_duo_grid(n)
+    return bundle, build_duo_column_mesh(bundle.ctx_np, bundle.n, bundle.ng)
+
+
+def extract_column_forcing_duo_columns(
+    *,
+    T: jax.Array,
+    q_v: jax.Array,
+    u: jax.Array,
+    v: jax.Array,
+    p_s: jax.Array,
+    grid: Any,
+    sigma_coord: Any,
+    lat_rad: float,
+    col_index: tuple[int, ...],
+    phis: jax.Array | None = None,
+) -> ColumnLargeScaleState:
+    """The FV3 duo column lane's :class:`ColumnMesh`: the cubed-sphere extraction
+    with the duo grid's own gradient and divergence.
+
+    Fields are flat ``(6*n*n[, nlev])`` (face, i, j row-major, as the lane holds
+    them) or ``(6, n, n[, nlev])``; ``col_index`` is ``(cell,)`` or ``(face, i,
+    j)``; winds are geographic east/north.  Any other column lane's mesh (ICON,
+    lat-lon) is refused.
+
+    As for every lane, the terms are those of the state passed in.  On a
+    time-mean state they leave out the transport by eddies within the averaging
+    time (advection of the mean is not the mean advection); nothing here includes
+    hyperdiffusion or the vertical remap, and the result is not closed against
+    the dynamical core's own tendency.
+    """
+    n = math.isqrt(int(grid.nCells) // 6)
+    if n >= 2 and 6 * n * n == int(grid.nCells):
+        bundle, mesh = _duo_grid_and_mesh(n)
+        same = all(
+            np.allclose(np.asarray(getattr(mesh, k)), np.asarray(getattr(grid, k)),
+                        rtol=0.0, atol=1e-6)
+            for k in ("latCell", "lonCell")) and mesh.radius == grid.radius
+    else:
+        same = False
+    if not same:
+        raise ValueError(
+            "extract_column_forcing: this ColumnMesh is not the FV3 duo column "
+            "lane's (the ICON and lat-lon C-grid column lanes are not supported).")
+    faces = (6, n, n)
+
+    def _faces6(name, a, levels):
+        a = jnp.asarray(a)
+        tail = a.shape[-1:] if levels else ()
+        if a.shape not in (faces + tail, (6 * n * n,) + tail):
+            raise ValueError(
+                f"duo column `{name}` must be {faces} or ({6 * n * n},) columns"
+                f"{' with levels last' if levels else ''}; got {a.shape}.")
+        return a.reshape(faces + tail)
+
+    if len(col_index) == 1:
+        col_index = tuple(int(c) for c in np.unravel_index(int(col_index[0]), faces))
+    elif len(col_index) != 3:
+        raise ValueError(f"duo column col_index must be (cell,) or (face, i, j); got {col_index!r}.")
+
+    def _divergence(u3d, v3d, g):
+        _, divergence = horizontal_deformation_divergence(u3d, v3d, g)
+        return divergence
+
+    return _extract_on_faces(
+        T=_faces6("T", T, True), q_v=_faces6("q_v", q_v, True),
+        u=_faces6("u", u, True), v=_faces6("v", v, True),
+        p_s=_faces6("p_s", p_s, False), grid=bundle, sigma_coord=sigma_coord,
+        lat_rad=lat_rad, col_index=col_index,
+        phis=None if phis is None else _faces6("phis", phis, False),
+        grad_fn=duo_scalar_gradient, geo_grad_fn=duo_scalar_gradient,
+        div_fn=_divergence,
     )
 
 
@@ -876,6 +979,7 @@ def extract_column_forcing(
     ``None`` (a non-``None`` ``v`` is REJECTED rather than silently ignored — a
     caller passing cell winds for MPAS would otherwise mis-extract).
     """
+    from legoesm.grids.column_mesh import ColumnMesh
     from legoesm.grids.cubed_sphere import CubedSphereGrid
     from legoesm.grids.gaussian import GaussianGrid
     from legoesm.grids.latlon import LatLonGrid
@@ -915,6 +1019,8 @@ def extract_column_forcing(
         T=T, q_v=q_v, u=u, v=v, p_s=p_s, grid=grid,
         sigma_coord=sigma_coord, lat_rad=lat_rad, phis=phis,
     )
+    if isinstance(grid, ColumnMesh):
+        return extract_column_forcing_duo_columns(col_index=col_index, **kwargs)
     if isinstance(grid, LatLonGrid):
         if len(col_index) != 2:
             raise ValueError(
