@@ -31,7 +31,7 @@ from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
 from legoesm.ocean.eos import nemo_qco_r3t_ratio
 from legoesm.ocean.state import ENSVorticityConfig
 from legoesm.ocean.vertical import (
-    OceanPartialCellCoordinate, nemo_ldf_reference_e3f,
+    OceanPartialCellCoordinate, land_is_rock, nemo_ldf_reference_e3f,
     nemo_qco_live_face_geometry_from_operands,
     nemo_qco_live_vorticity_e3f_cgrid,
     nemo_qco_resolved_mesh_operands,
@@ -374,6 +374,7 @@ def swe_rk3_step(state, dt, surface_forcing, grid, z_coord, config,
     independent of any testcase-specific analytic forcing formula.
     """
     _validate_program(config, z_coord, 1)
+    z_coord = land_is_rock(z_coord, state.land_mask.data)
     if surface_forcing is None:
         raise ValueError(
             "SWE RK3 step requires grid-native surface stress forcing")
@@ -405,7 +406,8 @@ def swe_rk3_step(state, dt, surface_forcing, grid, z_coord, config,
                 state.land_mask.data, config)
     else:
         def run(entry, before_entry, stage):
-            return stage_runner(entry, dt, stage, before_entry)
+            return stage_runner(entry, dt, stage, before_entry,
+                                state.land_mask.data)
     s1 = run(boundary, boundary, 1)
     s2 = run(s1, boundary, 2)
     s3 = run(s2, boundary, 3)
