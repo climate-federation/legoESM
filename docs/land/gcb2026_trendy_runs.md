@@ -104,3 +104,21 @@ are part of `cProduct` and `fLuc`; there is no separate `fHarvest`.
 
 Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
 respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.
+
+## Processes, as the budget lists them
+Our entries for Table S1 of the budget's supplement (doi:10.5194/essd-2026-895), for the runs above. R: removed, L: added to litter;
+(k) and (l) are the table's footnotes.
+
+| process | our model | |
+|---|---|---|
+| wood harvest and forest degradation | yes | LUH2-GCB2026's harvest; 23 % of the wood above the ground and all coarse roots stay as litter, the rest goes to products |
+| shifting cultivation / subgrid scale transitions | yes | in forests; not on land without forest (0.1 PgC a year in LUH3) |
+| cropland harvest (R, L) | yes (R+L) | 45 % of the leaves and roots that crops shed is removed, the rest becomes litter |
+| peat fires | yes (l) | their burned area is in the input; they burn the model's plants and litter, it has no peat |
+| fire as a management tool | yes (l) | fires on fields are part of the burned area; those that clear forest are not, cleared plants go to litter and products |
+| N fertilisation, tillage, irrigation, wetland drainage, erosion, peat drainage | no | |
+| grazing and mowing harvest (R, L) | no | |
+| ecosystem demography / vegetation competition | no / no | plant cover is prescribed |
+| fire simulation and/or suppression | yes (l) | burned area from outside, burnt carbon and dying trees by the model |
+| carbon-nitrogen interactions, including N deposition | no | |
+| separate treatment of direct and diffuse solar radiation | yes (k) | split by the clearness of the sky (Erbs et al. 1982), not with the budget's data |
