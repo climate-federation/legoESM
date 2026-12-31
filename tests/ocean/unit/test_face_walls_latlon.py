@@ -499,10 +499,12 @@ def test_walls_refuse_step_entry_tke_shear():
 
 # ---------------------------------------------------------------- configuration
 
-def test_walls_refuse_a_folded_grid():
+def test_walls_refuse_a_folded_or_meridionally_periodic_grid():
     grid, z, _ = _setup()
     with pytest.raises(ValueError, match="walls are not wired into the north fold"):
         _model(grid._replace(fold=grid.fold._replace(is_active=True)), z)
+    with pytest.raises(ValueError, match="meridionally periodic seam"):
+        _model(grid, z, meridionally_periodic=True)
 
 
 def test_half_configured_walls_are_refused():

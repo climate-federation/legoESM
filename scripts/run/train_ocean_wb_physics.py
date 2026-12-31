@@ -1450,7 +1450,8 @@ def main(argv=None):
     lat_rad = jnp.asarray(np.deg2rad(lat_c))[:, None]
     lon_rad = jnp.asarray(np.deg2rad(np.rad2deg(np.asarray(grid.lon)).ravel()))[None, :]
     if a.forcing != "none":
-        a.runoff_map = runoff_routing(a.clim_dir, O.connected_ocean(state0.land_mask.data, fu, fv),
+        a.runoff_map = runoff_routing(a.clim_dir, O.connected_ocean(
+            state0.land_mask.data, model.grid.face_nlev_u, model.grid.face_nlev_v),   # as the model closed them
                                       grid.area, grid.lat2d, grid.lon2d, label)
         river_depth = runoff_depth(a.clim_dir, a.runoff_map, np.asarray(state0.H_bathy.data), label)
         for x, d in zip(samples, dates):
