@@ -161,3 +161,39 @@ def test_pond_water_that_refreezes_gives_its_heat_to_the_ocean(ncat):
     cfg, solid, resp, _ = _still_step(ncat, h=1.0, pond=0.1, ponds=MeltPondConfig(enabled=True))
     assert np.all(solid > 1.0)
     _assert_ocean_pays(cfg, solid, resp)
+
+
+@pytest.mark.parametrize("ncat", [1, 5])
+@pytest.mark.parametrize("h", [0.7, 0.002])
+def test_the_ocean_melts_the_snow_of_ice_that_goes(ncat, h):
+    """Warm water melts the ice from below; the snow of the lost area goes into the water,
+    partly (retreat) or all of it (the ice is gone: no flooding, no trace left)."""
+    snow = SNOW if h > 0.1 else SNOW._replace(flooding=False)
+    cfg, solid, resp, new = _still_step(ncat, h=h, h_snow=0.05, sst_above=2.0 if h > 0.1 else 20.0, snow=snow)
+    lost_ice = np.asarray(resp.freshwater_flux * DT)
+    np.testing.assert_allclose(lost_ice, -solid, atol=1e-9)
+    left = np.asarray(new.h_snow.data * new.concentration.data).reshape(SHAPE + (-1,)).sum(-1)
+    assert np.all(left < 0.5 * 0.05 - 1e-6) and (h > 0.1 or np.all(left == 0.0))
+    _assert_ocean_pays(cfg, solid, resp)
+
+
+@pytest.mark.parametrize("rho_snow", [SNOW.rho_snow, 200.0])
+def test_the_ocean_melts_the_snow_that_ridging_drops(monkeypatch, rho_snow):
+    """Snow that falls into the water where ice ridges: water AND heat reach the ocean,
+    at the density of the run's own snow."""
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ice import sea_ice
+    from legoesm.ice.config import RidgingConfig
+    monkeypatch.setattr(sea_ice, "_closing_rate_from_velocity", lambda u, *a, **k: jnp.full_like(u, 1e-5))
+    monkeypatch.setitem(globals(), "SHAPE", (8, 16))
+    grid = create_latlon_grid(8, 16)
+    cfg = SeaIceConfig(n_categories=5, itd_remap="lipscomb2001", brine=BrineConfig(enabled=True), snow=SNOW._replace(rho_snow=rho_snow),
+                       ridging=RidgingConfig(enabled=True), ocean_heat_transfer_coeff=0.0)
+    st = init_dynamic_ice_state(SHAPE + (5,), n_categories=5, T_ice_init=cfg.T_freeze_ocean)
+    put = lambda f, v: f.replace(data=f.data.at[..., 1].set(v))
+    st = st._replace(h_ice=put(st.h_ice, 1.0), concentration=put(st.concentration, 0.95), h_snow=put(st.h_snow, 0.1))
+    new, resp = step_sea_ice(st, _still_air(cfg), _full(cfg.T_freeze_ocean), _full(0.), _full(0.), cfg, 0.0, DT, grid)
+    solid = _solid(new, cfg) - _solid(st, cfg)
+    assert np.all(solid < -1e-2)
+    np.testing.assert_allclose(resp.freshwater_flux * DT, -solid, atol=1e-9)
+    _assert_ocean_pays(cfg, solid, resp)

@@ -3566,6 +3566,10 @@ def _thermo_v2(
         - refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
         + fw_from_flooding_per_cell * config.L_f
         + snow_off_fw_per_cell * config.L_f
+        # Snow (and the last trace of ice) on area without ice melts in the
+        # ocean, which pays (+ve extraction; NEMO icethd_dh.F90:426-433, #3503).
+        # The shed pond is water (its lid, too: freezing it gave no heat).
+        + (shed_snow_kg + orphan_ice_kg) * config.L_f / dt
         # Surplus surface-melt heat from a melt-out step warms the ocean
         # (ocean GAINS -> NEGATIVE extraction); previously this energy was
         # dropped on the floor (finding #6).
@@ -4204,6 +4208,7 @@ def _step_dynamic_v2(
             mu_rdg=config.ridging.mu_rdg,
             H_star=config.ridging.H_star,
             snow_fraction_retained=config.ridging.snow_fraction_retained,
+            rho_snow=config.snow.rho_snow,
         )
         conc = ridge_result["a"]
         h = ridge_result["h"]
@@ -4225,6 +4230,8 @@ def _step_dynamic_v2(
             + ridge_result["snow_to_ocean"]
             + ridge_result["pond_to_ocean"]
         )
+        # The ocean melts that snow (+ve extraction, #3503).
+        ocean_heat_total = ocean_heat_total + ridge_result["snow_to_ocean"] * config.L_f
 
     # Final aggregate-area invariant: the incremental ITD remap can re-split a
     # compacted/grown category across bins and reintroduce sum_k a_k > 1, so
