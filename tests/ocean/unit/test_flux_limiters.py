@@ -279,6 +279,104 @@ class TestTvdInEveryFlowDirection:
         assert abs(float(jnp.sum(area * (div + vert)))) < 1e-12 * float(jnp.sum(area * jnp.abs(div + vert)))
 
 
+def _advect(name, f, u, v, w):
+    """The model's own advective tendency (horizontal + vertical)."""
+    from legoesm.grids.latlon import create_latlon_geometry
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _compute_advection_flux_div
+    ones = lambda a: jnp.ones(a.shape)
+    grid = create_latlon_geometry(*f.shape[:2])
+    div, vert = _compute_advection_flux_div(f, name, u, v, w, ones(f), ones(u), ones(v), grid, 100.0)
+    return div + vert
+
+
+class TestEveryAdvectionSchemeInEveryFlowDirection:
+    """Runs over the model's own list, so a new scheme is tested as soon as it is selectable.
+    ``none`` does nothing; ``som`` carries its own moments past this dispatch: last test."""
+
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import VALID_TRACER_ADVECTION
+    schemes = pytest.mark.parametrize("name", sorted(VALID_TRACER_ADVECTION - {"none", "som"}))
+
+    @schemes
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    def test_the_mirrored_ocean_has_the_mirrored_tendency(self, name, axis):
+        rng, f = np.random.default_rng(3), _random((10, 12, 5))
+        u = jnp.asarray(rng.normal(size=(10, 13, 5)))
+        u = u.at[:, 12].set(u[:, 0])
+        v = jnp.asarray(rng.normal(size=(11, 12, 5))).at[0].set(0.0).at[-1].set(0.0)
+        w = jnp.asarray(rng.normal(size=(10, 12, 6)) * 1e-6).at[..., 0].set(0.0).at[..., -1].set(0.0)
+        here = _advect(name, f, u, v, w)
+        m = lambda a: jnp.flip(a, axis)
+        turned = [m(a) * (-1.0 if axis == turns else 1.0) for a, turns in ((u, 1), (v, 0), (w, 2))]
+        there = _advect(name, m(f), *turned)
+        np.testing.assert_allclose(m(there), here, atol=1e-11 * float(jnp.max(jnp.abs(here))))
+
+    @schemes
+    def test_a_smooth_wave_is_moved_equally_well_in_all_four_directions(self, name):
+        from legoesm.grids.latlon import create_latlon_geometry
+        n = 48
+        grid = create_latlon_geometry(n, n)
+        wave = lambda x: 10.0 + 3.0 * np.cos(2.0 * np.pi * (x - (n - 1) / 2) / n)
+        step = wave(np.arange(1, n + 1) - 0.5) - wave(np.arange(n) - 0.5)   # out minus in, exact
+        rms = {}
+        for scheme in (name, "upwind"):
+            rms[scheme] = []
+            for axis in (0, 1):
+                shape = [1, 1, 1]
+                shape[axis] = n
+                f = jnp.asarray(np.broadcast_to(wave(np.arange(n)).reshape(shape), (n, n, 5)))
+                for sign in (1.0, -1.0):
+                    # the same volume through every face, so the cell sizes drop out
+                    u = sign * axis / jnp.asarray(grid.dy_u)[..., None] * jnp.ones((n, n + 1, 5))
+                    v = sign * (1 - axis) / jnp.asarray(grid.dx_v)[..., None] * jnp.ones((n + 1, n, 5))
+                    v = v.at[0].set(0.0).at[-1].set(0.0)
+                    div = _advect(scheme, f, u, v, jnp.zeros((n, n, 6)))
+                    e = div * jnp.asarray(grid.area_T).reshape(n, -1, 1) - sign * step.reshape(shape)
+                    rms[scheme].append(float(jnp.sqrt(jnp.mean(jnp.moveaxis(e, axis, 0)[6:-6] ** 2))))
+        np.testing.assert_allclose(rms[name], rms[name][0], rtol=1e-6)
+        assert name == "upwind" or max(rms[name]) < 0.5 * rms["upwind"][0], rms
+
+    def test_ppm_face_values_lie_between_the_two_cells(self):
+        """Random water has an extreme in most cells: there the limiter must flatten."""
+        from legoesm.ocean.advection import ppm_to_u_points, ppm_to_v_points
+        f, rng = _random((40, 48, 3)), np.random.default_rng(1)
+        u = ppm_to_u_points(f, jnp.asarray(rng.normal(size=(40, 49, 3))))[:, :48]
+        v = ppm_to_v_points(f, jnp.asarray(rng.normal(size=(41, 48, 3))))[1:-1]
+        for face, a, b in ((u, jnp.roll(f, 1, 1), f), (v, f[:-1], f[1:])):
+            assert bool(jnp.all(face >= jnp.minimum(a, b) - 1e-13))
+            assert bool(jnp.all(face <= jnp.maximum(a, b) + 1e-13))
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_ppm_on_a_ring_of_two_cells_takes_the_donor(self, sign):
+        """Shorter than its halo; both cells are extremes, so the scheme is upwind."""
+        from legoesm.ocean.advection import ppm_to_u_points
+        u = ppm_to_u_points(jnp.asarray([[[0.0], [1.0]]]), sign * jnp.ones((1, 3, 1)))
+        np.testing.assert_allclose(u[0, :, 0], [1.0, 0.0, 1.0] if sign > 0 else [0.0, 1.0, 0.0], atol=1e-14)
+
+    @pytest.mark.parametrize("axis", [0, 1])
+    def test_second_order_moments_in_the_mirrored_ocean(self, axis):
+        from legoesm.grids.latlon import create_latlon_geometry
+        from legoesm.grids.operators_latlon_cgrid import divergence_cgrid
+        from legoesm.ocean.advection_som import som_advect_tracers
+        grid, dt, rng = create_latlon_geometry(10, 12), 1.0e5, np.random.default_rng(3)
+        u = jnp.asarray(rng.normal(size=(10, 13, 5)))
+        u = u.at[:, 12].set(u[:, 0])
+        v = jnp.asarray(rng.normal(size=(11, 12, 5))).at[0].set(0.0).at[-1].set(0.0)
+
+        def run(f, u, v):
+            h, moments, w = jnp.ones(f.shape), jnp.zeros((*f.shape, 9)), jnp.zeros((10, 12, 6))
+            for _ in range(3):
+                new = h - dt * divergence_cgrid(u, v, grid)
+                f, moments = som_advect_tracers(f, moments, u, v, w, h, new, grid, dt, jnp.ones((10, 12)))
+                h = new
+            return f
+
+        f, m = _random((10, 12, 5)), lambda a: jnp.flip(a, axis)
+        here = run(f, u, v)
+        assert float(jnp.max(jnp.abs(here - f))) > 0.1
+        there = run(m(f), m(u) * (-1.0) ** axis, m(v) * (-1.0) ** (1 - axis))
+        np.testing.assert_allclose(m(there), here, atol=1e-11)
+
+
 # ---------------------------------------------------------------------------
 # 3. Parameterized TVD reconstruction on MPAS edges
 # ---------------------------------------------------------------------------

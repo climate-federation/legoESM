@@ -219,8 +219,8 @@ class TestSharedSpongeKernel:
         tau = timescale_days * 86400.0
         g = np.zeros_like(np.asarray(lat_deg, dtype=np.float64))
         for i, lat in enumerate(lat_deg):
-            ds = lat - lat_south
-            dn = lat_north - lat
+            ds = max(lat - lat_south, 0.0)      # 1/tau beyond the wall
+            dn = max(lat_north - lat, 0.0)
             if ds < width_deg:
                 g[i] = (1.0 - ds / width_deg) ** 2 / tau
             elif dn < width_deg:
@@ -236,6 +236,30 @@ class TestSharedSpongeKernel:
                 compute_sponge_gamma(lat, ls, ln, w, td),
                 self._loop(lat, ls, ln, w, td),
             )
+
+    def test_rate_stays_at_its_wall_value_beyond_the_wall(self):
+        """#3556: on a global mesh the ramp grew on to 49/tau at the pole."""
+        from legoesm.ocean.sponge import compute_sponge_gamma
+        lat = np.array([-90.0, -70.0, -60.0, -57.5, 0.0, 57.5, 60.0, 65.0, 90.0])
+        np.testing.assert_allclose(
+            compute_sponge_gamma(lat, -60.0, 60.0, 5.0, 5.0) * 5.0 * 86400.0,
+            [1.0, 1.0, 1.0, 0.25, 0.0, 0.25, 1.0, 1.0, 1.0], rtol=1e-14)
+
+    def test_tripole_rate_follows_each_cells_latitude(self):
+        """Near the northern fold a row runs over many latitudes; its mean
+        (``grid.lat``) relaxed cells at 50 N and spared some at 70 N."""
+        from types import SimpleNamespace
+
+        from legoesm.ocean.sponge import (
+            compute_sponge_gamma, compute_sponge_gamma_latlon,
+        )
+        lat_T = np.array([[0.0, 0.0, 0.0], [50.0, 58.0, 80.0]])
+        grid = SimpleNamespace(lat=np.radians(lat_T.mean(1)), lat_T=np.radians(lat_T),
+                               n_lat=2, n_lon=3)
+        got = compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)
+        np.testing.assert_allclose(
+            got, compute_sponge_gamma(lat_T, -60.0, 60.0, 5.0, 5.0), rtol=1e-12)
+        assert got[1, 0] == 0.0 < got[1, 1] < got[1, 2]
 
     def test_latlon_wrapper_is_kernel_broadcast(self):
         from legoesm.ocean.sponge import (

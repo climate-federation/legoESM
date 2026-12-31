@@ -2,7 +2,8 @@
 
 Tests cover:
   1. Polynomial exactness (smooth data convergence at design order)
-  2. Left/right symmetry on symmetric stencils
+  2. Left/right: the mirrored stencil gives the mirrored faces; smoothness weights
+     against the exact integral; a front moves equally well both ways
   3. AD correctness via Taylor test (jax.grad through WENO kernels)
   4. {phi; psi} smoothness-optimised variant
   5. Float32 epsilon safety
@@ -16,6 +17,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.core import weno
 from legoesm.core.weno import (
     weno5_z,
     weno7_z,
@@ -260,6 +262,74 @@ class TestADTaylorTest:
 
         rates = _convergence_rate(errors)
         assert np.mean(rates[:2]) > 1.8
+
+
+# ---------------------------------------------------------------
+#  2. Left and right are mirror images
+# ---------------------------------------------------------------
+
+def _exact_smoothness(k, donor):
+    """Jiang-Shu matrix Q, beta = s Q s: sum over l of the integral over cell ``donor`` of
+    (d^l p / dx^l)^2, with p the polynomial that has the k values s as cell averages."""
+    from numpy.polynomial import polynomial as P
+    m = np.arange(k) - donor
+    averages = np.array([[((c + .5) ** (n + 1) - (c - .5) ** (n + 1)) / (n + 1) for n in range(k)] for c in m])
+    p = np.linalg.inv(averages).T                                # p[i]: polynomial of the unit value i
+    Q = np.zeros((k, k))
+    for l in range(1, k):
+        for i in range(k):
+            for j in range(k):
+                q = P.polyint(P.polymul(P.polyder(p[i], l), P.polyder(p[j], l)))
+                Q[i, j] += P.polyval(.5, q) - P.polyval(-.5, q)
+    return Q
+
+
+class TestBothFlowDirections:
+
+    @pytest.mark.parametrize("order", [5, 7, 9])
+    def test_the_mirrored_stencil_gives_the_mirrored_faces(self, order):
+        rng = np.random.default_rng(order)
+        f, a, b = ([jnp.asarray(x) for x in rng.uniform(10.0, 15.0, (order + 1, 200))] for _ in range(3))
+        for face in (lambda f, a, b: {5: weno5_z, 7: weno7_z, 9: weno9_z}[order](f),
+                     lambda f, a, b: weno_reconstruct_split(f, a, order=order),
+                     lambda f, a, b: weno_reconstruct_split2(f, a, b, order=order)):
+            plus, minus = face(f, a, b)
+            mirrored_plus, mirrored_minus = face(f[::-1], a[::-1], b[::-1])
+            np.testing.assert_allclose(mirrored_plus, minus, rtol=1e-13)
+            np.testing.assert_allclose(mirrored_minus, plus, rtol=1e-13)
+            assert float(jnp.max(jnp.abs(plus - minus))) > 0.1
+
+    @pytest.mark.parametrize("order", [5, 7, 9])
+    def test_smoothness_is_the_integral_over_the_donor_cell(self, order):
+        k = (order + 1) // 2
+        for r, table in enumerate(weno._CONFIGS[order][1]):
+            Q = np.zeros((k, k))
+            for i, j, c in table:
+                Q[i, j] += c / 2
+                Q[j, i] += c / 2
+            np.testing.assert_allclose(Q, _exact_smoothness(k, k - 1 - r), rtol=1e-9)
+
+    @pytest.mark.parametrize("order", [5, 7, 9])
+    def test_a_front_moves_equally_well_east_and_west(self, order):
+        fn, half = {5: weno5_z, 7: weno7_z, 9: weno9_z}[order], (order + 1) // 2
+
+        @jax.jit
+        def rate(f, c):                                          # face j: between cells j-1 and j
+            plus, minus = fn([jnp.roll(f, half - j) for j in range(2 * half)])
+            flux = c * weno_upwind(plus, minus, c)
+            return flux - jnp.roll(flux, -1)
+
+        def move(f, c):                                          # SSP-RK3, 120 steps
+            for _ in range(120):
+                f1 = f + rate(f, c)
+                f2 = 0.75 * f + 0.25 * (f1 + rate(f1, c))
+                f = f / 3.0 + 2.0 / 3.0 * (f2 + rate(f2, c))
+            return f
+
+        start = jnp.where((jnp.arange(80) > 20) & (jnp.arange(80) < 50), 15.0, 10.0)
+        east, west = move(start, 0.4), move(start[::-1], -0.4)[::-1]
+        # not to round-off: where the water is uniform the smoothness is round-off itself
+        np.testing.assert_allclose(west, east, atol=1e-3)
 
 
 # ---------------------------------------------------------------

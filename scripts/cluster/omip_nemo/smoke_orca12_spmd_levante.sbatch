@@ -32,10 +32,16 @@ WRITE=${WRITE_STATE:+}; [ -n "${WRITE_STATE:-}" ] || WRITE="--checkpoint-days 0 
 # 512 GB node). 2 per node fits; the other two GPUs of the node stay idle.
 TPN=${TPN:-2}
 # Probe knobs: DIAG_EVERY (blowup-onset resolution, 1 = every step), EXTRA
-# (extra run_omip flags, e.g. "--jra55-no-sponge" or
+# (extra run_omip flags, e.g.
 # "--jra55-zero-surface-fluxes"), MEMPROBE=1 (per-device live-array report).
 DIAG_EVERY=${DIAG_EVERY:-20}
 EXTRA=${EXTRA:-}
+# No relaxation to climatology poleward of 60 degrees (owner's decision,
+# 31 December 2026, #3556): the polar ocean under the ice is the model's own.
+# Runs before that date had it on, as an unnamed default of the driver, and are
+# not comparable.  To switch it on: RELAX="--sponge-lat-min -60
+# --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5"
+RELAX=${RELAX:---jra55-no-sponge}
 # GM/Redi OFF to match the FESOM2 reference (user decision 2026-09-15).
 # Lateral viscosity as FESOM2's FLOOR: no Laplacian, biharmonic B = gamma0*h^3 on
 # the local face size (fesom_jax gamma0 = 0.003 m/s; FESOM's gamma1/gamma2
@@ -82,7 +88,7 @@ srun --ntasks=$NGPU --ntasks-per-node=$TPN --gpus-per-node=$TPN --gpu-bind=none 
     --A-h 0 --C-smag-lap 0 --B-h-gamma0 0.003 \
     --woa-init --ic-cache-dir /work/bd1083/b309178/diffESM/legoesm_pg/ocean_hires_runs/ic_cache --ic-from-fesom-mesh ${FESOM_MESH:-/work/ab0995/a270088/fesom_jax_meshes/mesh_forca20} \
     --enable-latlon-spmd --multicontroller \
-    --diag-every $DIAG_EVERY $WRITE $EXTRA --output "$OUT" 2>&1 | tee $OUT/run.log | grep -v "^WARNING\|^I0000\|^E0000" | tail -80
+    $RELAX --diag-every $DIAG_EVERY $WRITE $EXTRA --output "$OUT" 2>&1 | tee $OUT/run.log | grep -v "^WARNING\|^I0000\|^E0000" | tail -80
 rc=${PIPESTATUS[0]}
 kill $MON 2>/dev/null
 echo "run_rc=$rc wall_s=$(( $(date +%s) - t0 ))"

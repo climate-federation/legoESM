@@ -17,7 +17,7 @@ from legoesm.land.soil_hydraulics import (
     SoilHydraulicsConfig, hydraulic_conductivity, hydraulics_beside_ice, least_liquid, lift_beside_ice, moisture_capacity,
     psi_from_theta, theta_from_psi)
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
+    CLM5_FREEZE_CURVE_WIDTH_K, SoilThermalConfig, compute_apparent_heat_capacity, compute_thermal_conductivity,
     invert_soil_layer_enthalpy, liquid_water_content, soil_layer_enthalpy)
 from legoesm.thermo import latent_heat_fusion
 
@@ -67,7 +67,8 @@ def _soil(grid=GRID, **kw):
 
 
 def _thermal(soil, **kw):
-    return SoilThermalConfig(enable_freeze_thaw=True, supercooled=soil, **kw)
+    return SoilThermalConfig(**{**dict(enable_freeze_thaw=True, supercooled=soil,
+                                       freeze_curve_width_K=CLM5_FREEZE_CURVE_WIDTH_K), **kw})
 
 
 @pytest.mark.parametrize("grid", [GRID, make_soil_grid(CLM5_GRID)], ids=["own layers", "CLM5's layers"])
@@ -88,7 +89,7 @@ def test_properties_are_clm5s(grid):
         clm5_soil_hydraulics_config({**m, "organic": None}, edges, SoilHydraulicsConfig())
 
 
-CASES = [(c, share, below) for c in (0, 2, 4) for share in (0.5, 1.0) for below in (0.1, 0.5, 2.0, 10.0)]
+CASES = [(c, share, below) for c in (0, 2, 4) for share in (0.5, 1.0) for below in (-0.2, 0.1, 0.5, 2.0, 10.0)]
 SOIL = SoilHydraulicsConfig(
     retention_curve="clapp_hornberger", theta_r=0.0, theta_sat=jnp.array([[0.45], [0.0], [0.65], [0.0], [0.9]]),
     b_ch=jnp.array([[6.0], [1.0], [4.5], [1.0], [2.9]]), psi_sat=jnp.array([[-0.2], [-1.0], [-0.1], [-1.0], [-0.0101]]))
@@ -101,6 +102,8 @@ def _liquid_share(c, share, below, **kw):
 
 
 def _clm5_share(c, share, below):
+    if below <= 0.0:
+        return share                                        # CLM5 freezes nothing above T_freeze
     suction = latent_heat_fusion(TF) * below / (constants.g * (TF - below))
     return min(share, float((suction / -SOIL.psi_sat[c, 0]) ** (-1.0 / SOIL.b_ch[c, 0])))
 
@@ -112,10 +115,12 @@ def test_hard_limit_is_clm5s_supercooled_water():
 
 
 # default minus CLM5, share of the pores, in the order of CASES (KNOWN DIFFERENCE)
-RECORDED_GAPS = (-0.0556571274, 0.0187399984, 0.00329111554, -3.31233854e-09, 0.167196059, 0.153210709, 0.0122842205, -2.2817617e-09,
-                 0.0212090955, 0.0598508264, 0.00566137469, -1.93437448e-09, 0.246292097, 0.194321537, 0.0146544797,
-                 -9.03797703e-10, 0.16848399, 0.117981388, 0.00839771711, 3.96578711e-10, 0.393566991, 0.252452099,
-                 0.0173908221, 1.42715551e-09)
+RECORDED_GAPS = (0.0, -0.0122901232, 4.84884722e-06, -2.53733235e-08, -3.86139962e-09,
+                 -1.21028982e-06, 0.0548216175, 2.75477816e-05, -2.53733235e-08, -3.86139959e-09,
+                 0.0, 0.0147134161, 1.14901256e-05, -1.95107266e-08, -2.71073212e-09,
+                 -0.000719454424, 0.0743148771, 3.41890599e-05, -1.95107266e-08, -2.71073212e-09,
+                 -0.00117381627, 0.0477720703, 2.03499386e-05, -5.25934642e-09, -5.97658142e-10,
+                 -0.0101669212, 0.107373531, 4.30488729e-05, -5.25934642e-09, -5.97658142e-10)
 
 
 def test_smooth_default_keeps_its_recorded_gaps():
@@ -371,7 +376,8 @@ def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
             xsi = max(held[c, j] - eff[j], 0.0)
             held[c, j] = min(eff[j], held[c, j])
             held[c, j - 1] += xsi
-        ground[c] = max(held[c, 0] - eff[0], 0.0)
+        full = max(least[c, 0] * dz[0], pores[c, 0] * dz[0] - float(ice[c, 0]) * dz[0] * constants.rho_ice / constants.rho_water)
+        ground[c] = max(held[c, 0] - full, 0.0)            # xs1: the top layer's ice by its mass, h2osoi_ice
         held[c, 0] -= ground[c]
     out, onto = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.0)
     np.testing.assert_allclose(out * dz, held, atol=1e-10)
@@ -380,9 +386,10 @@ def test_liquid_beside_expanding_ice_is_lifted_as_in_clm5():
     smooth, up = lift_beside_ice(liquid, ice, soil, GRID.dz, 0.1)
     np.testing.assert_allclose((smooth * dz).sum(1) + up * 1e3, (np.asarray(liquid) * dz).sum(1), rtol=1e-13)
     gap = np.asarray(up) * 1e3 - ground
-    stored = {15: -0.00473505179, 18: -0.0128417764, 21: -0.489913444, 22: -8.95683371e-05, 23: -0.595479268,
-              25: -0.108697233, 30: -0.0210429981, 31: -0.00479060533, 32: -0.0168209204, 38: -5.2514169,
-              46: -0.309351609, 56: -0.071793529}                                         # mm; mean lift 7.2
+    stored = {1: -0.00100805744, 5: -0.00890796355, 15: -0.00473505179, 16: -0.0100686095, 18: -0.0128417764,
+              20: -0.0118564994, 21: -0.489913444, 22: -8.95683371e-05, 23: -0.595479268, 25: -0.108697233,
+              30: -0.0210429981, 31: -0.00479060533, 32: -0.0168209204, 38: -5.2514169, 46: -0.309351609,
+              56: -0.071793529}                                                           # mm; mean lift 7.2
     np.testing.assert_allclose(gap[list(stored)], list(stored.values()), rtol=1e-6, atol=1e-12)
     assert np.abs(np.delete(gap, list(stored))).max() < 1e-12
 

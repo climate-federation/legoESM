@@ -394,9 +394,10 @@ markers = [
 # never on another component or on the coupler/driver — that one-way dependency
 # is exactly what lets `pip install legoesm-ocean` run standalone (Stage D carve).
 #
-# `ignore_imports` is the CURRENT-violation BASELINE: the contracts pass today,
-# and every entry removed is a real step toward independence (a ratchet).  The
-# goal is an empty ignore list = full component independence, enforced in CI.
+# Except for the named six-edge PERMANENT EXCEPTION below, `ignore_imports` lists
+# are CURRENT-violation BASELINES: every entry removed is a real step toward
+# independence (a ratchet).  All other ignore lists must become empty, enforced
+# in CI; the permanent exception permits exactly its six listed ML edges.
 # Run: `.venv/bin/lint-imports`
 # ---------------------------------------------------------------------------
 [tool.importlinter]
@@ -428,7 +429,9 @@ modules = [
     "legoesm.ice",
 ]
 unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
+# Shrink only (#2957).  These four go when the coupled ORCA2 step moves from the
+# ocean package to the coupler.  That waits for a machine with the ORCA2 namelist,
+# where the whole card can be run before and after the move.
 ignore_imports = [
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_finalize",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_orca2_state",
@@ -443,12 +446,9 @@ ignore_imports = [
 # (forcing, diagnostics, experiments, visualization).  That one-way dependency is
 # what makes `pip install legoesm-ocean` (base, core-only) run standalone.
 #
-# Optional heavy features declare a per-component extra (legoesm-atmosphere[ml],
-# legoesm-ocean[ml], legoesm-ocean[tools]) — the SFNO/U-Cast neural dycores / ML
-# physics parameterization (-> legoesm.ml.*) and the Stommel-gyre drift diagnostic
-# (-> legoesm.diagnostics).  Those edges and current violations are baselined
-# below.  alerting="error" rejects stale entries; any NEW component->above edge
-# outside the exact baseline fails.
+# One permanent exception, named below: the neural cores and the learned physics.
+# Every other component->above edge fails, and so does a stale entry
+# (unmatched_ignore_imports_alerting = "error").
 name = "Components must not import the orchestration layers above them"
 type = "forbidden"
 source_modules = [
@@ -470,15 +470,13 @@ forbidden_modules = [
     "legoesm.visualization",
 ]
 unmatched_ignore_imports_alerting = "error"
-# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
+# PERMANENT EXCEPTION (#2957), exactly these six edges, listed one by one so that a
+# seventh fails.  Reason: a neural core or a learned parameterization IS its network,
+# and the networks live in legoesm.ml.  The feature is optional: the component
+# declares it as the extra legoesm-atmosphere[ml] / legoesm-ocean[ml], and nothing in
+# the base component imports these five modules when it is loaded, so
+# `pip install legoesm-atmosphere` still runs without legoesm-ml.
 ignore_imports = [
-    # OPTIONAL FEATURE: SFNO/U-Cast neural dynamical cores + ML physics
-    # parameterization. Declared by the legoesm-atmosphere[ml] / legoesm-ocean[ml]
-    # extras (top-level imports; the base component does not pull these modules —
-    # both sfno_pe and ucast_pe are lazily re-exported by dynamics/__init__).
-    # Paths carry the ``neural`` bucket introduced by a16e1493a (dynamics/ reorg
-    # into gcm/les/crm/shared/neural) — the pre-reorg flat paths matched nothing
-    # and, with unmatched_ignore_imports_alerting = "error", broke lint-imports.
     "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.sfno",
     "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.sfno",
     "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.ucast",

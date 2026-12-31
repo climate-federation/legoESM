@@ -65,8 +65,8 @@ def one_year(files, lat, lon, year):
     return np.maximum(np.moveaxis(out, -1, 0), 0.)                       # round-off of the difference
 
 
-def build(files, out, resolution, processes=1):
-    lat, lon = (np.rad2deg(np.asarray(a, float)).reshape(resolution, -1) for a in grid_latlon_rad(make_grid('latlon', resolution)))
+def build(files, out, resolution, processes=1, lon_start=0.):
+    lat, lon = (np.rad2deg(np.asarray(a, float)).reshape(resolution, -1) for a in grid_latlon_rad(make_grid('latlon', resolution, lon_start)))
     lat, lon = lat[:, 0], lon[0]
     known = set.intersection(*(set(calendar_years(xr.open_dataset(files[k], decode_times=False)).tolist())
                                for k in ('transitions', 'management', 'states')))
@@ -102,6 +102,7 @@ if __name__ == '__main__':
         ap.add_argument(f'--{name}', required=True, help=f'LUH2 or LUH3 {name} file')
     ap.add_argument('--out', required=True)
     ap.add_argument('--resolution', type=int, default=90)
+    ap.add_argument('--lon-start', type=float, default=0., help='grid.lon_start of the run')
     ap.add_argument('--processes', type=int, default=1)
     a = ap.parse_args()
-    build({k: getattr(a, k) for k in ('transitions', 'management', 'states', 'static')}, a.out, a.resolution, a.processes)
+    build({k: getattr(a, k) for k in ('transitions', 'management', 'states', 'static')}, a.out, a.resolution, a.processes, a.lon_start)

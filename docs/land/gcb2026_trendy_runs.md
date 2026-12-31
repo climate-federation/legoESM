@@ -15,6 +15,9 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
 | S6 | 1700 | year from 1901 on | year | year |
 
 - **Climate** before 1901 is that of 1901-1920, in step with the calendar (1701 has the weather of 1901).
+  The weather data have no land south of 60 S, where nothing grows either: spin-up and runs leave Antarctica
+  out (`land_lat_min: -60`), 23 % of the columns with land. It is blank in the output, as ocean; a restart file
+  keeps the state it had at the start.
 - **Up to 1920 S1 equals S2, S5 equals S3 and S6 equals S4.** The first of each pair starts in 1921
   from the state of the second; its earlier years are the other run's.
 - **Burned area** is an observed input, so it follows the calendar in every run but S0. The fires of a
@@ -47,7 +50,8 @@ python scripts/run/trendy_runs.py start --root $ROOT --state <spinup>/restart_19
 ROOT=... RUNS="S0 S2 S3 S4" YEARS=10 sbatch scripts/cluster/gcb2026/trendy_runs.sbatch
 ```
 `start` keeps the configuration of the spin-up (`config.yaml` beside its last state) as
-`$ROOT/spinup.yaml`; every piece is built from it, and a piece is refused if the fitted parameter file
+`$ROOT/spinup.yaml`; every piece is built from it (a spin-up without `land_lat_min` needs it added in a copy given
+to `start --config`), and a piece is refused if the fitted parameter file
 is no longer the one the state was made with. One job continues each of its runs by `YEARS` model years
 from the last state in its folder; chain the next job with `--dependency=afterok`. A job that is killed
 loses the year under way only. Put S1, S5 and S6 in `RUNS` once S2, S3 and S4 have reached 1921; if one
@@ -100,3 +104,21 @@ are part of `cProduct` and `fLuc`; there is no separate `fHarvest`.
 
 Not available: nitrogen, values per plant type (all plants of a cell share one set of carbon pools), root
 respiration, fire by pool, dead wood (what dies is split at once: respired or into the soil), daily leaf area.
+
+## Processes, as the budget lists them
+Our entries for Table S1 of the budget's supplement (doi:10.5194/essd-2026-895), for the runs above. R: removed, L: added to litter;
+(k) and (l) are the table's footnotes.
+
+| process | our model | |
+|---|---|---|
+| wood harvest and forest degradation | yes | LUH2-GCB2026's harvest; 23 % of the wood above the ground and all coarse roots stay as litter, the rest goes to products |
+| shifting cultivation / subgrid scale transitions | yes | in forests; not on land without forest (0.1 PgC a year in LUH3) |
+| cropland harvest (R, L) | yes (R+L) | 45 % of the leaves and roots that crops shed is removed, the rest becomes litter |
+| peat fires | yes (l) | their burned area is in the input; they burn the model's plants and litter, it has no peat |
+| fire as a management tool | yes (l) | fires on fields are part of the burned area; those that clear forest are not, cleared plants go to litter and products |
+| N fertilisation, tillage, irrigation, wetland drainage, erosion, peat drainage | no | |
+| grazing and mowing harvest (R, L) | no | |
+| ecosystem demography / vegetation competition | no / no | plant cover is prescribed |
+| fire simulation and/or suppression | yes (l) | burned area from outside, burnt carbon and dying trees by the model |
+| carbon-nitrogen interactions, including N deposition | no | |
+| separate treatment of direct and diffuse solar radiation | yes (k) | split by the clearness of the sky (Erbs et al. 1982), not with the budget's data |

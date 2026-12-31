@@ -5988,6 +5988,10 @@ def latlon_cgrid_ocean_baroclinic_tendencies(
     arguments) with the same lateral tracer diffusion; routing the NEMO lanes
     through the shared core needs the NEMO reference data, which lives on
     another machine.
+
+    ``z_coord``: land must be inactive in it.  The model hands it over that way; whoever
+    calls this function directly with a bathymetry that gives land a depth passes
+    ``vertical.land_is_rock(z_coord, state.land_mask.data)`` (#3479).
     """
     extra = {k: v for k, v in locals().items()
              if k not in ("state", "grid", "z_coord", "config")}

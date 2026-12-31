@@ -75,8 +75,9 @@ aerosol_ccn_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/cli
 # minor halogens: HCFC-22 240 / CCl4 75 / CF4 85 / CFC-11 220 / CFC-12 500 pptv
 #   (hcfc22/ccl4/cf4/cfc11/cfc12_pptv defaults),
 #   independent of ghg_forcing (VOTED S2 a/a/a: keep them)
-# ocean freshwater normalization stays on (MPAS ocean recipe; VOTED S3 a/a/b).
-#   KNOWN GAP (pre-existing): the owned-surface exchange diagnostics compare
-#   fluxes before the global-mean subtraction, so they do not show it
+ocean_normalize_freshwater: false # the ocean keeps the water it receives: the coupled model's water is conserved.
+                                  # Owner's decision, 31 December 2026 (#3438); it replaces "true" of this family's
+                                  # vote S3 a/a/b, which dropped the global mean and so made or destroyed water.
+                                  # Runs from before are not directly comparable
 start_year: 1979                  # calendar only: every forcing above is constant or cyclic (VOTED V4)
 cmip_output: false                # process study (VOTED V5)

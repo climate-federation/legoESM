@@ -11,6 +11,7 @@ import pytest
 from legoesm import constants
 from legoesm.ocean.eos import freezing_point, potential_temperature, in_situ_temperature
 from jax.experimental import checkify
+from jax.test_util import check_grads
 from legoesm.ocean.physics.frazil import FrazilConfig, apply_frazil
 
 
@@ -359,3 +360,70 @@ def test_plain_jit_value_guards_are_inert_and_pressure_is_not_unit_validation():
     # The same number can mean a legitimate shallow pressure in Pa or wrong units.
     err, _ = checked(jnp.array([0., 6000.]))
     err.throw()
+
+
+def _upwind(width=FrazilConfig().layer_upwind_width_m):
+    return FrazilConfig(enabled=True, layer_upwind_width_m=width)
+
+
+def _layers_after_ice(eta_drop, dz=(10.0, 20.0, 30.0, 0.0)):
+    """A surface layer that froze and two layers that gained a little, and the z-star layers of the same column."""
+    from_ = np.array(dz) + eta_drop * np.array([-1.3, 0.2, 0.1, 0.0])
+    to = np.array(dz) * from_.sum() / sum(dz)
+    return jnp.asarray(from_), jnp.asarray(to)
+
+
+@pytest.mark.parametrize("width", [0.0, 1e-6])
+def test_layers_of_the_model_keep_the_content_the_ice_left(width):
+    from legoesm.ocean.physics.frazil import onto_model_layers
+    s = jnp.array([30.0, 33.0, 35.0, jnp.nan])               # below the sea floor: not used
+    dz, dz_model = _layers_after_ice(0.05)
+    out = onto_model_layers(s, dz, dz_model, _upwind(width))
+    assert float(jnp.sum((dz_model * out)[:3])) == pytest.approx(float(jnp.sum((dz * s)[:3])), rel=1e-15)
+    assert 30.0 <= float(out[:3].min()) and float(out[:3].max()) <= 35.0
+    # thinner layers alone would carry the salt of the column mean away
+    assert abs(float(jnp.sum((dz_model * s - dz * s)[:3]))) > 0.05
+    # water of one salinity stays as it is, and without ice nothing changes
+    np.testing.assert_allclose(onto_model_layers(jnp.full(4, 34.0), dz, dz_model, _upwind(width)), 34.0, rtol=1e-15)
+    same = onto_model_layers(s, dz, dz, _upwind(width))
+    np.testing.assert_array_equal(same, s)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_layers_of_the_model_make_no_new_extremes(dtype):
+    """Ice of a deep layer that melts at the surface: twice the water of the thin
+    layer between passes through it."""
+    from legoesm.ocean.physics.frazil import onto_model_layers
+    dz, dz_model, s = (jnp.asarray(x, dtype) for x in (
+        [12.0, 1.0, 998.0], [10.0, 1.0, 1000.0], [5.0, 35.0, 35.0]))
+    out = onto_model_layers(s, dz, dz_model, _upwind())
+    assert out.dtype == dtype
+    eps = float(jnp.finfo(dtype).eps)
+    assert 5.0 - 100 * eps <= float(out.min()) and float(out.max()) <= 35.0 + 100 * eps
+    assert float(jnp.sum(dz_model * out)) == pytest.approx(float(jnp.sum(dz * s)), rel=10 * eps)
+
+
+def test_smooth_change_of_the_upwind_side_stays_within_its_recorded_gap():
+    from legoesm.ocean.physics.frazil import onto_model_layers
+    s, dz_model = jnp.array([0.0, 1.0]), jnp.ones(2)
+    m = jnp.linspace(-1e-6, 1e-6, 401)
+    dz = jnp.stack([1.0 + m, 1.0 - m], axis=-1)
+
+    def beyond(width):
+        out = onto_model_layers(jnp.broadcast_to(s, dz.shape), dz, dz_model, _upwind(width))
+        return max(-float(out.min()), float(out.max()) - 1.0)
+    assert 0.03 * 1e-6 < beyond(1e-6) < 0.05 * 1e-6
+    assert beyond(0.0) <= 1e-15
+
+
+def test_layers_of_the_model_are_differentiable():
+    from legoesm.ocean.physics.frazil import onto_model_layers
+    s = jnp.array([30.0, 33.0, 35.0, 0.0])
+
+    def f(s, drop):
+        dz = jnp.array([10.0, 20.0, 30.0, 0.0])
+        dz_from = dz + drop * jnp.array([-1.3, 0.2, 0.1, 0.0])
+        return onto_model_layers(s, dz_from, dz * dz_from.sum() / dz.sum(), _upwind())[:3]
+    check_grads(f, (s, 0.05), order=2, modes=("fwd", "rev"))
+    g = jax.grad(lambda d: f(s.at[3].set(jnp.nan), d).sum())(0.0)      # no ice: finite
+    assert np.isfinite(g)

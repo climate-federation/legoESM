@@ -28,8 +28,10 @@ Rows (residuals; the probe prints no verdict):
   atm_water      dW_atm - (E_atm - P_atm)                       (report)
   ice_water      dW_ice + fw_out + H_debit - P_lake              (report)
   system_water   d(W_atm + W_land + W_ice) + ocean_water_in + pending (report)
+  ocean_water    dW_ocean - ocean_water_in, 3-D ocean only: water the ocean's
+                 own volume gained beyond what it was handed      (report)
 
-The ocean stores no water (slab), so the water it is handed counts as stored:
+A slab ocean stores no water, so the water it is handed counts as stored:
 ocean_water_in = P_ow + P_ice - E_ow + R_land + fw_applied.  Pending at the end
 = H_N.evap x window (owed to the atmosphere) + fw_N x window (owed to the
 ocean), minus the same at the start (zero by the window-0 rule), + pend_land
@@ -125,6 +127,8 @@ def budget_rows(s0: dict, s1: dict, f: dict) -> dict:
                          + pending),
         "ocean_water_in": ocean_in,
         "pending": pending,
+        **({"ocean_water": s1["W_ocean"] - s0["W_ocean"] - ocean_in}
+           if "W_ocean" in s0 else {}),
     }
 
 
@@ -442,7 +446,7 @@ def main(argv=None) -> int:
     ocfg = cc.ocean_config
     # the 3-D ocean (LatLonCGridOceanConfig) has no slab column: its heat row
     # is N/A (NaN); the water rows book the fluxes it receives, as for a slab
-    slab_ocean = hasattr(ocfg, "mode")
+    slab_ocean = not getattr(d, "_is_dynamic_ocean", False)
     area = _np(atm.grid.grid_area).reshape(-1)
     n = area.size
     f_land = _np(tc.f_land).reshape(-1)
@@ -537,6 +541,21 @@ def main(argv=None) -> int:
             # arrays (C_mix is NaN there, so the heat row stays N/A)
             T_slab=(_np(d._ocean_state.T_sfc).reshape(-1) if slab_ocean
                     else np.zeros(n)))
+
+    def ocean_stores():
+        """Water [kg, from the sea level], heat [J] and salt [kg] of the 3-D ocean."""
+        if slab_ocean:
+            return {}
+        from legoesm.coupler.ocean_forcing import ocean_heat_capacity
+        from legoesm.ocean.vertical import compute_layer_thickness
+        st, oc = d._ocean_state, d._ocean_model.config
+        a = oc.rho_0 * _np(d._ocean_area_w) * _np(d._ocean_land_mask)
+        h = _np(compute_layer_thickness(
+            jnp.asarray(st.eta.data, jnp.float64), st.H_bathy.data, d._ocean_z_coord,
+            min_water_column_m=oc.min_water_column_m))
+        return {"W_ocean": float(np.sum(a * _np(st.eta))),
+                "H_ocean": ocean_heat_capacity(oc) * float(np.sum(a[..., None] * h * _np(st.T))),
+                "S_ocean": 1e-3 * float(np.sum(a[..., None] * h * _np(st.S)))}
 
     n0 = len(MPAS_SFC_DIAG_BASE_KEYS)
     SL = {key: i for i, key in enumerate(MPAS_SFC_DIAG_BASE_KEYS)}
@@ -995,7 +1014,7 @@ def main(argv=None) -> int:
             trace.update(W=w, E=e_l, P=F["P_land"], R=F["R_land"])
 
     a0 = arrays()
-    s0 = stores(a0, k)
+    s0 = {**stores(a0, k), **ocean_stores()}
     atm_prev[0] = s0["W_atm"]
     sp0 = species_totals()
     trace = dict(W=s0["W_land"], E=0.0, P=0.0, R=0.0, WA=s0["W_atm"], EP=0.0,
@@ -1046,7 +1065,7 @@ def main(argv=None) -> int:
         print(f"INSTR end max|delp - dp_hybrid(p_s)|/dp = "
               f"{np.max(np.abs(layer_dp() - hyb) / hyb):.3e}")
     a1 = arrays()
-    s1 = stores(a1, k)
+    s1 = {**stores(a1, k), **ocean_stores()}
     sp1 = species_totals()
     # pending = final minus initial in-flight water (initial is 0 by the
     # window-0 rule; printed, and subtracted, so the row never assumes it)
@@ -1120,10 +1139,11 @@ def main(argv=None) -> int:
                species0=sp0, species1=sp1,
                rel={r: rows[r] / (scale_e if r == "slab_heat" else scale_w)
                     for r in ("precip_split", "land_water", "slab_heat",
-                              "atm_water", "ice_water", "system_water")})
+                              "atm_water", "ice_water", "system_water",
+                              "ocean_water") if r in rows})
     for kk, v in F.items():
         print(f"FLUX {kk:16s} {v: .9e}")
-    for kk in STORES:
+    for kk in s0:
         print(f"STORE {kk:7s} {s0[kk]: .12e} -> {s1[kk]: .12e}")
     for r, v in out["rel"].items():
         print(f"ROW {r:14s} abs={rows[r]: .6e} rel={v: .3e}")

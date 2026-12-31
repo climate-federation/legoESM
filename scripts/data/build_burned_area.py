@@ -104,8 +104,8 @@ def dying_trees(ds, cover):
     return dead
 
 
-def build(gfed5, emissions, driver, tree_cover, out, resolution):
-    lat, lon = (np.rad2deg(np.asarray(a, float)).reshape(resolution, -1) for a in grid_latlon_rad(make_grid('latlon', resolution)))
+def build(gfed5, emissions, driver, tree_cover, out, resolution, lon_start=0.):
+    lat, lon = (np.rad2deg(np.asarray(a, float)).reshape(resolution, -1) for a in grid_latlon_rad(make_grid('latlon', resolution, lon_start)))
     lat, lon = lat[:, 0], lon[0]
     def mean(x, native):                                                  # (month, lat, lon) mean over whole model cells
         return np.moveaxis(conservative_regrid_latlon(np.moveaxis(x, 0, -1), *native, lat, lon), -1, 0)
@@ -177,5 +177,6 @@ if __name__ == '__main__':
     ap.add_argument('--tree-cover', required=True, help='folder of the yearly MODIS MOD44B tree cover, 0.5 degrees')
     ap.add_argument('--out', required=True)
     ap.add_argument('--resolution', type=int, default=90)
+    ap.add_argument('--lon-start', type=float, default=0., help='grid.lon_start of the run')
     a = ap.parse_args()
-    build(a.gfed5, a.emissions, a.driver, a.tree_cover, a.out, a.resolution)
+    build(a.gfed5, a.emissions, a.driver, a.tree_cover, a.out, a.resolution, a.lon_start)

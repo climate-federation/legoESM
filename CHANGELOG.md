@@ -53,6 +53,16 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **ORCA1 production ocean card: vertical flow at the steps of the sea floor as in NEMO (#3429).**
+  `orca1_faithful_card.sbatch` sets the new option `--zad-bottom-face-mask nemo_faithful` of
+  `run_omip_core2.py` (tripole with `--vertical-momentum-scheme nemo_advective`). A velocity face that
+  ends on a step keeps the vertical flow of the deeper neighbour; the library default `min_rule` sets it
+  to zero and so takes kinetic energy out there. The effect is small: 0.009 mW/m2 in the
+  mean of 30 days, about 0.1 % of the wind work. In a 30-day pair (one January, step 450 s, the card has 150 s)
+  kinetic energy, transports, surface temperature and mixed layer change by about 0.1 % or less, the
+  largest current of the month by 4 % (1.70 to 1.76 m/s). On the last day the loss fell only by 40 to
+  45 %, not to zero as expected before the runs: the rest comes from the Hollingsworth form of the
+  kinetic energy, which stays. The library default and all other cards stay as they are.
 - **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
   `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
   without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
@@ -96,6 +106,47 @@ All notable changes to legoESM. Format roughly follows
   `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
 
 ### Fixed
+
+- **Lat-lon ocean: land that carries a depth is rock (#3479).** The bathymetry of the lat-lon grid gives land the
+  full depth, and the vertical coordinate built from it counted land as water. The triads of GM/Redi cooled bottom
+  cells beside land far below any water around them (-6.6 degC in ten days), and the tracer advection took its
+  slopes at the coast from water of 0 degC and 0 psu. Every step now reads the coordinate together with the land
+  mask of the state. Results of `run_omip.py --grid latlon` with a bathymetry file and of the OceanBench set-up
+  change along the coasts; the tripole production card does not (none of its land carries a depth).
+
+- **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
+  compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
+  the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now
+  one device and several give the same run. The functional (differentiable) coupled step had the same gap; it
+  now refuses `freeze_floor` and every `outer_integrator` but `"forward_euler"`, which it ignored without a word.
+  Changed results: `run_omip.py --grid latlon` with JRA55 forcing on one device
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`). No switch back.
+- **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
+  `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
+  a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
+  also handed its constant mixing over twice, which MPAS refuses. No numerics change. A test now reads every script
+  for this mistake.
+
+
+- **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
+  which does not exist, since the solver options moved into their own group (June 2026).
+
+- **WENO: flow to the west, south or upward is treated like flow to the east, north or downward (#3528).** The
+  smoothness weights for flow from the right were those of a cell one further on, in all three orders (5, 7, 9). There
+  is now one table, read on the reversed stencil for flow from the right. Changes the results of the ocean cases that
+  follow Oceananigans and of large-eddy runs with `weno5`; no OMIP or AMIP card uses it. Flow from the left keeps its
+  values, and nothing is lost or created: one flux per face, before and after.
+
+- **Ocean tracers, lat-lon grid: the parabolic scheme takes the zonal face value from the right edge (#3527).**
+  `tracer_advection="ppm"` and `"ppm_fct"` (BENCH's recipe `legoesm_nemo_like_v1`) used the edge one cell further
+  east: flow to the east carried the value of the downstream cell, flow to the west plain upwind. The zonal value is
+  now built like the meridional one. Heat and salt were and are conserved. New tests hold the
+  tracer schemes (all but WENO, see #3528) to the same result in the mirrored ocean.
+
+- **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
+  `lax` loop. Written out, XLA merged them into one kernel that took 125 s per
+  call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
+  0.7 ms. Values are unchanged.
 
 - **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
   north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio

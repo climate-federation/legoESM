@@ -1176,6 +1176,7 @@ def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
 
 
 def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
+                              kpp_bld_structure=None,
                               tke_surface_bc=None, tke_surface_bc_level=None,
                               tke_mxl_choice=None,
                               tke_n2_mode=None, tke_n2_eos_form=None,
@@ -1235,6 +1236,10 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
             raise ValueError(
                 f"{_fl} {_v!r} requires --tripole-vmix tke; got --tripole-vmix "
                 f"{tripole_vmix!r} (that knob only exists in the TKE closure).")
+    if kpp_bld_structure is not None and tripole_vmix != "kpp":
+        raise ValueError(
+            f"--kpp-bld-structure {kpp_bld_structure!r} requires --tripole-vmix kpp; "
+            f"got --tripole-vmix {tripole_vmix!r}.")
     _iwm_on = iwm is not None and iwm.enabled
     if tripole_vmix == "none":
         vm = VerticalMixingConfig(scheme="none")
@@ -1279,7 +1284,10 @@ def build_tripole_vmix_config(tripole_vmix: str, iwm=None, tke_eice=None,
             _tke = _tke._replace(kappaH_min=_checked_kappah_min(tke_kappah_min))
         vm = VerticalMixingConfig(scheme="tke", tke=_tke)
     elif tripole_vmix == "kpp":
-        vm = VerticalMixingConfig(scheme="kpp", kpp=KPPConfig())
+        kpp = KPPConfig()
+        if kpp_bld_structure is not None:
+            kpp = kpp._replace(bld_structure=kpp_bld_structure)
+        vm = VerticalMixingConfig(scheme="kpp", kpp=kpp)
     else:
         raise ValueError(
             f"unknown --tripole-vmix {tripole_vmix!r}; expected 'none', "
@@ -1296,6 +1304,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   ke_gradient_scheme=None, partial_cell=False,
                   nemo_een_coriolis=False,
                   vertical_momentum_scheme=None,
+                  zad_bottom_face_mask=None,
                   lateral_side_bc=None, barotropic_coriolis=None,
                   lateral_viscosity_mask_levels=None, lateral_shlat=None,
                   adaptive_implicit_vertadv=None, bathy_smoothing_passes=0,
@@ -1324,6 +1333,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   bottom_drag_ke0=None, iwm=None, iwm_forcing_file=None,
                   ddm=None, prescribed_flow=None, no_gm_redi=False,
                   tripole_vmix="none", tke_eice=None, tke_surface_bc=None,
+                 kpp_bld_structure=None,
                   tke_surface_bc_level=None,
                   tke_mxl_choice=None, tke_prognostic=None,
                   tke_n2_mode=None, tke_n2_eos_form=None,
@@ -1364,6 +1374,10 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                          "of Redi to the implicit solve; gm_implicit_k33=False would drop it")
     # Dispatch hardening at the programmatic surface too (argparse `choices`
     # only guards the CLI): ""/None/typos must not silently run as "none".
+    if kpp_bld_structure is not None and tripole_vmix != "kpp":
+        raise ValueError(
+            f"kpp_bld_structure {kpp_bld_structure!r} requires tripole_vmix='kpp'; "
+            f"got {tripole_vmix!r}.")
     if gm_slope_scheme is not None and gm_slope_scheme not in _GM_SLOPE_SCHEMES:
         raise ValueError(
             f"unknown gm_slope_scheme {gm_slope_scheme!r}; expected one of "
@@ -1421,6 +1435,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("A_h_eq_sigma_deg", A_h_eq_sigma_deg),
                               ("ke_gradient_scheme", ke_gradient_scheme),
                               ("vertical_momentum_scheme", vertical_momentum_scheme),
+                              ("zad_bottom_face_mask", zad_bottom_face_mask),
                               ("lateral_side_bc", lateral_side_bc),
                               ("lateral_viscosity_mask_levels", lateral_viscosity_mask_levels),
                               ("lateral_shlat", lateral_shlat),
@@ -1647,6 +1662,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         # the surface TKE input sees the real wind stress.
         _vm_cfg = build_tripole_vmix_config(
             tripole_vmix, iwm=iwm if _use_iwm else None,
+            kpp_bld_structure=kpp_bld_structure,
             tke_eice=tke_eice, tke_surface_bc=tke_surface_bc,
             tke_surface_bc_level=tke_surface_bc_level,
             tke_mxl_choice=tke_mxl_choice, tke_prognostic=tke_prognostic,
@@ -3697,6 +3713,17 @@ def _kpp_vmix_override(kpp_ri_crit=None, kpp_cv=None, kpp_eice=None):
                 f"got {kpp_eice!r}.")
         kpp = kpp._replace(eice=int(kpp_eice))
     return VerticalMixingConfig(scheme="kpp", kpp=kpp)
+
+
+def _validate_kpp_bld_structure(grid, tripole_vmix, kpp_bld_structure):
+    """``--kpp-bld-structure`` reaches only the tripole KPP closure; refuse it
+    anywhere it would be silently discarded."""
+    if kpp_bld_structure is not None and not (
+            grid == "tripole" and tripole_vmix == "kpp"):
+        raise ValueError(
+            "--kpp-bld-structure is wired only into --grid tripole "
+            f"--tripole-vmix kpp; got --grid {grid!r} --tripole-vmix "
+            f"{tripole_vmix!r}.")
 
 
 def _validate_kpp_grid(grid, kpp_ri_crit=None, kpp_cv=None, kpp_eice=None,
@@ -6911,6 +6938,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "with --adaptive-implicit-vertadv it is the explicit part of "
                         "the Courant split, as ln_zad_Aimp). Default (None) keeps the "
                         "1st-order upwind of the baroclinic perturbation.")
+    p.add_argument("--zad-bottom-face-mask", type=str, default=None,
+                   choices=["min_rule", "nemo_faithful"],
+                   help="Tripole with --vertical-momentum-scheme nemo_advective: vertical "
+                        "flow at a velocity face that ends on a step of the sea floor. "
+                        "'nemo_faithful' keeps the flow of the deeper neighbour, as NEMO "
+                        "dynzad; 'min_rule' sets it to zero, which takes kinetic energy "
+                        "out at the steps. Default None keeps the model default (min_rule).")
     p.add_argument("--dm2dc-hold-s", type=float, default=None,
                    help="With --dm2dc: average the diurnal shortwave over blocks of "
                         "this many seconds aligned at 00 UTC and hold it (NEMO "
@@ -7884,7 +7918,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "NEMO); LOWERING it shoals it (latlon_bathy: fix the "
                         "too-deep JANUARY winter ML, 174 m vs NEMO 93 m, that "
                         "cools the 100 m mode water). --grid mpas/latlon_bathy "
-                        "only (both run KPP); tripole has no KPP boundary layer.")
+                        "only (both run KPP); not wired for the tripole.")
+    p.add_argument("--kpp-bld-structure", type=str, default=None,
+                   choices=["legacy", "cvmix"],
+                   help="KPP boundary-layer structure (KPPConfig.bld_structure)"
+                        " for --grid tripole --tripole-vmix kpp. Unset keeps "
+                        "the KPPConfig default (legacy); cvmix is the "
+                        "CVMix/MOM6 form.")
     p.add_argument("--kpp-cv", type=float, default=None,
                    help="Override the KPP unresolved-shear coefficient Cv "
                         "(default 1.6). RAISING it increases V_t^2 -> deeper "
@@ -8332,6 +8372,8 @@ def main() -> int:
     # preserving for existing callers.
     p = _build_arg_parser()
     args = p.parse_args()
+    _validate_kpp_bld_structure(args.grid, args.tripole_vmix,
+                                args.kpp_bld_structure)
     if args.tke_shear_avm_weighting is not None and not (
             (args.grid == "tripole" and args.tripole_vmix == "tke")
             or (args.grid == "mpas" and args.mpas_vmix == "tke")
@@ -8365,6 +8407,14 @@ def main() -> int:
                          "on fesom for nemo_advective only "
                          f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}); "
                          "it would be silently ignored.")
+    if args.zad_bottom_face_mask is not None and not (
+            args.grid == "tripole" and args.vertical_momentum_scheme == "nemo_advective"
+            and args.momentum_advection in (None, "vector_invariant")):
+        raise SystemExit("--zad-bottom-face-mask needs --grid tripole with "
+                         "--vertical-momentum-scheme nemo_advective and no WENO "
+                         "--momentum-advection "
+                         f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}, "
+                         f"{args.momentum_advection!r}); it would be silently ignored.")
     if args.dm2dc_hold_s is not None:
         _h = float(args.dm2dc_hold_s)
         if (not args.dm2dc or _h <= 0 or 86400.0 % _h != 0.0
@@ -9021,6 +9071,7 @@ def main() -> int:
             ke_gradient_scheme=args.ke_gradient_scheme,
             nemo_een_coriolis=args.nemo_een_coriolis,
             vertical_momentum_scheme=args.vertical_momentum_scheme,
+            zad_bottom_face_mask=args.zad_bottom_face_mask,
             lateral_side_bc=args.lateral_side_bc,
             lateral_viscosity_mask_levels=args.lateral_viscosity_mask_levels,
             lateral_shlat=args.lateral_shlat,
@@ -9072,6 +9123,7 @@ def main() -> int:
             no_gm_redi=args.no_gm_redi,
             gm_implicit_k33=args.gm_implicit_k33,
             tripole_vmix=args.tripole_vmix,
+            kpp_bld_structure=args.kpp_bld_structure,
             tke_eice=args.tke_eice,
             tke_surface_bc=args.tke_surface_bc,
             tke_surface_bc_level=args.tke_surface_bc_level,
@@ -9386,6 +9438,7 @@ def main() -> int:
             # build_latlon_bathy already threaded into live KPP (codex). Fail
             # loud on the conflict rather than let YAML win over the explicit CLI.
             if "physics" in _ovr and (args.kpp_ri_crit is not None
+                                      or args.kpp_bld_structure is not None
                                       or args.kpp_cv is not None
                                       or args.kpp_eice is not None
                                       or args.tke_surface_bc is not None
@@ -9394,9 +9447,9 @@ def main() -> int:
                                       or args.tke_step_evaluation is not None
                                       or args.tke_langmuir_rhs_coupling is not None):
                 raise ValueError(
-                    "--kpp-ri-crit/--kpp-cv/--kpp-eice/--tke-buoyancy-sink/--tke-step-evaluation conflict with a --config "
+                    "--kpp-ri-crit/--kpp-bld-structure/--kpp-cv/--kpp-eice/--tke-buoyancy-sink/--tke-step-evaluation conflict with a --config "
                     "ocean.physics block: the YAML physics config would overwrite "
-                    "the CLI KPP override. Set Ri_crit/Cv/eice in the YAML "
+                    "the CLI KPP override. Set Ri_crit/bld_structure/Cv/eice in the YAML "
                     "(ocean.physics.vertical_mixing.kpp) OR drop the ocean.physics "
                     "section and use the CLI flags -- not both.  The same "
                     "applies to --tke-surface-bc / --tke-surface-bc-level "
@@ -10245,6 +10298,8 @@ def main() -> int:
             if _k in _RESTART_FP_EXCLUDE:
                 continue
             _v = getattr(args, _k)
+            if _k == "kpp_bld_structure" and _v is None:
+                continue    # unset = the run before the flag existed (#2583)
             if _k == "ice_freeze_scheme" and _v == "constant":
                 # Archives from before #3483 left the option out and froze at the
                 # fixed value: naming it continues them under the same digest.  (No

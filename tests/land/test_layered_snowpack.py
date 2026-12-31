@@ -33,7 +33,7 @@ from legoesm.land.snow_column import (
 from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
-    SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
+    CLM5_FREEZE_CURVE_WIDTH_K, SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
     compute_heat_capacity, invert_soil_layer_enthalpy, liquid_water_content,
     moisture_fusion_heat_source, robin_ground_flux,
     snow_skin_cap, soil_layer_enthalpy, solve_snow_soil_thermal, solve_soil_thermal)
@@ -69,7 +69,7 @@ def _clm5_soil(cfg, n):
                   organic=np.tile(np.linspace(100.0, 0.0, 10), (n, 1)), glacier_frac=np.zeros(n))
     soil = clm5_soil_hydraulics_config(levels, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
     return cfg._replace(hydraulics=soil, plant_water_limits="suction", thermal=cfg.thermal._replace(
-        enable_freeze_thaw=True, scheme="clm5", supercooled=soil))
+        enable_freeze_thaw=True, scheme="clm5", supercooled=soil, freeze_curve_width_K=CLM5_FREEZE_CURVE_WIDTH_K))
 
 
 def _organic_soil(cfg, n, density=100.0):
@@ -1607,22 +1607,22 @@ def test_soil_column_on_bedrock_drains_sideways_and_closes():
     np.testing.assert_allclose(first[1:], 1e-3 * np.tan(np.radians([5.0, 10.0])) * (np.array([3.26, 8.60]) - 1.95), rtol=0.01)
 
 
-def _wet_soil_that_freezes():
-    """Nearly full soils just above freezing under four frosty days, no rain: ice needs 9 % more room
-    and pushes liquid up onto the ground, where it freezes."""
+def _wet_soil_that_freezes(full=1.0):
+    """Soils filled to ``full`` of their pores on tight ground, just above freezing, under four frosty
+    days, no rain: ice needs 9 % more room and pushes liquid up onto the ground, where it freezes."""
     cfg, _, lp = _water_on_the_ground()
     cfg = _clm5_soil(cfg, 3)
-    s = init_multilayer_land_state(3, cfg, T_init=274.0, theta_init=0.98 * jnp.broadcast_to(
+    cfg = cfg._replace(richards=cfg.richards._replace(bottom_bc="zero_flux"))
+    s = init_multilayer_land_state(3, cfg, T_init=274.0, theta_init=full * jnp.broadcast_to(
         cfg.hydraulics.theta_sat, (3, cfg.soil_grid.n_layers)))
     return (cfg, seed_snow_layers(s, cfg), _forcing(3, T_air=258.0, sw=0.0, lw=190.0, q=0.0008),
             lp._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2)))
 
 
 def test_a_wet_soil_that_freezes_lifts_water_and_closes():
-    """Water and energy close in every step.  The water on the ground is no more than the expansion
-    of the ice, grows with a shorter step (the drainage between two lifts is split from the freezing,
-    as in CLM5) by less than a factor of two, and hardly depends on the smooth band.  Measured
-    [kg/m2], of 123 that freeze: 1.58 at 1800 s, 2.30 at 900 s, 1.60 with hard switches."""
+    """Water and energy close in every step.  The ground gets the expansion of the ice and what the
+    freezing soil draws from below 30 cm.  Measured [kg/m2], of 126 that freeze: 21.0 at 1800 s,
+    21.7 at 900 s, 22.3 at 450 s; without the smooth band 21.0."""
     cfg, s0, f, lp = _wet_soil_that_freezes()
 
     def lifted(cfg, dt, days=4):
@@ -1632,23 +1632,19 @@ def test_a_wet_soil_that_freezes_lifts_water_and_closes():
             _assert_store_step_closes(cfg, s, s1, r, o, f, dt)
             s = s1
         on_ground = lambda s: s.snow_depth + RHO_W * s.surface_water  # noqa: E731
-        ice = lambda s: RHO_W * jnp.sum((s.theta_soil - liquid_water_content(  # noqa: E731
-            s.T_soil, s.theta_soil, cfg.thermal)[0]) * make_soil_grid(cfg.soil_grid).dz, 1)
-        return np.asarray(on_ground(s) - on_ground(s0)), np.asarray(ice(s) - ice(s0))
-    (up, ice), (half, _) = lifted(cfg, 1800.0), lifted(cfg, 900.0)
-    hard, _ = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
-    room = (constants.rho_water / constants.rho_ice - 1.0) * ice
-    assert (up > 0.0).all() and (up <= room).all() and (half <= room).all(), (up, half, room)
-    assert (half >= up).all() and (half < 2.0 * up).all(), (up, half)
-    np.testing.assert_allclose(up, hard, rtol=0.1)
+        return np.asarray(on_ground(s) - on_ground(s0))
+    up, half, quarter = (lifted(cfg, dt) for dt in (1800.0, 900.0, 450.0))
+    hard = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
+    np.testing.assert_allclose((up, half, quarter), np.array([[21.0], [21.7], [22.3]]) * np.ones(3), atol=0.1)
+    np.testing.assert_allclose(up, hard, rtol=0.01)
 
 
 def test_gradient_of_the_water_a_freezing_soil_lifts():
     """d(water and snow on the ground after two steps)/d(soil temperature [K], soil water [share])
     from the step of the first two days that lifts most: a wetter soil lifts more, and both slopes
-    equal central differences."""
+    equal central differences.  98 % full: at the pores themselves the slope has two sides."""
     from legoesm.land.soil_hydraulics import psi_from_theta
-    cfg, s, f, lp = _wet_soil_that_freezes()
+    cfg, s, f, lp = _wet_soil_that_freezes(0.98)
     step = jax.jit(lambda s: step_multilayer_land_with_diagnostics(
         s, f, cfg, 1.0, 1800.0, lat=jnp.full(3, 0.9), land_params=lp)[0])
     on_ground = lambda s: jnp.sum(s.snow_depth + RHO_W * s.surface_water)  # noqa: E731

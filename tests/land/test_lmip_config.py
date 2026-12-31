@@ -29,6 +29,24 @@ def test_minimal_config_validates():
     assert cfg.land_frac_min == 0.0                        # default: any surfdata land (no arbitrary cutoff)
 
 
+def test_the_first_longitude_lies_in_the_first_cell_of_a_latlon_grid():
+    assert validate_config(_minimal()).grid["lon_start"] == 0.0                    # default applied
+    size = _minimal()["grid"]
+    half = {**size, "resolution": 360, "lon_start": 0.25}
+    assert validate_config({**_minimal(), "grid": half}).grid["lon_start"] == 0.25
+    for bad in ({**half, "lon_start": 0.5}, {**half, "lon_start": -0.25}, {**half, "lon_start": float("nan")}, {**half, "type": "gaussian"}):
+        with pytest.raises(ValueError, match="lon_start"):
+            validate_config({**_minimal(), "grid": bad})
+
+
+def test_land_south_of_a_latitude_can_be_left_out():
+    assert validate_config(_minimal()).land_lat_min == -90.0                       # default applied: no land is left out
+    assert validate_config({**_minimal(), "land_lat_min": -60}).land_lat_min == -60.0
+    for bad in (-90.5, 90.0, float("nan")):
+        with pytest.raises(ValueError, match="land_lat_min must be a latitude"):
+            validate_config({**_minimal(), "land_lat_min": bad})
+
+
 def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
     assert validate_config(_minimal()).physics["snow_scheme"] == "single"          # default applied
     layered = _minimal()
@@ -561,6 +579,15 @@ def test_cache_dir_only_for_crujra_v4():
         validate_config(bad)
 
 
+def test_prepared_columns_need_their_folder_and_no_cache():
+    forcing = {"source": "prepared_columns", "data_dir": "/ready", "year_start": 2026, "year_end": 2027}
+    assert validate_config({**_minimal(), "forcing": dict(forcing)}).forcing["source"] == "prepared_columns"
+    with pytest.raises(ValueError, match="data_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "data_dir": ""}})
+    with pytest.raises(ValueError, match="cache_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "cache_dir": "/scratch/cache"}})
+
+
 def test_committed_trendy_spinup_config_validates():
     from pathlib import Path
     path = Path(__file__).resolve().parents[2] / "config/lmip/gcb2026_trendy_spinup.yaml"
@@ -584,6 +611,19 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     assert len(spinup["vcmax25_scale_per_pft"]) == 17
     # Boreal conifer, larch, boreal deciduous, boreal shrub, arctic grass: roots above the frozen soil.
     assert max(spinup["root_depth_per_pft"][k] for k in (2, 3, 8, 11, 12)) < 0.45
+
+
+def test_the_forecast_spinup_has_the_physics_of_the_budget_runs():
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[2] / "config/lmip"
+    budget, forecast = (validate_config(yaml.safe_load((folder / f"{n}.yaml").read_text())) for n in ("gcb2026_trendy_spinup", "elnino_forecast_spinup"))
+    assert dict(forecast.physics) == {**budget.physics, "carbon_parameters": forecast.physics["carbon_parameters"]}
+    assert forecast.time["dt"] == budget.time["dt"] and forecast.raw["land_use_change"]["scheme"] == budget.raw["land_use_change"]["scheme"] == "clearing"
+    assert forecast.physics["carbon_parameters"] and forecast.raw["land_use_change"]["harvest_file"]
+    assert (forecast.land_frac_min, forecast.land_lat_min) == (budget.land_frac_min, budget.land_lat_min) == (0.0, -60.0)
+    f = forecast.forcing
+    assert (f["source"], f["recycled_weather"], f["co2_fixed_ppm"], f["co2_file"]) == ("prepared_columns", [1960, 1969], 316.67, "")
+    assert (f["year_start"], f["year_end"], forecast.time["n_steps"], forecast.surfdata["cover_year"]) == (1940, 1959, 20 * 8760, 2010)
 
 
 def _canopy(**physics):

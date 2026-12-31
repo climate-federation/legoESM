@@ -72,9 +72,10 @@ import jax.numpy as jnp
 from jax.experimental import checkify
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max_c1, validate_smoothing_width
+from legoesm.core.smooth import smooth_max_c1, smoothstep_cubic, validate_smoothing_width
 from legoesm.ocean.eos import (VALID_FREEZE_SCHEMES, freezing_point,
                                potential_temperature, in_situ_temperature)
+from legoesm.timestepping.tridiagonal import thomas_solve
 
 __physics_contract__ = {
     "summary": "Iterated in-situ frazil equilibrium with exact liquid mass, salt and cp*in_situ_T_C enthalpy accounting. Value guards are inert unless the driver is compiled with jax.jit(checkify.checkify(step)), user checks enabled, and err.throw() called outside JIT. Static shape/config checks always raise. Validity domain in module docstring.",
@@ -103,6 +104,7 @@ __param_spec__ = {
             "c_p_sw_j_kg_k": "Specific heat convention shared with receiving sea ice.",
             "L_f_j_kg": "Latent enthalpy convention shared with receiving sea ice.",
             "supercooling_switch_width_K": "RULE 5 smoothing width of the freeze/melt switches; numerics, not a closure.",
+            "layer_upwind_width_m": "RULE 5 smoothing width of the upwind side between layers; numerics, not a closure.",
         },
     },
 }
@@ -132,6 +134,10 @@ class FrazilConfig(NamedTuple):
     # RULE 5 width [K] of the formation (x >= 0) and remelt (0 <= melt <= rising
     # ice) switches, applied in ice-fraction units w * cp / Lf; 0 = hard clip.
     supercooling_switch_width_K: float = 0.01
+    # RULE 5 width [m of water] of the change of the upwind side in
+    # ``onto_model_layers``: the ocean step's own (VERTICAL_UPWIND_WIDTH_M_S) over
+    # 100 s; 0 = hard switch.
+    layer_upwind_width_m: float = 1e-6
 
 
 class FrazilResult(NamedTuple):
@@ -165,6 +171,7 @@ def apply_frazil(T_C, S_psu, dz_m, active_mask, p_pa, config):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
     validate_smoothing_width("supercooling_switch_width_K", config.supercooling_switch_width_K)
+    validate_smoothing_width("layer_upwind_width_m", config.layer_upwind_width_m)
     if not math.isfinite(config.ice_salinity_psu) or not 0 <= config.ice_salinity_psu <= 4:
         raise ValueError("ice_salinity_psu must be finite and in [0, 4]")
 
@@ -205,6 +212,41 @@ def apply_frazil(T_C, S_psu, dz_m, active_mask, p_pa, config):
     # Preserve exact identity for untouched cells, avoiding conversion roundoff.
     changed = active & ((out.T_C != insitu) | (out.S_psu != S))
     return out._replace(T_C=jnp.where(changed, theta, T))
+
+
+def onto_model_layers(tracer, dz_m, dz_model_m, config):
+    """``tracer`` of layers ``dz_m`` (:class:`FrazilResult`) on the layers
+    ``dz_model_m`` a model has after the ice left through its sea level.
+
+    A z-star model thins all layers of the column; the ice took its water from
+    the layers that froze.  Water moves through the interfaces until the layers
+    fit and carries the tracer of the layer it leaves (upwind, implicit: also more
+    water than a thin layer holds makes no new extremes).  Each column keeps
+    ``sum(dz * tracer)`` to round-off; without ice nothing changes.
+
+    KNOWN DIFFERENCE (RULE 5): where less than ``layer_upwind_width_m / 2`` passes an
+    interface, part of it carries the other layer's tracer, as in the ocean's
+    vertical advection.  That can go beyond the two values by at most 0.05 x
+    width / thickness of their difference (5e-8 in a layer of 1 m).  The hard limit
+    ``FrazilConfig.layer_upwind_width_m = 0`` never does.
+    """
+    width = config.layer_upwind_width_m
+    wet = dz_model_m > 0
+    t = jnp.where(wet, tracer, 0)                               # dry storage may be nonfinite
+    down = jnp.where(wet[..., 1:],                              # [m] through each interface
+                     jnp.cumsum(dz_m - dz_model_m, axis=-1)[..., :-1], 0)
+    above = (jnp.where(down >= 0, 1.0, 0.0) if width == 0
+             else smoothstep_cubic(down / width + 0.5)).astype(t.dtype)
+    from_above, from_below = down * above, down * (1 - above)
+    zero = jnp.zeros_like(t[..., :1])                           # none through surface and sea floor
+    top, bottom = (lambda x: jnp.concatenate([zero, x], axis=-1),
+                   lambda x: jnp.concatenate([x, zero], axis=-1))
+    flux = from_above * t[..., :-1] + from_below * t[..., 1:]
+    gain = jnp.where(wet, (dz_m - dz_model_m) * t, 0) + top(flux) - bottom(flux)
+    return tracer + thomas_solve(
+        -top(from_above),
+        jnp.where(wet, dz_model_m, 1) - top(from_below) + bottom(from_above),
+        bottom(from_below), gain)
 
 
 def _apply_frazil_in_situ(T, S, dz, active, p, config):

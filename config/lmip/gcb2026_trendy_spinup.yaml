@@ -104,6 +104,7 @@ restart:
   from: /work/bb1596/b381103/diffESM/data/gcb2026/soil_ic/restart_1985_d000h00_stamped.npz
   carbon_ic: /work/bb1596/b381103/diffESM/data/gcb2026/carbon_ic_2deg/global_carbon_ic.npz
 land_frac_min: 0.0
+land_lat_min: -60.0               # Antarctica has no weather in CRU-JRA and nothing grows there: 23 % fewer columns
 land_mask_file: ''
 output:
   tapes:
