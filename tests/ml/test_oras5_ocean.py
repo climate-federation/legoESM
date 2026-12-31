@@ -1301,25 +1301,33 @@ def test_actual_energy_deterministic_eval_checks_unscored_memory_every_day():
     from types import SimpleNamespace
     tree=ast.parse(inspect.getsource(T.main))
     node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='deterministic')
-    state={'T':jnp.array(0.),'memory':jnp.array(0.)}
+    state={'T':jnp.zeros((1,1,1)),'S':jnp.zeros((1,1,1)),'memory':jnp.array(0.)}
     toy=SimpleNamespace(set_state_fields=lambda s,ic:dict(s,**ic),
-                        state_fields=lambda s:{'T':s['T']},
-                        l1_loss=lambda f,t,w,std:jnp.abs(f['T']-t['T']))
+                        state_fields=lambda s:{k:s[k] for k in ('T','S')},
+                        l1_loss=lambda f,t,w,std:jnp.sum(jnp.abs(f['T']-t['T'])))
     def run_day(s,cfg,f):
-        return {'T':f,'memory':jnp.where(f==5,jnp.nan,0.)}
+        return {'T':jnp.full((1,1,1),f),'S':jnp.full((1,1,1),2*f),
+                'memory':jnp.where(f==5,jnp.nan,0.)}
     env=dict(vars(T),O=toy,state0=state,base_cfg=None,run_day=run_day,
-             day_inputs=lambda x:jnp.arange(1.,7.))
+             day_inputs=lambda x:jnp.arange(1.,7.), grid=SimpleNamespace(area=jnp.ones((1,1))),
+             coastal=jnp.ones((1,1,1),dtype=bool))
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
                  '<actual energy deterministic eval>','exec'),env)
-    x={'ic':{'T':jnp.array(0.)},'tgt':{'T':jnp.arange(1.,7.)},
-       'w':{'T':jnp.ones(6)},'std':{'T':1.}}
+    x={'ic':{k:state[k] for k in ('T','S')},
+       'tgt':{'T':jnp.arange(1.,7.)[:,None,None,None],
+              'S':2*jnp.arange(1.,7.)[:,None,None,None]},
+       'w':{k:jnp.ones((6,1,1,1)) for k in ('T','S')},'std':{'T':1.}}
     # Config conversion is static for this instrument test.
     @jax.tree_util.register_static
     class Params:
         def to_latlon_config(self,cfg): return cfg
-    losses,finite=env['deterministic'](Params(),x)
+    losses,finite,tracers=env['deterministic'](Params(),x)
     np.testing.assert_array_equal(np.asarray(losses),np.zeros(6))
     np.testing.assert_array_equal(np.asarray(finite["['memory']"]),[True,True,True,True,False,True])
+    for field in ('T','S'):
+        for region in ('volume','surface','coastal_volume','coastal_surface'):
+            np.testing.assert_array_equal(tracers[field][region]['mae'],np.zeros(6))
+            np.testing.assert_array_equal(tracers[field][region]['weight'],np.ones(6))
 
 
 def test_tracer_errors_use_thickness_area_and_fixed_coasts():
