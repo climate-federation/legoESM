@@ -48,6 +48,7 @@ CASES = {
         eke=EKEConfig(closure="geometric", geometric=GeometricConfig()))),
     # the mixing a driver runs with
     "kpp": dict(gm_redi=GM, physics=BARE._replace(vertical_mixing=VerticalMixingConfig(scheme="kpp"))),
+    "tke": dict(gm_redi=GM, physics=BARE._replace(vertical_mixing=VerticalMixingConfig(scheme="tke"))),
     # the other time steps, each of which takes the coordinate itself
     "ab2": dict(gm_redi=GM, outer_integrator="ab2"),
     "leapfrog": dict(LEAPFROG, outer_integrator="leapfrog"),
