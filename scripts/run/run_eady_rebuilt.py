@@ -272,7 +272,7 @@ def main() -> int:
         smag_cfl_safety=args.smag_cfl_safety,
         momentum_advection=args.momentum_advection,
         ke_gradient_scheme=args.ke_gradient, tracer_advection=args.tracer_advection,
-        barotropic_solver=args.barotropic.barotropic_solver)
+        barotropic_solver=args.barotropic_solver)
     return 0
 
 
