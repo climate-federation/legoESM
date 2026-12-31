@@ -697,9 +697,11 @@ class LatLonCGridOceanState(NamedTuple):
     # (config.outer_integrator == "ab2"): the explicit-only forward-Euler increment
     # (advection, GM/Redi, lateral friction, Coriolis, barotropic solve, freshwater)
     # WITHOUT the implicit vertical mixing — implicit mixing is applied once, after
-    # the AB2 extrapolation, and is NOT carried. Tracers store the full explicit
-    # increment; u/v store the BAROCLINIC-deviation explicit increment (the barotropic
-    # mode is kept from the barotropic solve, un-AB2'd). Default None -> inert
+    # the AB2 extrapolation, and is NOT carried. Split free-surface AB2 tracers store
+    # Δ(h·tracer)/h_arrival; unsplit AB2 stores concentration increments. With a
+    # rigid lid the two forms coincide. u/v store the BAROCLINIC-deviation explicit
+    # increment (the barotropic mode is kept from the barotropic solve, un-AB2'd).
+    # Default None -> inert
     # (forward-Euler): zero behaviour change.
     T_incr_prev: object = None
     S_incr_prev: object = None

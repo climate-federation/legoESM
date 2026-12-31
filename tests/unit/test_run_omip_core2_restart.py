@@ -975,6 +975,23 @@ def test_restart_slot_requirement_comes_from_the_model_predicate():
     assert not _restart_reads_rk3_after_ssh(Config())
 
 
+def test_restart_loader_receives_the_resolved_ocean_config():
+    """The format-7 history guard must know which AB2 scheme reads the carry."""
+    import ast
+    import inspect
+
+    from scripts.run import run_omip_core2
+
+    tree = ast.parse(inspect.getsource(run_omip_core2.main))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "load_run_restart"]
+    assert calls
+    for call in calls:
+        configs = [k.value for k in call.keywords if k.arg == "ocean_config"]
+        assert len(configs) == 1
+        assert ast.dump(configs[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
+
+
 def test_freezing_point_in_the_restart_archive_and_digest():
     """#3483: save and load both hand the scheme over; the digest separates the schemes, and
     naming the fixed value gives the digest of an archive written when it was the default."""

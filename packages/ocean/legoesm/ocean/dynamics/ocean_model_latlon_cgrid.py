@@ -16936,9 +16936,9 @@ class LatLonCGridOceanModel:
             mask3 = mask3 * _zc.is_active.astype(mask3.dtype)
 
         # --- Tracers: AB2 the EXPLICIT increment ---
-        # Under ab2_scope="total" (default) ``state_expl.T - state.T`` is the
-        # FULL explicit increment (advection + lateral diffusion + GM/Redi);
-        # ``diss_incr`` is None ⇒ the algebra below is bit-identical.
+        # Under ab2_scope="total" (default) the FULL explicit content increment
+        # (advection + lateral diffusion + GM/Redi) is extrapolated;
+        # ``diss_incr`` is None, so there is no separate dissipative increment.
         # Under ab2_scope="advective" the dissipative tendencies were WITHHELD
         # from ``state_expl`` (PE + GM/Redi routed into ``diss_incr``), so
         # ``dT_n`` is the ADVECTIVE-only increment that is AB2-extrapolated, and
@@ -17206,8 +17206,8 @@ class LatLonCGridOceanModel:
         # Carry the EXPLICIT increments for the next AB2 step (NOT the
         # post-implicit-mixing increment — that is the prior scheme's bug).
         # CARRY SEMANTICS (gated): under ab2_scope="total" (default) dT_n / du_n
-        # are the FULL explicit increment (advection + dissipation) ⇒ carry is
-        # unchanged bit-identically. Under ab2_scope="advective" the dissipative
+        # are the FULL explicit increment (advection + dissipation; the tracers'
+        # as content over h^{n+1}). Under ab2_scope="advective" the dissipative
         # tendencies were withheld from state_expl, so dT_n / du_n are the
         # ADVECTIVE-only increment ⇒ the carry holds ONLY the advective part
         # (Veros carries ``dtemp`` = advection only; diffusion is never lagged).
@@ -18400,6 +18400,10 @@ class LatLonCGridOceanModel:
              every level (the surface PGF is implicit/backward-Euler).
           4. Implicit vertical mixing once (backward-Euler vert friction + diffusion
              + surface wind/tracer BC) — Veros/MITgcm split-implicit convention.
+
+        KNOWN CONSERVATION DEFECT: the tracers step in advective form and the
+        thickness changes afterwards, so heat and salt are not conserved while the
+        surface moves (``_ab2_step`` conserves them, #3489).
 
         Opt-in via ``barotropic_solver='implicit_unsplit'`` (requires
         ``outer_integrator='ab2'``); the split ``implicit_cn`` path is untouched.

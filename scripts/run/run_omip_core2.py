@@ -10402,6 +10402,7 @@ def main() -> int:
             grid_type=app_grid_type, dt_seconds=dt,
             n_forcing_records=n_rec,
             carries_rk3_after_ssh=_restart_reads_rk3_after_ssh(model.config),
+            ocean_config=model.config,
             freezing_scheme=_freezing_used,
             config_fingerprint=(None if args.restart_branch_from_different_config
                                 else _restart_cfg_fp))

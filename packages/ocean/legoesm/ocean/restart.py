@@ -226,8 +226,13 @@ _RUN_METADATA_REQUIRED: tuple[str, ...] = (
 #    columns.  An older archive loads with the slot absent; an AB2 run with the
 #    fixer that resumes AB2 history from it is refused by name at its first step
 #    (the step cannot recover the previous forcing), every other run is unaffected.
-_RUN_RESTART_FORMAT: int = 6
-_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6))
+# 7: T_incr_prev/S_incr_prev hold split AB2's previous CONTENT increment (over
+#    the thickness it arrived at) instead of the concentration increment (#3489).
+#    Converting an old one needs the thickness before the parent's last step, which
+#    no archive holds. Older history is refused unless the supplied configuration
+#    uses the unchanged unsplit or rigid-lid scheme (or never reads AB2 history).
+_RUN_RESTART_FORMAT: int = 7
+_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6, 7))
 # Upper bound on a tuple-valued carry's element count.  The manifest's `n`
 # drives key-name expansion BEFORE any array is read, so a hand-edited archive
 # with a huge n would otherwise allocate that many strings.  bt_hist (6) is the
@@ -1737,6 +1742,7 @@ def load_run_restart(path: str | Path, template_state, *,
                      n_forcing_records: int | None = None,
                      config_fingerprint: str | None = None,
                      carries_rk3_after_ssh: bool = False,
+                     ocean_config=None,
                      freezing_scheme: str | None = None) -> tuple:
     """Resume from a :func:`save_run_restart` archive.
 
@@ -1748,6 +1754,13 @@ def load_run_restart(path: str | Path, template_state, *,
     array, an unknown kind, a grid-type mismatch, or an ice-state
     present/absent mismatch is a hard error.  Silence here would mean resuming
     a 60-day-spun-up ocean under a cold-start carry.
+
+    ``ocean_config`` is the resuming model's resolved configuration. Before format
+    7, split free-surface AB2 stored concentration increments rather than content
+    increments over the arrival thickness. Such history cannot be converted.
+    Without a configuration, older AB2 tracer history is conservatively refused;
+    with one, rigid-lid and unsplit AB2 remain readable because their carry meaning
+    did not change. Configurations that never read this history also remain readable.
 
     These guards detect configuration DRIFT, archive TRUNCATION/CORRUPTION and
     STRUCTURAL tampering (a slot renamed, relabelled, removed or smuggled into
@@ -1790,6 +1803,23 @@ def load_run_restart(path: str | Path, template_state, *,
                                  (("eta_rk3_after",) if meta["format"] < 5 else ())
                                  + (("fixer_forcing_prev",)
                                     if meta["format"] < 6 else ())))
+        # Header-only guard: do not decompress a multi-GB incompatible archive.
+        # The digest alone cannot identify the solver, and can be unchanged across
+        # the carry-semantics change. Require the actual config for an exemption.
+        old_history = [name for name in ("T_incr_prev", "S_incr_prev")
+                       if name in meta["slots"]]
+        if (meta["format"] < 7 and old_history
+                and (ocean_config is None
+                     or (ocean_config.outer_integrator == "ab2"
+                         and ocean_config.barotropic.barotropic_solver
+                         not in ("rigid_lid", "implicit_unsplit")))):
+            raise ValueError(
+                f"load_run_restart: {in_path} is a format-{meta['format']} archive "
+                f"with AB2 tracer history ({', '.join(old_history)}) stored as "
+                "concentration increments; split free-surface AB2 now needs "
+                "content increments and cannot convert them (#3489). Regenerate "
+                "the restart with the current build. For an unchanged rigid-lid "
+                "or unsplit run, supply the resolved ocean_config.")
         ice_kinds = meta["ice_slots"]
         if ice_kinds and ice_template is None:
             raise ValueError(
