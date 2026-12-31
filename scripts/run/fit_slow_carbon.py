@@ -65,9 +65,13 @@ class History(NamedTuple):
 
 def first_plants(kind):
     """(place,) main plant type of the first year that has one, from ``kind`` (year, place); 0 where none ever does."""
-    if np.any((kind[0] > 0) != (kind[1] > 0)):
-        raise ValueError('places with plants in only one of the first two years: slow_history gives the first the factors of the second')
     return np.take_along_axis(kind, (kind > 0).argmax(0)[None], axis=0)[0]
+
+
+def refuse_plants_in_one_of_the_first_two_years(kind):
+    """:func:`slow_history` gives the first year the factors of the second, and bare ground has none."""
+    if np.any((kind[0] > 0) != (kind[1] > 0)):
+        raise ValueError('places with plants in only one of the first two years')
 
 
 def bounded(base, low, high, delta):
@@ -285,7 +289,9 @@ def main(argv=None):
     observed = {'biomass': np.where(plants, biomass, np.nan), 'soil': np.where(plants, soil, np.nan)}
     held = observations.fluxnet_holdout(ex.pft, ex.land, fraction=cfg['held_out_places'], seed=cfg['seed'])[land]
     area = ex.area[land]
-    first = first_plants(np.stack(kind))
+    kind = np.stack(kind)
+    refuse_plants_in_one_of_the_first_two_years(kind)
+    first = first_plants(kind)
     predictors = leaf.static_predictors(ex.lat[land], ex.lon[land], jnp.asarray(first), ex.n_pft)
     config = ex.model.carbon
     fit, log, networks = train(history, predictors, {n: np.where(held, np.nan, o) for n, o in observed.items()}, area, config, seed=cfg['seed'], n_type=ex.n_pft)
