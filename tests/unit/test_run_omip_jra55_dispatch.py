@@ -651,6 +651,26 @@ def test_relaxation_is_in_every_row_of_the_diagnostics(
     assert start["relax_heat_W_m2"] != end["relax_heat_W_m2"]
 
 
+@pytest.mark.parametrize("single_step", [False, True])
+def test_restarted_run_labels_its_rows_and_fills_every_column(
+        tiny_jra55_run_full, single_step):
+    """The first row of the table is the state the run starts from; a column
+    without a value there shifts against the days."""
+    model, state, jra55_state, grid = tiny_jra55_run_full
+    if single_step:
+        jra55_state["_use_single_step"] = True
+    dt = 300.0
+    _, diag, _, ok, _ = run_omip._run_omip_loop(
+        model, state, "latlon", grid, model.z_coord, dt=dt, n_steps=10,
+        diag_every=2, jra55_state=jra55_state, start_step=4)
+    assert ok and diag["step"] == [4, 6, 8, 10]
+    np.testing.assert_allclose(diag["day"], [k * dt / 86400.0 for k in diag["step"]])
+    assert {k: len(v) for k, v in diag.items()} == dict.fromkeys(diag, 4)
+    if not single_step:
+        assert np.isnan(diag["chi"][0]) and np.isnan(diag["lat_maxu"][0])
+        assert np.isfinite(diag["chi"][1:]).all() and diag["chi"][-1] != 0.0
+
+
 def test_sss_restoring_pulls_S_toward_target(tiny_jra55_run_full):
     """A perturbed S field should drift back toward the WOA target."""
     model, state, jra55_state, grid = tiny_jra55_run_full
