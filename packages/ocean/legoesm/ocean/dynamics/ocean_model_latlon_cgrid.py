@@ -4174,6 +4174,9 @@ class LatLonCGridOceanModel:
         # model instance).
         self._vertex_mask = None
         self._vertex_mask_src = None
+        # The coordinate with land as rock, built with the vertex mask under the same
+        # contract; ``self.z_coord`` itself where no land carries a depth.
+        self._rock_coord = None
 
         # Surface-forcing IMPLICIT routing (Veros placement): when enabled, the
         # combined physics is built with surface_forcing.scheme="none" so the
@@ -4321,6 +4324,14 @@ class LatLonCGridOceanModel:
 
         self._vertex_mask = compute_vertex_mask(m, grid=self.grid)
         self._vertex_mask_src = m
+        active = getattr(self.z_coord, "is_active", None)
+        if isinstance(active, _jax.core.Tracer):
+            return
+        with _jax.ensure_compile_time_eval():      # ``step`` may run inside a caller's jit
+            rock = land_is_rock(self.z_coord, m)
+            if active is None or np.array_equal(rock.is_active, active):
+                rock = self.z_coord
+        self._rock_coord = rock
 
     def prime_step_caches(self, state) -> None:
         """Eagerly fill build-once step caches from CONCRETE state.
@@ -6743,7 +6754,13 @@ class LatLonCGridOceanModel:
         return fdt_max
 
     def _coordinate(self, z_coord, state):
-        """The coordinate of one call (``None`` = the model's own), land as rock (#3479)."""
+        """The coordinate of one call (``None`` = the model's own), land as rock (#3479).
+
+        A band of the coordinate, or a model that never saw a concrete state, is masked in
+        the graph."""
+        own = z_coord is None or z_coord is self.z_coord or z_coord is self._rock_coord
+        if own and self._rock_coord is not None:
+            return self._rock_coord
         return land_is_rock(
             self.z_coord if z_coord is None else z_coord, state.land_mask.data)
 
@@ -16302,7 +16319,7 @@ class LatLonCGridOceanModel:
             # 204-210,278-284,360-366). Preserve those boundaries through the
             # certified JIT stage kernel.
             return swe_rk3_step(
-                state, dt, surface_forcing, self.grid, self.z_coord,
+                state, dt, surface_forcing, self.grid, self._coordinate(None, state),
                 self.config, stage_runner=self.replay_swe_rk3_stage)
         if self.config.polar_filter.use_polar_filter and not isinstance(dt, jax.core.Tracer):
             narrow_rows(self.config, self.grid, dt)       # says once which rows
@@ -16317,7 +16334,7 @@ class LatLonCGridOceanModel:
 
     @partial(jax.jit, static_argnums=(0, 3))
     def replay_swe_rk3_stage(self, entry, dt: float, stage: int,
-                             before_entry=None, land_mask=None):
+                             before_entry=None):
         """Execute one landed SWE RK3 stage through the production JIT path.
 
         The SWG fidelity ladder supplies NEMO's recorded stage entry.  The
@@ -16333,8 +16350,7 @@ class LatLonCGridOceanModel:
         if stage != 1 and before_entry is None:
             raise ValueError(
                 "SWE RK3 stages 2 and 3 require the whole-step before entry")
-        zc = (self.z_coord if land_mask is None
-              else land_is_rock(self.z_coord, land_mask))
+        zc = self.z_coord if self._rock_coord is None else self._rock_coord
         return swe_rk3_stage(
             entry, entry if before_entry is None else before_entry,
             dt, stage, self.grid, zc,
@@ -16401,7 +16417,8 @@ class LatLonCGridOceanModel:
                 raise ValueError(
                     "SWE RK3 accepts only its grid-native surface stress input")
             return swe_rk3_step(
-                state, dt, surface_forcing, self.grid, self.z_coord, self.config)
+                state, dt, surface_forcing, self.grid,
+                self._coordinate(None, state), self.config)
         if self._nemo_ws_test_hooks.expose_barotropic_substeps:
             if _oi != "forward_euler":
                 raise ValueError(

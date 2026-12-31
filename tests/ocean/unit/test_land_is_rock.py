@@ -138,13 +138,21 @@ def test_one_step_is_the_same_with_and_without_depth_on_land(case):
     assert_same_water(a, b, points)
 
 
-def test_compiled_loop_over_steps():
-    """The drivers and the trainer scan ``_step_impl``, they do not call ``step``."""
+@pytest.mark.parametrize("primed", [True, False])
+@pytest.mark.parametrize("case", ["both", "flux friction", "eddy energy, realized", "eddy energy, geometric"])
+def test_compiled_loop_over_steps(case, primed):
+    """The drivers and the trainer scan ``_step_impl``; without ``prime_step_caches`` the land
+    mask is a traced value there."""
     grid, filled, rock, state, points = ocean()
+    cfg = config(**CASES[case])
+    state = with_eddy_energy(state, cfg)
 
     def run(z):
-        model = LatLonCGridOceanModel(grid, z, config(**CASES["both"]))
-        first = model._step_impl(state, DT)          # the carry of the loop
+        model = LatLonCGridOceanModel(grid, z, cfg)
+        if primed:
+            model.prime_step_caches(state)
+        first = jax.jit(lambda s: model._step_impl(s, DT))(state)        # the carry of the loop
+        assert (model._rock_coord is not None) == primed
         return jax.jit(lambda s: jax.lax.scan(
             lambda c, _: (model._step_impl(c, DT), None), s, None, length=3)[0])(first)
 
@@ -198,6 +206,18 @@ def test_offline_tendencies_see_the_same_coast():
         x, y = (np.asarray(getattr(r, name)) for r in (a, b))
         assert np.abs(y).max() > 0
         np.testing.assert_array_equal(np.where(points["T"], x, 0.0), np.where(points["T"], y, 0.0), err_msg=name)
+
+
+def test_nothing_is_built_where_no_land_has_a_depth():
+    """The compiled step of such a set-up (the tripole card) stays what it was."""
+    grid, filled, rock, state, _ = ocean()
+    model = LatLonCGridOceanModel(grid, rock, config(**CASES["both"]))
+    model.prime_step_caches(state)
+    assert model._coordinate(None, state) is rock
+    other = LatLonCGridOceanModel(grid, filled, config(**CASES["both"]))
+    other.prime_step_caches(state)
+    masked = other._coordinate(None, state)
+    assert masked is not filled and masked is other._coordinate(masked, state)
 
 
 def test_the_mask_touches_land_alone():
