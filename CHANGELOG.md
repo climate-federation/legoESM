@@ -97,7 +97,7 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
-- **Sea ice neither grows on land nor crosses the coast.** The ice transport had no land mask: ice drifted
+- **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
   onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
   `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry
   cells as they are; `run_omip_core2.py`, `run_omip.py` and the coupled model (with the water part of each

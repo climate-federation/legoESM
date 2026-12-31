@@ -125,8 +125,6 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
         new, r = step(now, ocean_mask=wet)
         assert abs(left_over(now, new, r)) < 1e-9
         assert np.all(np.asarray(solid(new))[~np.asarray(sea)] == 0)
-        for flux in (r.freshwater_flux, r.ocean_heat_extraction, r.salt_flux):
-            assert np.all(np.asarray(flux)[~np.asarray(sea)] == 0)
         now = new
     assert float(jnp.max(jnp.abs(now.concentration.data - st.concentration.data))) > 1e-3
     new, r = step(st)                                                        # without the mask
@@ -134,7 +132,8 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
 
 
 def test_ice_found_on_land_stays_there():
-    """An older restart holds ice on dry cells: it is neither taken away nor let into the sea."""
+    """An older restart holds ice on dry cells: it is neither taken away nor let into the sea,
+    and gives nothing to the air or the ocean."""
     grid, _, wet, _ = _case("lat-lon", False)
     cfg = SeaIceConfig(dynamics="free_drift", transport="advect", brine=BrineConfig(enabled=True))
     full = lambda x: jnp.full(wet.shape, x)
@@ -145,9 +144,12 @@ def test_ice_found_on_land_stays_there():
         sw_down=full(0.), lw_down=full(300.), precip_total=full(0.), precip_snow=full(0.), T_lowest=full(275.),
         q_lowest=full(4e-3), u_lowest=full(10.), v_lowest=full(-5.), p_lowest=full(1e5), p_surface=full(1e5),
         rho_lowest=full(1.3), cos_zenith=full(0.), co2_ppmv=full(400.), has_radiation=full(1.), has_precipitation=full(1.))
-    new, _ = step_sea_ice(st, air, full(275.), full(0.), full(0.), cfg, 1.0, DT, grid, ocean_mask=wet)
+    new, r = step_sea_ice(st, air, full(275.), full(0.), full(0.), cfg, 1.0, DT, grid, ocean_mask=wet)
     np.testing.assert_array_equal(new.h_ice.data, st.h_ice.data)
     np.testing.assert_array_equal(new.concentration.data, st.concentration.data)
+    for flux in (r.freshwater_flux, r.ocean_heat_extraction, r.salt_flux, r.ocean_stress_x, r.ocean_stress_y,
+                 r.surface_mass_flux, r.lhflx_exchange):
+        assert np.all(np.asarray(flux)[np.asarray(wet) == 0] == 0)
 
 
 def test_wrong_masks_are_refused():
