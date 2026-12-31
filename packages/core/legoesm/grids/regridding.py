@@ -893,6 +893,9 @@ def conservative_latlon_regrid_weights(src_lat, src_lon, tgt_lat, tgt_lon) -> Re
                          src_flat_size=int(np.asarray(src_lat).size) * n_src_lon)
 
 
+_LAYERS_AT_ONCE = 256          # a map of 326 years and 17 plant types would need three more copies of itself, 7 GB
+
+
 def conservative_regrid_latlon(field, src_lat, src_lon, tgt_lat, tgt_lon):
     """First-order **conservative**, NaN-aware regrid between regular lat-lon grids.
 
@@ -918,13 +921,15 @@ def conservative_regrid_latlon(field, src_lat, src_lon, tgt_lat, tgt_lon):
     v = field if has_layers else field[:, :, None]            # (ns_lat, ns_lon, L)
     w_lat, w_lon = _latlon_overlap_weights(src_lat, src_lon, tgt_lat, tgt_lon)
 
-    valid = np.isfinite(v).astype(np.float64)
-    fv = np.where(valid > 0, v, 0.0)
-    # contract source lat then source lon (separable -> cheap), as matrix products
-    num, den = (np.einsum("bj,aj L -> ab L", w_lon, np.einsum("as,sj L -> aj L", w_lat, x, optimize=True), optimize=True)
-                for x in (fv, valid))
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out = np.where(den > 0.0, num / np.maximum(den, 1e-300), np.nan)
+    out = np.empty((w_lat.shape[0], w_lon.shape[0], v.shape[2]))
+    for first in range(0, v.shape[2], _LAYERS_AT_ONCE):
+        part = v[:, :, first:first + _LAYERS_AT_ONCE]
+        valid = np.isfinite(part).astype(np.float64)
+        # contract source lat then source lon (separable -> cheap), as matrix products
+        num, den = (np.einsum("bj,aj L -> ab L", w_lon, np.einsum("as,sj L -> aj L", w_lat, x, optimize=True), optimize=True)
+                    for x in (np.where(valid > 0, part, 0.0), valid))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[:, :, first:first + _LAYERS_AT_ONCE] = np.where(den > 0.0, num / np.maximum(den, 1e-300), np.nan)
     return out if has_layers else out[:, :, 0]
 
 
