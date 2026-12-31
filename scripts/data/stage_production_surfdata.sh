@@ -29,13 +29,19 @@ done
 OUT="$DIR/legoesm_surfdata_c261231.nc"
 if [[ -e "$OUT" ]]; then echo "present: $OUT"; exit 0; fi
 mkdir -p "$DIR/hwsd2"
+DOWNLOAD="" TMP=""
+trap 'rm -f -- "$DOWNLOAD"; if [[ -n "$TMP" ]]; then rm -rf -- "$TMP"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fetch() {  # sha256 url file
     if [[ ! -e "$3" ]]; then
         echo "download: $2"
-        curl -fL --retry 3 --retry-delay 5 -sS -o "$3.partial" "$2" || { rm -f "$3.partial"; echo "FAILED: download of $3 from $2" >&2; exit 4; }
-        echo "$1  $3.partial" | sha256sum -c --status || { rm -f "$3.partial"; echo "FAILED: $3 from $2 is not the expected file (sha256)" >&2; exit 4; }
-        mv "$3.partial" "$3"
+        DOWNLOAD="$(mktemp "$3.XXXXXX")"
+        curl -fL --retry 3 --retry-delay 5 -sS -o "$DOWNLOAD" "$2" || { echo "FAILED: download of $3 from $2" >&2; exit 4; }
+        echo "$1  $DOWNLOAD" | sha256sum -c --status || { echo "FAILED: $3 from $2 is not the expected file (sha256)" >&2; exit 4; }
+        mv -n -- "$DOWNLOAD" "$3"
+        rm -f -- "$DOWNLOAD"
     fi
     echo "$1  $3" | sha256sum -c --status || { echo "FAILED: $3 is there but is not the expected file (sha256); move it away" >&2; exit 4; }
 }
@@ -49,10 +55,9 @@ if [[ $BUILD == 0 ]]; then echo "downloads complete; run again without --downloa
 
 PY="${PY:-python}"
 TMP="$(mktemp -d "$DIR/hwsd2/build.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
 "$PY" -m zipfile -e "$DIR/hwsd2/HWSD2_RASTER.zip" "$TMP"
 JAX_PLATFORMS=cpu "$PY" "$REPO/scripts/data/build_legoesm_surfdata.py" --hwsd-bil "$TMP/HWSD2.bil" \
     --hwsd-attr "$DIR/hwsd2/HWSD2.sqlite" --intermediate "$TMP/soil.nc" --rows-per-chunk 1 \
     --add-organic-to "$DIR/legoesm_surfdata_c260716.nc" --out "$TMP/out.nc"
-mv "$TMP/out.nc" "$OUT"
+mv -n -- "$TMP/out.nc" "$OUT"
 echo "made: $OUT"
