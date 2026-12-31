@@ -669,6 +669,17 @@ def build_land_model(args, grid):
     return config, params, gsd, glacier_alb, pft_root
 
 
+def land_fraction_of(args, grid, gsd):
+    """Share of land (lakes and glaciers included) of every column; 0 south of ``land_lat_min``."""
+    if args.land_mask_file:
+        from legoesm.grids.topography import load_land_fraction
+        share = np.asarray(load_land_fraction(grid, args.land_mask_file)).ravel()
+    else:
+        first = lambda a: a[0] if a.ndim == 2 else a  # noqa: E731
+        share = sum(first(np.asarray(a)) for a in (gsd.f_land, gsd.f_lake, gsd.f_glacier))
+    return np.where(np.rad2deg(np.asarray(grid_latlon_rad(grid)[0])) < args.land_lat_min, 0.0, share)
+
+
 def cover_year_of(args, year):
     """Year whose plant cover the model year ``year`` has: its own, or ``surfdata.cover_year`` for all."""
     return year if args.cover_year is None else args.cover_year
@@ -889,13 +900,14 @@ def run(args) -> int:
     _BYTES_PER_ELEM = 8                           # float64
     _STEPS_PER_YEAR_MAX = int(365.0 * 86400.0 / max(float(args.dt), 1.0))
     peak_year_steps = min(int(args.n_steps), _STEPS_PER_YEAR_MAX)
-    est_bytes = peak_year_steps * ncol * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
+    share = -(-ncol // jax.process_count())       # a process stages the weather of its own columns only
+    est_bytes = peak_year_steps * share * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
     est_gib = est_bytes / (1024 ** 3)
     _FORCING_BUDGET_GIB = 24.0
     if est_gib > _FORCING_BUDGET_GIB:
         print(f"ERROR: per-year forcing pytree ({est_gib:.1f} GiB) exceeds the "
               f"soft budget ({_FORCING_BUDGET_GIB} GiB).", file=sys.stderr)
-        print(f"  peak_year_steps={peak_year_steps} x ncol={ncol} x "
+        print(f"  peak_year_steps={peak_year_steps} x {share} columns of a process x "
               f"~{_ATM_TO_SURFACE_N_FIELDS} fields x {_BYTES_PER_ELEM} B\n",
               file=sys.stderr)
         print("Options:", file=sys.stderr)
@@ -1052,9 +1064,10 @@ def run(args) -> int:
 
     # T0 seed for cold-start soil temperature: stage just the first year's
     # first step (one AtmToSurface slice, ~100 KB) and extract T_lowest[0].
-    # --restart-from overrides this anyway.
+    # A restart brings its own.
     _first_year, _first_mask = year_masks[0]
-    T0 = weather_of(_first_year, tq[_first_mask][:1]).T_lowest[0]     # times are already relative to year_start
+    T0 = (None if args.restart_from and is_multilayer
+          else weather_of(_first_year, tq[_first_mask][:1]).T_lowest[0])     # times are already relative to year_start
     # Prognostic-carbon state carried out of a restart, bound on EVERY path
     # (slab mode and cold start included) so the carbon block below cannot hit
     # an UnboundLocalError.  None = no resumed pools.
@@ -1065,22 +1078,13 @@ def run(args) -> int:
     _hyd_stamp = (soil_hydraulics_stamp(
         config.hydraulics.retention_curve, HYDRAULICS_SOURCE_SURFDATA_COSBY,
         args.surfdata) if args.land_mode == "multilayer" else None)
-    def _cover1d(a):
-        a = np.asarray(a)
-        return a[0] if a.ndim == 2 else a
-    if args.land_mask_file:
-        from legoesm.grids.topography import load_land_fraction
-        land_fraction = np.asarray(load_land_fraction(grid, args.land_mask_file)).ravel()
-    else:
-        land_fraction = (_cover1d(gsd.f_land) + _cover1d(gsd.f_lake)
-                         + _cover1d(gsd.f_glacier))
+    land_fraction = land_fraction_of(args, grid, gsd)
     # A cell is "land" if the surfdata assigns it ANY land cover (land_frac_min
     # default 0.0).  This is the surfdata's own land definition, not an arbitrary
     # majority-land cutoff; the actual ``land_fraction`` is emitted in every output
     # so analysis can area-weight or threshold as it sees fit.  (Forcing is now
     # finite on every land column -- CRU-JRA regrids from land-only source -- so no
     # threshold is needed to dodge unforced coastal cells.)
-    land_fraction = np.where(np.rad2deg(np.asarray(lat_rad)) < args.land_lat_min, 0.0, land_fraction)
     land = land_fraction > args.land_frac_min
 
     if args.land_mode == "slab":

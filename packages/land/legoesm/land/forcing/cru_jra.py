@@ -869,7 +869,7 @@ def keep_forcing_columns(lat_rad, lon_rad, *, year: int, data_dir, cache_dir, k_
 
 def prepared_columns_file(data_dir, year) -> Path:
     """The weather of a year for ``source="prepared_columns"``: the fields of :class:`LandForcingColumns` with the
-    clocks of CRU-JRA, and ``lat_deg``, ``lon_deg`` of the columns."""
+    clocks of CRU-JRA for some columns of the run, their numbers ``column`` (ascending), ``lat_deg`` and ``lon_deg``."""
     return Path(data_dir) / f"columns_{year}.npz"
 
 
@@ -917,14 +917,18 @@ def stage_forcing(
     elif source == CRUJRA_V4_SOURCE and data_dir is not None and cache_dir is not None:
         kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
     if kept is not None and (source == PREPARED_SOURCE or kept.exists()):
-        where = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
+        where = at = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
         with np.load(kept) as f:
-            if source == PREPARED_SOURCE and int(f["year"]) != year:
-                raise ValueError(f"{kept}: holds the year {int(f['year'])}")
-            for name, own in (("lat_deg", lat_rad), ("lon_deg", lon_rad)) if source == PREPARED_SOURCE else ():
-                if f[name].shape != np.shape(own) or np.abs(f[name] - np.rad2deg(np.asarray(own, np.float64))).max() > _CENTRE_SNAP_DEG:
-                    raise ValueError(f"{kept}: {name} is not that of the run's columns")
-            cols = LandForcingColumns(**{k: a[np.ix_(idx, where)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
+            if source == PREPARED_SOURCE:
+                if int(f["year"]) != year:
+                    raise ValueError(f"{kept}: holds the year {int(f['year'])}")
+                at = np.minimum(np.searchsorted(f["column"], where), f["column"].size - 1)
+                if (absent := f["column"][at] != where).any():
+                    raise ValueError(f"{kept}: no weather for {absent.sum()} of {where.size} columns")
+                for name, own in (("lat_deg", lat_rad), ("lon_deg", lon_rad)):
+                    if np.abs(f[name][at] - np.rad2deg(np.asarray(own, np.float64)[where])).max() > _CENTRE_SNAP_DEG:
+                        raise ValueError(f"{kept}: {name} is not that of the run's columns")
+            cols = LandForcingColumns(**{k: a[np.ix_(idx, at)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
                                          for k in LandForcingColumns._fields for a in [f[k]]})
         return disaggregate_forcing(cols, np.asarray(lat_rad)[where], np.asarray(lon_rad)[where], tq, co2_ppmv=co2_ppmv,
                                     snow_ramp_k=snow_ramp_k, freq_hours=freq_hours, dtype=dtype)

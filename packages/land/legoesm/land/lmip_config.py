@@ -38,7 +38,7 @@ An experiment is fully described by a YAML file with this schema::
     forcing:
       source: cru_jra | crujra_v4_trendy | prepared_columns | synthetic
       data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root; prepared_columns:
-                                       #   folder of columns_<year>.npz (forcing/cru_jra.py: prepared_columns_file)
+                                       #   folder of columns_<year>.npz (scripts/data/prepare_daily_weather.py), for a run from a restart
       cache_dir: <path>                # crujra_v4_trendy only: where the .gz files are decompressed
       prefix: <cru-jra filename prefix>
       suffix: <optional after-year suffix>

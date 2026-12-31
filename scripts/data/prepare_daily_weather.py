@@ -13,8 +13,8 @@ World totals of 2010 from the daily means of CRU-JRA made six-hourly in this way
 photosynthesis +1.2 %, evaporation +1.4 % (wet leaves +3.4 %), runoff -2.4 %.  With values that do not change within the day
 wet leaves evaporate 16 % more and plants 8 % less; with the cycle but even rain, wet leaves 14 % more.
 
-Cycle and days come from years of CRU-JRA v4.10 (``--within``), on which the model's parameters were fitted.  The daily file is on
-the run's own grid, with the names and units of the ALMA convention: Tair [K], Qair [kg/kg], Psurf [Pa], Wind [m/s], SWdown and
+Cycle and days come from years of CRU-JRA v4.10 (``--within``), on which the model's parameters were fitted.  The files hold the
+run's land only.  The daily file is on the run's own grid, with the names and units of the ALMA convention: Tair [K], Qair [kg/kg], Psurf [Pa], Wind [m/s], SWdown and
 LWdown [W/m2], Rainf and Snowf [kg/m2/s].  It begins on January 1; February 29 is left out.  A forecast ends within its last year:
 ``--days`` says after how many days, and the driver finds no weather beyond the day after.
 
@@ -31,7 +31,7 @@ import netCDF4
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'run'))
-from run_lmip_biophys import args_from_config, grid_latlon_rad, make_grid
+from run_lmip_biophys import args_from_config, build_land_model, grid_latlon_rad, land_fraction_of, make_grid
 
 from legoesm.land.forcing import LandForcingColumns, keep_forcing_columns, prepared_columns_file
 from legoesm.land.forcing.solar import cos_solar_zenith
@@ -136,21 +136,23 @@ def main(argv=None):
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args(argv)
     args = args_from_config(load_config(a.run_config), argparse.Namespace(output_dir='', restart_from=''))
-    places = grid_latlon_rad(make_grid(args.grid_type, args.resolution, args.lon_start))
-    lat, lon = (np.asarray(x, np.float64) for x in places)
+    grid = make_grid(args.grid_type, args.resolution, args.lon_start)
+    places = grid_latlon_rad(grid)
+    land = np.flatnonzero(land_fraction_of(args, grid, build_land_model(args, grid)[2]) > args.land_frac_min)
+    lat, lon = (np.asarray(x, np.float64)[land] for x in places)
     daily = read_daily(a.daily, a.year, np.rad2deg(lat), np.rad2deg(lon), a.days)
     years = []
     for year in a.within:
         with np.load(keep_forcing_columns(*places, year=year, data_dir=a.crujra, cache_dir=a.cache)) as z:
-            years.append({k: z[k] for k in (*ADDED, *RATIO, 'prectmms', 'time_s', 'time_s_solar', 'interval_start_means')})
-    clocks = {k: years[0].pop(k) for k in ('time_s', 'time_s_solar', 'interval_start_means')}
+            clocks = {k: z[k] for k in ('time_s', 'time_s_solar', 'interval_start_means')}
+            years.append({k: z[k][:, land] for k in (*ADDED, *RATIO, 'prectmms')})
     new = six_hourly(daily, years, lat, lon)
     a.out.mkdir(parents=True, exist_ok=True)
     out = prepared_columns_file(a.out, a.year)
     part = out.with_suffix('.part.npz')
-    np.savez(part, lat_deg=np.rad2deg(lat), lon_deg=np.rad2deg(lon), **LandForcingColumns(**new, **clocks, year=a.year)._asdict())
+    np.savez(part, column=land, lat_deg=np.rad2deg(lat), lon_deg=np.rad2deg(lon), **LandForcingColumns(**new, **clocks, year=a.year)._asdict())
     part.replace(out)
-    print(f'{out}: ' + ', '.join(f'{k} {np.nanmean(v):.5g}' for k, v in new.items()))
+    print(f'{out}: {land.size} columns, ' + ', '.join(f'{k} {np.nanmean(v):.5g}' for k, v in new.items()))
 
 
 if __name__ == '__main__':
