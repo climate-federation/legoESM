@@ -1819,6 +1819,7 @@ class TestNemoBottomTkeVelocityConvention:
         model = SimpleNamespace(
             config=cfg,
             z_coord=None,
+            _coordinate=lambda z_coord, state: None,
             _iwm_forcing=None,
             grid=SimpleNamespace(lat_T=jnp.zeros((1, 1))),
             _nemo_ws_test_hooks=SimpleNamespace(

@@ -362,6 +362,45 @@ def test_advection_as_a_whole_creates_no_kinetic_energy(kind, limit, grid, mesh,
     assert abs(0.5 * (fwd - back)) < limit * gross
 
 
+@pytest.mark.parametrize("mask, closes", [("nemo_faithful", True), ("min_rule", False)])
+def test_steps_of_the_sea_floor_take_no_kinetic_energy(mask, closes, grid, z_coord):
+    """No friction, uniform water, flat surface, a floor with a step at most faces, no transport
+    through any face (so the layers keep their thickness): the work of the advection is zero to
+    round-off if the vertical flow is kept at a face that ends on a step (NEMO dynzad).  The
+    default mask sets it to zero there, and the balance opens."""
+    from legoesm.grids.latlon import ensure_geometry
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks_3d
+    from legoesm.ocean.vertical import create_partial_cell_coordinate
+    grid, dz = ensure_geometry(grid), np.asarray(z_coord.dz_ref)
+    rng = np.random.default_rng(3)
+    floor = np.cumsum(dz)[rng.integers(2, dz.size, (grid.n_lat, grid.n_lon))]
+    s = rest_state_latlon_cgrid_ocean(grid, z_coord, H_max=4000.0, land_lat_threshold=60.0,
+                                      H_bathy_override=jnp.asarray(floor))
+    zc = create_partial_cell_coordinate(z_coord, s.H_bathy.data)
+
+    def flow(field, face_2d, face_3d):
+        m = np.asarray(face_3d) * np.asarray(face_2d)[..., None]
+        x = 0.3 * rng.standard_normal(field.data.shape) * m
+        mean = (x @ dz) / np.maximum(m @ dz, 1.0)
+        return (x - mean[..., None]) * m
+
+    um, vm = compute_face_masks_3d(zc.is_active, grid)
+    u, v = flow(s.u, s.u_mask.data, um), flow(s.v, s.v_mask.data, vm)
+    u[:, -1] = u[:, 0]
+    s = s._replace(T=s.T.replace(data=jnp.full_like(s.T.data, 10.0)),
+                   S=s.S.replace(data=jnp.full_like(s.S.data, 35.0)),
+                   u=s.u.replace(data=jnp.asarray(u)), v=s.v.replace(data=jnp.asarray(v)))
+    t = ll.latlon_cgrid_ocean_baroclinic_tendencies(
+        s, grid, zc, LatLonCGridOceanConfig.from_flat(
+            A_h=0.0, ke_gradient_scheme="c2", vertical_momentum_scheme="nemo_advective",
+            een_metric_weighting="nemo", zad_bottom_face_mask=mask), dt=DT)
+    area_u = np.asarray(grid.dx_u * grid.dy_u)[..., None] * dz
+    area_v = np.asarray(grid.dx_v * grid.dy_v)[..., None] * dz
+    work = [(area_u * u * np.asarray(t.du_dt.data))[:, :-1], area_v * v * np.asarray(t.dv_dt.data)]
+    left = abs(sum(q.sum() for q in work)) / sum(np.abs(q).sum() for q in work)
+    assert left < 1e-13 if closes else left > 1e-4, left
+
+
 @pytest.mark.parametrize("momentum", ["vector_invariant", "flux_form"])
 def test_the_vertical_form_follows_the_horizontal_one(momentum, grid, z_coord):
     """Next to flux-form horizontal terms the vertical term only moves momentum within the

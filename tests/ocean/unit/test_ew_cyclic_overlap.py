@@ -176,14 +176,14 @@ def test_copies_at_entry_have_no_effect():
 def test_direct_step_body_and_geometry_override():
     """The scan and the sharded lanes call the step body, the latter with its
     own geometry and vertex mask."""
-    from legoesm.ocean.dynamics.sharded_ocean_step import _step_body
+    from legoesm.ocean.dynamics.sharded_ocean_step import ocean_step_body
     real, model, s, sf = _case("tripole")
     a = real._step_impl(s, DT, surface_forcing=sf)
     _same(model._step_impl(_stored(s), DT, surface_forcing=_stored(sf)), a, 1e-13)
     model.prime_step_caches(_stored(s))
-    _same(_step_body(model, _stored(s), DT, grid=model.grid,
-                     vertex_mask=model._vertex_mask,
-                     surface_forcing=_stored(sf)), a, 1e-13)
+    _same(ocean_step_body(model, _stored(s), DT, grid=model.grid,
+                          vertex_mask=model._vertex_mask,
+                          surface_forcing=_stored(sf)), a, 1e-13)
 
 
 def test_gradient_is_that_of_the_real_columns():

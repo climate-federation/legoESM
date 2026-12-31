@@ -595,8 +595,8 @@ def validate_config(data: dict) -> LMIPConfig:
                     "whole stomatal configuration, so the value would vanish "
                     "without a word. Drop one of the two.")
 
-    land_lat_min = float(data.get("land_lat_min", -90.0))
-    if not -90.0 <= land_lat_min < 90.0:
+    land_lat_min = float(data.get("land_lat_min", -90.0))  # coeff-ok: latitude of the South Pole in degrees
+    if not -90.0 <= land_lat_min < 90.0:  # coeff-ok: latitudes of the poles in degrees
         raise ValueError(f"land_lat_min must be a latitude from -90 to below 90 degrees north (got {land_lat_min})")
 
     return LMIPConfig(

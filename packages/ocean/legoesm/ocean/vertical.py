@@ -1563,6 +1563,24 @@ class OceanPartialCellCoordinate(NamedTuple):
 
 
 
+def land_is_rock(z_coord, land_mask):
+    """The coordinate with every cell of a land column inactive.
+
+    A lat-lon bathymetry gives land the full depth (smooth z* Jacobian), so the
+    coordinate built from it counts land as water.  Whoever asks ``is_active`` alone then
+    opens the coast: the GM/Redi triads and the wall fill of the tracer advection did
+    (#3479).  A step takes its coordinate through this function.  Thicknesses and
+    ``bottom_level`` stay; a coordinate without ``is_active`` is returned as it is.
+
+    ``land_mask``: (...,), 1 = ocean, 0 = land.
+    """
+    if not isinstance(z_coord, OceanPartialCellCoordinate):
+        return z_coord
+    active = jnp.asarray(z_coord.is_active)
+    return z_coord._replace(is_active=jnp.where(
+        land_mask[..., None] > 0, active, jnp.zeros((), active.dtype)))
+
+
 def create_partial_cell_coordinate(
     z_coord: OceanZStarCoordinate,
     H_bathy: jnp.ndarray,

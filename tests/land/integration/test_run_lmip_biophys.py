@@ -1210,6 +1210,32 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
     assert "year 1905: missing" in capsys.readouterr().err
 
 
+def test_a_year_in_two_runs_is_joined_for_the_forecast_files(tmp_path):
+    """One run ends on November 30, the next goes on from there: the tool for the forecast project's files finds the
+    twelve months and 365 days of that year in what the driver wrote."""
+    from scripts.data import forecast_submission as F
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1901, 1902, 1903))
+    tapes = ", ".join(f"{{name: {f}, freq: {f}, average: mean, vars: [T_sfc]}}" for f in ("monthly", "daily"))
+
+    def run(name, years, start_doy, days, start=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", "time.dt=21600.0",
+            f"time.n_steps={4 * days}", f"time.start_doy={start_doy}", f"output.tapes=[{tapes}]"])
+        assert _run_config(_load_driver(), cfg, folder / "out", str(start)) in (0, 1)
+        return folder / "out"
+
+    shared = run("S2", (1901, 1902), 0.0, 365 + 334)
+    folders = [shared, run("S2_m01", (1902, 1903), 334.0, 31 + 31, shared / "restart_1902_d334h00.npz")]
+    (month, days), (day, one) = (F.read_year(folders, tape, 1902, ("skinT",)) for tape in ("monthly", "daily"))
+    np.testing.assert_array_equal(days, F.MONTH_DAYS)
+    np.testing.assert_array_equal(one, np.ones(365))
+    for part in (slice(304, 334), slice(334, 365)):                                          # November and December, on both sides of the seam
+        np.testing.assert_allclose(day["skinT"][0][part].mean(0), month["skinT"][0][10 if part.start == 304 else 11], rtol=1e-12)
+    assert F.read_year(folders, "daily", 1903, ("skinT",))[1].size == 31
+
+
 @pytest.mark.parametrize("snow", ["single", "layered"])
 def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, snow):
     """December 31 and January 1 in one go, or as two runs with a restart file between them, each reading its own

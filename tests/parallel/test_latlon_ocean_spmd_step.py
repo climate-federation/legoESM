@@ -12,7 +12,7 @@ ppermute reconstruction), the replicated-stacked grid indexed by
 ``zero_polar_lat_ends`` (new ``make_latlon_band_wall_pad_body`` /
 ``zero_polar_lat_ends_band_spmd``, 11/11 bit-identity parity tests in
 ``test_latlon_spmd_halo.py``).  The crash path (nested-jit traced ``fold``) is
-fixed via ``_step_body`` (un-jitted step inside the shard_map).
+fixed via ``ocean_step_body`` (un-jitted step inside the shard_map).
 
 ROOT CAUSE (RESOLVED 2026-06-16, this gate now a HARD PASS): the lat-lon C-grid
 operators were almost all already SPMD-wired (curl_vertex, h_vtx min-rule,
@@ -350,6 +350,49 @@ def test_latlon_ocean_spmd_forcing_matches_single_device():
         b = np.asarray(getattr(ss, nm).data)
         np.testing.assert_allclose(b, a, atol=_ATOL, rtol=_RTOL,
                                    err_msg=f"SPMD forcing {nm} mismatch")
+
+
+@pytest.mark.skipif(jax.device_count() < 4,
+                    reason="needs >=4 devices (XLA_FLAGS host device count)")
+def test_land_with_a_depth_is_rock_on_latitude_bands():
+    """Each band gets its own coordinate; land that carries a depth must close the coast there
+    too, also at a cut between bands (rows 12, 24, 36): the wet cells equal those of a
+    coordinate without depth on land, bit for bit (#3479)."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks_3d
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
+    from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
+    from legoesm.ocean.vertical import create_partial_cell_coordinate
+    from legoesm.parallel.mesh import create_latlon_mesh
+    grid = create_latlon_grid(n_lat=48, n_lon=96)
+    z_star = create_ocean_z_star(n_levels=10, H_max=4000.0)
+    wet = np.ones((48, 96))
+    wet[:3] = wet[-3:] = wet[10:14, 20:30] = wet[23, 50:60] = wet[36:39, 70:80] = 0.0
+    depth = np.where(wet > 0, np.random.default_rng(1).uniform(800.0, 4000.0, wet.shape), 4000.0)
+    cfg = LatLonCGridOceanConfig.from_flat(
+        implicit_vertical_mixing=True, tracer_advection="tvd", use_conservation_fixer=False,
+        gm_redi=GMRediConfig(kappa_GM=800.0, kappa_Redi=800.0, slope_scheme="triads",
+                             implicit_K33=True))
+    rock = create_partial_cell_coordinate(z_star, jnp.asarray(depth * wet))
+    active = np.asarray(rock.is_active)
+    u_open, v_open = (np.asarray(m) for m in compute_face_masks_3d(rock.is_active, grid))
+    moving = _perturbed_state(grid, z_star)
+    state = rest_state_latlon_cgrid_ocean(
+        grid, z_star, land_mask_override=jnp.asarray(wet), H_bathy_override=jnp.asarray(depth))
+    state = state._replace(**{
+        n: getattr(state, n).replace(data=getattr(moving, n).data * m) for n, m in
+        dict(u=u_open, v=v_open, eta=wet, T=active, S=active).items()})
+    mesh = create_latlon_mesh(n_devices=4).mesh
+    ran = []
+    for z in (create_partial_cell_coordinate(z_star, jnp.asarray(depth)), rock):
+        model = LatLonCGridOceanModel(grid, z, cfg)
+        model._ensure_vertex_mask(state)
+        ran.append(gather_state_latlon(
+            make_sharded_ocean_step(model, mesh)(shard_state_latlon(state, mesh), 600.0), mesh))
+    for name, points in dict(T=active, S=active, eta=wet > 0, u=u_open > 0, v=v_open > 0).items():
+        a, b = (np.asarray(getattr(s, name).data) for s in ran)
+        assert np.isfinite(b[points]).all()
+        np.testing.assert_array_equal(np.where(points, a, 0.0), np.where(points, b, 0.0), err_msg=name)
 
 
 @pytest.mark.skipif(jax.device_count() < 4,

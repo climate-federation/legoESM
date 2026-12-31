@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import yaml
 
+from legoesm import constants
 from legoesm.land.forcing import cru_jra, disaggregate_forcing
 
 jax.config.update('jax_enable_x64', True)
@@ -130,7 +131,7 @@ def test_a_forecast_has_no_weather_after_its_end(tmp_path, ready):
 
 @pytest.mark.parametrize('spoil, message', [
     (dict(dates='days since 2013-01-01'), 'not the first 365 days of 2012'),
-    (dict(tbot=lambda x: x - 273.15), 'Tair .* gaps or other units'),
+    (dict(tbot=lambda x: x - constants.T_freeze), 'Tair .* gaps or other units'),
     (dict(prectmms=lambda x: x * 86400.), r'Rainf\+Snowf .* gaps or other units'),
     (dict(prectmms=lambda x: x / 1000.), r'Rainf\+Snowf .* gaps or other units'),
     (dict(fsds=lambda x: x * 86400.), 'SWdown .* gaps or other units'),

@@ -202,7 +202,8 @@ class SoilThermalConfig(NamedTuple):
     # suction lowers the freezing point to T.  Clapp-Hornberger only; None = the residual
     # share above.  Frozen soil then conducts with its liquid water alone.
     # KNOWN DIFFERENCE: water freezes over ``freeze_curve_width_K`` around T_freeze (half of
-    # what can freeze at T_freeze itself), CLM5's all below it; -> 0 recovers CLM5.
+    # what can freeze at T_freeze itself), CLM5's all below it; -> 0 recovers its supercooled
+    # water, not its memory (there ice melts above T_freeze only).  Use ``CLM5_FREEZE_CURVE_WIDTH_K``.
     supercooled: SoilHydraulicsConfig | None = None
     supercooled_min_rel_width: float = 0.1  # [-] 0 = CLM5's hard min
     # (ncol, n_layers) True for rock below the soil (``water_table.bedrock_layers``): it conducts
@@ -224,6 +225,11 @@ def compute_heat_capacity(
             + theta * thermal_config.C_water_vol
             + (theta_sat - theta) * thermal_config.C_air)
 
+
+# Half-width [K] of the freezing curve for CLM5's supercooled water; CLM5 freezes nothing above
+# T_freeze.  With 0.5 K several layers held ice at up to +1 K at once, which cut off the water
+# that a freezing layer draws from below.
+CLM5_FREEZE_CURVE_WIDTH_K = 0.05
 
 # Smallest lowering of the freezing point [K] in the suction of supercooled water: it keeps
 # the suction off zero in warm soil, where the smooth minimum takes all the water anyway.

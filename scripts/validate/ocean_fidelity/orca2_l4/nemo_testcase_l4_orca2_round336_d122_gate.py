@@ -769,6 +769,7 @@ def _non_nemo_staircase_caller(*, fold: bool) -> tuple[dict[str, np.ndarray], di
     model = SimpleNamespace(
         config=cfg,
         z_coord=z,
+        _coordinate=lambda z_coord, state: z,
         grid=grid,
         _iwm_forcing=None,
         _nemo_ws_test_hooks=SimpleNamespace(

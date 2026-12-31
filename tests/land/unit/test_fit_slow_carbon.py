@@ -54,9 +54,11 @@ def test_true_factors_are_found_and_hold_at_places_left_out():
     observed = {k: np.asarray(v) for k, v in S.stocks(*table, history, CarbonConfig()).items()}
     out = np.arange(len(kind)) % 10 == 3
     area = np.ones(len(kind))
-    fit, log = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, n_type=17, updates=800)
+    fit, log, networks = S.train(history, predictors, {k: np.where(out, np.nan, v) for k, v in observed.items()}, area, CarbonConfig(), seed=1, n_type=17, updates=800)
     assert log[-1] < .02 * log[0]
     assert len(fit) == 3
+    for f, again in zip(fit, S.factors(*networks, predictors, 17), strict=True):                 # what main keeps for other grids
+        np.testing.assert_array_equal(f, again)
     for f in fit:
         np.testing.assert_allclose(f[:, 0], 1.)
     before, after = (S.score(S.stocks(*f, history, CarbonConfig()), observed, area, out) for f in ((jnp.ones_like(fit[0]),) * 3, fit))
@@ -70,8 +72,11 @@ def test_the_factors_of_a_place_outlast_its_plants():
     history, predictors, kind = world(n=9)
     np.testing.assert_array_equal(S.first_plants(history.kind), kind)         # not the grass of the places that lose their trees
     np.testing.assert_array_equal(S.first_plants(np.array([[0, 0, 4], [0, 0, 13], [0, 15, 0], [0, 13, 0]])), [0, 15, 4])
-    with pytest.raises(ValueError, match='only one of the first two years'):
-        S.first_plants(np.array([[0, 4], [15, 4]]))
+    changing = np.array([[0, 4], [15, 4]])                                                       # one of 71,254 places of a half-degree map
+    np.testing.assert_array_equal(S.first_plants(changing), [15, 4])
+    S.refuse_plants_in_one_of_the_first_two_years(changing[:, 1:])
+    with pytest.raises(ValueError, match='only one of the first two years'):                     # the fit itself cannot take it
+        S.refuse_plants_in_one_of_the_first_two_years(changing)
     net = S.init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(0))
     trained = S.init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(1))
     for f in S.factors(trained, net, predictors, 17):
