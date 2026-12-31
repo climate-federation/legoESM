@@ -45,6 +45,7 @@ Sign conventions (verified against ``tests/unit/test_ice_ocean_two_way.py``):
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
