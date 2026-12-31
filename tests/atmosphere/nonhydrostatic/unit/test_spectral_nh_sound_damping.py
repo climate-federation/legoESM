@@ -19,7 +19,8 @@ from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
 from legoesm.atmosphere.dynamics.shared.sound_filter import reference_sound_speed
 from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
-from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
+from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import (
+    fp64_policy, probe)  # noqa: F401
 
 ALPHA = 0.1
 
@@ -148,12 +149,16 @@ def test_vertical_sound_decays_at_the_predicted_rate(damping):
     assert abs(rate - 0.5 * np.log(1.0 - 4.0 * damping * 0.4)) < 0.01, rate
 
 
-def test_step_refuses_the_substep_that_amplifies_sound():
-    core, cfg = _rest(sound_damping=ALPHA)
+def test_centred_theta_step_refuses_the_substep_that_amplifies_sound():
+    """The former form stays finite at sample 20 of this deliberately unstable
+    experiment; upwind3 with heat has already left the physical domain then.
+    The default is checked before that nonlinear failure in the next test.
+    """
+    core, cfg = _rest(sound_damping=ALPHA, theta_vertical_transport="centred")
     limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
-    a = _shortest_vertical_wave(ALPHA, 0.95 * limit)
+    a = _shortest_vertical_wave(ALPHA, 0.95 * limit, transport="centred")
     assert a[-1] < a[0]
-    a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20)
+    a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20, transport="centred")
     assert a[-1] - a[0] > 5.0
     model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
     crossing = float((core.hc.dz / reference_sound_speed(core.hc)).min())
@@ -170,6 +175,34 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     assert np.isfinite(si._sound_substep_max)
     # the check holds no traced work: step() runs inside an outer jit
     jax.jit(lambda x: model.step(x, 0.5 * dt_max))(core.state0)
+
+
+def test_upwind3_step_refuses_sound_growth_before_nonlinear_failure():
+    """The default amplifies the unsafe wave by >exp(5) while still finite.
+
+    At step 18 the heat return evaluates an unphysical state in this private,
+    unchecked loop. Public step() refuses its step size before advancing.
+    Measured 2000-step boundary: 5.5615--5.5621 s; guard: 5.1839 s.
+    """
+    core, cfg, _, fields, _ = _vertical_wave_experiment(ALPHA)
+    assert cfg.theta_vertical_transport == "upwind3"
+    limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
+    safe = _shortest_vertical_wave(ALPHA, 0.95 * limit)
+    assert np.isfinite(safe).all() and safe[-1] < safe[0]
+    unsafe = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=12)
+    assert np.isfinite(unsafe).all()
+    assert unsafe[-1] - unsafe[0] > 5.0
+    model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
+    wave = core.state0._replace(w_hat=core.state0.w_hat.replace(
+        data=sh_analysis_3d(core.grid, fields[1])))
+    dt_max = cfg.n_acoustic_substeps * model._sound_substep_max
+    out = model.step(wave, 0.99 * dt_max)
+    assert all(bool(jnp.isfinite(x).all()) for x in jax.tree.leaves(out))
+    assert float(jnp.abs(out.w_hat.data).max()) > 0.0
+    np.testing.assert_allclose(model.compute_dry_mass(out),
+                               model.compute_dry_mass(wave), rtol=1e-14)
+    with pytest.raises(ValueError, match="sound substep"):
+        model.step(wave, 1.01 * dt_max)
 
 
 def _stiff_column_radius(x2, d):

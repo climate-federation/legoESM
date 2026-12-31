@@ -215,11 +215,13 @@ def _ws(model, **kw):
         model.config._replace(outer_integrator="ws_rk3", **kw))
 
 
-def _balanced_core(integrator, semi_implicit=False):
+def _balanced_core(integrator, semi_implicit=False, *, theta_transport=None):
+    settings = [f"outer_integrator={integrator}",
+                f"semi_implicit_acoustic={semi_implicit}", "n_acoustic_substeps=12"]
+    if theta_transport is not None:
+        settings.append(f"theta_vertical_transport={theta_transport}")
     return probe.Spectral(argparse.Namespace(
-        size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
-        set=[f"outer_integrator={integrator}", f"semi_implicit_acoustic={semi_implicit}",
-             "n_acoustic_substeps=12"]))
+        size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0, set=settings))
 
 
 def _after(core, dt, t_end=100.0):
@@ -242,16 +244,36 @@ def test_ws_rk3_has_no_first_order_slow_fast_error():
     assert moved["ws_rk3"] < 0.1 * moved["ssp_rk3"]
 
 
-@pytest.mark.parametrize("semi_implicit", [False, True])
-@pytest.mark.parametrize("dt", [5.0, 2.5])
-def test_ws_rk3_gains_less_energy_in_one_step_of_a_balanced_flow(dt, semi_implicit):
+def _balanced_energy_rates(dt, semi_implicit, *, theta_transport=None):
     rates = {}
     for integrator in ("ssp_rk3", "ws_rk3"):
-        core = _balanced_core(integrator, semi_implicit)
+        core = _balanced_core(integrator, semi_implicit, theta_transport=theta_transport)
         e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
         rates[integrator] = float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
-    print("energy rate of one step [W/m2]:", dt, rates)
+    print("energy rate of one step [W/m2]:", dt, theta_transport, rates)
+    return rates
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+@pytest.mark.parametrize("dt", [5.0, 2.5])
+def test_ws_rk3_gains_less_energy_with_centred_theta(dt, semi_implicit):
+    """Keep the former form's signed gain assertion: changing theta transport
+    changes this discretisation error's sign, so it is not a default contract.
+    """
+    rates = _balanced_energy_rates(dt, semi_implicit, theta_transport="centred")
     assert 0.0 < rates["ws_rk3"] < 0.8 * rates["ssp_rk3"]
+
+
+@pytest.mark.parametrize("semi_implicit", [False, True])
+@pytest.mark.parametrize("dt", [5.0, 2.5])
+def test_upwind3_ws_rk3_has_less_absolute_one_step_energy_error(dt, semi_implicit):
+    """With the default flux form both lose energy in the first step, with or
+    without heat return. This ranks one step only, not a long integration.
+    """
+    assert SpectralNHConfig().theta_vertical_transport == "upwind3"
+    rates = _balanced_energy_rates(dt, semi_implicit)
+    assert rates["ssp_rk3"] < rates["ws_rk3"] < 0.0
+    assert abs(rates["ws_rk3"]) < 0.8 * abs(rates["ssp_rk3"])
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
