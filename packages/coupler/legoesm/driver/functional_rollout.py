@@ -55,6 +55,7 @@ from legoesm.coupler.coupler import SurfaceState, ocean_tile_response
 from legoesm.coupler.grid_remap import remap_field, remap_surface_fields
 from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
 from legoesm.grids.conservative_regrid import ConservativeRegridWeights
+from legoesm.ocean.dynamics.sharded_ocean_step import single_device_step
 from legoesm.ocean.freshwater import FreshwaterForcing
 from legoesm.ocean.simple_ocean import SimpleOceanConfig, SlabOceanState, make_ocean
 from legoesm.ocean.state import OceanSurfaceForcing
@@ -382,7 +383,7 @@ def make_coupled_functional_step(
         if bool(getattr(_ocfg, "tidal_forcing", None) and _ocfg.tidal_forcing.enabled):
             raise ValueError(
                 "make_coupled_functional_step does not thread an explicit tidal "
-                "clock t_seconds into ocean_model._step_impl; disable "
+                "clock t_seconds into the ocean step; disable "
                 "tidal_forcing or pass a clocked step wrapper."
             )
         odt_cfg = float(ocean_dt) if ocean_dt is not None else coupling_dt
@@ -390,6 +391,7 @@ def make_coupled_functional_step(
             raise ValueError(f"ocean_dt must be > 0, got {odt_cfg!r}")
         n_ocean = max(1, math.ceil(coupling_dt / odt_cfg))
         odt = coupling_dt / float(n_ocean)
+        ocean_whole_step = single_device_step(ocean_model)
     else:
         n_ocean = 1
         odt = coupling_dt
@@ -533,7 +535,7 @@ def make_coupled_functional_step(
             odt_traced = jnp.asarray(odt, dtype=_ocn_dt)
 
             def _ocn_body(ost, _):
-                return ocean_model._step_impl(
+                return ocean_whole_step(
                     ost, odt_traced, freshwater=fw, surface_forcing=sf,
                 ), None
 
