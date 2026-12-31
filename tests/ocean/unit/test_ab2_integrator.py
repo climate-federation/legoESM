@@ -178,6 +178,15 @@ def _depth_mean_u(model, state, u):
     return np.sum(u * h_u, axis=-1) / np.maximum(np.sum(h_u, axis=-1), 1e-10)
 
 
+def _thickness_ratio(model, before, after):
+    """h^n / h^{n+1}: AB2 extrapolates the tracer content (#3489)."""
+    from legoesm.ocean.vertical import compute_layer_thickness
+    h = [np.asarray(compute_layer_thickness(
+        s.eta.data, s.H_bathy.data, model.z_coord,
+        min_water_column_m=model.config.min_water_column_m)) for s in (before, after)]
+    return h[0] / h[1]
+
+
 def test_forward_euler_default_runs_and_carry_untouched():
     state, model = _channel("forward_euler")
     s = model.step(state, dt=_DT)
@@ -200,8 +209,8 @@ def test_double_ab2_rejected():
 
 def test_ab2_tracer_invariant_exact():
     """AB2 relation holds EXACTLY from one step's I/O: the stored increment is the
-    EXPLICIT-only increment ΔX_expl^n and T^{n+1}=T^n+(1.5+ε)·ΔX_expl^n
-    −(0.5+ε)·ΔX_expl^{n-1} (verified on wet cells).  ``implicit_vertical_mixing=False``
+    EXPLICIT-only content increment over h^{n+1}, and T^{n+1}=r·T^n+(1.5+ε)·ΔX^n
+    −(0.5+ε)·r·ΔX^{n-1} with r=h^n/h^{n+1} (verified on wet cells).  ``implicit_vertical_mixing=False``
     so the explicit increment is the full increment and the closed form is exact;
     this also pins the carry-identity (the carry is the explicit-only increment)."""
     state, model = _channel("ab2", implicit_vertical_mixing=False)
@@ -217,7 +226,8 @@ def test_ab2_tracer_invariant_exact():
         v_incr_prev=state.v.replace(data=jnp.zeros_like(state.v.data)))
     s = model.step(state, dt=_DT)
     dT_n = np.asarray(s.T_incr_prev.data)              # = ΔX^n stored
-    exp_T = (T_n + (1.5 + _EPS) * dT_n - (0.5 + _EPS) * dT_prev_in)
+    r = _thickness_ratio(model, state, s)
+    exp_T = r * T_n + (1.5 + _EPS) * dT_n - (0.5 + _EPS) * r * dT_prev_in
     exp_T = exp_T * (np.asarray(state.land_mask.data)[..., None])
     np.testing.assert_allclose(np.asarray(s.T.data)[wet], exp_T[wet],
                                rtol=1e-11, atol=1e-18)
@@ -225,7 +235,7 @@ def test_ab2_tracer_invariant_exact():
 
 def test_ab2_bootstrap_is_1p6_fe():
     """Bootstrap (incr_prev None ⇒ ΔX_expl^{n-1}=0): first AB2 step is
-    X^n+(1.5+ε)·ΔX_expl^n (a 1.6× forward-Euler seed).  ``implicit_vertical_mixing=
+    X^n+(1.5+ε)·ΔX_expl^n in tracer content (a 1.6× forward-Euler seed).  ``implicit_vertical_mixing=
     False`` on both so the explicit increment is the full increment and the 1.6×
     identity is exact (no implicit-once smoothing of the AB2 state)."""
     state_ab2, model_ab2 = _channel("ab2", implicit_vertical_mixing=False)
@@ -236,8 +246,8 @@ def test_ab2_bootstrap_is_1p6_fe():
     T_n = np.asarray(state_ab2.T.data)
     s_ab2 = model_ab2.step(state_ab2, dt=_DT)
     s_fe = model_fe.step(state_fe, dt=_DT)
-    dT_fe = np.asarray(s_fe.T.data) - T_n
-    exp = T_n + (1.5 + _EPS) * dT_fe
+    rT_n = _thickness_ratio(model_fe, state_fe, s_fe) * T_n
+    exp = rT_n + (1.5 + _EPS) * (np.asarray(s_fe.T.data) - rT_n)
     np.testing.assert_allclose(np.asarray(s_ab2.T.data)[wet], exp[wet], rtol=1e-8)
     assert s_ab2.T_incr_prev is not None
 

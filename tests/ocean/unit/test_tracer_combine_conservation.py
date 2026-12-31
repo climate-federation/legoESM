@@ -18,8 +18,10 @@ import numpy as np
 import pytest
 
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+    LatLonCGridOceanModel,
     thickness_weighted_tracer_combine,
 )
+from tests.ocean.unit.test_rain_keeps_salt_ab2_leapfrog import _fp64  # noqa: F401
 
 
 def _fields(seed=0, shape=(4, 5, 6)):
@@ -158,13 +160,101 @@ def test_unknown_tracer_combine_raises():
         "the tracer_combine dispatch guard was removed from _leapfrog_step")
 
 
-def test_dino_card_selects_thickness_weighted_and_default_does_not():
-    """The oracle card opts in; legoESM defaults stay bit-identical."""
+def test_thickness_weighted_is_the_default():
+    """The conserving form is what a run gets that names none (#3489)."""
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    assert LatLonCGridOceanConfig().tracer_combine == "thickness_weighted"
     from legoesm.ocean.experiments.dino import dino_config_for_recipe
     assert dino_config_for_recipe(
         "nemo_dino_kamm_mlf").tracer_combine == "thickness_weighted"
     assert dino_config_for_recipe(
-        "legoesm_default").tracer_combine == "concentration"
+        "legoesm_default").tracer_combine == "thickness_weighted"
+
+
+def _combine_model(outer):
+    from tests.ocean.unit.test_nemo_mlf_step_transcription import (
+        _channel, _nemo_mlf_channel,
+    )
+    return (_nemo_mlf_channel(use_conservation_fixer=False) if outer == "nemo_mlf"
+            else _channel(use_conservation_fixer=False))
+
+
+@pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
+def test_moving_layers_cannot_select_the_nonconserving_combine(outer):
+    """The planted old selection must fail before it can create heat or salt."""
+    _, model = _combine_model(outer)
+    cfg = model.config._replace(tracer_combine="concentration")
+    with pytest.raises(ValueError, match="tracer_combine='concentration'.*thickness_weighted"):
+        LatLonCGridOceanModel(model.grid, model.z_coord, cfg)
+
+
+@pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
+@pytest.mark.parametrize("bad", ["concentration", "prescribed_flow"])
+def test_band_override_respects_tracer_configuration(outer, bad, monkeypatch):
+    state, model = _combine_model(outer)
+    change = ({"tracer_combine": "concentration"} if bad == "concentration"
+              else {"prescribed_flow": "zero"})
+    cfg = model.config._replace(**change)
+    error = ("tracer_combine='concentration'.*thickness_weighted" if bad == "concentration"
+             else "does not support the prescribed_flow")
+
+    def should_not_step(*args, **kwargs):
+        raise AssertionError("the invalid selection reached the explicit step")
+
+    monkeypatch.setattr(model, "_step_impl", should_not_step)
+    step = model._nemo_mlf_step if outer == "nemo_mlf" else model._leapfrog_step
+    with pytest.raises(ValueError, match=error):
+        step(state, 1800.0, config=cfg)
+
+
+@pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
+@pytest.mark.parametrize("fixed", ["linear", "rigid_lid"])
+def test_fixed_layer_forms_agree_after_real_steps(outer, fixed):
+    from legoesm.ocean.init_latlon_cgrid import replace_land_mask
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    state, model = _combine_model(outer)
+    # The rigid-lid streamfunction needs a coast. Change all face masks atomically.
+    state = replace_land_mask(state, state.land_mask.data.at[0, :].set(0.0))
+    zc, cfg = model.z_coord, model.config
+    assert not cfg.use_conservation_fixer
+    if fixed == "linear":
+        zc = zc._replace(linear_free_surface=True)
+    else:
+        cfg = cfg._replace(barotropic=cfg.barotropic._replace(barotropic_solver="rigid_lid"))
+    before_h = compute_layer_thickness(state.eta.data, state.H_bathy.data, zc)
+    outputs = []
+    for form in ("concentration", "thickness_weighted"):
+        stepper = LatLonCGridOceanModel(model.grid, zc, cfg._replace(tracer_combine=form))
+        # Two steps exercise the normal combine, not only its Euler bootstrap.
+        after = stepper.step(stepper.step(state, 1800.0), 1800.0)
+        after_h = compute_layer_thickness(after.eta.data, after.H_bathy.data, zc)
+        np.testing.assert_array_equal(np.asarray(after_h), np.asarray(before_h))
+        outputs.append(after)
+    for name in ("T", "S"):
+        a, b = (np.asarray(getattr(s, name).data) for s in outputs)
+        assert np.isfinite(a).all() and np.isfinite(b).all()
+        np.testing.assert_allclose(a, b, rtol=1e-13, atol=1e-13, equal_nan=False)
+    wet = np.asarray(state.land_mask.data) > 0
+    assert np.abs(np.asarray(outputs[0].T.data - state.T.data)[wet]).max() > 1e-10
+
+
+@pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
+def test_prescribed_flow_is_not_an_exemption_for_a_consuming_integrator(outer):
+    _, model = _combine_model(outer)
+    cfg = model.config._replace(tracer_combine="concentration", prescribed_flow="zero")
+    with pytest.raises(ValueError, match="does not support the prescribed_flow"):
+        LatLonCGridOceanModel(model.grid, model.z_coord, cfg)
+
+
+@pytest.mark.parametrize("outer", ["forward_euler", "ab2"])
+def test_inert_concentration_selection_remains_valid(outer):
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+
+    _, model = _combine_model("leapfrog")
+    cfg = LatLonCGridOceanConfig(outer_integrator=outer, tracer_combine="concentration")
+    got = LatLonCGridOceanModel(model.grid, model.z_coord, cfg)
+    assert got.config.tracer_combine == "concentration"
 
 
 if __name__ == "__main__":

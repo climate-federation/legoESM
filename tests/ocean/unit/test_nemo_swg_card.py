@@ -248,7 +248,14 @@ def test_parameterisation_keeps_shipped_card_digest_byte_identical(card):
     cfg = card.recipe.model_config
     assert cfg.nemo_qsr_stage3_kmm_source_association is True
     assert cfg.vmix_eos_use_config_rho0 is True
-    assert _card_digest(card) == "5a8f24014abca03f"
+    # #3489: the conserving tracer_combine default changes the printed config
+    # only. SWE RK3 does not read it; restoring the old field must reproduce
+    # main's complete digest, including every initial-state/geometry byte.
+    assert cfg.outer_integrator == "swe_rk3"
+    old_card = card._replace(recipe=card.recipe._replace(
+        model_config=cfg._replace(tracer_combine="concentration")))
+    assert _card_digest(old_card) == "5a8f24014abca03f"
+    assert _card_digest(card) == "cc9382714812aed1"
 
     def digest_with_gamma(gamma):
         mixing = cfg.physics.vertical_mixing

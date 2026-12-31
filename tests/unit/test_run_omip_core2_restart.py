@@ -975,6 +975,52 @@ def test_restart_slot_requirement_comes_from_the_model_predicate():
     assert not _restart_reads_rk3_after_ssh(Config())
 
 
+def test_restart_loader_receives_the_resolved_ocean_config():
+    """The format-7 history guard must know which AB2 scheme reads the carry."""
+    import ast
+    import inspect
+
+    from scripts.run import run_omip_core2
+
+    tree = ast.parse(inspect.getsource(run_omip_core2.main))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "load_run_restart"]
+    assert calls
+    for call in calls:
+        configs = [k.value for k in call.keywords if k.arg == "ocean_config"]
+        assert len(configs) == 1
+        assert ast.dump(configs[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
+    # Also pin the production digest call: testing the helper alone would miss
+    # a caller reverting to repr(model.config) and rejecting old inactive cards.
+    model_items = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
+                   and any(isinstance(v, ast.Constant) and v.value == "model_config="
+                           for v in n.values)]
+    assert len(model_items) == 1
+    calls = [n for n in ast.walk(model_items[0]) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name)
+             and n.func.id == "_restart_model_config_repr"]
+    assert len(calls) == 1
+    assert ast.dump(calls[0].args[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
+
+
+@pytest.mark.parametrize("integrator", ["forward_euler", "ab2", "leapfrog", "nemo_mlf"])
+def test_restart_digest_ignores_only_inactive_tracer_combine(integrator):
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from scripts.run.run_omip_core2 import _restart_model_config_repr
+
+    cfg = LatLonCGridOceanConfig(outer_integrator=integrator)
+    old = cfg._replace(tracer_combine="concentration")
+    if integrator in ("leapfrog", "nemo_mlf"):
+        assert _restart_model_config_repr(cfg) == repr(cfg)
+        assert _restart_model_config_repr(cfg) != _restart_model_config_repr(old)
+    else:
+        # Exact pre-change repr, hence the same digest, not a new canonical hash.
+        assert _restart_model_config_repr(cfg) == repr(old)
+        assert cfg.tracer_combine == "thickness_weighted"
+    # Planted active change must never disappear under the normalisation.
+    assert _restart_model_config_repr(cfg._replace(ab2_epsilon=0.2)) != _restart_model_config_repr(cfg)
+
+
 def test_freezing_point_in_the_restart_archive_and_digest():
     """#3483: save and load both hand the scheme over; the digest separates the schemes, and
     naming the fixed value gives the digest of an archive written when it was the default."""
