@@ -412,6 +412,40 @@ def test_smagorinsky_friction_does_not_cross_walls():
     assert dv[True].max() == 0.0
 
 
+def test_momentum_does_not_see_the_basin_behind_a_full_wall():
+    """With OceanBench's momentum options and frictions the tendency of the western basin is bit
+    for bit the same whatever the current, density and sea level of the eastern basin."""
+    from scripts.run.train_ocean_wb_physics import EQ_VISC_TRAIN, MOMENTUM_TRAIN
+    grid, z, s = _separated(True)
+    rng = np.random.default_rng(6)
+    a = {n: np.asarray(getattr(s, n).data).copy() for n in ("u", "v", "T", "S", "eta")}
+    a["u"] = rng.normal(0.0, 0.3, a["u"].shape) * np.asarray(s.u_mask.data)[..., None]
+    a["v"] = rng.normal(0.0, 0.3, a["v"].shape) * np.asarray(s.v_mask.data)[..., None]
+    b = {n: x.copy() for n, x in a.items()}
+    b["u"][:, 5:8] *= -2.0
+    for n in ("v", "T", "S", "eta"):
+        b[n][:, 4:] = -2.0 * b[n][:, 4:] if n == "v" else b[n][:, 4:] + 0.1 * rng.normal(size=b[n][:, 4:].shape)
+    model = _model(grid, z, A_h=2e4, B_h=1e15, C_smag_lap=0.08, **MOMENTUM_TRAIN, **EQ_VISC_TRAIN)
+    ta, tb = (model.tendencies(s._replace(**{n: getattr(s, n).replace(data=jnp.asarray(x)) for n, x in q.items()}),
+                               dt=600.0) for q in (a, b))
+    for n, west, east in (("du_dt", slice(1, 4), slice(5, 8)), ("dv_dt", slice(0, 4), slice(4, 8))):
+        x, y = (np.asarray(getattr(t, n).data) for t in (ta, tb))
+        np.testing.assert_array_equal(x[:, west], y[:, west], err_msg=n)
+        assert np.abs(x[:, east] - y[:, east]).max() > 1e-9
+
+
+def test_depth_mean_friction_does_not_cross_a_full_wall():
+    """The biharmonic friction on the depth-mean current: water moving along a wall closed at
+    every level does not drag the resting water behind it."""
+    grid, z, s = _separated(True)
+    v = np.zeros((N_LAT + 1, N_LON, NLEV)); v[1:-1, :4] = 0.3
+    s = s._replace(v=s.v.replace(data=jnp.asarray(v) * s.v_mask.data[..., None]))
+    on, off = (np.asarray(_model(grid, z, B_h_barotropic=b).step(s, 1800.0).v.data) for b in (1e20, 0.0))
+    d = np.abs(on - off).max(axis=(0, 2))
+    assert d[:4].max() > 1e-6
+    assert d[4:].max() < 1e-13
+
+
 @pytest.mark.parametrize("flat", [dict(C_smag=0.06), dict(C_leith=1.0), dict(lateral_side_bc="no_slip"),
                                   dict(A_h_merid=1.0e3), dict(A_h=1.0e4, lateral_viscosity_mask_levels="surface"),
                                   dict(lateral_viscosity_operator="flux_divergence",

@@ -2982,6 +2982,10 @@ def strain_rate_cgrid(
     if mask is not None:
         vmask = compute_vertex_mask(mask, grid=grid)
         D_S = D_S * _bcast2d(vmask)
+    if getattr(grid, "face_nlev_u", None) is not None:      # no shear across a depth-limited wall
+        gate = wall_vertex_gate(*face_wall_gates(
+            grid, D_S.shape[2] if D_S.ndim == 3 else 1, D_S.dtype))
+        D_S = D_S * (gate if D_S.ndim == 3 else gate[..., 0])
 
     return D_T, D_S
 

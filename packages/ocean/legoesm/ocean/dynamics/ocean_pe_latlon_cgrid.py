@@ -2045,6 +2045,13 @@ def hollingsworth_kinetic_energy(u, v, grid):
     v_s_ip1 = jnp.roll(v_s, shift=-1, axis=1)
     v_n_im1 = jnp.roll(v_n, shift=+1, axis=1)
     v_n_ip1 = jnp.roll(v_n, shift=-1, axis=1)
+    gu, gv = face_wall_gates(grid, u.shape[-1], u.dtype)
+    if gu is not None:      # a depth-limited wall ends the wide stencil like the domain edge
+        past = lambda gate, beyond, own: jnp.where(gate > 0, beyond, own)
+        u_l_jm1, u_r_jm1 = past(gv[:-1], u_l_jm1, u_l), past(gv[:-1], u_r_jm1, u_r)
+        u_l_jp1, u_r_jp1 = past(gv[1:], u_l_jp1, u_l), past(gv[1:], u_r_jp1, u_r)
+        v_s_im1, v_n_im1 = past(gu[:, :-1], v_s_im1, v_s), past(gu[:, :-1], v_n_im1, v_n)
+        v_s_ip1, v_n_ip1 = past(gu[:, 1:], v_s_ip1, v_s), past(gu[:, 1:], v_n_ip1, v_n)
     zu = 8.0 * (u_l ** 2 + u_r ** 2) \
          + (u_l_jm1 + u_l_jp1) ** 2 \
          + (u_r_jm1 + u_r_jp1) ** 2
@@ -2907,6 +2914,9 @@ def _bc_pv_flux(
         )
     else:
         zeta = curl_vertex_cgrid(u, v, grid)  # (n_lat+1, n_lon+1, nlev)
+    if getattr(grid, "face_nlev_u", None) is not None:
+        # The curl beside a depth-limited wall would difference the currents on its two sides.
+        zeta = zeta * wall_vertex_gate(*face_wall_gates(grid, zeta.shape[-1], zeta.dtype))
 
     # Layer thickness at vertices.  Use the min-rule (Adcroft-Hill-
     # Marshall 1997 / Pacanowski-Gnanadesikan 1998 / MITgcm convention)
@@ -4411,10 +4421,6 @@ def _bc_horizontal_viscosity(
                 A_smag_h, _cap_h[..., None] if A_smag_h.ndim == 3 else _cap_h)
             A_smag_q = jnp.minimum(
                 A_smag_q, _cap_q[..., None] if A_smag_q.ndim == 3 else _cap_q)
-        if getattr(grid, "face_nlev_u", None) is not None:
-            # No shear stress across a depth-limited wall (free slip along it).
-            A_smag_q = A_smag_q * wall_vertex_gate(
-                *face_wall_gates(grid, u.shape[-1], A_smag_q.dtype))
         _smag_lap_u, _smag_lap_v = viscous_tendency_cgrid(
             u, v, grid, A_smag_h, A_smag_q,
             mask=mask, u_mask=u_mask, v_mask=v_mask)

@@ -92,6 +92,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     compute_face_masks_3d,
     face_wall_gates,
     wall_faces,
+    wall_vertex_gate,
     divergence_cgrid,
     implicit_zonal_mixing,
     interp_cell_to_uface,
@@ -7962,12 +7963,16 @@ class LatLonCGridOceanModel:
             V_bar = jnp.sum(state.v.data * h_v_pre, axis=-1) / H_v_pre
             U_bar = U_bar * state.u_mask.data
             V_bar = V_bar * state.v_mask.data
+            _vmask_bt = _vmask
+            if getattr(_grid, "face_nlev_u", None) is not None:   # faces walled at every level
+                _vmask_bt = _vmask * wall_vertex_gate(
+                    *face_wall_gates(_grid, 1, _vmask.dtype))[..., 0]
             bilap_U, bilap_V = vector_bilaplacian_cgrid(
                 U_bar, V_bar, _grid,
                 mask=state.land_mask.data,
                 u_mask=state.u_mask.data,
                 v_mask=state.v_mask.data,
-                vertex_mask=_vmask,
+                vertex_mask=_vmask_bt,
             )
             # cos^4(lat) scaling: lat-lon grid spacing shrinks as
             # cos(lat) near the poles, so a constant ν₄ would violate
