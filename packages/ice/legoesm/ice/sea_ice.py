@@ -402,7 +402,7 @@ def step_sea_ice(
     new_state : SeaIceState or DynamicSeaIceState
     response : TileResponse
     """
-    wet, given = None, state
+    wet = None
     if ocean_mask is not None:
         if config.thermo_scheme != "zero_layer":
             raise ValueError("ocean_mask is implemented for thermo_scheme='zero_layer' only, "
@@ -668,21 +668,18 @@ def step_sea_ice(
             _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
         out = _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
                             config, U_min, dt, grid, wet=wet)
-    return out if wet is None else _leave_dry_cells(given, *out, wet)
+    return out if wet is None else _leave_dry_cells(state, *out, wet)
 
 
 def _leave_dry_cells(old, new, response, wet):
     """``(new, response)`` with the ice of the dry cells as it was and no exchange there."""
-    def keep(name):
-        a, b = getattr(old, name, None), getattr(new, name)
-        if a is None or b is None or a.data.shape != b.data.shape:
-            return b
+    def keep(a, b):
         sea = wet.reshape(wet.shape + (1,) * (b.data.ndim - wet.ndim)) > 0
         return b.replace(data=jnp.where(sea, b.data, a.data))
 
     names = ("freshwater_flux", "ocean_heat_extraction", "salt_flux", "ocean_stress_x",
              "ocean_stress_y", "surface_mass_flux", "lhflx_exchange")
-    return (type(new)(**{n: keep(n) for n in new._fields}),
+    return (type(new)(*(b if b is None else keep(a, b) for a, b in zip(old, new))),
             response._replace(**{n: jnp.where(wet > 0, getattr(response, n), 0.0) for n in names}))
 
 

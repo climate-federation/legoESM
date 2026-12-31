@@ -101,7 +101,8 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
     st = init_dynamic_ice_state(wet.shape + (5,) if ncat == 5 else wet.shape, n_categories=ncat, T_ice_init=262.0)
     start = jnp.asarray(rng.uniform(.2, .6, wet.shape)) * sea
     put = lambda f, x: f.replace(data=f.data.at[..., 1].set(x) if ncat == 5 else x)
-    st = st._replace(h_ice=put(st.h_ice, 1.0 * sea), concentration=put(st.concentration, start))
+    st = st._replace(h_ice=put(st.h_ice, 1.0 * sea), concentration=put(st.concentration, start),
+                     S_ice=st.S_ice.replace(data=st.S_ice.data * 0 + 5.0 * tracers), h_snow=put(st.h_snow, 0.1 * tracers * sea))
     air = AtmToSurface(
         sw_down=full(0.), lw_down=full(180.), precip_total=full(0.), precip_snow=full(0.), T_lowest=full(250.),
         q_lowest=full(2e-4), u_lowest=jnp.asarray(rng.uniform(-15., 15., wet.shape)),
@@ -110,6 +111,10 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
 
     def solid(s):
         m = (cfg.rho_ice * s.h_ice.data + cfg.snow.rho_snow * s.h_snow.data) * s.concentration.data
+        return m.sum(-1) if ncat == 5 else m
+
+    def salt(s):
+        m = cfg.rho_ice * s.h_ice.data * s.concentration.data * s.S_ice.data / 1000
         return m.sum(-1) if ncat == 5 else m
 
     def step(s, **kw):
@@ -124,6 +129,7 @@ def test_the_ice_budget_closes_at_the_coast(name, tracers, ncat):
     for _ in range(3):
         new, r = step(now, ocean_mask=wet)
         assert abs(left_over(now, new, r)) < 1e-9
+        assert abs(float(jnp.sum(area * wet * (salt(new) - salt(now) + r.salt_flux * DT)) / jnp.sum(area * wet))) < 1e-9
         assert np.all(np.asarray(solid(new))[~np.asarray(sea)] == 0)
         now = new
     assert float(jnp.max(jnp.abs(now.concentration.data - st.concentration.data))) > 1e-3
@@ -139,14 +145,17 @@ def test_ice_found_on_land_stays_there():
     full = lambda x: jnp.full(wet.shape, x)
     st = init_dynamic_ice_state(wet.shape, T_ice_init=262.0)
     st = st._replace(h_ice=st.h_ice.replace(data=jnp.where(wet > 0, 0., 2.)),
-                     concentration=st.concentration.replace(data=jnp.where(wet > 0, 0., .7)))
+                     concentration=st.concentration.replace(data=jnp.where(wet > 0, 0., .7)),
+                     h_snow=st.h_snow.replace(data=jnp.where(wet > 0, 0., .2)))
     air = AtmToSurface(
         sw_down=full(0.), lw_down=full(300.), precip_total=full(0.), precip_snow=full(0.), T_lowest=full(275.),
         q_lowest=full(4e-3), u_lowest=full(10.), v_lowest=full(-5.), p_lowest=full(1e5), p_surface=full(1e5),
         rho_lowest=full(1.3), cos_zenith=full(0.), co2_ppmv=full(400.), has_radiation=full(1.), has_precipitation=full(1.))
     new, r = step_sea_ice(st, air, full(275.), full(0.), full(0.), cfg, 1.0, DT, grid, ocean_mask=wet)
-    np.testing.assert_array_equal(new.h_ice.data, st.h_ice.data)
-    np.testing.assert_array_equal(new.concentration.data, st.concentration.data)
+    dry = np.asarray(wet) == 0
+    for name in ("h_ice", "concentration", "T_ice", "S_ice", "h_snow"):
+        np.testing.assert_array_equal(getattr(new, name).data[dry], getattr(st, name).data[dry])
+    assert np.all(np.asarray(new.concentration.data)[~dry] == 0)
     for flux in (r.freshwater_flux, r.ocean_heat_extraction, r.salt_flux, r.ocean_stress_x, r.ocean_stress_y,
                  r.surface_mass_flux, r.lhflx_exchange):
         assert np.all(np.asarray(flux)[np.asarray(wet) == 0] == 0)
