@@ -59,6 +59,56 @@ def test_vertical_momentum_flag_refused_off_tripole(monkeypatch):
         _core2().main()
 
 
+def test_bottom_face_mask_flag_reaches_the_tripole_model(monkeypatch):
+    """The value given on the command line is the one the ocean config holds."""
+    core2 = _core2()
+    parse = core2._build_arg_parser().parse_args
+    assert parse(["--grid", "tripole"]).zad_bottom_face_mask is None
+    seen = {}
+
+    def stop(*_a, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(core2, "build_tripole", stop)
+    monkeypatch.setattr(sys, "argv", [
+        "run_omip_core2.py", "--grid", "tripole", "--vertical-momentum-scheme",
+        "nemo_advective", "--zad-bottom-face-mask", "nemo_faithful"])
+    with pytest.raises(RuntimeError, match="stop"):
+        core2.main()
+    assert seen["zad_bottom_face_mask"] == "nemo_faithful"
+
+
+def test_bottom_face_mask_reaches_the_override_dict():
+    """Forwarding is not enough: build_tripole must put the value into the config override."""
+    import inspect
+    assert '("zad_bottom_face_mask", zad_bottom_face_mask)' in inspect.getsource(
+        _core2().build_tripole)
+
+
+def test_the_orca1_card_uses_nemos_flow_at_sea_floor_steps():
+    import re
+    import shlex
+    from pathlib import Path
+    card = (Path(__file__).resolve().parents[2] / "scripts" / "cluster" / "omip_nemo"
+            / "orca1_faithful_card.sbatch").read_text().splitlines()
+    tokens = [shlex.split(re.sub(r"`#.*?`", "", ln).rstrip(" \\")) for ln in card
+              if ln.lstrip().startswith(("--vertical-momentum-scheme", "--zad-bottom-face-mask"))]
+    args = _core2()._build_arg_parser().parse_args(["--grid", "tripole", *sum(tokens, [])])
+    assert (args.vertical_momentum_scheme, args.zad_bottom_face_mask) \
+        == ("nemo_advective", "nemo_faithful")
+
+
+@pytest.mark.parametrize("extra", [
+    ["--grid", "tripole"],                                                     # upwind: not read
+    ["--grid", "mpas", "--vertical-momentum-scheme", "nemo_advective"]])       # no such setting
+def test_bottom_face_mask_flag_refused_where_nothing_reads_it(monkeypatch, extra):
+    monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", *extra,
+                                      "--zad-bottom-face-mask", "nemo_faithful"])
+    with pytest.raises(SystemExit, match="--zad-bottom-face-mask needs"):
+        _core2().main()
+
+
 def test_een_refused_with_rk3(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", "--grid", "tripole",
                                       "--nemo-een-coriolis", "--momentum-rk3"])

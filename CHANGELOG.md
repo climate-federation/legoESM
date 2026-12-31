@@ -53,6 +53,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **ORCA1 production ocean card: vertical flow at the steps of the sea floor as in NEMO (#3429).**
+  `orca1_faithful_card.sbatch` sets the new option `--zad-bottom-face-mask nemo_faithful` of
+  `run_omip_core2.py` (tripole with `--vertical-momentum-scheme nemo_advective`). A velocity face that
+  ends on a step keeps the vertical flow of the deeper neighbour; the library default `min_rule` sets it
+  to zero and so takes kinetic energy out there. The effect is small: 0.009 mW/m2 in the
+  mean of 30 days, about 0.1 % of the wind work; kinetic energy, transports, surface temperature and
+  mixed layer change by about 0.1 % or less. The library default and all other cards stay as they are.
 - **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
   `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
   without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
