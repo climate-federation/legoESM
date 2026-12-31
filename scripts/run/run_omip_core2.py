@@ -3255,7 +3255,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
                      gm_kappa_min=0.0, nemo_ldf_file=None,
                      lateral_side_bc=None, vertical_momentum_scheme=None,
-                     convection_cfg=None):
+                     convection_cfg=None, gm_implicit_k33=None):
     """Build an MPAS (icosahedral Voronoi) ocean for the faithful CORE-II NEMO
     comparison — the 4th grid.  Reuses ``run_omip._create_setup('mpas', ...)``
     (the wired MPASOceanModel: KPP + GM/Redi + smc03 PGF + implicit-CN
@@ -3416,6 +3416,9 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
               f"nn_aei_ijk_t=21, aei0={float(gm_aei0):g} m^2/s, "
               f"kappa_min={float(gm_kappa_min):g} m^2/s) — SHARED variant, "
               "NOT the nemo_native one the tripole card runs")
+    if gm_implicit_k33 is not None and not no_gm_redi:
+        config = config._replace(
+            gm_redi=config.gm_redi._replace(implicit_K33=gm_implicit_k33))
     if mle is not None:
         # Fox-Kemper MLE on the Voronoi mesh (NEMO nn_mle=1 bolus restratification).
         config = config._replace(mle=mle)
@@ -8800,9 +8803,9 @@ def main() -> int:
             f"--eos is wired for --grid tripole only (the EOS override lives "
             f"in build_tripole); got --grid {args.grid!r}.")
     if args.gm_implicit_k33 is not None and (
-            args.grid not in ("tripole", "latlon_bathy") or args.no_gm_redi):
-        raise SystemExit("--gm-implicit-k33 needs GM/Redi on --grid tripole or "
-                         "latlon_bathy; it would be silently ignored.")
+            args.grid not in ("tripole", "latlon_bathy", "mpas") or args.no_gm_redi):
+        raise SystemExit("--gm-implicit-k33 needs GM/Redi on --grid tripole, "
+                         "latlon_bathy or mpas; it would be silently ignored.")
     if _gm_op_flags and args.grid != "tripole":
         raise SystemExit(
             f"{' and '.join(_gm_op_flags)} is wired for --grid tripole only "
@@ -9150,6 +9153,7 @@ def main() -> int:
             gm_treguier=args.gm_treguier, gm_aei0=args.gm_aei0,
             gm_kappa_min=args.gm_kappa_min,
             convection_cfg=build_enhanced_diffusion_config(args),
+            gm_implicit_k33=args.gm_implicit_k33,
             # Cross-grid parity (2026-07-18 manifest audit): these two flags
             # were silently IGNORED on MPAS — the call site never passed
             # them, so mpas8_corr ran tvd + adcroft while the tripole ran

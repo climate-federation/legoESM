@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.coupler.lake.two_layer_lake import step_lake
@@ -380,3 +381,31 @@ class Test11l_FrozenAlbedo:
         assert 0.4 <= a_frozen <= 0.7
         assert a_frozen == pytest.approx(cfg.albedo_lake_ice)
         assert a_liquid == pytest.approx(cfg.albedo_lake)
+
+
+@pytest.mark.parametrize("T_epi, ice", [(280.0, 0.0), (constants.T_freeze, 1.0e7),
+                                        (constants.T_freeze + 0.05, 0.0)])
+def test_lake_pays_the_melting_of_its_snow(T_epi, ice):
+    """Snow comes with -L_f per kg and leaves as liquid (0 per kg) in the step:
+    the column's heat, ice counted, drops by L_f per kg (#3508)."""
+    state = make_lake_state(T_epi=T_epi, T_hypo=T_epi)._replace(
+        Q_freeze=_field(ice, "lake_ice_energy", "J/m2"))
+    calm = dict(sw_down=0.0, T_lowest=T_epi, q_lowest=3e-3)
+    snow = 1e-3   # kg/m2/s
+    heat = Test11k_FreezeThawEnergyConservation()._H
+    out = [step_lake(state, make_forcing(precip_total=p, precip_snow=p, **calm), CONFIG, 1.0, DT)
+           for p in (0.0, snow)]
+    (dry, r_dry), (wet, r_wet) = out
+    np.testing.assert_allclose((r_wet.freshwater_flux - r_dry.freshwater_flux) * DT, snow * DT, rtol=1e-12)
+    np.testing.assert_allclose(heat(wet, CONFIG) - heat(dry, CONFIG),
+                               -constants.L_f * snow * DT, rtol=1e-6)
+    if ice:   # a frozen lake pays with ice, not with temperature
+        assert jnp.all(wet.Q_freeze.data > dry.Q_freeze.data)
+        np.testing.assert_array_equal(wet.T_epi.data, dry.T_epi.data)
+    rain = step_lake(state, make_forcing(precip_total=snow, **calm), CONFIG, 1.0, DT)[0]
+    np.testing.assert_array_equal(rain.T_epi.data, dry.T_epi.data)   # rain has nothing to melt
+    # Precipitation flagged as not valid brings neither water nor melting.
+    void, r_void = step_lake(state, make_forcing(precip_total=snow, precip_snow=snow, **calm)._replace(
+        has_precipitation=jnp.zeros(SHAPE)), CONFIG, 1.0, DT)
+    np.testing.assert_array_equal(void.T_epi.data, dry.T_epi.data)
+    np.testing.assert_array_equal(r_void.freshwater_flux, r_dry.freshwater_flux)

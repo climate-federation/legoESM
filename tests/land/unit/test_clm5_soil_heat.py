@@ -105,19 +105,20 @@ def _map(glacier=(0.0, 0.0, 0.5, 1.0)):
     pft[:, 4] = 1.0
     o = np.ones(n)
     density = np.linspace(130.0, 13.0, 10) * np.array([1.0, 0.2, 1.0, 1.0])[:n, None]
-    return dict(pft_fractions=jnp.asarray(pft), pct_sand=jnp.asarray(60.0 * o), pct_clay=jnp.asarray(20.0 * o),
+    return dict(pft_fractions=jnp.asarray(pft), pct_sand=jnp.asarray(45.0 * o), pct_clay=jnp.asarray(20.0 * o),
+                pct_sand_levels=o[:, None] * np.linspace(60.0, 30.0, 10), pct_clay_levels=np.full((n, 10), 20.0),
                 glacier_frac=jnp.asarray(glacier), organic=jnp.asarray(density))
 
 
 def test_builder_takes_organic_matter_by_depth_and_no_calibrated_factor():
     from legoesm.land.clm_surface_map import clm5_soil_thermal_config
-    mid = np.asarray(make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0)).z_node)
-    th = clm5_soil_thermal_config(_map(), mid)
-    bottom = np.array([.0175, .0451, .0906, .1655, .2891, .4929, .8289, 1.3828, 2.2961, 3.4331])
-    level = np.array([np.argmax(z <= bottom) for z in mid])
+    from tests.land.unit.test_clm5_soil_water import level_by_hand
+    edges = make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0)).z_interface
+    th = clm5_soil_thermal_config(_map(), edges)
+    level = level_by_hand(edges)
     assert len(set(level)) > 5
-    share = np.linspace(1.0, 0.1, 10)[level]
-    solid, cap = (8.80 * 60 + 2.92 * 20) / 80, (2.128e6 * 60 + 2.385e6 * 20) / 80
+    share, sand = np.linspace(1.0, 0.1, 10)[level], np.linspace(60.0, 30.0, 10)[level]
+    solid, cap = (8.80 * sand + 2.92 * 20) / (sand + 20), (2.128e6 * sand + 2.385e6 * 20) / (sand + 20)
     np.testing.assert_allclose(th.organic_frac[0], share, rtol=1e-12)
     np.testing.assert_allclose(th.k_solid[0], (1 - share) * solid + share * 0.25, rtol=1e-12)
     np.testing.assert_allclose(th.C_soil[1], (1 - 0.2 * share) * cap + 0.2 * share * 2.5e6, rtol=1e-12)
@@ -127,14 +128,14 @@ def test_builder_takes_organic_matter_by_depth_and_no_calibrated_factor():
     np.testing.assert_allclose(th.k_solid[2], 0.5 * (th.k_solid[0] + th.k_solid[3]), rtol=1e-12)
     np.testing.assert_allclose(th.organic_frac[2], 0.5 * share, rtol=1e-12)
     with pytest.raises(ValueError, match="ORGANIC"):
-        clm5_soil_thermal_config({**_map(), "organic": None}, mid)
+        clm5_soil_thermal_config({**_map(), "organic": None}, edges)
 
 
 def test_firn_keeps_its_values_under_clm5_formulas():
     from legoesm.land.clm_surface_map import clm5_soil_thermal_config, firn_glacier_thermal
     m = _map()
     hyd = SoilHydraulicsConfig()._replace(theta_sat=jnp.asarray([0.40, 0.42, 0.45, 0.38])[:, None])
-    th = clm5_soil_thermal_config(m, np.linspace(0.1, 2.9, 10))._replace(enable_freeze_thaw=True)
+    th = clm5_soil_thermal_config(m, np.linspace(0.0, 3.0, 11))._replace(enable_freeze_thaw=True)
     firn = firn_glacier_thermal(th, m, hyd, 400.0)
     w, cold = jnp.full((4, 10), 0.28), jnp.full((4, 10), 240.0)
     np.testing.assert_allclose(compute_thermal_conductivity(w, hyd, firn, cold)[3],
@@ -177,3 +178,57 @@ def test_energy_closes_and_layers_conduct_in_series(swe):
     out = -(C * dz * (new - np.asarray(warm)[0]))[:3].sum() / dt               # leaves layers 1-3
     want = (new[2] - new[3]) / (dz[2] / (2 * k[2]) + dz[3] / (2 * k[3]))        # peat | sand
     np.testing.assert_allclose(out, want, rtol=1e-10)
+
+
+def _calibrated_organic(m, edges):
+    from legoesm.land.clm_surface_map import calibrated_organic_soil_thermal_config
+    return calibrated_organic_soil_thermal_config(m, edges)
+
+
+def test_organic_matter_on_the_calibrated_minerals():
+    """``calibrated_organic`` (#3455): the calibrated soil with the file's organic matter mixed in, layer by layer,
+    in its solids and its dry conductivity; without organic matter and under ice sheets it IS the calibrated soil."""
+    from legoesm.land import clm_surface_map as clm
+    edges = np.asarray(make_soil_grid(SoilGridConfig(n_layers=10, total_depth=3.0)).z_interface)
+    m, base = _map(), clm.clm_multilayer_thermal_config(_map())
+    th = _calibrated_organic(m, edges)
+    # each layer: the mean over its depth, by a million thin slices
+    z = (np.arange(1_000_000) + 0.5) * edges[-1] / 1_000_000
+    slices = np.linspace(1.0, 0.1, 10)[np.searchsorted(clm._SURFDATA_LEVEL_BOTTOM_M, z)]
+    share = [np.mean(slices[(z > a) & (z < b)]) for a, b in zip(edges[:-1], edges[1:])] * (
+        np.array([1.0, 0.2, 0.5, 0.0])[:, None])                                   # ... of the soil's part of the cell
+    np.testing.assert_allclose(th.organic_frac, share, atol=2e-4)
+    share = np.asarray(th.organic_frac)
+    k0 = (8.80 * 45 + 2.92 * 20) / 65 * clm._TUNED_PFT_KSCALE_MULTILAYER[4]
+    c0 = (2.128e6 * 45 + 2.385e6 * 20) / 65 * clm._TUNED_PFT_CSCALE_MULTILAYER[4]
+    for c in (0, 1):                                                               # peat on top; a fifth of it
+        np.testing.assert_allclose(th.k_solid[c], (1 - share[c]) * k0 + share[c] * 0.25, rtol=1e-12)
+        np.testing.assert_allclose(th.C_soil[c], (1 - share[c]) * c0 + share[c] * 2.5e6, rtol=1e-12)
+    np.testing.assert_allclose(th.k_solid[2], 0.5 * (th.k_solid[0] + th.k_solid[3]), rtol=1e-12)   # half an ice sheet
+    np.testing.assert_allclose(th.k_solid[3], constants.k_ice_default, rtol=1e-12)
+    # conduction: Johansen with the dry value mixed by the same share, all else as calibrated
+    hyd = SoilHydraulicsConfig()._replace(theta_sat=0.45, theta_r=0.0)
+    theta = jnp.full((4, 10), 0.2)
+    rho = th.rho_bulk
+    dry = (0.135 * rho + 64.7) / (constants.rho_soil_particle - 0.947 * rho)
+    dry, wet = dry * (1 - share) + 0.05 * share, th.k_solid ** 0.55 * th.k_water ** 0.45
+    np.testing.assert_allclose(compute_thermal_conductivity(theta, hyd, th),
+                               dry + (wet - dry) * (np.log10(0.2 / 0.45) + 1.0), rtol=1e-9)
+    assert (compute_thermal_conductivity(theta, hyd, th)[0] < compute_thermal_conductivity(theta, hyd, base)[0]).all()
+    none = _calibrated_organic({**m, "organic": 0.0 * m["organic"]}, edges)
+    for f in (compute_thermal_conductivity, lambda w, h, t: compute_apparent_heat_capacity(theta + 270.0, w, h, t)):
+        np.testing.assert_array_equal(f(theta, hyd, none), f(theta, hyd, base))
+        np.testing.assert_array_equal(f(theta, hyd, th)[3], f(theta, hyd, base)[3])
+    with pytest.raises(ValueError, match="calibrated_organic soil heat scheme needs ORGANIC"):
+        _calibrated_organic({**m, "organic": None}, edges)
+
+
+def test_organic_matter_of_the_column_is_the_file_s():
+    """Whatever the layers, the column holds the organic matter the file has over its depth."""
+    from legoesm.land import clm_surface_map as clm
+    m, tops = _map(), np.r_[0.0, clm._SURFDATA_LEVEL_BOTTOM_M[:-1]]
+    for layers, depth in ((10, 3.0), (4, 1.0), (30, 3.4331)):
+        edges = np.asarray(make_soil_grid(SoilGridConfig(n_layers=layers, total_depth=depth, growth_factor=1.3)).z_interface)
+        held = np.asarray(_calibrated_organic(m, edges).organic_frac[0]) @ np.diff(edges) * 130.0        # kg/m2
+        there = np.clip(np.minimum(clm._SURFDATA_LEVEL_BOTTOM_M, edges[-1]) - tops, 0.0, None) @ np.asarray(m["organic"][0])
+        np.testing.assert_allclose(held, there, rtol=1e-6)

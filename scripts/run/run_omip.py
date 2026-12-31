@@ -2267,6 +2267,8 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
             _mpas_over["C_leith"] = C_leith
         if no_gm_redi:
             _mpas_over["gm_redi"] = False
+        if gm_implicit_k33 is not None:
+            _mpas_over["gm_implicit_K33"] = gm_implicit_k33
         if _mpas_over:
             print(f"  MPAS recipe overrides: {_mpas_over}")
         config = nemo_match_mpas_model_config(
@@ -6409,10 +6411,10 @@ def run_omip_single(grid_type: str, args) -> dict:
     check_shortwave_options(args, grid_type)
     if getattr(args, "gm_implicit_k33", None) is not None and (
             getattr(args, "no_gm_redi", False) or not (
-                grid_type == "tripole"
+                grid_type in ("tripole", "mpas")
                 or (grid_type == "latlon" and args.bathymetry is not None))):
         raise SystemExit(
-            "--gm-implicit-k33 needs GM/Redi on --grid tripole or --grid latlon "
+            "--gm-implicit-k33 needs GM/Redi on --grid tripole, mpas or --grid latlon "
             f"with --bathymetry; on this run ({grid_type}) it would be silently inert.")
     if getattr(args, "B_h_gamma0", None) is not None and grid_type != "tripole":
         raise SystemExit(

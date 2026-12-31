@@ -1252,6 +1252,22 @@ def test_clm5_soil_water_reaches_the_land_tile(monkeypatch):
     assert wilting.shape == enough.shape == soil.theta_sat.shape and float(wilting[0, 0]) < float(wilting[0, -1])
 
 
+def test_soil_heat_scheme_reaches_the_land_tile(monkeypatch):
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    levels = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **levels})
+    off, on, clm5 = (build_multilayer_land_tile(_small_cfg()._replace(land_soil_heat_scheme=s), np.zeros(3), np.arange(3.0),
+                                                None)["cfg"].thermal for s in ("calibrated", "calibrated_organic", "clm5"))
+    assert (off.scheme, on.scheme, clm5.scheme) == ("calibrated", "calibrated", "clm5") and off.organic_frac == 0.0
+    assert on.organic_frac.shape == clm5.organic_frac.shape
+    np.testing.assert_allclose(on.organic_frac[:, 0], [1.0, 0.5, 0.0], atol=0.12)
+    np.testing.assert_allclose(on.k_solid[2], off.k_solid[2, 0], rtol=1e-6)              # ice sheet: as it was
+    assert float(on.k_solid[0, 0]) < 0.5 * float(off.k_solid[0, 0])
+
+
 def test_clm5_soil_column_reaches_the_land_tile(monkeypatch):
     """``land_soil_column="clm5"``: CLM5's layers, rock below the depth of the surface file, none without it."""
     import legoesm.land.clm_surface_map as clm
