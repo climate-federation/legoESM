@@ -57,6 +57,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.coupler.lake.config",
     "legoesm.land.canopy.config",
     "legoesm.land.canopy.interception",
+    "legoesm.land.canopy.plant_hydraulics",      # CLM5's traits and constants: none is tunable
     "legoesm.land.canopy.sif",
     "legoesm.atmosphere.physics.radiation.ozone_icon_nwp",
     "legoesm.land.carbon.config",
