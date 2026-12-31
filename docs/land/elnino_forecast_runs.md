@@ -44,7 +44,7 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
 
 ## Measured
 - A model year takes 54 minutes on four nodes with processors (3.6 node-hours; 77,201 places with land).
-- On one A100 it would take 112 minutes, extrapolated from 120 model hours.
+- On one A100 (80 GB) 120 model hours took 92 s without compiling, which makes 112 minutes a model year.
 - 2010 with the same daily ERA5 weather: photosynthesis 141.6 PgC at half a degree, 141.8 at 2 degrees; evaporation 72 and 75 thousand km3,
   because rain is less spread out and wets the leaves less.
 - A year cut on 1 December ends in the state of the uncut year to the last bit.
