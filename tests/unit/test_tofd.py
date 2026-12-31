@@ -358,6 +358,8 @@ def test_off_matches_production_head_bitwise(native):
     parent=types.ModuleType(name)
     sys.modules[name]=parent
     source=subprocess.check_output(['git','show','9d3f5f8039e326289b2db97202524d1ab51615e5:packages/atmosphere/legoesm/atmosphere/physics/combined.py'],text=True)
+    # the ledger module moved to core after that commit (#2957)
+    source=source.replace('legoesm.diagnostics.process_ledger','legoesm.core.process_ledger')
     exec(compile(source,'production_parent_combined.py','exec'),parent.__dict__)
     from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
     cfg=bare_config()._replace(turbulence=TurbulenceConfig(scheme='tke'))
