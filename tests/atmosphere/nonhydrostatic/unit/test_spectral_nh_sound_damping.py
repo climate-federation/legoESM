@@ -100,9 +100,8 @@ def test_the_filter_pushes_the_wind_like_a_pressure():
     assert float(jnp.abs(dw[..., (0, -1)]).max()) == 0.0
 
 
-def _shortest_vertical_wave(damping, courant, n=40, *, transport=None):
-    """w changing sign from level to level: log of the wave's size after each of
-    ``n`` substeps of ``courant * dz / c_s``."""
+def _vertical_wave_experiment(damping, *, transport=None, amplitude=1e-3):
+    """The sound test's flow and its norm, shared by the stability probe."""
     core, cfg = _rest(sound_damping=damping)
     if transport is not None:
         cfg = cfg._replace(theta_vertical_transport=transport)
@@ -111,21 +110,34 @@ def _shortest_vertical_wave(damping, courant, n=40, *, transport=None):
     nlev = hc.n_levels
     k = np.arange(1, nlev)
     rho_h = 0.5 * np.asarray(hc.rho_ref[1:] + hc.rho_ref[:-1])
-    w0 = 1e-3 * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
+    w0 = amplitude * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
     shape = (core.grid.n_lat, core.grid.n_lon)
     w = jnp.pad(jnp.broadcast_to(w0, (*shape, nlev - 1)), ((0, 0), (0, 0), (1, 1)))
     zero = jnp.zeros((*shape, nlev))
     fields = (jnp.zeros((core.grid.n_sh, nlev), complex), w, zero, zero)
-    step = jax.jit(lambda f: _substep(core, cfg, f, courant * dz / c))
+
+    def log_size(f):
+        _, wn, theta, rho = f
+        p = constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
+            rho, theta, hc) / c
+        return jnp.log(jnp.sqrt(
+            (hc.rho_ref * p ** 2).sum(-1)
+            + (rho_h * wn[..., 1:-1] ** 2).sum(-1)).mean())
+
+    return core, cfg, dz / c, fields, log_size
+
+
+def _shortest_vertical_wave(damping, courant, n=40, *, transport=None):
+    """Log wave size after each of n sound substeps (sample 0 is after step 1)."""
+    core, cfg, crossing, fields, log_size = _vertical_wave_experiment(
+        damping, transport=transport)
+    step = jax.jit(lambda f: _substep(core, cfg, f, courant * crossing))
     size = []
     for _ in range(n):
         _, div, w, theta, flux = step(fields)
-        rho = fields[3] + (flux[2][..., 1:] - flux[2][..., :-1]) / hc.dz
+        rho = fields[3] + (flux[2][..., 1:] - flux[2][..., :-1]) / core.hc.dz
         fields = (div, w, theta, rho)
-        p = constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
-            rho, theta, hc) / c
-        size.append(float(np.log(np.sqrt(
-            (hc.rho_ref * p ** 2).sum(-1) + (rho_h * w[..., 1:-1] ** 2).sum(-1)).mean())))
+        size.append(float(log_size(fields)))
     return np.array(size)
 
 

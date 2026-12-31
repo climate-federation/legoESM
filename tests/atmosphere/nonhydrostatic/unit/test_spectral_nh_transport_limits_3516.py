@@ -13,77 +13,93 @@ import numpy as np
 import pytest
 
 from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
-from legoesm.atmosphere.dynamics.shared.sound_filter import reference_sound_speed
-from legoesm.core.precision import PrecisionPolicy, set_policy
+from legoesm import constants
+from legoesm.grids.gaussian import sh_synthesis_3d
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from tests.atmosphere.nonhydrostatic.unit import test_spectral_nh_sound_damping as sound
 from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
 
 
 @pytest.fixture(params=["centred", "upwind3", "noheat"])
 def variant(request, monkeypatch):
+    previous = get_policy()
     set_policy(PrecisionPolicy.fp64())
+    jax.clear_caches()
+    calls = []
     if request.param == "noheat":
-        monkeypatch.setattr(nh, "_theta_upwind_heating",
-                            lambda upwind, exner, rho, J, dz: jnp.zeros_like(rho))
+        def missing_heat(upwind, exner, rho, J, dz):
+            calls.append(True)
+            return jnp.zeros_like(rho)
+        monkeypatch.setattr(nh, "_theta_upwind_heating", missing_heat)
     print("PROVENANCE", subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True).strip(), request.param,
-        "fp64, fix_mass=False, no energy fixer")
-    return request.param
+        nh.__file__, "fp64")
+    yield request.param
+    if request.param == "noheat":
+        assert calls, "the missing-heat ablation was never traced"
+    jax.clear_caches()
+    set_policy(previous)
 
 
 @pytest.mark.parametrize("damping", [0.1, 0.0])
 def test_measure_sound_boundary(variant, damping):
     transport = "centred" if variant == "centred" else "upwind3"
-    core, cfg = sound._rest(sound_damping=damping,
-                            theta_vertical_transport=transport)
-    hc = core.hc
-    c = float(reference_sound_speed(hc).mean())
-    crossing = float(hc.dz[0]) / c
-    nlev = hc.n_levels
-    k = np.arange(1, nlev)
-    rho_h = 0.5 * np.asarray(hc.rho_ref[1:] + hc.rho_ref[:-1])
-    w0 = 1e-3 * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
-    shape = (core.grid.n_lat, core.grid.n_lon)
-    w = jnp.pad(jnp.broadcast_to(w0, (*shape, nlev - 1)), ((0, 0), (0, 0), (1, 1)))
-    zero = jnp.zeros((*shape, nlev))
-    fields = (jnp.zeros((core.grid.n_sh, nlev), complex), w, zero, zero)
+    core, cfg, crossing, fields, log_size = sound._vertical_wave_experiment(
+        damping, transport=transport)
+    assert cfg.theta_vertical_transport == transport
+    assert cfg.sound_damping == damping
+    assert not cfg.fix_mass
+    initial_size = float(log_size(fields))
+    print("CONFIG", json.dumps(cfg._asdict()))
 
     @jax.jit
     def history(courant):
         def advance(f, _):
             _, div, wn, theta, flux = sound._substep(core, cfg, f, courant * crossing)
-            rho = f[3] + jnp.diff(flux[2], axis=-1) / hc.dz
-            p = nh.constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
-                rho, theta, hc) / c
-            size = jnp.log(jnp.sqrt(
-                (hc.rho_ref * p ** 2).sum(-1)
-                + (rho_h * wn[..., 1:-1] ** 2).sum(-1)).mean())
-            return (div, wn, theta, rho), size
-        return jax.lax.scan(advance, fields, None, length=200)[1]
+            rho = f[3] + jnp.diff(flux[2], axis=-1) / core.hc.dz
+            out = (div, wn, theta, rho)
+            return out, log_size(out)
+        return jax.lax.scan(advance, fields, None, length=2000)[1]
 
     def stable(courant):
         sizes = np.asarray(history(courant))
-        return bool(np.isfinite(sizes).all() and sizes[-1] - sizes[0] <= 1.0)
+        return bool(np.isfinite(sizes).all()
+                    and sizes.max() - initial_size <= np.log(1000.0))
 
-    lo, hi = 0.8, 1.1
-    assert stable(lo) and not stable(hi)
+    lo = 0.1
+    assert stable(lo)
+    hi = lo
+    for candidate in np.arange(0.2, 1.21, 0.1):
+        hi = float(candidate)
+        if not stable(hi):
+            break
+        lo = hi
+    else:
+        pytest.fail("no unstable endpoint in the pre-registered scan")
     while hi - lo > 1e-4:
         mid = (lo + hi) / 2
         if stable(mid):
             lo = mid
         else:
             hi = mid
-    model = nh.SpectralCompressibleEulerModel(core.grid, hc, core.tm, cfg)
+
+    model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
     limit = model._sound_substep_max
     unsafe = np.asarray(history(1.05 * (np.sqrt(1 + damping ** 2) - damping)))
     nonfinite = np.flatnonzero(~np.isfinite(unsafe))
     print("SOUND", json.dumps(dict(
         variant=variant, damping=damping, courant_bracket=[lo, hi],
         seconds_bracket=[lo * crossing, hi * crossing], guard_seconds=limit,
-        growth_20=unsafe[:20].tolist(),
+        initial_log_size=initial_size, horizon=2000, growth_20=unsafe[:20].tolist(),
         first_nonfinite=int(nonfinite[0] + 1) if nonfinite.size else None)))
-    if np.isfinite(limit):
+    if damping > 0:
+        assert np.isfinite(limit) and limit > 0
+        safe = np.asarray(history(0.999 * limit / crossing))
+        assert np.isfinite(safe).all() and safe[-1] < initial_size
         assert stable(0.999 * limit / crossing), (variant, limit, lo * crossing)
+    else:
+        assert limit == float("inf")   # existing contract: filter disabled
+
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
@@ -95,9 +111,25 @@ def test_measure_balanced_energy(variant, semi_implicit):
             set=[f"outer_integrator={integrator}",
                  f"semi_implicit_acoustic={semi_implicit}",
                  f"theta_vertical_transport={transport}",
-                 "n_acoustic_substeps=12", "fix_mass=False"]))
-        sample = jax.jit(core.sample)
+                 "n_acoustic_substeps=12", "fix_mass=False", "sound_damping=0.0"]))
+        assert core.config.theta_vertical_transport == transport
+        assert core.config.outer_integrator == integrator
+        assert core.config.n_acoustic_substeps == 12
+        assert core.config.semi_implicit_acoustic == semi_implicit
+        assert core.config.sound_damping == 0 and not core.config.fix_mass
+        print("CONFIG", json.dumps(core.config._asdict()))
+        @jax.jit
+        def sample(s):
+            data = core.sample(s)
+            w = sh_synthesis_3d(core.grid, s.w_hat.data)
+            rho = core.hc.rho_ref + sh_synthesis_3d(core.grid, s.jrho_prime_hat.data)
+            mass = core.grid.grid_area[..., None] * core.hc.dz * rho
+            # Difference between interface-averaged KE and KE of averaged w.
+            correction = jnp.sum(0.125 * mass * jnp.diff(w, axis=-1) ** 2)
+            return {**data, "E_interface": data["E"] + correction}
+
         e0 = float(sample(core.state0)["E"])
+        ei0 = float(sample(core.state0)["E_interface"])
         m0 = float(core.model.compute_dry_mass(core.state0))
         area = float(jnp.sum(core.grid.grid_area))
         for dt in (5.0, 2.5):
@@ -111,7 +143,9 @@ def test_measure_balanced_energy(variant, semi_implicit):
             e = float(sample(state)["E"])
             print("ENERGY", json.dumps(dict(
                 variant=variant, implicit=semi_implicit, integrator=integrator,
-                dt=dt, elapsed=dt, rate=(e - e0) / dt / area)))
+                dt=dt, elapsed=dt, rate=(e - e0) / dt / area,
+                interface_rate=(float(sample(state)["E_interface"]) - ei0) / dt / area,
+                ulp_rate=float(np.spacing(e0)) / dt / area)))
             state = core.state0
             for i in range(12 if dt == 5 else 1):
                 state = segment(state)
@@ -123,5 +157,6 @@ def test_measure_balanced_energy(variant, semi_implicit):
                     print("ENERGY", json.dumps(dict(
                         variant=variant, implicit=semi_implicit, integrator=integrator,
                         dt=dt, elapsed=elapsed, rate=(float(data["E"]) - e0) / elapsed / area,
+                        interface_rate=(float(data["E_interface"]) - ei0) / elapsed / area,
                         mass_residual=mass, wmax=float(data["wmax"]))))
                     assert abs(mass) < 1e-12
