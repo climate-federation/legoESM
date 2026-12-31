@@ -920,9 +920,9 @@ def conservative_regrid_latlon(field, src_lat, src_lon, tgt_lat, tgt_lon):
 
     valid = np.isfinite(v).astype(np.float64)
     fv = np.where(valid > 0, v, 0.0)
-    # contract source lat then source lon (separable -> cheap)
-    num = np.einsum("bj,aj L -> ab L", w_lon, np.einsum("as,sj L -> aj L", w_lat, fv))
-    den = np.einsum("bj,aj L -> ab L", w_lon, np.einsum("as,sj L -> aj L", w_lat, valid))
+    # contract source lat then source lon (separable -> cheap), as matrix products
+    num, den = (np.einsum("bj,aj L -> ab L", w_lon, np.einsum("as,sj L -> aj L", w_lat, x, optimize=True), optimize=True)
+                for x in (fv, valid))
     with np.errstate(invalid="ignore", divide="ignore"):
         out = np.where(den > 0.0, num / np.maximum(den, 1e-300), np.nan)
     return out if has_layers else out[:, :, 0]
