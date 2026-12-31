@@ -1,4 +1,4 @@
-! Standalone CVMix boundary-layer depth for a batch of columns (stdin -> stdout).
+! Standalone CVMix boundary-layer depth for a batch of columns: kpp_cvmix_driver INPUT OUTPUT.
 ! Build against CVMix-src src/shared (pinned commit in kpp_cvmix_oracle.py).
 ! Input, stream float64 file: ncol, nlev, dz(nlev), then per column
 !   ustar [m/s], bf_stable [m2/s3, > 0 stabilising], delta_buoy(nlev), delta_V2(nlev), N_iface(nlev+1).
@@ -33,6 +33,7 @@ program kpp_cvmix_driver
   do i = 1, ncol
     read(10) ustar, bf, db, dv2, n
     bfk = bf
+    ! arguments: sigma, boundary-layer depth [m, positive], buoyancy flux, friction velocity
     call cvmix_kpp_compute_turbulent_scales(1.0_r8, -zt, bfk, ustar, w_s=ws, CVmix_kpp_params_user=par(1))
     ri = cvmix_kpp_compute_bulk_Richardson(zt, db, dv2, ws_cntr=ws, N_iface=n, CVmix_kpp_params_user=par(1))
     do m = 1, 2

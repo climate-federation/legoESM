@@ -55,8 +55,10 @@ def test_oracle_inputs_match_the_port(mod):
 
 
 def test_stats_weighted_quantile(mod):
-    s = mod.stats(np.array([3.0, 1.0, 2.0]), np.array([1.0, 1.0, 8.0]))
-    assert s["median"] == pytest.approx(2.0) and s["mean"] == pytest.approx(2.0) and s["n"] == 3
+    s = mod.stats(np.array([3.0, 1.0, 2.0]), np.array([1.0, 8.0, 1.0]))
+    # cumulated weight at the middle of 1, 2, 3: 0.4, 0.85, 0.95
+    assert s["median"] == pytest.approx(1 + 0.1 / 0.45) and s["p95"] == pytest.approx(3.0)
+    assert s["mean"] == pytest.approx(1.3) and s["n"] == 3
 
 
 def test_hard_limit_gate(mod):

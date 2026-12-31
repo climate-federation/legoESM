@@ -9449,7 +9449,7 @@ def main() -> int:
                 raise ValueError(
                     "--kpp-ri-crit/--kpp-bld-structure/--kpp-cv/--kpp-eice/--tke-buoyancy-sink/--tke-step-evaluation conflict with a --config "
                     "ocean.physics block: the YAML physics config would overwrite "
-                    "the CLI KPP override. Set Ri_crit/Cv/eice in the YAML "
+                    "the CLI KPP override. Set Ri_crit/bld_structure/Cv/eice in the YAML "
                     "(ocean.physics.vertical_mixing.kpp) OR drop the ocean.physics "
                     "section and use the CLI flags -- not both.  The same "
                     "applies to --tke-surface-bc / --tke-surface-bc-level "

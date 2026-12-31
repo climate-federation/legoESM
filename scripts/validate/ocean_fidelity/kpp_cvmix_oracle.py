@@ -18,7 +18,8 @@ surface), so CVMix gets the same value.  Build the driver from the pinned CVMix 
     for f in cvmix_kinds_and_types cvmix_math cvmix_utils cvmix_put_get cvmix_background cvmix_kpp; do
       gfortran -O2 -cpp -c CVMix-src/src/shared/$f.F90; done
     gfortran -O2 -cpp *.o kpp_cvmix_driver.F90 -o kpp_cvmix_driver
-Run through SLURM: JAX_ENABLE_X64=1 python kpp_cvmix_oracle.py --driver ... --oras5 ... --era5 ... --out ...
+Run through SLURM: JAX_ENABLE_X64=1 python kpp_cvmix_oracle.py --driver ... --oras5 ... --era5 ...
+    --dz-file ... --out ...
 """
 from __future__ import annotations
 
