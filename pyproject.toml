@@ -429,8 +429,8 @@ modules = [
 ]
 unmatched_ignore_imports_alerting = "error"
 # Shrink only (#2957).  These four go when the coupled ORCA2 step moves from the
-# ocean package to the coupler.  That waits for a machine with the ORCA2 namelist:
-# the step cannot be run without it, so a move could not be tested.
+# ocean package to the coupler.  That waits for a machine with the ORCA2 namelist,
+# where the whole card can be run before and after the move.
 ignore_imports = [
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_finalize",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_orca2_state",
