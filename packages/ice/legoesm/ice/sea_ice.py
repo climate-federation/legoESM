@@ -352,6 +352,7 @@ def step_sea_ice(
     *,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
     ocean_freezing_temperature_K=None,
     rn_amax_2d=None,
     ocean_mask=None,
@@ -365,6 +366,9 @@ def step_sea_ice(
     ``q_open_top`` [W/m2 per OPEN-water area, + into ocean] and
     ``ocean_dz_top_m`` [m] feed ``SeaIceConfig.lead_freeze_source ==
     "nemo_qlead"`` (NEMO's lead heat budget); ignored under "ice_skin".
+    ``q_cell_top`` [W/m2 per CELL area, + into ocean] is heat the top cell gets
+    whatever the ice cover: without a snow reservoir the rain and snow reach the
+    ocean over the whole cell.
 
     ``ocean_freezing_temperature_K`` is the ocean's surface liquidus [K], with
     exactly the SST shape (no ice-category axis). None retains the configured
@@ -626,7 +630,9 @@ def step_sea_ice(
         if isinstance(state, DynamicSeaIceState):
             state = dynamic_to_slab(state)
         out = _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
-                         config, U_min, dt)
+                         config, U_min, dt,
+                         q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                         q_cell_top=q_cell_top)
     elif uses_new_physics(config):
         # Extended physics path: snow / brine / ridging / ponds /
         # delta-Eddington / Lipscomb 2001 remap.  Requires
@@ -649,17 +655,16 @@ def step_sea_ice(
         # categories (grid-aware) so a stale state cannot silently run a
         # multi-category config (skipping ITD remap / ridging) or vice versa.
         _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
+        if q_cell_top is not None:
+            raise ValueError(
+                "q_cell_top is for ice without a snow reservoir (slab / legacy "
+                "dynamic); here the open water's rain and snow go in q_open_top.")
         out = _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
                                config, U_min, dt, grid,
                                q_open_top=q_open_top,
                                ocean_dz_top_m=ocean_dz_top_m,
                                rn_amax_2d=rn_amax_2d, wet=wet)
     else:
-        if config.lead_freeze_source != "ice_skin":
-            raise ValueError(
-                f"SeaIceConfig.lead_freeze_source={config.lead_freeze_source!r} "
-                "is implemented on the new-physics (v2) thermodynamics only; "
-                "the legacy dynamic/slab paths run 'ice_skin'.")
         # Legacy dynamic path (free_drift / EVP / mEVP without new physics):
         # apply the same grid-aware shape validation as the new-physics path
         # so config.n_categories and the state array cannot disagree on any
@@ -667,7 +672,9 @@ def step_sea_ice(
         if isinstance(state, DynamicSeaIceState):
             _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
         out = _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
-                            config, U_min, dt, grid, wet=wet)
+                            config, U_min, dt, grid, wet=wet,
+                            q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                            q_cell_top=q_cell_top)
     return out if wet is None else _leave_dry_cells(state, *out, wet)
 
 
@@ -1436,6 +1443,44 @@ def _nemo_si3_ice_flx_other(
     qlead = si3_mix(cut, 0.0, qlead, r)
     return {"qsb_ice_bot": qsb, "fhld": fhld, "qlead": qlead}
 
+def _nemo_lead_ice_volume(q_open_top, ocean_dz_top_m, ocean_sst, lead_area,
+                          config, dt, enable_lead_freeze, q_cell_top=None):
+    """New lead ice [m3/m2 of cell] of ``lead_freeze_source="nemo_qlead"``.
+
+    NEMO SI3 lead heat budget, icesbc.F90:357-405 (5.0.1):
+      zqld = (1-A) * qns_oce * rDt_ice         open-water cooling [J/m2]
+      zqfr = rho0*rcp*e3t_m*(t_bo - sst)       energy to reach freezing
+      qlead = MIN(0, zqld - zqfr)              -> ice_thd_do new ice
+    The ocean cools at most to Tf: the coupler hands it zqld, and the lead term
+    of ocean_heat_extraction RETURNS -qlead.  A supercooled cell (zqfr > 0)
+    freezes back toward Tf even at A = 1 (frazil).  ``q_open_top`` is per open
+    area, + into the ocean (run_omip: ``ocean.physics.shortwave_penetration
+    .top_cell_surface_heat``).
+    """
+    if q_open_top is None or ocean_dz_top_m is None:
+        raise ValueError(
+            "lead_freeze_source='nemo_qlead' needs q_open_top and "
+            "ocean_dz_top_m (step_sea_ice kwargs).")
+    zqld = lead_area * jnp.asarray(q_open_top) * dt
+    if q_cell_top is not None:
+        zqld = zqld + jnp.asarray(q_cell_top) * dt
+    zqfr = (constants.rho_ocean * constants.c_p_seawater
+            * jnp.asarray(ocean_dz_top_m)
+            * (config.T_freeze_ocean - ocean_sst))
+    qlead = jnp.minimum(0.0, zqld - zqfr)
+    return (-qlead / (config.rho_ice * config.L_f)
+            if enable_lead_freeze else jnp.zeros_like(qlead))
+
+
+def _area_for_frazil(conc_new, V_after, delta_V_lead, config):
+    """Ice frozen where there is no lead and no ice of this category (the
+    other categories cover the cell) still needs an area, or its volume is
+    dropped while the ocean keeps its latent heat; the category cap then
+    compacts the cell to sum(area) <= 1."""
+    orphan = (delta_V_lead > 0.0) & (conc_new <= 1e-12)
+    return jnp.where(orphan, jnp.clip(V_after / config.h_new_ice, 1e-11, 1.0), conc_new)
+
+
 def _bulk_flux_dispatch(
     T_ice: jnp.ndarray,
     forcing: AtmToSurface,
@@ -1527,6 +1572,9 @@ def _step_slab(
     config: SeaIceConfig,
     U_min: float,
     dt: float,
+    q_open_top=None,
+    ocean_dz_top_m=None,
+    q_cell_top=None,
 ) -> tuple[SeaIceState, TileResponse]:
     """Original slab sea ice model (backward compatible)."""
     if not config.ponds.enabled and config.ponds.scheme != "cesm":
@@ -1544,6 +1592,8 @@ def _step_slab(
     h_new, T_ice_new, conc_new, diag = _thermo_single(
         h, T_ice, conc, forcing, ocean_sst, config, U_min, dt,
         shflx=shflx, lhflx=lhflx, return_diagnostics=True,
+        q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+        q_cell_top=q_cell_top,
     )
 
     # ---------- Ice velocity (free drift, diagnostic) ----------
@@ -1712,6 +1762,9 @@ def _step_dynamic(
     dt: float,
     grid=None,
     wet=None,
+    q_open_top=None,
+    ocean_dz_top_m=None,
+    q_cell_top=None,
 ):
     """Dynamic sea ice step: dynamics → transport → thermodynamics → ITD remap.
 
@@ -1883,6 +1936,8 @@ def _step_dynamic(
                 open_water_fraction=open_water_agg,
                 enable_lead_freeze=bool(enable_lead_freeze_k),
                 return_diagnostics=True,
+                q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                q_cell_top=q_cell_top,
             )
 
         # cat-0 deposits the lead freeze; cats 1+ skip it.  Implemented
@@ -1996,6 +2051,8 @@ def _step_dynamic(
         h, T_ice, conc, diag_sc = _thermo_single(
             h, T_ice, conc, forcing, ocean_sst, config, U_min, dt,
             shflx=shflx_sc, lhflx=lhflx_sc, return_diagnostics=True,
+            q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+            q_cell_top=q_cell_top,
         )
         # Per-cell ice->ocean freshwater / heat / atmosphere-mass from the
         # per-process diagnostics (F11) — same decomposition as the slab path.
@@ -2035,6 +2092,8 @@ def _step_dynamic(
         stress_cover=stress_cover,
         air_stress=air_stress,
     )
+    # the cover the thermodynamics used, for the caller's flux split (nemo_qlead)
+    response = response._replace(ice_concentration_thermo=conc_agg_post_transport)
 
     # Legacy path: snow / brine / pond fields are pass-through (zero-
     # initialised in the input state when ``uses_new_physics`` is False).
@@ -2084,6 +2143,9 @@ def _thermo_single(
     open_water_fraction: jnp.ndarray | None = None,
     enable_lead_freeze: bool = True,
     return_diagnostics: bool = False,
+    q_open_top=None,
+    ocean_dz_top_m=None,
+    q_cell_top=None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Thermodynamic update for a single thickness class.
 
@@ -2349,6 +2411,27 @@ def _thermo_single(
     # with ``enable_lead_freeze=False`` see ``dh_dt_open = 0`` so the
     # same open-water freeze does not fire per-category.
     dh_dt_open = dh_dt_open_raw if enable_lead_freeze else jnp.zeros_like(dh_dt_open_raw)
+    # ``lead_area`` is the lead area available for refreezing.  In single-
+    # category mode this is ``(1 - conc)`` of the local cell; in multi-category
+    # mode the caller supplies the aggregated ``(1 - sum_k conc_k)`` to avoid
+    # summing more than 1 across cats.
+    lead_area = (
+        (1.0 - conc) if open_water_fraction is None else open_water_fraction
+    )
+    if config.lead_freeze_source == "ice_skin":
+        delta_V_lead = jnp.maximum(dh_dt_open * lead_area * dt, 0.0)
+    elif config.lead_freeze_source == "nemo_qlead":
+        delta_V_lead = _nemo_lead_ice_volume(
+            q_open_top, ocean_dz_top_m, ocean_sst, lead_area, config, dt,
+            enable_lead_freeze, q_cell_top)
+        # Area growth reads dh_dt_open * lead_area; at A = 1 the frazil volume
+        # thickens the pack instead (V_after keeps it).
+        dh_dt_open = delta_V_lead / (dt * jnp.maximum(lead_area, 1e-6))
+    else:
+        raise ValueError(
+            f"Unknown SeaIceConfig.lead_freeze_source="
+            f"{config.lead_freeze_source!r}; expected 'ice_skin' or "
+            "'nemo_qlead'.")
     dh_dt = jnp.where(ice_mask, dh_dt_ice, dh_dt_open)
 
     # ---- Volume-based area<->thickness update (V = h*A self-consistent, #28) --
@@ -2381,15 +2464,6 @@ def _thermo_single(
     # Melt: concentration decreases as floes shrink in area while their
     # thickness stays roughly constant — ``dh_dt · A / h_eff`` (sign carries
     # through, dh_dt < 0 in melt).
-    # ``lead_area`` is the lead area available for refreezing.  In single-
-    # category mode this is ``(1 - conc)`` of the local cell; in multi-category
-    # mode the caller supplies the aggregated ``(1 - sum_k conc_k)`` to avoid
-    # summing more than 1 across cats.
-    lead_area = (
-        (1.0 - conc) if open_water_fraction is None else open_water_fraction
-    )
-    # New lead-freeze ice VOLUME deposited in the open-water (lead) fraction.
-    delta_V_lead = jnp.maximum(dh_dt_open * lead_area * dt, 0.0)
     V_after = V_existing + delta_V_lead
 
     dconc_growth = dh_dt_open * lead_area / config.h_new_ice
@@ -2408,6 +2482,8 @@ def _thermo_single(
     # h=0 / conc>0 "zombie" tile persists and keeps exporting basal ocean heat
     # (F_ocean*conc) on later steps, a systematic bias.
     has_vol = V_after > 1e-12
+    if config.lead_freeze_source == "nemo_qlead":
+        conc_new = _area_for_frazil(conc_new, V_after, delta_V_lead, config)
     conc_new = jnp.where(has_vol, conc_new, 0.0)
     h_new = jnp.where(
         (conc_new > 1e-12) & has_vol,
@@ -2430,7 +2506,9 @@ def _thermo_single(
     vmelt_ice = (surface_melt_rate + basal_melt_rate) * conc  # ice melt -> ocean
     vgrowth_basal = basal_growth_rate * conc                  # basal congelation
     vsublim = sublim_loss_rate * conc                         # ice -> atmosphere
-    vlead_freeze = jnp.maximum(dh_dt_open * lead_area, 0.0)   # new lead ice
+    # new lead ice ("ice_skin": the rate form, unchanged to the last bit)
+    vlead_freeze = (delta_V_lead / dt if config.lead_freeze_source == "nemo_qlead"
+                    else jnp.maximum(dh_dt_open * lead_area, 0.0))
     diag = {
         "vmelt_ice": vmelt_ice,
         "vgrowth_basal": vgrowth_basal,
@@ -3119,28 +3197,9 @@ def _thermo_v2(
         # Per-grid-cell new volume contributed by lead-freezing this step.
         delta_V_lead_freeze = jnp.maximum(dh_dt_open * lead_area * dt, 0.0)
     elif config.lead_freeze_source == "nemo_qlead":
-        # NEMO SI3 lead heat budget, icesbc.F90:357-405 (5.0.1):
-        #   zqld = (1-A) * qns_oce * rDt_ice         open-water cooling [J/m2]
-        #   zqfr = rho0*rcp*e3t_m*(t_bo - sst)      energy to reach freezing
-        #   qlead = MIN(0, zqld - zqfr)             -> ice_thd_do new ice
-        # The ocean cools at most to Tf: the coupler hands it zqld, and the
-        # lead term of ocean_heat_extraction RETURNS -qlead.  A supercooled cell (zqfr > 0) freezes
-        # back toward Tf even at A = 1 (frazil).  Only the NON-solar
-        # open-water flux enters zqld here: SW over leads reaches the ocean
-        # through the coupler's SW channel and NEMO's frq_m surface share is
-        # a ledger item, not a sign.  ponytail: SW share omitted, add if the
-        # summer lead budget matters.
-        if q_open_top is None or ocean_dz_top_m is None:
-            raise ValueError(
-                "lead_freeze_source='nemo_qlead' needs q_open_top and "
-                "ocean_dz_top_m (step_sea_ice kwargs).")
-        zqld = lead_area * jnp.asarray(q_open_top) * dt
-        zqfr = (constants.rho_ocean * constants.c_p_seawater
-                * jnp.asarray(ocean_dz_top_m)
-                * (config.T_freeze_ocean - ocean_sst))
-        qlead = jnp.minimum(0.0, zqld - zqfr)
-        delta_V_lead_freeze = (-qlead / (config.rho_ice * config.L_f)
-                               if enable_lead_freeze else jnp.zeros_like(qlead))
+        delta_V_lead_freeze = _nemo_lead_ice_volume(
+            q_open_top, ocean_dz_top_m, ocean_sst, lead_area, config, dt,
+            enable_lead_freeze)
         # Area growth below reads dh_dt_open * lead_area; at A = 1 the
         # frazil volume thickens the pack instead (V_after_lead keeps it).
         dh_dt_open = delta_V_lead_freeze / (dt * jnp.maximum(lead_area, 1e-6))
@@ -3190,6 +3249,8 @@ def _thermo_v2(
     # exporting basal ocean heat (F_ocean*conc) on later steps, a systematic
     # bias.  Conversely keep conc only where real ice volume remains.
     has_vol = V_after_lead > 1e-12
+    if config.lead_freeze_source == "nemo_qlead":
+        conc_new = _area_for_frazil(conc_new, V_after_lead, delta_V_lead_freeze, config)
     conc_new = jnp.where(has_vol, conc_new, 0.0)
     h_new = jnp.where(
         (conc_new > 1e-12) & has_vol,

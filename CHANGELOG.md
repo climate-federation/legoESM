@@ -109,6 +109,13 @@ All notable changes to legoESM. Format roughly follows
 
 - **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5` stopped with a
   shape error: the open water of a cell was formed from the cover of each category, not from their sum.
+- **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
+  compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
+  the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now
+  one device and several give the same run. The functional (differentiable) coupled step had the same gap; it
+  now refuses `freeze_floor` and every `outer_integrator` but `"forward_euler"`, which it ignored without a word.
+  Changed results: `run_omip.py --grid latlon` with JRA55 forcing on one device
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`). No switch back.
 - **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
   `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
   a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS

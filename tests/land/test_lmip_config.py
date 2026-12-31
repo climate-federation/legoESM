@@ -613,6 +613,19 @@ def test_gcb2026_spinup_and_start_states_share_one_physics():
     assert max(spinup["root_depth_per_pft"][k] for k in (2, 3, 8, 11, 12)) < 0.45
 
 
+def test_the_forecast_spinup_has_the_physics_of_the_budget_runs():
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[2] / "config/lmip"
+    budget, forecast = (validate_config(yaml.safe_load((folder / f"{n}.yaml").read_text())) for n in ("gcb2026_trendy_spinup", "elnino_forecast_spinup"))
+    assert dict(forecast.physics) == {**budget.physics, "carbon_parameters": forecast.physics["carbon_parameters"]}
+    assert forecast.time["dt"] == budget.time["dt"] and forecast.raw["land_use_change"]["scheme"] == budget.raw["land_use_change"]["scheme"] == "clearing"
+    assert forecast.physics["carbon_parameters"] and forecast.raw["land_use_change"]["harvest_file"]
+    assert (forecast.land_frac_min, forecast.land_lat_min) == (budget.land_frac_min, budget.land_lat_min) == (0.0, -60.0)
+    f = forecast.forcing
+    assert (f["source"], f["recycled_weather"], f["co2_fixed_ppm"], f["co2_file"]) == ("prepared_columns", [1960, 1969], 316.67, "")
+    assert (f["year_start"], f["year_end"], forecast.time["n_steps"], forecast.surfdata["cover_year"]) == (1940, 1959, 20 * 8760, 2010)
+
+
 def _canopy(**physics):
     cfg = _minimal()
     cfg["physics"].update(surface_scheme="two_leaf_canopy", bulk_scheme="most", **physics)

@@ -42,6 +42,8 @@ wrapper — they need separate gather/scatter or jax-porting (see
 """
 from __future__ import annotations
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -124,9 +126,9 @@ def _lat_spec(x):
     return P("lat", *((None,) * (nd - 1)))
 
 
-def _step_body(model, state, dt, *, grid, vertex_mask,
-               freshwater=None, surface_forcing=None, sponge=None,
-               t_seconds=None, z_coord=None, iwm_fields=None, config=None):
+def ocean_step_body(model, state, dt, *, grid, vertex_mask,
+                    freshwater=None, surface_forcing=None, sponge=None,
+                    t_seconds=None, z_coord=None, iwm_fields=None, config=None):
     """Run ONE ocean step via the model's NON-jitted body (``_step_impl`` /
     ``_ab2_step`` + the static-gated post-steps), the un-jitted twin of
     ``LatLonCGridOceanModel._step_jitted``.
@@ -172,6 +174,18 @@ def _step_body(model, state, dt, *, grid, vertex_mask,
     if model.config.freeze_floor:
         new_state = model._apply_freeze_floor(new_state)
     return new_state
+
+
+def single_device_step(model):
+    """The complete un-jitted step of ``model`` for a caller's own scan or jit.
+
+    ``model._step_impl`` alone stops before the polar filter and the freezing floor, which
+    ``model.step`` and the band step apply.  A scan must call this instead, so that one device and
+    several give the same run.  Models without these two (MPAS) hand back ``_step_impl``.
+    """
+    if not hasattr(model, "_apply_polar_filter"):
+        return model._step_impl
+    return partial(ocean_step_body, model, grid=None, vertex_mask=None)
 
 
 def build_band_grids(grid, n_devices: int):
@@ -849,7 +863,7 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
     # (eORCA025 4-GPU smoke, job 9472667).  Band them exactly like the
     # geometry: host-slice per band (slice_zcoord_to_band is the tested MPI
     # slicer), stack on a leading band axis, shard P("lat"), index [0]
-    # in-body, and thread through _step_body's z_coord=/iwm_fields=
+    # in-body, and thread through ocean_step_body's z_coord=/iwm_fields=
     # overrides.  A z-star coordinate with no per-cell fields (and no iwm)
     # produces EMPTY stacks and a None override — bit-identical to before.
     from legoesm.parallel.latlon_mpi import (
@@ -1060,7 +1074,7 @@ def make_sharded_ocean_step(model, mesh, *, donate_state: bool = False):
                          for name in _V_STAGGERED_STATE_FIELDS}
         state_band = state_local._replace(**v_updates)
 
-        result = _step_body(model, state_band, dt,
+        result = ocean_step_body(model, state_band, dt,
                             grid=band_geom, vertex_mask=band_vmask,
                             freshwater=fw_local, surface_forcing=sf_local,
                             sponge=sponge_local, t_seconds=t_s_local,
@@ -1330,7 +1344,7 @@ def make_sharded_ocean_segment(
 
             def _one(st, i_step):
                 t_i = None if t0_in is None else (t0_in + i_step.astype(dt_in.dtype) * dt_in)
-                return _step_body(
+                return ocean_step_body(
                     model, st, dt_in, grid=None, vertex_mask=None,
                     freshwater=fw_in, surface_forcing=sf_in,
                     sponge=sp_in, t_seconds=t_i,

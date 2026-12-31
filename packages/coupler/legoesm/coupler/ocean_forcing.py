@@ -152,7 +152,8 @@ def blend_ice_ocean_forcing(
     The CORE-II runner passes the PRE-``step_sea_ice`` concentration — the
     state the ice integrated its atmospheric fluxes over, so ice + open water
     together receive exactly the incident flux (``A + (1-A) = 1``; codex r4);
-    ``omip_sea_ice_surface_forcing`` keeps its original post-step contract.
+    ``omip_sea_ice_surface_forcing`` uses the thermodynamics-time cover for
+    ``nemo_qlead`` and the post-step cover for ``ice_skin``.
     One exception: the stress of ice with a rheology comes with the cover its momentum
     equation has used (``TileResponse.stress_cover``) and is weighted with that.
     Partition:
@@ -351,6 +352,12 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
     return (mass(new_ice) - mass(old_ice)) / dt
 
 
+def _cell_ice_cover(concentration, cell_ndim):
+    """Sum a trailing thickness-category axis; leave cell-shaped cover untouched."""
+    return (jnp.sum(concentration, axis=-1)
+            if concentration.ndim > cell_ndim else concentration)
+
+
 def omip_sea_ice_surface_forcing(
     *,
     ice_state,
@@ -366,12 +373,18 @@ def omip_sea_ice_surface_forcing(
     grid=None,
     ocean_mask=None,
     ocean_freezing_temperature_K=None,
+    q_open_top=None,
+    ocean_dz_top_m=None,
+    q_cell_top=None,
 ):
     """Advance a slab sea-ice tile one OMIP step and return the BLENDED
     ``(new_ice_state, FreshwaterForcing, OceanSurfaceForcing)`` for the ocean.
 
     Forced-ocean (OMIP) flux partitioning between the open-ocean fraction
-    ``f_ocean = 1 - A`` and the ice fraction ``A`` (post-step concentration):
+    ``f_ocean = 1 - A`` and the ice fraction ``A`` (post-step concentration;
+    with ``lead_freeze_source="nemo_qlead"`` the cover the ice thermodynamics
+    used, so the ocean receives the cooling the lead budget assumed;
+    ``q_open_top``: ``shortwave_penetration.top_cell_surface_heat``):
 
     * Heat / wind stress / penetrative SW from the atmosphere act only on the
       OPEN-OCEAN fraction (the ice intercepts them over its own area, handling
@@ -439,15 +452,27 @@ def omip_sea_ice_surface_forcing(
     u_o = u_ocean if u_ocean is not None else jnp.zeros_like(ocean_sst_K)
     v_o = v_ocean if v_ocean is not None else jnp.zeros_like(ocean_sst_K)
 
+    if ice_config.lead_freeze_source == "nemo_qlead" and uses_new_physics(ice_config):
+        # A snow-holding ice sends its rain down at one cover and stores snow at
+        # another; splitting the forcing at the budget's cover makes water.
+        raise ValueError(
+            "lead_freeze_source='nemo_qlead' is not wired into this blend for ice "
+            "with a snow reservoir (uses_new_physics); use 'ice_skin'.")
     new_ice, ice_resp = step_sea_ice(
         ice_state, atm, ocean_sst_K, u_o, v_o, ice_config, U_min, dt, grid,
         ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
+        q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+        q_cell_top=q_cell_top,
     )
 
     cover = new_ice.concentration.data
-    if cover.ndim > ocean_sst_K.ndim:
-        cover = jnp.sum(cover, axis=-1)        # the cell's cover, over the thickness categories
-    # Post-step ice concentration sets the open-ocean fraction (the ONE
+    if ice_config.lead_freeze_source == "nemo_qlead":
+        cover = getattr(ice_resp, "ice_concentration_thermo", None)
+        if cover is None:
+            cover = ice_state.concentration.data
+    cover = _cell_ice_cover(cover, ocean_sst_K.ndim)
+
+    # `cover` (chosen above) sets the open-ocean fraction (the ONE
     # documented concentration time level for heat / SW / stress / evap).
     # ocean_mask defaults to None (all ocean) for flat-bottom callers;
     # land-bearing lanes thread their land mask through.  The caller's sf

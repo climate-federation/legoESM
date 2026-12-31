@@ -1142,6 +1142,16 @@ def parse_args(argv: list[str] | None = None):
                        "Hunke-Dukowicz 1997 (FESOM2's whichEVP=0), 'mevp' = "
                        "Bouillon 2013 / Kimmritz 2015."
                    ))
+    p.add_argument("--ice-lead-freeze-source", default=None,
+                   choices=["nemo_qlead", "ice_skin"],
+                   help=("New ice in leads for --jra55-sea-ice. 'nemo_qlead' "
+                         "(default for slab and simple dynamic ice): from the "
+                         "heat the open water itself loses "
+                         "once the top cell is at freezing. 'ice_skin': the old "
+                         "form, from the heat balance of the ICE surface "
+                         "applied to open water, which never sees what the "
+                         "water loses; to reproduce older runs, and the only "
+                         "choice (and default) for ice with a snow reservoir."))
     p.add_argument("--ice-categories", type=int, default=1,
                    help=(
                        "Sea-ice thickness categories for --jra55-sea-ice "
@@ -2981,7 +2991,10 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             _v = getattr(args, _flag, None)
             if _v is not None:
                 _ice_kw[_field] = int(_v) if _field == "N_evp" else float(_v)
-        state["ice_config"] = SeaIceConfig(**_ice_kw)
+        _ice_config = SeaIceConfig(**_ice_kw)
+        state["ice_config"] = _ice_config._replace(
+            lead_freeze_source=_lead_freeze_source(
+                args.ice_lead_freeze_source, _ice_config))
         # Ice state lives on the full ocean-surface 2-D grid: lat_2d/lon_2d are
         # broadcast factors ((n_lat,1) x (1,n_lon) for lat-lon; (nCells,) for
         # MPAS), so the surface shape is their broadcast — matching SST
@@ -3814,6 +3827,57 @@ def _seed_mass_flux_for_scan(model, state):
     return state
 
 
+def _lead_freeze_source(requested, ice_config):
+    """``--ice-lead-freeze-source`` resolved for this ice model."""
+    from legoesm.ice import uses_new_physics
+    if not uses_new_physics(ice_config):
+        return requested or "nemo_qlead"
+    if requested == "nemo_qlead":
+        raise SystemExit(
+            "--ice-lead-freeze-source nemo_qlead is not wired for ice with a "
+            "snow reservoir (snow, brine, ridging ...); use ice_skin.")
+    return "ice_skin"
+
+
+def _lead_heat_budget_inputs(model):
+    """``(state, open-water sf, open-water fw) -> q_open_top, ocean_dz_top_m,
+    q_cell_top`` for the sea ice's lead heat budget: the heat the model's own
+    surface forcing and the rain and snow put into its top cell (NEMO icesbc
+    zqld), at that cell's live thickness.  Only the part of the water's heat
+    that changes temperature counts, over the whole cell: ice without a snow
+    reservoir lets rain and snow through to the ocean.  The ice scheme works out
+    the heat to freezing with the library's density and heat capacity, so the
+    thickness it is given is scaled to the heat capacity of the model's cell."""
+    from legoesm.ocean.physics.shortwave_penetration import top_cell_surface_heat
+    from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
+    from legoesm.ocean.vertical import compute_layer_thickness
+    from legoesm import constants
+    cfg = getattr(getattr(model.config, "physics", None), "surface_forcing", None)
+    if getattr(model, "mesh", None) is None:
+        rho_c = model.config.rho_0 * ocean_heat_capacity(model.config)
+    else:                   # MPAS physics applies heat with the EOS constants
+        from legoesm.ocean.eos import c_sw, rho_0
+        rho_c = rho_0 * c_sw
+    heat_capacity = rho_c / (constants.rho_ocean * constants.c_p_seawater)
+
+    def inputs(state, sf, fw, zero_fluxes, **water):
+        h = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, model.z_coord)
+        q_water, q_dilution, _ = surface_water_heat(fw, **water)
+        q_rain = q_water - q_dilution
+        heat = top_cell_surface_heat(
+            sf.q_net, sf.sw_down, h,
+            scheme=getattr(cfg, "shortwave_scheme", "auto"),
+            water_type=getattr(cfg, "shortwave_water_type", "II"),
+            skin_fraction=getattr(cfg, "shortwave_skin_fraction", None),
+            chl=sf.chl)
+        on = 0.0 if zero_fluxes else 1.0
+        return dict(q_open_top=on * heat, ocean_dz_top_m=heat_capacity * h[..., 0],
+                    q_cell_top=on * q_rain)
+
+    return inputs
+
+
 def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     """Return a JIT-compiled block function that runs N steps via lax.scan.
 
@@ -3847,6 +3911,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     # forces enable_freeze_cap=False when ice is on (no double-capping).
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
+    lead_heat = (_lead_heat_budget_inputs(model)
+                 if enable_sea_ice and ice_cfg.lead_freeze_source == "nemo_qlead"
+                 else lambda *a, **k: {})
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -3950,8 +4017,11 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        from legoesm.ocean.dynamics.sharded_ocean_step import single_device_step
+        _whole_step = single_device_step(model)      # with the polar filter, as on several devices
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _whole_step(st, d, **kw)
 
     @jax.jit
     def block_fn(state, atm_stack, runoff_stack, block_start_step,
@@ -4058,6 +4128,10 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                     ocean_mask=state_in.land_mask.data,
                     ocean_freezing_temperature_K=ice_freezing_temperature_K(
                         state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
+                    **lead_heat(
+                        state_in, sf, fw, zero_fluxes, precip_total=atm.precip_total,
+                        precip_snow=atm.precip_snow, T_air_K=atm.T_lowest,
+                        ocean_sst_K=sst_K),
                 )
             else:
                 # Ice off: fill the vertical-mixing buoyancy channel the blend
@@ -4198,6 +4272,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     # Prognostic slab sea ice (opt-in) — see _build_jra55_block_fn.
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
+    lead_heat = (_lead_heat_budget_inputs(model)
+                 if enable_sea_ice and ice_cfg.lead_freeze_source == "nemo_qlead"
+                 else lambda *a, **k: {})
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -4264,8 +4341,11 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         def _dyn_step(st, d, aux=None, **kw):
             return spmd_step(st, d, aux=aux, **kw)
     else:
+        from legoesm.ocean.dynamics.sharded_ocean_step import single_device_step
+        _whole_step = single_device_step(model)      # with the polar filter, as on several devices
+
         def _dyn_step(st, d, aux=None, **kw):
-            return model._step_impl(st, d, **kw)
+            return _whole_step(st, d, **kw)
 
     lat_2d = jra55_state["lat_2d"]
     lon_2d = jra55_state["lon_2d"]
@@ -4442,6 +4522,10 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                         ocean_mask=state_in.land_mask.data,
                         ocean_freezing_temperature_K=ice_freezing_temperature_K(
                             state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
+                        **lead_heat(
+                            state_in, sf, fw, zero_fluxes, precip_total=atm.precip_total,
+                            precip_snow=atm.precip_snow, T_air_K=atm.T_lowest,
+                            ocean_sst_K=sst_K),
                     )
                 else:
                     # Ice off: same buoyancy-channel fill as the block path
@@ -4754,6 +4838,22 @@ def _relaxation_source(state, jra55_state, grid, model, time_s,
     rho = ramp * float(getattr(model.config, "rho_0", _const.rho_ocean))
     return {"relax_heat_W_m2": rho * _const.c_sw * float(dT),
             "relax_salt_kg_m2_day": 1e-3 * 86400.0 * rho * float(dS)}
+
+
+def _append_diagnostics(diag, day, step, scalars):
+    """Append one row to the diagnostics table (a dict of columns).
+
+    The table is written by row index, so every column gets a value in every
+    row: None, an empty cell, where a quantity has none (``chi`` needs the
+    snapshots before and after; the place of the largest current is not
+    computed for the initial state).  NaN is kept for a value that was computed
+    and is not finite."""
+    row = {"day": day, "step": step, **scalars}
+    n_rows = len(diag["day"])
+    for name in row:
+        diag.setdefault(name, [None] * n_rows)
+    for name, column in diag.items():
+        column.append(row.get(name))
 
 
 def _relaxation_text(scalars):
@@ -5517,10 +5617,8 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
 
     scalars = _extract_scalars(state, grid_type, grid, z_coord)
     scalars.update(_relaxation_scalars(state, start_step))
-    for k, v in scalars.items():
-        diag.setdefault(k, []).append(v)
-    diag["day"].append(0.0)
-    diag["step"].append(0)
+    # a restart begins at start_step
+    _append_diagnostics(diag, start_step * dt / 86400.0, start_step, scalars)
 
     t0 = time.time()
     last_print = t0
@@ -5655,7 +5753,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             "Use the block-scan path (default) or drop --jra55-sea-ice."
         )
     if use_scan_blocks:
-        # Scan blocks trace _step_impl directly (bypassing the public
+        # Scan blocks trace the un-jitted step directly (bypassing the public
         # step shim) — prime the build-once caches from the CONCRETE
         # initial state so the traced body captures the vertex mask as
         # a constant (codex review MAJOR; census 8474554).
@@ -5861,7 +5959,9 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     num_sq = float(np.sum(diff * diff))
                     den_sq = float(np.sum(den * den))
                     chi = num_sq / max(den_sq, 1e-30)
-            scalars["chi"] = chi
+                    # of the middle snapshot, whose row is the last one written
+                    diag["chi"][-1] = chi
+            scalars["chi"] = None
 
             # Convert max|u| location indices → lat/lon for readability
             if grid_type == "latlon" and "j_maxu" in scalars and scalars["j_maxu"] >= 0:
@@ -5873,10 +5973,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                         scalars["lat_maxu"] = float(lat_v[j])
                         scalars["lon_maxu"] = float(lon_v[i])
 
-            diag["day"].append(day)
-            diag["step"].append(step)
-            for k, v in scalars.items():
-                diag.setdefault(k, []).append(v)
+            _append_diagnostics(diag, day, step, scalars)
             if diag_state_fn is not None:
                 diag_state_fn(_st_diag, day)
 
@@ -5954,10 +6051,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     break
                 scalars = _extract_scalars(state, grid_type, grid, z_coord)
                 scalars.update(_relaxation_scalars(state, step))
-                diag["day"].append(day)
-                diag["step"].append(step)
-                for k, v in scalars.items():
-                    diag.setdefault(k, []).append(v)
+                _append_diagnostics(diag, day, step, scalars)
                 if diag_state_fn is not None:
                     diag_state_fn(state, day)
                 elapsed_total = time.time() - t0
@@ -6081,10 +6175,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             # staggered rows) — gather the v_lower-carrying sharded state
             # at the diag cadence only.
             scalars = _extract_scalars(state, grid_type, grid, z_coord)
-            diag["day"].append(day)
-            diag["step"].append(step)
-            for k, v in scalars.items():
-                diag.setdefault(k, []).append(v)
+            _append_diagnostics(diag, day, step, scalars)
 
             now = time.time()
             if now - last_print > 15:
