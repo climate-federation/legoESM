@@ -302,13 +302,27 @@ def _hard_saturation_condensation(T, q_v, p_full, dt, q_sat,
     q_v_pos = jnp.maximum(q_v, 0.0)
     lo = jnp.clip(q_sat, 0.0, q_v_pos)     # f(lo) <= 0 (bracket lower bound)
     hi = q_v_pos                           # f(hi) >= 0 (bracket upper bound)
-    for _ in range(_HARD_SAT_BISECT_ITERS):
+    # A lax loop, not a Python loop: with the 30 passes written out, XLA merges
+    # them into one GPU kernel that ran for 64 s per call on 1152 x 20 points
+    # (0.7 ms as a loop, same values).  The root is detached below, so the
+    # inputs are detached here and the loop carries no tangents.
+    T_0, p_0, q_0, l_0 = jax.lax.stop_gradient((T, p_full, q_v_pos, l_over_cp))
+
+    def _halve(_, bracket):
+        lo, hi = bracket
         mid = 0.5 * (lo + hi)
-        t_new = T + l_over_cp * (q_v_pos - mid)
-        f_mid = mid - sat_fn(t_new, p_full)
-        hi = jnp.where(f_mid > 0.0, mid, hi)
-        lo = jnp.where(f_mid > 0.0, lo, mid)
-    q_eq = jax.lax.stop_gradient(0.5 * (lo + hi))
+        above = mid - sat_fn(T_0 + l_0 * (q_0 - mid), p_0) > 0.0
+        return jnp.where(above, lo, mid), jnp.where(above, mid, hi)
+
+    # The loop keeps shape and dtype, so inputs that only broadcast (a profile
+    # against a field) or differ in precision are brought together first.
+    shape = jnp.broadcast_shapes(*map(jnp.shape, (lo, hi, T_0, p_0, l_0)))
+    dtype = jnp.result_type(lo, hi)
+    lo, hi = jax.lax.fori_loop(
+        0, _HARD_SAT_BISECT_ITERS, _halve,
+        tuple(jnp.broadcast_to(jax.lax.stop_gradient(x), shape).astype(dtype)
+              for x in (lo, hi)))
+    q_eq = 0.5 * (lo + hi)
     # Implicit-function gradient via one exact-Jacobian Newton correction at the
     # (detached) converged root: value ~ unchanged (residual ~ 0), gradient =
     # (dq_sat/dtheta)/psychrometric.  ``dqsat_dt`` is the exact derivative of the
