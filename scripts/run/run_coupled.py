@@ -1057,6 +1057,12 @@ def build_parser():
                              "voronoi only). Unset = the lane's own closure "
                              "(KPP on MPAS); 'tke' = the OMIP MPAS production "
                              "NEMO ORCA1 zdftke card (prognostic TKE)")
+    parser.add_argument("--ice-freeze-scheme", default=None,
+                        choices=["constant", "linear_S", "unesco"],
+                        help="Freezing point of the sea for the ice (--ocean "
+                             "dynamic only). Unset = unesco, from the surface "
+                             "salinity; constant = fixed -1.8 C, the default "
+                             "until #3483, to reproduce older runs")
     parser.add_argument("--ocean-tracer-dt-level-ratio", type=float, nargs="+",
                         default=None,
                         help="Depth-dependent tracer time step (--ocean dynamic "
@@ -1392,6 +1398,9 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
                          "dynamic ocean only (--ocean dynamic --grid voronoi).")
+    if args.ice_freeze_scheme is not None and args.ocean != "dynamic":
+        raise SystemExit("--ice-freeze-scheme needs --ocean dynamic: a slab ocean has no "
+                         "salinity, its ice freezes at the fixed -1.8 C.")
     if args.ocean != "dynamic" and args.ocean_ic in ("qobs", "deepmip_eocene"):
         raise SystemExit(f"--ocean-ic {args.ocean_ic} starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
@@ -1458,6 +1467,8 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_H_max_m"] = args.ocean_H_max
         overrides["ocean_ic"] = args.ocean_ic
         overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
+        if args.ice_freeze_scheme is not None:
+            overrides["ice_freeze_scheme"] = args.ice_freeze_scheme
         if args.ocean_tracer_dt_level_ratio is not None:
             overrides["ocean_tracer_dt_level_ratio"] = tuple(
                 args.ocean_tracer_dt_level_ratio)

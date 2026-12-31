@@ -14,6 +14,19 @@ Why: water fresher than about 32.8 PSU was cooled below its own freezing point d
 -1.8 C, and mixing carried it down (44,831 tripole cells after one January day; 233 with the
 new default).
 
+`run_omip.py` (JRA55 lane: ice tile, freeze cap, `--frazil`) and the coupled driver over a
+dynamic ocean (`CoupledConfig.ice_freeze_scheme`, `run_coupled.py`) use the same function and
+the same default, with `--ice-freeze-scheme constant` as the way back. A slab ocean has no
+salinity and keeps the fixed value. Same rule for their cards: `config/esoteric/em2009_base.yaml`
+(one family of geographies, compared with each other) names `constant`;
+`deepmip_eocene_5x.yaml` and `_1x`, built on it, name `unesco` (a standard run of its own).
+The default is taken by
+`config/cmip/cmip_ocean_3D.yaml` (the canonical coupled run, no stored reference),
+`run_omip_jra55_fesom_match` (FESOM2 itself freezes at the salinity's point), `run_mpas_ico9_spmd`
+and `smoke_orca12_spmd_levante` (production and sizing; their notes record speed and stability,
+not a climate to reproduce). An older run of these is extended with `--ice-freeze-scheme constant`;
+the resume warns otherwise.
+
 Restart: the archive names the scheme. A resume under another one, or from an archive without
 a name, prints a warning; the configuration check then refuses it as before. An archive from
 before this change is continued with `--ice-freeze-scheme constant` (same digest).

@@ -302,6 +302,7 @@ def _segment_stub(shape):
     d._build_atm_forcing = lambda day, *, segment_seconds: types.SimpleNamespace(precip_total=z)
     d._step_ocean = lambda f, dt, q_flux=None: order.append(("ocean", dt))
     d._ocean_surface_KuvC = lambda: (z + 280.0, z, z)
+    d._ocean_freezing_point_K = lambda: z + 271.0
     seen = {}
 
     def step(state, forcing, tiles, **kw):
@@ -323,6 +324,7 @@ def test_window_steps_ocean_then_ice_lake_with_the_booked_radiation():
         np.testing.assert_array_equal(np.asarray(getattr(of, k)),
                                       np.full(shape, float(i)))
     assert seen["doy"] == 5.0 and seen["state"] == "s0"
+    assert float(seen["ocean_freezing_temperature_K"][0]) == 271.0
     assert d._sfc_state == "s1" and d._owned_to_ocean == "to_ocean"
     assert float(d._surface_handback.shflx[0]) == 7.0
     with pytest.raises(ValueError, match="ONE coupling window"):

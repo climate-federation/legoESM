@@ -4981,9 +4981,21 @@ def _resolve_ice_freezing(scheme, prognostic_sea_ice):
 
 def _resolve_freeze_scheme(args):
     """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
-    reads it (the cube has no freeze floor), else the parser's ``"constant"``."""
-    read = args.ice_thermo or (args.freeze_floor and args.grid != "cubed_sphere")
+    reads it, else the parser's ``"constant"``.  Named where nothing reads it: refused,
+    whatever the scheme."""
+    cube_floor = args.freeze_floor and args.grid == "cubed_sphere"
+    read = args.ice_thermo or (args.freeze_floor and not cube_floor)
     given = "freeze_scheme" in _cli_flags_given()
+    if given and not read:
+        raise ValueError(
+            "--freeze-scheme is not wired for --grid cubed_sphere: the cube has no freeze "
+            "floor. Use tripole/latlon_bathy/mpas." if cube_floor else
+            f"--freeze-scheme {args.freeze_scheme!r} has no consumer without --freeze-floor "
+            "(model freeze floor) and/or --ice-thermo (under-ice relaxation target). Add one "
+            "of those flags or drop it (the prognostic ice has --ice-freeze-scheme).")
+    if cube_floor:
+        print("[setup] WARNING: --freeze-floor does nothing on --grid cubed_sphere: the cube "
+              "has no freeze floor", flush=True)
     return DRIVER_FREEZE_SCHEME if read and not given else args.freeze_scheme
 
 
@@ -8555,22 +8567,6 @@ def main() -> int:
                              f"timescale [days]); got {args.ice_thermo_tau_days}.")
 
     args.freeze_scheme = _resolve_freeze_scheme(args)
-    if args.freeze_scheme != "constant":
-        # The liquidus scheme only feeds the freeze surrogates -- with neither
-        # enabled it would be a silent no-op (dispatch-hardening: fail loud).
-        if not (args.freeze_floor or args.ice_thermo):
-            raise ValueError(
-                f"--freeze-scheme {args.freeze_scheme!r} has no consumer without "
-                "--freeze-floor (salinity-dependent model freeze floor) and/or "
-                "--ice-thermo (salinity-dependent under-ice relaxation target). "
-                "Add one of those flags or drop --freeze-scheme (the prognostic "
-                "ice has --ice-freeze-scheme).")
-        if args.grid == "cubed_sphere" and not args.ice_thermo:
-            raise ValueError(
-                "--freeze-scheme is not wired for --grid cubed_sphere (the cube "
-                "builder does not thread the freeze-floor config; matching its "
-                "existing --freeze-floor gap). Use tripole/latlon_bathy/mpas.")
-
     if args.prognostic_sea_ice:
         # The REAL prognostic ice model REPLACES the surrogates — never combine
         # (double counting / inconsistent SST clamps).  Fail loud.

@@ -240,7 +240,7 @@ def _hook_stub(shape, n_sub, handback=True):
         _last_sfc_response=None, _sfc_flux_handback=None,
         _build_atm_forcing=lambda day, *, segment_seconds: types.SimpleNamespace(precip_total=z),
         _step_ocean=lambda *a, **k: None,
-        _ocean_surface_KuvC=lambda: (z, z, z),
+        _ocean_surface_KuvC=lambda: (z, z, z), _ocean_freezing_point_K=lambda: None,
         _step_surface=step_surface,
         _step_co2_tracer=lambda dt: None,
         _update_co2_radiation=lambda: None,
