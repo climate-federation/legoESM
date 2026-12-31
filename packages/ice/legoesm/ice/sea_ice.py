@@ -1454,8 +1454,8 @@ def _nemo_lead_ice_volume(q_open_top, ocean_dz_top_m, ocean_sst, lead_area,
     The ocean cools at most to Tf: the coupler hands it zqld, and the lead term
     of ocean_heat_extraction RETURNS -qlead.  A supercooled cell (zqfr > 0)
     freezes back toward Tf even at A = 1 (frazil).  ``q_open_top`` is per open
-    area, + into the ocean (callers: ``coupler.ocean_forcing
-    .open_water_top_heat``).
+    area, + into the ocean (run_omip: ``ocean.physics.shortwave_penetration
+    .top_cell_surface_heat``).
     """
     if q_open_top is None or ocean_dz_top_m is None:
         raise ValueError(

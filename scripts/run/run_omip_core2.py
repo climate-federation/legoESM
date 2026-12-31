@@ -5309,11 +5309,13 @@ def _q_open_top(sf, dz_top_m: float):
     the top cell by the same optics the ocean runs (RGB-chl when sf.chl is
     set, else two-band)."""
     from legoesm import constants as _c
-    from legoesm.coupler.ocean_forcing import open_water_top_heat
-    return open_water_top_heat(
-        sf.q_net - sf.sw_down,
-        sf.sw_down * (1.0 - float(_c.alpha_ocean_broadband)),
-        dz_top_m, chl=getattr(sf, "chl", None))
+    from legoesm.ocean.physics.shortwave_penetration import (
+        top_layer_absorbed_fraction,
+    )
+    q_non_sw = sf.q_net - sf.sw_down
+    chl = getattr(sf, "chl", None)
+    frac = top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
+    return q_non_sw + sf.sw_down * (1.0 - float(_c.alpha_ocean_broadband)) * frac
 
 
 def _build_atm_to_surface_core2(forc, ramp=1.0, with_precip=True):

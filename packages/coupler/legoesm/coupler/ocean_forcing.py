@@ -351,20 +351,6 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
     return (mass(new_ice) - mass(old_ice)) / dt
 
 
-def open_water_top_heat(q_non_sw, sw_absorbed, dz_top_m, chl=None):
-    """Heat [W/m2 per OPEN-water area, + into ocean] the open water gives the
-    ocean's TOP layer, for the sea-ice lead heat budget
-    (``SeaIceConfig.lead_freeze_source="nemo_qlead"``; NEMO icesbc zqld =
-    (1-A)*(qns_oce + qsr_oce*frq_m)): all non-solar heat plus the share of the
-    absorbed sunlight that stays in the top cell (RGB-chl optics when ``chl``
-    is given, else two-band)."""
-    from legoesm.ocean.physics.shortwave_penetration import (
-        top_layer_absorbed_fraction,
-    )
-    frac = top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
-    return (q_non_sw + sw_absorbed * frac).astype(jnp.result_type(q_non_sw))
-
-
 def omip_sea_ice_surface_forcing(
     *,
     ice_state,
@@ -547,7 +533,6 @@ def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **wat
 
 __all__ = [
     "add_surface_water_heat",
-    "open_water_top_heat",
     "ocean_heat_capacity",
     "surface_water_heat",
     "blend_ice_ocean_forcing",
