@@ -34,7 +34,7 @@ pytestmark = [
 ]
 
 
-def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone():
+def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone(float64):
     import jax
     import jax.numpy as jnp
     from legoesm.grids.factory import create_grid
