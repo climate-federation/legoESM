@@ -763,6 +763,41 @@ def energy_cached_gradient(cache, vg, params, sample):
     return vg(params, sample)
 
 
+def tracer_coastal_mask(wet3, um, vm):
+    """Wet cells incident to a closed face at their level (including face walls)."""
+    return jnp.asarray(wet3, dtype=bool) & (
+        (jnp.asarray(um)[:, :-1] <= 0) | (jnp.asarray(um)[:, 1:] <= 0)
+        | (jnp.asarray(vm)[:-1] <= 0) | (jnp.asarray(vm)[1:] <= 0))
+
+
+def tracer_errors(pred, target, weights, area, coastal):
+    """Physical T/S errors, without mean removal; empty regions return NaN.
+
+    Volume weights reuse the deterministic loss's valid area x partial thickness.
+    Surface weights use area alone. Coastal cells touch a closed model face at
+    their level; this fixed geometry includes bottom topography and face walls.
+    """
+    out = {}
+    for field in ("T", "S"):
+        w = weights[field]
+        surface = jnp.asarray(area) * (w[..., 0] > 0)
+        error = pred[field] - target[field]
+        regions = {"volume": (error, w), "surface": (error[..., 0], surface),
+                   "coastal_volume": (error, w * coastal),
+                   "coastal_surface": (error[..., 0], surface * coastal[..., 0])}
+        out[field] = {}
+        for region, (e, wr) in regions.items():
+            # Do not let an unscored filled/land NaN contaminate the sum; a NaN
+            # at positive weight must propagate, never silently drop that cell.
+            e = jnp.where(wr > 0, e, 0.0)
+            total = jnp.sum(wr)
+            out[field][region] = dict(
+                mae=jnp.sum(wr * jnp.abs(e)) / total,
+                rmse=jnp.sqrt(jnp.sum(wr * e ** 2) / total),
+                bias=jnp.sum(wr * e) / total, weight=total)
+    return out
+
+
 def energy_evaluate(params, samples, dates, deterministic, statistical, build_stat,
                     scales, protocol, out, before=None):
     """Terminal held-out lane; retain every date and partial failure atomically."""
@@ -774,7 +809,8 @@ def energy_evaluate(params, samples, dates, deterministic, statistical, build_st
     energy_write_json(path, receipt)
     for j, (date, sample) in enumerate(zip(dates, samples)):
         try:
-            losses, finite6 = deterministic(params, sample)
+            deterministic_result = deterministic(params, sample)
+            losses, finite6 = deterministic_result[:2]
             sx = build_stat(j, date)
             terms, finite10 = statistical(params, sx)
             raw = {k: float(terms[k]) for k in STAT_TERMS}
@@ -785,6 +821,9 @@ def energy_evaluate(params, samples, dates, deterministic, statistical, build_st
                            energy_loss=sum(raw[k] / scales[k] for k in STAT_TERMS) / 3.0,
                            finite_6d={k: np.asarray(v).tolist() for k, v in finite6.items()},
                            finite_10d={k: np.asarray(v).tolist() for k, v in finite10.items()})
+            if len(deterministic_result) == 3:
+                rows[j]["tracer_errors_daily"] = jax.tree.map(
+                    lambda v: np.asarray(v).tolist(), deterministic_result[2])
             rows[j]["all_fields_finite"] = all(
                 np.all(v) for group in (finite6, finite10) for v in group.values())
             rows[j]["all_fields_finite"] = bool(rows[j]["all_fields_finite"])
@@ -1684,10 +1723,14 @@ def main(argv=None):
             cfg = p.to_latlon_config(base_cfg)
             def day(c, tw):
                 c = run_day(c, cfg, tw[2])
-                return c, (O.l1_loss(O.state_fields(c), tw[0], tw[1], x["std"]),
-                           state_finiteness(c))
+                fields = O.state_fields(c)
+                return c, (O.l1_loss(fields, tw[0], tw[1], x["std"]),
+                           state_finiteness(c),
+                           tracer_errors(fields, tw[0], tw[1], grid.area, coastal))
             return scan_days(day, O.set_state_fields(state0, x["ic"]),
                              (x["tgt"], x["w"], day_inputs(x)))[1]
+
+        coastal = tracer_coastal_mask(wet3, um, vm)
 
         def heldout_stat(j, date):
             return dict(build_stat_sample(O, a.store, date, a.stat_spinup_days,

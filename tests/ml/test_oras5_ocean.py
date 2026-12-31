@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -1319,3 +1320,68 @@ def test_actual_energy_deterministic_eval_checks_unscored_memory_every_day():
     losses,finite=env['deterministic'](Params(),x)
     np.testing.assert_array_equal(np.asarray(losses),np.zeros(6))
     np.testing.assert_array_equal(np.asarray(finite["['memory']"]),[True,True,True,True,False,True])
+
+
+def test_tracer_errors_use_thickness_area_and_fixed_coasts():
+    p = {"T": jnp.array([[[1., 3.], [2., 4.]]])}
+    p["S"] = -2 * p["T"]
+    target = {k: jnp.zeros_like(v) for k, v in p.items()}
+    weights = {k: jnp.array([[[1., 3.], [2., 6.]]]) for k in p}
+    area = jnp.array([[1., 2.]])
+    coast = jnp.array([[[False, False], [True, True]]])
+    result = jax.jit(T.tracer_errors)(p, target, weights, area, coast)
+    t = result['T']
+    assert float(t['volume']['mae']) == pytest.approx(38 / 12)
+    assert float(t['volume']['rmse']) == pytest.approx(np.sqrt(11))
+    assert float(t['volume']['bias']) == pytest.approx(38 / 12)
+    assert float(t['surface']['mae']) == pytest.approx(5 / 3)
+    assert float(t['surface']['rmse']) == pytest.approx(np.sqrt(3))
+    assert float(t['coastal_volume']['mae']) == pytest.approx(3.5)
+    assert float(t['coastal_surface']['mae']) == 2.
+    assert float(result['S']['volume']['bias']) == pytest.approx(-76 / 12)
+    deeper = dict(p, T=p['T'].at[..., 1].set(100.))
+    changed = T.tracer_errors(deeper, target, weights, area, coast)
+    assert float(changed['T']['volume']['mae']) > float(t['volume']['mae'])
+    assert float(changed['T']['surface']['mae']) == float(t['surface']['mae'])
+
+
+def test_tracer_coasts_follow_level_faces_including_an_interior_wall():
+    wet = jnp.ones((2, 3, 2), dtype=bool)
+    u, v = jnp.ones((2, 4, 2)), jnp.ones((3, 3, 2))
+    assert not np.asarray(T.tracer_coastal_mask(wet, u, v)).any()
+    u = u.at[0, 1, 1].set(0.)
+    expected = np.zeros((2, 3, 2), bool)
+    expected[0, :2, 1] = True
+    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, u, v), expected)
+    wet = wet.at[0, 0, 1].set(False)
+    expected[0, 0, 1] = False
+    np.testing.assert_array_equal(T.tracer_coastal_mask(wet, u, v), expected)
+
+
+def test_tracer_errors_propagate_measured_nan_and_mark_empty_region():
+    target = {k: jnp.zeros((1, 2, 2)) for k in ('T', 'S')}
+    p = {k: jnp.ones((1, 2, 2)).at[0, 0, 0].set(jnp.nan) for k in target}
+    weights = {k: jnp.ones((1, 2, 2)).at[0, 0, 0].set(0.) for k in target}
+    area, coast = jnp.ones((1, 2)), jnp.zeros((1, 2, 2), dtype=bool)
+    out = T.tracer_errors(p, target, weights, area, coast)
+    assert float(out['T']['volume']['mae']) == 1.
+    assert float(out['T']['surface']['mae']) == 1.
+    assert np.isnan(float(out['T']['coastal_volume']['mae']))
+    assert float(out['T']['coastal_volume']['weight']) == 0.
+    weights['T'] = jnp.ones((1, 2, 2))
+    assert np.isnan(float(T.tracer_errors(p, target, weights, area, coast)['T']['volume']['mae']))
+
+
+def test_energy_eval_saves_tracers_without_changing_scores(tmp_path):
+    diagnostics = {f: {region: {metric: jnp.full(6, value)
+        for metric, value in dict(mae=2., rmse=3., bias=-1., weight=10.).items()}
+        for region in ('volume', 'surface', 'coastal_volume', 'coastal_surface')}
+        for f in ('T', 'S')}
+    def deterministic(p, x):
+        return jnp.ones(6), {'T': jnp.ones(6, dtype=bool)}, diagnostics
+    result = T.energy_evaluate(None, [0], ['a'], deterministic,
+        lambda p, x: ({k: 2. for k in T.STAT_TERMS}, {'T': jnp.ones(6, dtype=bool)}),
+        lambda j, d: j, {k: 2. for k in T.STAT_TERMS}, {}, tmp_path)
+    assert result['energy_mean'] == 1. and result['deterministic_mean'] == 1.
+    row = json.loads((tmp_path / 'energy_eval.json').read_text())['per_date'][0]
+    assert row['tracer_errors_daily']['T']['surface']['mae'] == [2.] * 6
