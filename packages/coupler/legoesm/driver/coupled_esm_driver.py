@@ -2547,6 +2547,9 @@ class CoupledESMDriver:
             from legoesm.diagnostics.water_budget import area_integral
             _wet = getattr(self, "_ocean_land_mask", None)
             _rise = self._ocean_state.eta.data - eta_before.data
+            _layout = getattr(getattr(self, "_atm", None), "_voronoi_layout", None)
+            if _layout is not None and getattr(self, "_ocean_is_mpas", False):
+                _rise = jnp.where(_layout.owned_mask_cells, _rise, 0.0)    # halos are duplicates
             _got = area_integral(
                 _rise if _wet is None else _rise * _wet, _oa) * _om.config.rho_0
             _sum = getattr(self, "_ocean_received_ranklocal", None)
@@ -3617,7 +3620,6 @@ class CoupledESMDriver:
                     column_water_vapor,
                 )
                 from legoesm.diagnostics.water_budget import (
-                    area_integral,
                     ice_water_content,
                     water_inventory_residual,
                 )
@@ -3657,8 +3659,8 @@ class CoupledESMDriver:
                     # atm grid.
                     w_cell = (w_atm.reshape(-1) + w_ice.reshape(-1)
                               + w_land.reshape(-1))
-                    store_int = area_integral(
-                        w_cell, atm_area.reshape(-1))
+                    store_int = self._owned_area_sum(
+                        w_cell.reshape(atm_area.shape))
                     if self._water_store_prev_integral_ranklocal is not None:
                         diag["water_inventory_residual_kg_s_global"] = float(
                             water_inventory_residual(

@@ -123,6 +123,16 @@ class TestMPASDynamicOcean(unittest.TestCase):
             self.assertAlmostEqual(got, 0.0 if normalize else handed, delta=tol)
             self.assertAlmostEqual(ledger, got, delta=tol)
 
+        # On several ranks only the owned cells count: the halo cells are duplicates.
+        own = lat > 0.2
+        drv._atm._voronoi_layout = SimpleNamespace(owned_mask_cells=jnp.asarray(own))
+        eta0 = np.asarray(drv._ocean_state.eta.data, dtype=np.float64)
+        drv._ocean_received_ranklocal = None
+        drv._step_ocean(None, dt)
+        rise = np.asarray(drv._ocean_state.eta.data, dtype=np.float64) - eta0
+        self.assertAlmostEqual(float(drv._ocean_received_ranklocal) / dt,
+                               constants.rho_ocean * np.sum((area * rise)[own]) / dt, delta=tol)
+
     def test_cold_start_ic_finite_and_all_ocean(self):
         drv, mesh = _build_mpas_driver()
         st = drv._ocean_state
