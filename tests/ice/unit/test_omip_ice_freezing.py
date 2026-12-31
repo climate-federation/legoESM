@@ -178,8 +178,8 @@ def test_fesom_loop_hands_the_same_point_to_the_ice(monkeypatch):
 @pytest.mark.parametrize("loop", [runner.main, runner.run_fesom_forced_loop])
 @pytest.mark.parametrize("scheme", SCHEMES[1:])
 def test_no_ice_grows_on_land_and_drifts_into_the_sea(monkeypatch, scheme, loop):
-    """Land cells hold S = 0 and 0 degC: no ice may grow there, and the ice over the sea is
-    water the sea gave; drift across the coast can only take some away."""
+    """Land cells hold S = 0 and 0 degC: no ice may grow there nor drift there (#3512), and
+    the ice over the sea is the water the sea gave."""
     monkeypatch.setattr(ice_model, "_bulk_flux_dispatch", lambda T, forcing, config, U_min: (
         jnp.zeros_like(T) + 0.2, *[jnp.zeros_like(T)] * 3))          # wind stress alone
     monkeypatch.setitem(globals(), "DT", 86400.0)
@@ -195,9 +195,9 @@ def test_no_ice_grows_on_land_and_drifts_into_the_sea(monkeypatch, scheme, loop)
         given -= np.sum((np.asarray(resp.freshwater_flux) * area)[sea]) * DT
     mass = np.asarray(_ice_mass(st, cfg)) * area
     on_sea, on_land = mass[sea].sum(), mass[~sea].sum()
-    assert on_sea > 0 and (on_land > 0) == drifts                     # something does drift
-    assert on_land < 0.01 * on_sea
-    assert on_sea - given < 1e-9 * on_sea
+    assert on_sea > 0 and on_land == 0
+    assert (np.ptp((mass / area)[sea]) > 1e-3) == drifts              # else the same growth everywhere
+    np.testing.assert_allclose(on_sea, given, rtol=1e-9)
 
 
 @pytest.mark.parametrize("scheme", SCHEMES[1:])
@@ -259,7 +259,7 @@ def test_no_place_keeps_the_fixed_point(monkeypatch, ncat, heat, lead):
 def test_the_skin_of_open_water_is_no_input(ncat, transport):
     """The "ice_skin" lead source takes the open water's heat loss at the skin temperature,
     a label where there is no ice: whatever it was, the water's own point is used.  Water,
-    salt and heat of the new ice close (this source debits the ocean for the heat)."""
+    salt and heat of the new ice close."""
     st, forcing, cfg, s = _case(ncat, empty=True)
     cfg = cfg._replace(lead_freeze_source="ice_skin", transport=transport)
     sst = jnp.asarray(_reference(s, "unesco") - 0.1)
@@ -272,7 +272,7 @@ def test_the_skin_of_open_water_is_no_input(ncat, transport):
     assert np.all(mass > 0)
     np.testing.assert_allclose(resp.freshwater_flux * DT, -mass, rtol=1e-10)
     np.testing.assert_allclose(resp.salt_flux * DT, -_ice_mass(cold[0], cfg, salt=True), rtol=1e-10)
-    np.testing.assert_allclose(resp.ocean_heat_extraction * DT, mass * cfg.L_f, rtol=1e-10)
+    np.testing.assert_allclose(resp.ocean_heat_extraction * DT, -mass * cfg.L_f, rtol=1e-10)
     for a, b in zip(jax.tree_util.tree_leaves(cold), jax.tree_util.tree_leaves(warm)):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
 

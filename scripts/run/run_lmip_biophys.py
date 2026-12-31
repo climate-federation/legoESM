@@ -85,7 +85,8 @@ from legoesm.land.boundary_data import cover_fracs, init_land_surface_data, make
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
-    CRUJRA_V4_SOURCE, keep_forcing_columns, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
+    CRUJRA_V4_SOURCE, PREPARED_SOURCE, keep_forcing_columns, load_annual_co2, load_burned_area, load_dead_trees,
+    prepared_columns_file, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean, total_water_storage
 from legoesm.land.forcing.wood_harvest import load_wood_harvest
 from legoesm.land.land_use_change import LandProducts, clear_plants, harvest, release_products, yearly_harvest
@@ -103,13 +104,16 @@ U_MIN = 1.0
 _SEC_PER_DAY = 86400.0
 
 
-def make_grid(grid_type: str, resolution: int):
+def make_grid(grid_type: str, resolution: int, lon_start: float = 0.0):
     """Model grid with the ModelDriver/run_amip ``--resolution N`` convention
     (latlon -> N x 2N; cubed_sphere -> CN; gaussian -> TN).  Mirrors
     ``run_lmip_smoke.make_grid`` (kept separate so that smoke driver is untouched).
+    ``lon_start``: degrees east of the first cell centre of a latlon grid.
     """
     from legoesm.driver.config import normalize_grid_type
     gt = normalize_grid_type(grid_type)
+    if lon_start and gt != "latlon":
+        raise ValueError(f"lon_start is for a latlon grid, not {grid_type!r}")
     if gt == "cubed_sphere":
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         return create_cubed_sphere(resolution)
@@ -117,8 +121,10 @@ def make_grid(grid_type: str, resolution: int):
         from legoesm.grids.gaussian import create_gaussian_grid
         return create_gaussian_grid(resolution)
     if gt == "latlon":
-        from legoesm.grids.latlon import create_latlon_grid
-        return create_latlon_grid(resolution)
+        from legoesm.grids.latlon import build_uniform_latlon_grid_from_axes, create_latlon_grid
+        grid = create_latlon_grid(resolution)
+        return grid if not lon_start else build_uniform_latlon_grid_from_axes(
+            grid.lat, grid.lon + np.deg2rad(lon_start), grid.dlat, grid.dlon)._replace(global_poles=True)
     if gt == "mpas":                                  # voronoi / icosahedral
         from legoesm.grids.voronoi import create_voronoi_mesh
         return create_voronoi_mesh(resolution)       # N = SCVT subdivision level
@@ -155,6 +161,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         multicontroller=bool(getattr(cli_args, "multicontroller", False)),
         grid_type=cfg.grid["type"],
         resolution=int(cfg.grid["resolution"]),
+        lon_start=float(cfg.grid["lon_start"]),
         land_mode=cfg.physics["land_mode"],
         surface_scheme=cfg.physics["surface_scheme"],
         bulk=cfg.physics["bulk_scheme"],
@@ -211,6 +218,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         forcing_cache_dir=cfg.forcing.get("cache_dir", ""),
         land_mask_file=cfg.land_mask_file,
         land_frac_min=cfg.land_frac_min,
+        land_lat_min=cfg.land_lat_min,
         # CLI overrides the config here for chaining ergonomics.
         restart_from=cli_args.restart_from or cfg.restart.get("from", ""),
         carbon_ic=cfg.restart.get("carbon_ic", ""),
@@ -328,7 +336,7 @@ _VAR_META = {
                         "units": "1"},
     "n_steps":        {"long_name": "number of model steps in this slot (a run may cover a year or month in part)",
                        "units": "1"},
-    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier)", "units": "1",
+    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier), 0 for land south of land_lat_min", "units": "1",
                        "standard_name": "land_area_fraction"},
     "revert_count":   {"long_name": "count of steps the NaN-revert guard fired for this cell",
                        "units": "1"},
@@ -661,6 +669,17 @@ def build_land_model(args, grid):
     return config, params, gsd, glacier_alb, pft_root
 
 
+def land_fraction_of(args, grid, gsd):
+    """Share of land (lakes and glaciers included) of every column; 0 south of ``land_lat_min``."""
+    if args.land_mask_file:
+        from legoesm.grids.topography import load_land_fraction
+        share = np.asarray(load_land_fraction(grid, args.land_mask_file)).ravel()
+    else:
+        first = lambda a: a[0] if a.ndim == 2 else a  # noqa: E731
+        share = sum(first(np.asarray(a)) for a in (gsd.f_land, gsd.f_lake, gsd.f_glacier))
+    return np.where(np.rad2deg(np.asarray(grid_latlon_rad(grid)[0])) < args.land_lat_min, 0.0, share)
+
+
 def cover_year_of(args, year):
     """Year whose plant cover the model year ``year`` has: its own, or ``surfdata.cover_year`` for all."""
     return year if args.cover_year is None else args.cover_year
@@ -869,7 +888,7 @@ def run(args) -> int:
     if args.multicontroller and not jax.distributed.is_initialized():
         raise SystemExit("--multicontroller is for this script started by srun; other code that calls main() has to start jax.distributed itself")
     out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
-    grid = make_grid(args.grid_type, args.resolution)
+    grid = make_grid(args.grid_type, args.resolution, args.lon_start)
     lat_rad, lon_rad = grid_latlon_rad(grid)
     ncol = lat_rad.shape[0]
 
@@ -881,13 +900,21 @@ def run(args) -> int:
     _BYTES_PER_ELEM = 8                           # float64
     _STEPS_PER_YEAR_MAX = int(365.0 * 86400.0 / max(float(args.dt), 1.0))
     peak_year_steps = min(int(args.n_steps), _STEPS_PER_YEAR_MAX)
-    est_bytes = peak_year_steps * ncol * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
+    n_devices = int(getattr(args, "n_devices", 1))
+    if n_devices < 1:
+        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
+
+    def share_of(columns):
+        """Columns that each process steps, and stages the weather of: an equal share for each of its devices."""
+        return -(-columns // (jax.process_count() * n_devices)) * n_devices
+    share = share_of(ncol)
+    est_bytes = peak_year_steps * share * _ATM_TO_SURFACE_N_FIELDS * _BYTES_PER_ELEM
     est_gib = est_bytes / (1024 ** 3)
     _FORCING_BUDGET_GIB = 24.0
     if est_gib > _FORCING_BUDGET_GIB:
         print(f"ERROR: per-year forcing pytree ({est_gib:.1f} GiB) exceeds the "
               f"soft budget ({_FORCING_BUDGET_GIB} GiB).", file=sys.stderr)
-        print(f"  peak_year_steps={peak_year_steps} x ncol={ncol} x "
+        print(f"  peak_year_steps={peak_year_steps} x {share} columns of a process x "
               f"~{_ATM_TO_SURFACE_N_FIELDS} fields x {_BYTES_PER_ELEM} B\n",
               file=sys.stderr)
         print("Options:", file=sys.stderr)
@@ -946,7 +973,8 @@ def run(args) -> int:
     # Forcing reader selection, passed to every staging call below.
     _src = getattr(args, "forcing_source", "cru_jra")
     _stage_kw = ({"source": _src, "cache_dir": args.forcing_cache_dir}
-                 if _src == CRUJRA_V4_SOURCE else {})
+                 if _src == CRUJRA_V4_SOURCE else {"source": _src} if _src == PREPARED_SOURCE else {})
+    _weather = "CRU-JRA" if _src != PREPARED_SOURCE else f"{args.forcing_dir}/columns_*.npz"
 
     # Per-year forcing-file check.  When a data_dir is set, EVERY year in the
     # range must have its Solr file staged.  Silent fallback to synthetic for
@@ -959,14 +987,17 @@ def run(args) -> int:
         for y in weather_years:
             p = (Path(args.forcing_dir) / f"crujra3/crujra.v4.10.5d.tmp.{y}.365d.noc.nc.gz"
                  if _src == CRUJRA_V4_SOURCE
+                 else prepared_columns_file(args.forcing_dir, y) if _src == PREPARED_SOURCE
                  else Path(args.forcing_dir) / f"{args.prefix}.Solr.{y}{args.suffix}.nc")
             if not p.exists():
                 missing.append((y, p))
         if missing:
-            print("ERROR: CRU-JRA forcing not staged for the requested years:",
+            print(f"ERROR: {_weather} forcing not staged for the requested years:",
                   file=sys.stderr)
             for y, p in missing:
                 print(f"  year {y}: missing {p}", file=sys.stderr)
+            if _src == PREPARED_SOURCE:
+                return 2
             print("\nStage them first from a login node (repo root):",
                   file=sys.stderr)
             for y, _ in missing:
@@ -982,7 +1013,7 @@ def run(args) -> int:
     dt = float(args.dt)
     model_times_s = build_model_times(args.start_doy, dt, args.n_steps, synthetic=synthetic)
     forcing_desc = ("synthetic" if synthetic
-                    else f"CRU-JRA{' v4.10' if _src == CRUJRA_V4_SOURCE else ''} {year_start}"
+                    else f"{_weather}{' v4.10' if _src == CRUJRA_V4_SOURCE else ''} {year_start}"
                     + (f"-{year_end}" if multi_year else "")
                     + ("" if args.recycled_weather is None else f" (weather of {weather_years[0]}-{weather_years[-1]})")
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
@@ -1040,9 +1071,10 @@ def run(args) -> int:
 
     # T0 seed for cold-start soil temperature: stage just the first year's
     # first step (one AtmToSurface slice, ~100 KB) and extract T_lowest[0].
-    # --restart-from overrides this anyway.
+    # A restart brings its own.
     _first_year, _first_mask = year_masks[0]
-    T0 = weather_of(_first_year, tq[_first_mask][:1]).T_lowest[0]     # times are already relative to year_start
+    T0 = (None if args.restart_from and is_multilayer
+          else weather_of(_first_year, tq[_first_mask][:1]).T_lowest[0])     # times are already relative to year_start
     # Prognostic-carbon state carried out of a restart, bound on EVERY path
     # (slab mode and cold start included) so the carbon block below cannot hit
     # an UnboundLocalError.  None = no resumed pools.
@@ -1053,15 +1085,7 @@ def run(args) -> int:
     _hyd_stamp = (soil_hydraulics_stamp(
         config.hydraulics.retention_curve, HYDRAULICS_SOURCE_SURFDATA_COSBY,
         args.surfdata) if args.land_mode == "multilayer" else None)
-    def _cover1d(a):
-        a = np.asarray(a)
-        return a[0] if a.ndim == 2 else a
-    if args.land_mask_file:
-        from legoesm.grids.topography import load_land_fraction
-        land_fraction = np.asarray(load_land_fraction(grid, args.land_mask_file)).ravel()
-    else:
-        land_fraction = (_cover1d(gsd.f_land) + _cover1d(gsd.f_lake)
-                         + _cover1d(gsd.f_glacier))
+    land_fraction = land_fraction_of(args, grid, gsd)
     # A cell is "land" if the surfdata assigns it ANY land cover (land_frac_min
     # default 0.0).  This is the surfdata's own land definition, not an arbitrary
     # majority-land cutoff; the actual ``land_fraction`` is emitted in every output
@@ -1102,6 +1126,9 @@ def run(args) -> int:
                 # column's label.
                 require_soil_dz=bool(getattr(
                     args, "calibrated_land_physics", False)))
+            _its_start = (restart_meta.get("metadata") or {}).get("lon_start", 0.0)
+            if _its_start != args.lon_start:                # as many columns, at other places
+                raise SystemExit(f"{args.restart_from}: of a grid that begins at {_its_start} degrees east, this run's at {args.lon_start}")
             # A restart round-trips only the prognostic fields, leaving the
             # optional structural ones (surface_water, snow/ice bands,
             # canopy_state) as None — but step_multilayer_land returns them as
@@ -1173,16 +1200,13 @@ def run(args) -> int:
     # Columns do not see each other, so ocean stays out: half of the columns, and of the forcing on the device,
     # at 2 degrees.  Tapes are blank there, and the restart file keeps the state this run started from.  The
     # last land column of a process, repeated, fills its shares.
-    n_devices = int(getattr(args, "n_devices", 1))
-    if n_devices < 1:
-        raise ValueError(f"--n-devices must be >= 1, got {n_devices}")
     rank, ranks = jax.process_index(), jax.process_count()
     n_all = int(land.sum())
     if n_all < ranks:
         raise SystemExit(f"{n_all} columns have more land than land_frac_min={args.land_frac_min}: fewer than processes ({ranks})")
     stepped = np.flatnonzero(land)[rank::ranks]
     n_land = stepped.size
-    ncol_step = -(-n_all // (ranks * n_devices)) * n_devices
+    ncol_step = share_of(n_all)
     stepped = np.append(stepped, np.full(ncol_step - n_land, stepped[-1]))
 
     def everyone(a, axis=0):
@@ -1526,7 +1550,7 @@ def run(args) -> int:
             hour_of_day = int(round((doy_float - doy_int) * 24.0)) % 24
             restart_name = f"restart_{year_final:04d}_d{doy_int:03d}h{hour_of_day:02d}.npz"
             restart_meta = {
-                "grid_type": args.grid_type, "resolution": args.resolution,
+                "grid_type": args.grid_type, "resolution": args.resolution, "lon_start": args.lon_start,
                 "surface_scheme": args.surface_scheme, "bulk_scheme": args.bulk,
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.
@@ -1539,7 +1563,7 @@ def run(args) -> int:
                 "year": year_start, "year_end": year_end, "dt": dt,
                 "n_steps": args.n_steps, "start_doy": args.start_doy,
                 "n_devices": n_devices,
-                "forcing": ("synthetic" if synthetic else "CRU-JRA"),
+                "forcing": ("synthetic" if synthetic else _weather),
                 "carbon_prognostic": _carbon_prognostic,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters, "leaf_allocation": config.carbon.leaf_allocation,
                 "burned_area": _burned_area_of_run, "harvest": _harvest_file,

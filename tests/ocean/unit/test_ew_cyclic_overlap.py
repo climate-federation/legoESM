@@ -313,7 +313,7 @@ def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
     s = s._replace(T=s.T.replace(data=s.T.data.at[:, -1].add(-1.0)))
     s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
     g = model.grid
-    geom = bbl_static_geometry(model.z_coord.h_partial, s.land_mask.data)
+    geom = bbl_static_geometry(model.z_coord.h_partial, s.land_mask.data, periodic=False)
     h = compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord)
     dy, dx = g.dy_u[:, 1:-1], g.dx_v[1:-1]
     utr, _ = bbl_transports(s.T.data, s.S.data, geom, dy, dx,

@@ -6382,6 +6382,15 @@ class LatLonCGridOceanModel:
                 "sponge_forcing_implicit=False to keep the explicit "
                 "stage-10c sponge placement.")
 
+        if (config.tracer_time_integrator == "rk3_ws" and config.implicit_vertical_mixing
+                and config.zdf_implicit_solver_evaluation == "nemo_literal"
+                and (config.surface_forcing_implicit or config.sponge_forcing_implicit)):
+            raise ValueError(
+                "surface_forcing_implicit / sponge_forcing_implicit put their tracer source on "
+                "the state before the vertical solve; with tracer_time_integrator='rk3_ws' and "
+                "zdf_implicit_solver_evaluation='nemo_literal' that solve starts from the "
+                "content of the stages and would drop it. Set them to False.")
+
         # Veros u_centered dzw slot for the implicit vertical-diffusion solves
         # lives INSIDE the backward-Euler tracer/friction solve (it picks the
         # gradient divisor there); with explicit vertical mixing there is no
@@ -11735,8 +11744,8 @@ class LatLonCGridOceanModel:
                             _h_ref, state.land_mask.data,
                             _gdept0, _e3u0, _e3v0)
                     elif _cfg_b.bbl_adv_option == 2:
-                        _bbl_geom = bbl_static_geometry(
-                            _h_ref, state.land_mask.data)
+                        _bbl_geom = bbl_static_geometry(    # a tank with walls
+                            _h_ref, state.land_mask.data, periodic=False)
                     _diffusive_geom = None
                     if _cfg_b.bbl_diffusive_option == 1:
                         _gdept0 = getattr(_zc, "nemo_gdept_0", None)
@@ -12236,6 +12245,11 @@ class LatLonCGridOceanModel:
             # the same water (NEMO linear-free-surface trasbc emp*sst term).
             _dT_twin = virtual_closure_temperature_twin(
                 freshwater, state_new.T.data[..., 0], dz_0, _cfg_b.rho_0, mask)
+            if _nemo_ws_tracer_content_rhs is not None:     # as in 8-real below
+                _content_T, _content_S = _nemo_ws_tracer_content_rhs
+                _nemo_ws_tracer_content_rhs = (
+                    _content_T.at[..., 0].add(dt * _dT_twin * dz_0),
+                    _content_S + _dS_fw * h_k_new)
             state_new = tracer_remainder.step(state_new, top_only(dt * _dT_twin), _dS_fw)
         elif _F_fw_rate_now is not None:
             # 8-real. Surface dilution of the volume closure (2026-09-05):
@@ -12249,10 +12263,24 @@ class LatLonCGridOceanModel:
             # NEMO sbc_rnf_div: river water enters every level down to
             # h_rnf (same depth map the virtual closure spreads over); the
             # remaining channels enter at the surface.  Static config gate.
+            # The rk3_ws stages with NEMO's continuity (sshwzv.F90) already
+            # keep all water, rivers too, in the top cell.
+            _kept_at_surface = _nemo_ws_tracer_content_rhs is not None and (
+                _cfg_b.wzv_call2_evaluation == "nemo_literal"
+                or self._nemo_ws_test_hooks.literal_stage_wzv)
+            if _kept_at_surface and not (
+                    _cfg_b.implicit_vertical_mixing
+                    and _cfg_b.zdf_implicit_solver_evaluation == "nemo_literal"):
+                raise ValueError(
+                    "rk3_ws with NEMO's continuity (wzv_call2_evaluation='nemo_literal') "
+                    "takes surface water only with implicit_vertical_mixing=True and "
+                    "zdf_implicit_solver_evaluation='nemo_literal': its stages keep the water "
+                    "in the top cell, any other solve would see its dilution a second time.")
             _F_entry, _entry_heat = real_freshwater_entry(
                 freshwater, _F_fw_rate_now, h_k_new, mask, _cfg_b.rho_0,
                 state_new.T.data,
-                runoff_spread_m=resolve_runoff_spread_arg(_cfg_b),
+                runoff_spread_m=(
+                    None if _kept_at_surface else resolve_runoff_spread_arg(_cfg_b)),
                 runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness,
                 # the rk3_ws stages deposit rnf_tsc themselves
                 river_heat=(
@@ -12261,6 +12289,15 @@ class LatLonCGridOceanModel:
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 _F_fw_rate_now, state_new.S.data, state_new.T.data,
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)
+            if _nemo_ws_tracer_content_rhs is not None:
+                # NEMO's literal vertical solve starts from the content of the
+                # stages, not from state_new: give it the water's heat too, and
+                # its place in the column where the stages did not keep it.
+                _content_T, _content_S = _nemo_ws_tracer_content_rhs
+                _nemo_ws_tracer_content_rhs = (
+                    (_content_T + dt * _entry_heat, _content_S) if _kept_at_surface
+                    else (_content_T + dt * _dT_dil * h_k_new,
+                          _content_S + dt * _dS_dil * h_k_new))
             state_new = tracer_remainder.step(state_new, dt * _dT_dil, dt * _dS_dil)
 
         if _fw_before is not None:

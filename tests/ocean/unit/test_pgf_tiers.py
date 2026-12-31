@@ -702,10 +702,12 @@ class TestTier4:
     # flux next to the vector-invariant terms, a source of kinetic energy): from
     # 9.74, 9.64 and 2.79 m/s.  With the four-point rotation of the shear the flat
     # floor gives 1.3012 m/s, the value of that change alone (1.3007).
+    # And when the tvd limiter got the right sign for flow to the west and south:
+    # -0.07 % and -0.06 %, the flat floor within the tolerance.
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 3.328673,
-        "smc03": 3.339723,
+        "adcroft": 3.326214,
+        "smc03": 3.337580,
     }
     FLAT_BOTTOM_REGRESSION_MS = 1.874932951570
 

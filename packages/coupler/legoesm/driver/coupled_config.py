@@ -94,6 +94,12 @@ class CoupledConfig(NamedTuple):
     # Vertical part of Redi mixing of that ocean in the implicit vertical solve; False =
     # explicit, as before #3468 (unstable in thin top layers).
     tripole_gm_implicit_k33: bool = True
+    # The same for the MPAS ocean; False = before #3487.
+    mpas_gm_implicit_k33: bool = True
+    # True: the MPAS ocean removes the global mean of the water it receives, as forced
+    # ocean runs do.  Here that water left the atmosphere, land, lakes and ice, so
+    # removing it makes or destroys water (#3438).  Runs before #3438 had it on.
+    mpas_normalize_freshwater: bool = False
     # Land
     land_mode: str = "slab"
     land_config: LandConfig | MultiLayerLandConfig = LandConfig()

@@ -562,7 +562,7 @@ class Experiment:
         set_policy(PrecisionPolicy.fp64())
         self.cfg, lmip = cfg, load_config(cfg['lmip_config'])
         self.args = args_from_config(lmip, argparse.Namespace(output_dir='', restart_from=''))
-        grid = make_grid(self.args.grid_type, self.args.resolution)
+        grid = make_grid(self.args.grid_type, self.args.resolution, self.args.lon_start)
         self.lat, self.lon = grid_latlon_rad(grid)
         self.n = len(self.lat)
         self.model, _, self.gsd, glacier, roots = build_land_model(self.args, grid)

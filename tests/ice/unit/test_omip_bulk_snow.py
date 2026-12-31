@@ -226,15 +226,18 @@ def test_surface_energy_closes_with_snow_and_meltout(monkeypatch, q_surface):
     available = q_surface + conduction - storage
     snow_latent = cfg.snow.rho_snow * hs * cfg.L_f
     ice_latent = cfg.rho_ice * h * cfg.L_f
+    # Heat conducted DOWN from the warm skin melts a little ice at the base; the snow of the
+    # area that goes melts in the ocean, which pays (+ = ocean loses, #3503).
+    shed = cfg.snow.rho_snow * out["h_snow"] * (conc - out["conc"]) * cfg.L_f / dt
     if q_surface < 0:
         assert float(new_T[0]) < T
         melt = jnp.zeros(1)
-        np.testing.assert_allclose(out["ocean_heat_extraction"], 0, atol=1e-12)
+        np.testing.assert_allclose(out["ocean_heat_extraction"], shed, rtol=1e-9)
     elif q_surface < 1000:
-        # Only snow melted, so no retreat/dilution; direct storage decrease.
+        # No new ice, so no dilution: the snow depth falls by surface melt only.
         assert 0 < float(out["h_snow"][0]) < hs
         melt = cfg.snow.rho_snow * (hs - out["h_snow"]) * cfg.L_f / dt
-        np.testing.assert_allclose(out["ocean_heat_extraction"], 0, atol=1e-12)
+        np.testing.assert_allclose(out["ocean_heat_extraction"], shed, rtol=1e-9)
     else:
         assert float(out["h_snow"][0]) == 0 and float(out["h"][0]) == 0
         # Surplus arrives in ocean as NEGATIVE extraction, on input ice area.

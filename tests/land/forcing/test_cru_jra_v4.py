@@ -202,6 +202,21 @@ def test_conservative_regrid_keeps_land_integral_and_covers_coast():
     assert np.asarray(w.src_indices).shape[1] == 20 * 20          # no float32 slivers
 
 
+def test_a_grid_that_begins_on_the_cells_of_the_forcing_takes_each_as_it_is():
+    """``grid.lon_start``: half a cell of the forcing further west every column would mix two of them."""
+    from legoesm.grids.latlon import create_latlon_grid
+    f = cru_jra.synthetic_land_forcing(2000, n_time=2)
+    lat, lon = np.arange(-85.0, 90.0, 10.0), np.arange(-175.0, 180.0, 10.0)            # from the date line on, as CRU-JRA
+    rain = np.random.default_rng(1).uniform(0, 1e-4, (2, lat.size, lon.size))
+    f = f._replace(lat=lat, lon=lon, prectmms=rain, tbot=np.full(rain.shape, 280.0))
+    g = create_latlon_grid(18)
+    columns = lambda start: (np.asarray(g.lat2d).ravel(), np.asarray(g.lon2d).ravel() + np.float32(np.deg2rad(start)))
+    own, between = (cru_jra._regrid_series(rain, cru_jra.build_forcing_weights(f, *columns(s), conservative=True)) for s in (5.0, 0.0))
+    of_cells = np.roll(rain, 18, axis=2)                                                 # from 5 degrees east on
+    np.testing.assert_allclose(own, of_cells.reshape(2, -1), rtol=1e-10)
+    np.testing.assert_allclose(between, 0.5 * (of_cells + np.roll(of_cells, 1, axis=2)).reshape(2, -1), rtol=1e-10)
+
+
 def test_regrid_series_keeps_a_one_slice_tail_chunk():
     f = cru_jra.synthetic_land_forcing(2000, n_time=1)
     lat, lon = np.radians([0.0, 30.0]), np.radians([10.0, 200.0])

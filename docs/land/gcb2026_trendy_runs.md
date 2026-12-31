@@ -15,12 +15,16 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
 | S6 | 1700 | year from 1901 on | year | year |
 
 - **Climate** before 1901 is that of 1901-1920, in step with the calendar (1701 has the weather of 1901).
+  The weather data have no land south of 60 S, where nothing grows either: spin-up and runs leave Antarctica
+  out (`land_lat_min: -60`), 23 % of the columns with land. It is blank in the output, as ocean; a restart file
+  keeps the state it had at the start.
 - **Up to 1920 S1 equals S2, S5 equals S3 and S6 equals S4.** The first of each pair starts in 1921
   from the state of the second; its earlier years are the other run's.
 - **Burned area** is an observed input, so it follows the calendar in every run but S0. The fires of a
   run still depend on its own fuel.
-- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`). In the
-  present data (LUH3) the cover ends in 2024 and the harvest in 2023; the last year is repeated.
+- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`),
+  from the budget's own data, LUH2-GCB2026 v1.1 (<https://zenodo.org/records/21307170>): states of 850-2026,
+  transitions of 850-2025, so every year of the runs has its own.
 
 ## What the budget asks
 From the Global Carbon Budget 2026 (doi:10.5194/essd-2026-895, supplement S.2.3, S.4.1 and S.4.2):
@@ -46,7 +50,8 @@ python scripts/run/trendy_runs.py start --root $ROOT --state <spinup>/restart_19
 ROOT=... RUNS="S0 S2 S3 S4" YEARS=10 sbatch scripts/cluster/gcb2026/trendy_runs.sbatch
 ```
 `start` keeps the configuration of the spin-up (`config.yaml` beside its last state) as
-`$ROOT/spinup.yaml`; every piece is built from it, and a piece is refused if the fitted parameter file
+`$ROOT/spinup.yaml`; every piece is built from it (a spin-up without `land_lat_min` needs it added in a copy given
+to `start --config`), and a piece is refused if the fitted parameter file
 is no longer the one the state was made with. One job continues each of its runs by `YEARS` model years
 from the last state in its folder; chain the next job with `--dependency=afterok`. A job that is killed
 loses the year under way only. Put S1, S5 and S6 in `RUNS` once S2, S3 and S4 have reached 1921; if one

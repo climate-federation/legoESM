@@ -67,6 +67,7 @@ from legoesm.land.soil_hydraulics import (
     psi_from_theta,
     theta_from_psi,
 )
+from legoesm.land.soil_texture import wilting_field_capacity_of
 from legoesm.land.soil_thermal import (
     add_moved_water_heat,
     liquid_water_content,
@@ -280,7 +281,6 @@ def plant_water_limits(land_params, config):
 
     Per column, or per column and layer with ``config.plant_water_limits = "suction"``."""
     if config.plant_water_limits == "suction":
-        from legoesm.land.soil_texture import wilting_field_capacity_of
         return wilting_field_capacity_of(config.hydraulics)
     if config.plant_water_limits != "volumetric":
         raise ValueError(f"Unknown plant_water_limits {config.plant_water_limits!r}; "

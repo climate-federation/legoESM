@@ -659,7 +659,7 @@ def test_top_level_triads_not_implemented_yet(mesh, z_coord):
     msg = str(exc_info.value)
     assert "triad" in msg.lower()
     assert "gm_redi_mpas_plan.md" in msg
-    with pytest.raises(NotImplementedError, match="implicit_K33"):      # not silently ignored
+    with pytest.raises(ValueError, match="lost or applied twice"):      # not silently dropped
         gm_redi_tracer_tendency_mpas(
             T, S, eta, H_bathy, mesh, z_coord,
             cfg._replace(slope_scheme="centered", implicit_K33=True), eos="linear",
@@ -733,6 +733,115 @@ def test_dycore_hook_runs_one_step_with_gm_redi():
         f"GM/Redi hook had no effect on T (rms delta = {rms_delta:.3e}); "
         "is the dycore hook actually wired in?"
     )
+
+
+def _sloping_ocean(mesh, z_coord, partial):
+    """Rest state whose T and S slope horizontally, on a full or a partial bottom."""
+    from legoesm.ocean.init_mpas import rest_state_mpas_ocean
+    state = rest_state_mpas_ocean(
+        mesh, z_coord, T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
+        H_max=z_coord.H_max, land_lat_threshold=85.0)
+    signal = jnp.cos(mesh.latCell) + 0.3 * jnp.sin(2.0 * mesh.lonCell)
+    if partial:
+        H = z_coord.H_max * (0.75 + 0.15 * signal)
+        z_coord = create_partial_cell_coordinate(z_coord, H * state.land_mask.data)
+        state = state._replace(H_bathy=state.H_bathy.replace(data=H * state.land_mask.data))
+    depth = -_z_centers(z_coord)[None, :]
+    wet = jnp.broadcast_to(state.land_mask.data[:, None], state.T.data.shape)
+    if partial:
+        wet = wet * z_coord.is_active
+    T = 20.0 - 0.002 * depth + 50.0 * signal[:, None]       # slopes of 0.004 on this coarse mesh
+    S = 34.0 + 0.002 * depth + 0.3 * signal[:, None]
+    return state._replace(T=state.T.replace(data=T * wet), S=state.S.replace(data=S * wet)), z_coord, wet
+
+
+@pytest.mark.parametrize("bottom, ratio", [
+    ("full", None), ("partial", None), ("partial", (1.0, 1.0, 2.0, 4.0, 8.0))])
+def test_implicit_k33_in_the_step_is_the_same_flux(mesh, z_coord, bottom, ratio):
+    """For a short step the solve adds what the explicit flux adds, for T and S, also with
+    longer tracer steps in the deep levels; heat and salt stay."""
+    from legoesm.ocean.eos import LinearEOSConfig
+    from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
+    state, coord, wet = _sloping_ocean(mesh, z_coord, bottom == "partial")
+    linear = LinearEOSConfig(beta_S=0.0)
+    dt, gm = 20.0, GMRediConfig(kappa_GM=1e4, kappa_Redi=1e4, S_max=1e-2, slope_scheme="centered")
+
+    def step(gm):
+        model = MPASOceanModel(mesh=mesh, z_coord=coord, config=MPASOceanConfig(
+            eos="linear", eos_linear=linear, n_barotropic_substeps=8, gm_redi=gm,
+            tracer_dt_level_ratio=ratio,
+            frictional_heating=False))      # else mixing pays for the water it lifts with heat
+        return model.step(state if ratio is None else model.seed_accel_sink(state), dt)
+    off, on = step(gm), step(gm._replace(implicit_K33=True))
+    args = (state.T.data, state.S.data, state.eta.data, state.H_bathy.data, mesh, coord)
+    kw = dict(eos="linear", eos_linear=linear, mask=state.land_mask.data, min_water_column_m=_MIN_WATER_COLUMN_M)
+    full = gm_redi_tracer_tendency_mpas(*args, gm, **kw)
+    rest = gm_redi_tracer_tendency_mpas(*args, gm._replace(implicit_K33=True), return_K33=True, **kw)
+    w = mesh.areaCell[:, None] * wet * compute_layer_thickness(
+        on.eta.data, state.H_bathy.data, coord, min_water_column_m=_MIN_WATER_COLUMN_M)
+    r = 1.0 if ratio is None else jnp.asarray(ratio)
+    for name, a, b, sink in (("T", full[0], rest[0], "accel_heat"), ("S", full[1], rest[1], "accel_salt")):
+        term = dt * r * (a - b) * wet                      # what the explicit form adds
+        x, y = getattr(off, name).data * wet, getattr(on, name).data * wet
+        top = float(jnp.abs(term).max())
+        assert top > 1e-5
+        # the runs share everything but where the term is applied
+        assert float(jnp.abs((y - x)).max()) < 0.02 * top, name
+        moved = float((w * jnp.abs(term)).sum())
+        made = float((w * (y - x)).sum())
+        if ratio is not None:                              # the account of the longer steps
+            made -= float((mesh.areaCell * (getattr(on, sink).data - getattr(off, sink).data)).sum())
+        content = float((w * x).sum())
+        assert moved > 1e-8 * content                      # far above the round-off below
+        assert abs(made) < 1e-13 * content, name
+
+
+def _thin_layers(mesh):
+    """Metre-thin layers, sloping isopycnals set by T alone, S with a zigzag in the vertical
+    and none in the horizontal."""
+    from legoesm.ocean.eos import LinearEOSConfig
+    coord = create_ocean_z_star(n_levels=8, H_max=8.0, dz_surface=1.0, dz_deep=1.0)
+    depth = -_z_centers(coord)[None, :]
+    T = 20.0 - 0.005 * depth + 100.0 * jnp.sin(mesh.latCell)[:, None]
+    S = jnp.broadcast_to(35.0 + 0.5 * (-1.0) ** jnp.arange(8), T.shape)
+    H = jnp.full((mesh.nCells,), 8.0)
+    gm = GMRediConfig(kappa_GM=0.0, kappa_Redi=600.0, S_max=5e-3, slope_scheme="centered")
+    kw = dict(eos="linear", eos_linear=LinearEOSConfig(beta_S=0.0),
+              min_water_column_m=_MIN_WATER_COLUMN_M)
+    h = compute_layer_thickness(jnp.zeros_like(H), H, coord, min_water_column_m=_MIN_WATER_COLUMN_M)
+    return coord, T, S, H, h, gm, kw
+
+
+def test_vertical_part_makes_no_new_extremes_above_the_explicit_limit(mesh):
+    """At kappa S^2 dt / dz^2 = 2 (explicit limit 1/2) the solve keeps S between the values
+    of its column, the explicit flux does not."""
+    from legoesm.ocean.physics.vertical_mixing import build_dz_half, implicit_vertical_diffusion_ocean
+    coord, T, S, H, h, gm, kw = _thin_layers(mesh)
+    run = lambda gm, **k: gm_redi_tracer_tendency_mpas(  # noqa: E731
+        T, S, jnp.zeros_like(H), H, mesh, coord, gm, **kw, **k)
+    _, dS, K33 = run(gm._replace(implicit_K33=True), return_K33=True)
+    dt = 2.0 / float((K33 / (h[:, 1:] * build_dz_half(h))).max())
+    new = implicit_vertical_diffusion_ocean(S, K33, h, build_dz_half(h), dt)
+    explicit = S + dt * (run(gm)[1] - dS)                  # the same term, explicit
+    assert float(new.max()) <= 35.5 + 1e-12 and float(new.min()) >= 34.5 - 1e-12
+    assert float(jnp.abs(new - S).max()) > 0.1
+    assert float(explicit.max()) > 36.0 and float(explicit.min()) < 34.0
+
+
+def test_gradient_through_the_implicit_vertical_part(mesh):
+    from jax.test_util import check_grads
+    from legoesm.ocean.physics.vertical_mixing import build_dz_half, implicit_vertical_diffusion_ocean
+    coord, T, S, H, h, gm, kw = _thin_layers(mesh)
+    pattern = 0.01 * jnp.cos(2.0 * mesh.lonCell)[:, None] * jnp.linspace(1.0, 0.2, 8)
+
+    def loss(a):
+        _, dS, K33 = gm_redi_tracer_tendency_mpas(
+            T + a * pattern, S, jnp.zeros_like(H), H, mesh, coord,
+            gm._replace(implicit_K33=True), return_K33=True, **kw)
+        new = implicit_vertical_diffusion_ocean(S + 150.0 * dS, K33, h, build_dz_half(h), 150.0)
+        return jnp.sum((new - 35.0) ** 2)
+    assert abs(float(jax.grad(loss)(0.3))) > 1e-6
+    check_grads(loss, (0.3,), order=1, modes=["fwd", "rev"], atol=1e-6, rtol=1e-4)
 
 
 def test_dycore_hook_default_none_unchanged():

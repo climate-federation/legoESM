@@ -45,6 +45,7 @@ MPAS = {
     "K_h": dict(K_h=1.0e5),
     "K_bih": dict(K_bih=1.0e16),
     "GM/Redi": dict(gm_redi=GMRediConfig(slope_scheme="centered")),
+    "GM/Redi implicit K33": dict(gm_redi=GMRediConfig(slope_scheme="centered", implicit_K33=True)),
 }
 
 
@@ -174,6 +175,26 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         a, b = (np.asarray(getattr(s, x).data) for s in (s1, other))
         w = case.wet if x == "eta" else case.active
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
+
+
+def test_single_precision_keeps_the_heat_of_the_implicit_redi_part():
+    """20 steps on MPAS in fp32: 2e-14 of the heat; 9e-11 when the solve drops ``T_lo``."""
+    set_policy(PrecisionPolicy.fp32())
+    model, state, z, area, cfg = _mpas(MPAS["GM/Redi implicit K33"])
+    wet = np.asarray(state.land_mask.data) > 0.5
+    T = np.linspace(12.0, 2.0, 6) + np.random.default_rng(0).uniform(-2.0, 2.0, (wet.size, 1))
+    s = s0 = state._replace(T=state.T.replace(
+        data=jnp.asarray(np.where(wet[:, None], T, 0.0), state.T.data.dtype)))
+
+    def heat(s):
+        eta, H, T, T_lo = (np.asarray(q.data, float) for q in (s.eta, s.H_bathy, s.T, s.T_lo))
+        h = compute_layer_thickness(eta, H, z, min_water_column_m=cfg.min_water_column_m)
+        return float(np.sum(np.asarray(area * wet, float)[:, None] * np.asarray(h) * (T + T_lo)))
+    step = jax.jit(model(z).step, static_argnums=1)
+    for _ in range(20):
+        s = step(s, DT)
+    assert s.T.data.dtype == jnp.float32 and float(jnp.abs(s.T.data - s0.T.data).max()) > 1e-3
+    assert abs(heat(s) - heat(s0)) < 1e-12 * heat(s0)
 
 
 @pytest.mark.parametrize("floor, slot", [(False, False), (True, False), (True, True)],

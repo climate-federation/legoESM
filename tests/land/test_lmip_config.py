@@ -29,6 +29,24 @@ def test_minimal_config_validates():
     assert cfg.land_frac_min == 0.0                        # default: any surfdata land (no arbitrary cutoff)
 
 
+def test_the_first_longitude_lies_in_the_first_cell_of_a_latlon_grid():
+    assert validate_config(_minimal()).grid["lon_start"] == 0.0                    # default applied
+    size = _minimal()["grid"]
+    half = {**size, "resolution": 360, "lon_start": 0.25}
+    assert validate_config({**_minimal(), "grid": half}).grid["lon_start"] == 0.25
+    for bad in ({**half, "lon_start": 0.5}, {**half, "lon_start": -0.25}, {**half, "lon_start": float("nan")}, {**half, "type": "gaussian"}):
+        with pytest.raises(ValueError, match="lon_start"):
+            validate_config({**_minimal(), "grid": bad})
+
+
+def test_land_south_of_a_latitude_can_be_left_out():
+    assert validate_config(_minimal()).land_lat_min == -90.0                       # default applied: no land is left out
+    assert validate_config({**_minimal(), "land_lat_min": -60}).land_lat_min == -60.0
+    for bad in (-90.5, 90.0, float("nan")):
+        with pytest.raises(ValueError, match="land_lat_min must be a latitude"):
+            validate_config({**_minimal(), "land_lat_min": bad})
+
+
 def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
     assert validate_config(_minimal()).physics["snow_scheme"] == "single"          # default applied
     layered = _minimal()
@@ -559,6 +577,15 @@ def test_cache_dir_only_for_crujra_v4():
     bad["forcing"]["cache_dir"] = "/scratch/cache"
     with pytest.raises(ValueError, match="cache_dir"):
         validate_config(bad)
+
+
+def test_prepared_columns_need_their_folder_and_no_cache():
+    forcing = {"source": "prepared_columns", "data_dir": "/ready", "year_start": 2026, "year_end": 2027}
+    assert validate_config({**_minimal(), "forcing": dict(forcing)}).forcing["source"] == "prepared_columns"
+    with pytest.raises(ValueError, match="data_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "data_dir": ""}})
+    with pytest.raises(ValueError, match="cache_dir"):
+        validate_config({**_minimal(), "forcing": {**forcing, "cache_dir": "/scratch/cache"}})
 
 
 def test_committed_trendy_spinup_config_validates():

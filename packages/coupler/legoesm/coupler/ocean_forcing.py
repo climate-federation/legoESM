@@ -418,7 +418,8 @@ def omip_sea_ice_surface_forcing(
         thermodynamic slab (``dynamics="none"``) accepts ``None``.
     ocean_mask : array or None
         1 = ocean, 0 = land; ``None`` = all ocean (the flat-bottom / aquaplanet
-        legacy behaviour).  Threaded to :func:`blend_ice_ocean_forcing`, which
+        legacy behaviour).  Threaded to the ice step, which grows no ice on land
+        and moves none across the coast, and to :func:`blend_ice_ocean_forcing`, which
         zeroes the ice concentration and every ice->ocean channel on land
         cells.  Callers whose domain has land (the JRA55 latlon-bathy /
         tripole lanes in ``run_omip.py``) MUST pass their land mask, or
@@ -440,7 +441,7 @@ def omip_sea_ice_surface_forcing(
 
     new_ice, ice_resp = step_sea_ice(
         ice_state, atm, ocean_sst_K, u_o, v_o, ice_config, U_min, dt, grid,
-        ocean_freezing_temperature_K=ocean_freezing_temperature_K,
+        ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
     )
 
     # Post-step ice concentration sets the open-ocean fraction (the ONE

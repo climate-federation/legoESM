@@ -354,8 +354,13 @@ def step_sea_ice(
     ocean_dz_top_m=None,
     ocean_freezing_temperature_K=None,
     rn_amax_2d=None,
+    ocean_mask=None,
 ):
     """Step the sea ice model forward by dt seconds.
+
+    ``ocean_mask``: sea part of each cell (0 = land), SST shape.  No ice crosses
+    the coast, and a dry cell keeps the ice it had and exchanges nothing with an
+    ocean.  None (a grid without land): every cell is sea.
 
     ``q_open_top`` [W/m2 per OPEN-water area, + into ocean] and
     ``ocean_dz_top_m`` [m] feed ``SeaIceConfig.lead_freeze_source ==
@@ -397,6 +402,15 @@ def step_sea_ice(
     new_state : SeaIceState or DynamicSeaIceState
     response : TileResponse
     """
+    wet = None
+    if ocean_mask is not None:
+        if config.thermo_scheme != "zero_layer":
+            raise ValueError("ocean_mask is implemented for thermo_scheme='zero_layer' only, "
+                             f"got {config.thermo_scheme!r}")
+        wet = jnp.asarray(ocean_mask)
+        if wet.shape != jnp.shape(ocean_sst):
+            raise ValueError("ocean_mask must have the ocean SST shape")
+        wet = wet.astype(state.h_ice.data.dtype)
     if ocean_freezing_temperature_K is not None:
         # Refused rather than silently ignored on the layered branch: the
         # override lands on config.T_freeze_ocean, which the zero-layer
@@ -611,8 +625,8 @@ def step_sea_ice(
         # Original slab path — fully backward compatible
         if isinstance(state, DynamicSeaIceState):
             state = dynamic_to_slab(state)
-        return _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
-                          config, U_min, dt)
+        out = _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
+                         config, U_min, dt)
     elif uses_new_physics(config):
         # Extended physics path: snow / brine / ridging / ponds /
         # delta-Eddington / Lipscomb 2001 remap.  Requires
@@ -635,11 +649,11 @@ def step_sea_ice(
         # categories (grid-aware) so a stale state cannot silently run a
         # multi-category config (skipping ITD remap / ridging) or vice versa.
         _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
-        return _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
-                                config, U_min, dt, grid,
-                                q_open_top=q_open_top,
-                                ocean_dz_top_m=ocean_dz_top_m,
-                                rn_amax_2d=rn_amax_2d)
+        out = _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
+                               config, U_min, dt, grid,
+                               q_open_top=q_open_top,
+                               ocean_dz_top_m=ocean_dz_top_m,
+                               rn_amax_2d=rn_amax_2d, wet=wet)
     else:
         if config.lead_freeze_source != "ice_skin":
             raise ValueError(
@@ -652,8 +666,21 @@ def step_sea_ice(
         # grid.
         if isinstance(state, DynamicSeaIceState):
             _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
-        return _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
-                             config, U_min, dt, grid)
+        out = _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
+                            config, U_min, dt, grid, wet=wet)
+    return out if wet is None else _leave_dry_cells(state, *out, wet)
+
+
+def _leave_dry_cells(old, new, response, wet):
+    """``(new, response)`` with the ice of the dry cells as it was and no exchange there."""
+    def keep(a, b):
+        sea = wet.reshape(wet.shape + (1,) * (b.data.ndim - wet.ndim)) > 0
+        return b.replace(data=jnp.where(sea, b.data, a.data))
+
+    names = ("freshwater_flux", "ocean_heat_extraction", "salt_flux", "ocean_stress_x",
+             "ocean_stress_y", "surface_mass_flux", "lhflx_exchange")
+    return (type(new)(*(b if b is None else keep(a, b) for a, b in zip(old, new))),
+            response._replace(**{n: jnp.where(wet > 0, getattr(response, n), 0.0) for n in names}))
 
 
 def _si3_step_with_trace(state: SI3ColumnState,
@@ -1596,14 +1623,15 @@ def _step_slab(
     #      = F_ocean minus the latent of any UNREALIZED basal melt: when the
     #      over-ablation cap fires the ocean cannot melt ice that is gone, so the
     #      unrealized latent stays in the ocean and is not extracted (#28).
-    #   2) lead-freeze latent heat ``L_f*rho_ice`` per m^3 of new lead ice;
-    #      ``vlead_freeze`` is per-cell so this also charges partial-cover cells
-    #      that the old ``~ice_mask`` gate silently skipped.
+    #   2) lead freezing GIVES the ocean ``L_f*rho_ice`` per m^3 of new ice
+    #      (negative extraction): the new ice holds -L_f per kg and the open
+    #      water already pays its heat loss to the air (#3504).
+    #      ``vlead_freeze`` is per-cell, so partial-cover cells count too.
     # Basal-growth latent heat is released UPWARD through the ice (conduction),
     # not drawn from the ocean, so it is intentionally absent.  Audit F8.
     ocean_heat_extraction = (
         diag["ocean_heat_basal_per_ice_area"] * conc
-        + config.rho_ice * config.L_f * diag["vlead_freeze"]
+        - config.rho_ice * config.L_f * diag["vlead_freeze"]
         # Surplus surface-melt heat WARMS the ocean (energy closure, finding
         # #6): negative contribution to extraction (+sign = ocean loses heat).
         - diag["surface_melt_ocean_gain_per_ice_area"] * conc
@@ -1683,6 +1711,7 @@ def _step_dynamic(
     U_min: float,
     dt: float,
     grid=None,
+    wet=None,
 ):
     """Dynamic sea ice step: dynamics → transport → thermodynamics → ITD remap.
 
@@ -1785,7 +1814,7 @@ def _step_dynamic(
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
             T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
 
     # Snapshot of aggregated ice thickness AFTER transport but BEFORE
@@ -2437,8 +2466,8 @@ def _ocean_exchange_from_diag(diag, conc_in, config):
     already per-grid-cell (weighted by the ice fraction / lead area inside the
     kernel); ``ocean_heat_basal_per_ice_area`` is per-ice-area so it is weighted
     here by the INPUT ice fraction ``conc_in`` (the area over which the ocean
-    lost turbulent heat during the step).  Lead-freeze latent heat is drawn from
-    the ocean; basal-growth latent heat is released upward by conduction (absent).
+    lost turbulent heat during the step).  Lead freezing gives its latent heat to
+    the ocean (#3504); that of basal growth goes up by conduction (absent).
 
     With the volume-based V=h*A thermo-state update (#28) ``_thermo_single`` now
     folds the lead-freeze volume into ``h`` and uses ONE set of capped process
@@ -2454,7 +2483,7 @@ def _ocean_exchange_from_diag(diag, conc_in, config):
         # Surplus surface-melt heat WARMS the ocean (energy closure, finding
         # #6): negative contribution (+sign = ocean loses heat to the ice).
         - diag["surface_melt_ocean_gain_per_ice_area"] * conc_in
-        + rho * Lf * diag["vlead_freeze"]
+        - rho * Lf * diag["vlead_freeze"]
     )
     # Realized ice->atmosphere sublimation mass, PER-GRID-CELL: the capped
     # per-ice-area mass weighted by the INPUT ice fraction so it survives
@@ -2663,7 +2692,7 @@ def _build_response(
         )
         dh_dt_freeze_open = jnp.where(~ice_mask_init, h / dt, 0.0)
         open_freeze_flux = config.rho_ice * config.L_f * dh_dt_freeze_open
-        ocean_heat_extraction = (F_ocean + open_freeze_flux) * exch_conc
+        ocean_heat_extraction = (F_ocean - open_freeze_flux) * exch_conc
     else:
         ocean_heat_extraction = jnp.zeros_like(h)
 
@@ -3095,8 +3124,7 @@ def _thermo_v2(
         #   zqfr = rho0*rcp*e3t_m*(t_bo - sst)      energy to reach freezing
         #   qlead = MIN(0, zqld - zqfr)             -> ice_thd_do new ice
         # The ocean cools at most to Tf: the coupler hands it zqld, and the
-        # lead term of ocean_heat_extraction RETURNS -qlead (see the sign
-        # switch at the composition).  A supercooled cell (zqfr > 0) freezes
+        # lead term of ocean_heat_extraction RETURNS -qlead.  A supercooled cell (zqfr > 0) freezes
         # back toward Tf even at A = 1 (frazil).  Only the NON-solar
         # open-water flux enters zqld here: SW over leads reaches the ocean
         # through the coupler's SW channel and NEMO's frq_m surface share is
@@ -3545,37 +3573,31 @@ def _thermo_v2(
     # Ocean heat extraction [W/m², PER-GRID-CELL-AREA].
     #   * Turbulent basal heat (``F_ocean``) is per-cat-area
     #     → multiply by ``conc``.
-    #   * Open-water lead freeze (``delta_V_lead_freeze`` already
-    #     per-cell) releases latent heat L_f back to / removes from
-    #     the ocean — sign convention: positive = ocean LOSES energy
-    #     to the ice tile.  The lead-freeze contribution removes L_f
-    #     per kg of ice formed from the ocean.
-    #   * Melt-pond REFREEZE re-forms ice and must RELEASE its latent heat of
-    #     fusion, otherwise the melt->pond->refreeze cycle destroys energy: the
-    #     surface melt that filled the pond already CREDITED the ocean via
-    #     ``surface_melt_ocean_gain`` (ocean gained L_f), so refreezing that
-    #     water must DEBIT the same L_f back (positive extraction) to close the
-    #     cycle (audit HIGH: pond refreeze deleted latent every diurnal cycle).
-    #     ``refreeze_ice_m`` is per-ice-area; weight by ``conc_new`` so the heat
-    #     frame MATCHES the volume/salt budget (``delta_V_fresh_refreeze =
-    #     refreeze_ice_m * conc_new`` above) — using the pre-step ``conc`` would
-    #     over/under-charge the latent when the ice area changed this step
-    #     (codex).
-    #     ponytail: the physically-exact sink is the atmosphere (refreeze is
-    #     driven by cold air); routing to the ocean mirrors the melt-surplus
-    #     channel and closes the energy budget without a skin re-solve — upgrade
-    #     to an atmospheric credit if/when the 0-layer skin gains an enthalpy
-    #     channel.
-    # Lead-freeze latent sign: "ice_skin" DEBITS the ocean (legacy; correct
-    # only where the ocean does not separately receive the open-water flux);
-    # "nemo_qlead" RETURNS it (-qlead/dt), so the coupler's (1-A)*q_open
-    # cooling nets to at most the freezing deficit (NEMO icesbc.F90:398).
-    _lead_latent_sign = -1.0 if config.lead_freeze_source == "nemo_qlead" else 1.0
+    #   * Open-water lead freeze (``delta_V_lead_freeze`` already per-cell)
+    #     GIVES the ocean L_f per kg of new ice — sign convention: positive =
+    #     ocean LOSES energy to the ice tile, so the term is negative.  The
+    #     ice holds -L_f per kg and the ocean gets the open water's heat loss
+    #     from the coupler, so ocean + ice change by that loss alone, for
+    #     either ``lead_freeze_source`` (#3504; NEMO icesbc.F90:398).
+    #   * Pond water that refreezes and sea water that freezes in the flooded
+    #     snow (``-fw_from_flooding_per_cell``) GIVE the ocean L_f per kg, like
+    #     lead ice (negative; #3502): the melt that filled the pond was paid by
+    #     the air, and the snow of the snow ice keeps its -L_f per kg.  Both
+    #     per cell with ``conc_new``, the frame of the volume/salt budget.
+    #     ponytail: the exact sink is the ice (NEMO icethd_dh.F90:445-477 keeps
+    #     the heat in warmer, brinier snow ice) or the air above; this ice has
+    #     one fixed -L_f per kg, so the ocean holds the heat and gives it back
+    #     at the ice base through ``F_ocean``.
     ocean_heat_extraction = (
         F_ocean * conc * ocean_heat_scale
-        + _lead_latent_sign * delta_V_lead_freeze * config.rho_ice * config.L_f / dt
-        + refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
+        - delta_V_lead_freeze * config.rho_ice * config.L_f / dt
+        - refreeze_ice_m * config.rho_ice * config.L_f / dt * conc_new
+        + fw_from_flooding_per_cell * config.L_f
         + snow_off_fw_per_cell * config.L_f
+        # Snow (and the last trace of ice) on area without ice melts in the
+        # ocean, which pays (+ve extraction; NEMO icethd_dh.F90:426-433, #3503).
+        # The shed pond is water (its lid, too: freezing it gave no heat).
+        + (shed_snow_kg + orphan_ice_kg) * config.L_f / dt
         # Surplus surface-melt heat from a melt-out step warms the ocean
         # (ocean GAINS -> NEGATIVE extraction); previously this energy was
         # dropped on the floor (finding #6).
@@ -3640,6 +3662,7 @@ def _step_dynamic_v2(
     q_open_top=None,
     ocean_dz_top_m=None,
     rn_amax_2d=None,
+    wet=None,
 ) -> tuple[DynamicSeaIceState, TileResponse]:
     """Extended dynamic sea-ice step with Tier-1 + Tier-2 physics.
 
@@ -3793,13 +3816,13 @@ def _step_dynamic_v2(
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
             T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         # Snow volume (h_snow is already a per-ice-area thickness): the h-slot
         # conserves h_snow*conc0 = V_snow.
         h_snow, _, _ = advect_ice_tracers(
             h_snow, conc0, T_ice, u_ice, v_ice, grid, dt,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         # Salinity is an intensive ice tracer like temperature: advect it
         # through the ENTHALPY (T) channel, which conserves the extensive
@@ -3821,14 +3844,14 @@ def _step_dynamic_v2(
             T_ice_min=_S_TRANSPORT_LO,
             T_freeze_ocean=config.brine.S_ice_min,
             T_max=_S_TRANSPORT_HI,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         if config.ponds.enabled:
             # Pond water: advect the pond-water thickness (area*depth), recover
             # (area, depth) from the conserved per-cell volume.
             pond_thick, _, _ = advect_ice_tracers(
                 pond_area * pond_depth, conc0, T_ice, u_ice, v_ice, grid, dt,
-                n_subcycles=config.transport_subcycles,
+                n_subcycles=config.transport_subcycles, wet=wet,
             )
             pond_area, pond_depth = _pond_area_depth_from_volume(
                 jnp.maximum(pond_thick, 0.0) * conc, conc, config)
@@ -4214,6 +4237,7 @@ def _step_dynamic_v2(
             mu_rdg=config.ridging.mu_rdg,
             H_star=config.ridging.H_star,
             snow_fraction_retained=config.ridging.snow_fraction_retained,
+            rho_snow=config.snow.rho_snow,
         )
         conc = ridge_result["a"]
         h = ridge_result["h"]
@@ -4235,6 +4259,8 @@ def _step_dynamic_v2(
             + ridge_result["snow_to_ocean"]
             + ridge_result["pond_to_ocean"]
         )
+        # The ocean melts that snow (+ve extraction, #3503).
+        ocean_heat_total = ocean_heat_total + ridge_result["snow_to_ocean"] * config.L_f
 
     # Final aggregate-area invariant: the incremental ITD remap can re-split a
     # compacted/grown category across bins and reintroduce sum_k a_k > 1, so

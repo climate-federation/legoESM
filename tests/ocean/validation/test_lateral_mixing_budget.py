@@ -212,6 +212,7 @@ def _with(kind, model, scheme):
 @pytest.mark.parametrize("kind,scheme", [
     ("cube", "gm"), ("cube", "harmonic"), ("mpas", "centered"), ("mpas", "mle"),
     ("mpas", "K_h"), ("mpas", "K_bih"), ("latlon", "centered"), ("latlon", "triads"),
+    ("mpas", "implicit-K33"), ("mpas", "explicit-K_v"),
     ("latlon", "mle"), ("latlon", "K_h"), ("latlon", "K_bih"), ("latlon", "implicit-K33"),
     ("latlon", "nemo_iso_lap"), ("cube", "biharmonic")])
 def test_energy_released_by_lateral_mixing_warms_the_water(kind, scheme, floor):
@@ -221,6 +222,9 @@ def test_energy_released_by_lateral_mixing_warms_the_water(kind, scheme, floor):
     z = create_ocean_z_star(12, H_max=4000.0)
     model, s0, g, _, lat, lon, area = _CORE[kind](z)
     c = model.config
+    if scheme == "explicit-K_v":
+        c, scheme = c._replace(implicit_vertical_mixing=False), "centered"
+        model = type(model)(g, z, c)
     kind_name = {"cube": "cubed_sphere"}.get(kind, kind)
     if floor == "sloping":
         H = 2000.0 * (1.0 + 0.4 * jnp.sin(2.0 * lat) * jnp.cos(lon))
@@ -244,7 +248,8 @@ def test_energy_released_by_lateral_mixing_warms_the_water(kind, scheme, floor):
         return np.array([e.PE_interior + e.PE_surface,
                          c.rho_0 * constants.c_sw * jnp.sum(q * s.land_mask.data * area)], dtype=float)
 
-    with_eddies = _with(kind, model, "triads" if scheme == "implicit-K33" else scheme)
+    with_eddies = _with(kind, model, scheme if scheme != "implicit-K33" else
+                        "centered" if kind == "mpas" else "triads")
     if scheme == "implicit-K33":
         with_eddies = with_eddies._replace(
             gm_redi=with_eddies.gm_redi._replace(implicit_K33=True))

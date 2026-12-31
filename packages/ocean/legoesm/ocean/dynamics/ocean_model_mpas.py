@@ -750,13 +750,11 @@ class MPASOceanModel(IntegrationMixin):
         # solver — no explicit CFL constraint on K_conv.  Built from the
         # start-of-step state only.
         A_v_kpp_cells = None  # KPP/TKE scheme viscosity at cells; shared with momentum solve
+        dz_cell = jnp.maximum(compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, z_coord,
+            min_water_column_m=config.min_water_column_m), 1e-10)  # (nCells, nlev)
+        dz_half_cell = build_dz_half(dz_cell)
         if config.implicit_vertical_mixing:
-            h_k_impl = compute_layer_thickness(
-                state.eta.data, state.H_bathy.data, z_coord,
-                min_water_column_m=config.min_water_column_m,
-            )  # (nCells, nlev)
-            dz_cell = jnp.maximum(h_k_impl, 1e-10)
-            dz_half_cell = build_dz_half(dz_cell)
             # Build per-cell K_v that is zero at sub-seafloor interfaces.
             # On partial cells, the bottom_level gives the deepest active
             # full level; interfaces below that must have K=0 to prevent
@@ -1012,20 +1010,31 @@ class MPASOceanModel(IntegrationMixin):
         # stale sub-seafloor values into active cells; land-fill values are
         # preserved via ``jnp.where`` so GM/Redi (which follows) sees smooth
         # coastline values.
+        def solve_column(T, S, T_lo, S_lo, K, dz, dz_half):
+            """Implicit exchange in the column: tracers, remainders, energy it raises."""
+            # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
+            # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
+            rows = dz if r_tr is None else dz / r_tr
+            if T_lo is None:
+                T1, S1 = implicit_vertical_diffusion_ocean_pair(T, S, K, rows, dz_half, dt)
+            else:
+                (T1, T_lo), (S1, S_lo) = (tracer_remainder.add(
+                    q, implicit_vertical_change(q, K, rows, dz_half, dt), lo)
+                    for q, lo in ((T, T_lo), (S, S_lo)))
+            work = 0.0
+            if config.frictional_heating:
+                work = potential_energy_of_mixing(
+                    T, S, *(implicit_vertical_exchange(q, K, dz_half, dt) for q in (T1, S1)),
+                    dz, layer_depth(dz, state.eta.data), self._eos_fn, config.rho_0, config.g)
+            return T1, S1, T_lo, S_lo, work
+
         if config.implicit_vertical_mixing:
             # Zero sub-seafloor and land before solve (safe input)
             T_solve = T_new * active_3d
             S_solve = S_new * active_3d
-            # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
-            # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
-            dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
-            if T_lo is None:
-                T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
-                    T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt)
-            else:
-                (T_solved, T_lo), (S_solved, S_lo) = (tracer_remainder.add(
-                    q, implicit_vertical_change(q, K_v_cell, dz_cell_tr, dz_half_cell, dt),
-                    lo) for q, lo in ((T_solve, T_lo), (S_solve, S_lo)))
+            T_solved, S_solved, T_lo, S_lo, _work = solve_column(
+                T_solve, S_solve, T_lo, S_lo, K_v_cell, dz_cell, dz_half_cell)
+            mixing_work = mixing_work + _work
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
             if r_tr is not None:
@@ -1034,12 +1043,6 @@ class MPASOceanModel(IntegrationMixin):
                 # acceleration's own.
                 acc_T = acc_T + _extra(T_solved - T_solve, dz_cell)
                 acc_S = acc_S + _extra(S_solved - S_solve, dz_cell)
-            if config.frictional_heating:
-                mixing_work = mixing_work + potential_energy_of_mixing(
-                    T_solve, S_solve, *(implicit_vertical_exchange(
-                        q, K_v_cell, dz_half_cell, dt) for q in (T_solved, S_solved)),
-                    dz_cell, layer_depth(dz_cell, state.eta.data), self._eos_fn,
-                    config.rho_0, config.g)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -1050,11 +1053,12 @@ class MPASOceanModel(IntegrationMixin):
         # at docs/ocean/experiments/gm_redi_mpas_plan.md); the triad
         # branch raises NotImplementedError.
         if config.gm_redi is not None:
-            dT_gm, dS_gm = gm_redi_tracer_tendency_mpas(
+            dT_gm, dS_gm, *_k33 = gm_redi_tracer_tendency_mpas(
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, min_water_column_m=config.min_water_column_m,
+                return_K33=config.gm_redi.implicit_K33,
             )
             if config.frictional_heating:       # what flattening fronts releases
                 mixing_work = mixing_work + potential_energy_of_mixing(
@@ -1066,6 +1070,20 @@ class MPASOceanModel(IntegrationMixin):
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
+            if _k33:
+                # The vertical diagonal of Redi, backward Euler, with the slopes of the
+                # explicit part.  NEMO (trazdf.F90) solves it together with the vertical
+                # diffusion; here that solve (2a) comes first: splitting error O(dt).
+                _wet = active_3d > 0.5
+                _T0, _S0 = T_new * active_3d, S_new * active_3d
+                _T1, _S1, T_lo, S_lo, _work = solve_column(
+                    _T0, _S0, T_lo, S_lo, _k33[0], dz_cell, dz_half_cell)
+                mixing_work = mixing_work + _work
+                if r_tr is not None:
+                    acc_T = acc_T + _extra(_T1 - _T0, dz_cell)
+                    acc_S = acc_S + _extra(_S1 - _S0, dz_cell)
+                T_new = jnp.where(_wet, _T1, T_new)
+                S_new = jnp.where(_wet, _S1, S_new)
 
         # 2c. Fox-Kemper MLE submesoscale restratification (forward-Euler
         # bolus tracer tendency, same additive pattern as GM/Redi above).
