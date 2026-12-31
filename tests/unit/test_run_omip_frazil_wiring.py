@@ -33,7 +33,8 @@ run_omip = _scan.run_omip
 jax.config.update("jax_enable_x64", True)
 
 
-def _setup(tmp_path, *, frazil: bool, sea_ice: bool = True, scheme: str = "unesco", H: float = 1000.0):
+def _setup(tmp_path, *, frazil: bool, sea_ice: bool = True, scheme: str = "unesco", H: float = 1000.0,
+           lead: str = "ice_skin"):
     cache = _scan._make_synthetic_cache(tmp_path, n_lat=8, n_lon=16, n_records=64)
     grid, z_coord, _, model, _ = _scan._make_tiny_latlon_setup(n_lat=8, n_lon=16)
     T_woa, S_woa = _scan._make_woa_like_targets(grid, nlev=4)
@@ -42,6 +43,9 @@ def _setup(tmp_path, *, frazil: bool, sea_ice: bool = True, scheme: str = "unesc
     args = _scan._argparse_namespace(jra55_cache=str(cache))
     args.jra55_sea_ice = sea_ice
     args.frazil = frazil
+    # "ice_skin" here isolates the frazil closure: under "nemo_qlead" the ice
+    # step itself freezes supercooled water (held below, both together).
+    args.ice_lead_freeze_source = lead
     args.ice_freeze_scheme = scheme
     js = run_omip._setup_jra55_forcing_state(
         args, grid, "latlon", z_coord=z_coord, T_woa=T_woa, S_woa=S_woa)
@@ -138,7 +142,8 @@ def test_frazil_requires_the_slab_tile(tmp_path):
         _setup(tmp_path, frazil=True, sea_ice=False)
 
 
-def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
+@pytest.mark.parametrize("lead", ["ice_skin", "nemo_qlead"])
+def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, lead):
     """Frazil against the same step without it, on the layers as they are afterwards.
 
     The column has one temperature and nearly one salinity: that the ice takes those of
@@ -147,7 +152,7 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
     from legoesm.ocean.vertical import compute_layer_thickness
 
     def run(frazil):
-        model, state, js = _setup(tmp_path / str(frazil), frazil=frazil)
+        model, state, js = _setup(tmp_path / str(frazil), frazil=frazil, lead=lead)
         model = type(model)(model.grid, model.z_coord,
                             model.config._replace(fix_volume=False))
         if frazil:
@@ -172,10 +177,12 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
 
     ice, water, salt, heat, S = run(True)
     none, water0, salt0, heat0, _ = run(False)
-    assert none == 0.0 < ice
-    assert water - water0 == pytest.approx(-ice, rel=1e-6)
-    assert abs(salt - salt0) < 1e-2 * (1e-3 * S * ice)
-    assert heat - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
+    # under "nemo_qlead" the ice step freezes some of it without the closure too
+    assert none == 0.0 < ice if lead == "ice_skin" else 0.0 < none < ice
+    more = ice - none
+    assert water - water0 == pytest.approx(-more, rel=1e-6)
+    assert abs(salt - salt0) < 1e-2 * (1e-3 * S * more)
+    assert heat - heat0 == pytest.approx(constants.L_f * more, rel=5e-3)
 
 
 @pytest.mark.parametrize("closure", ["none", "real_freshwater"])
