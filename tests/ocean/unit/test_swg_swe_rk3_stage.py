@@ -446,3 +446,25 @@ def test_stage_replay_refuses_wrong_or_unknown_ldf_dispatch(
     with pytest.raises(ValueError, match="viscosity|coefficient_source"):
         model = LatLonCGridOceanModel(card.recipe.grid, card.recipe.z_coord, bad)
         model.replay_swe_rk3_stage(_entry(), card.dt_s, 3, _entry())
+
+
+def test_land_with_a_depth_is_rock_whatever_was_called_first(card_and_model):
+    """#3479: the card with depth on its land steps like the card, primed or traced first."""
+    card, model = card_and_model
+    z, state = card.recipe.z_coord, card.recipe.initial_state
+    land = np.asarray(state.land_mask.data) == 0
+    assert land.any() and not np.asarray(z.is_active)[land].any()
+    rng = np.random.default_rng(0)
+    tau = [jnp.asarray(0.1 * rng.normal(size=(84, 84)), dtype=jnp.float64) for _ in range(2)]
+    forcing = OceanSurfaceForcing(tau_i_native=tau[0], tau_j_native=tau[1])
+    filled = LatLonCGridOceanModel(
+        card.recipe.grid, z._replace(is_active=jnp.ones_like(z.is_active)),
+        card.recipe.model_config)
+    step = jax.jit(lambda m, s: m.step(s, card.dt_s, surface_forcing=forcing), static_argnums=0)
+    traced = step(filled, state), step(model, state)          # before any concrete state
+    concrete = [m.step(state, card.dt_s, surface_forcing=forcing) for m in (filled, model)]
+    for a, b in (traced, concrete):
+        assert np.any(np.asarray(b.u.data) != 0.0)
+        for name in ("eta", "u", "v"):
+            np.testing.assert_array_equal(
+                np.asarray(getattr(a, name).data), np.asarray(getattr(b, name).data), name)

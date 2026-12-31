@@ -107,6 +107,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Lat-lon ocean: land that carries a depth is rock (#3479).** The bathymetry of the lat-lon grid gives land the
+  full depth, and the vertical coordinate built from it counted land as water. The triads of GM/Redi cooled bottom
+  cells beside land far below any water around them (-6.6 degC in ten days), and the tracer advection took its
+  slopes at the coast from water of 0 degC and 0 psu. Every step now reads the coordinate together with the land
+  mask of the state. Results of `run_omip.py --grid latlon` with a bathymetry file and of the OceanBench set-up
+  change along the coasts; the tripole production card does not (none of its land carries a depth).
+
 - **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
   compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
   the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now

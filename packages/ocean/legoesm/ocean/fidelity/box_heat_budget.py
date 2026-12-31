@@ -205,6 +205,7 @@ from legoesm.ocean.vertical import (
     compute_layer_thickness,
     compute_ocean_jacobian,
     diagnose_w_from_flux_div,
+    land_is_rock,
 )
 
 TERM_NAMES = ("adv_h", "adv_v", "iso_redi", "forcing", "k33", "vertmix")
@@ -291,6 +292,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
     """
     refuse_polar_filter(config, "compute_box_heat_dT_terms")
     mask = state.land_mask.data
+    z_coord = land_is_rock(z_coord, mask)      # as the model step
     h_k = compute_layer_thickness(
         state.eta.data, state.H_bathy.data, z_coord,
         min_water_column_m=config.min_water_column_m,
