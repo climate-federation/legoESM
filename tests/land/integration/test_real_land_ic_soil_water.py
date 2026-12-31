@@ -67,7 +67,7 @@ def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone(float64):
     def water(theta, pond):                                            # [mm]
         return np.asarray(theta, np.float64) @ dz_mm + 1e3 * np.asarray(pond, np.float64)
 
-    # The conversion moves water inside a column (and onto it), makes and loses none,
+    # The conversion moves water inside a column (and onto it); on this file it makes and loses none,
     np.testing.assert_allclose(water(conv.theta_soil, conv.surface_water),
                                water(st.theta_soil, st.surface_water), rtol=0, atol=1e-9)
     # and gives every layer the suction of its water on this soil; the file's own means far less.
@@ -101,7 +101,7 @@ def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone(float64):
     day = jax.jit(lambda c: jax.lax.scan(step, c, None, length=288)[0])(start(conv))
     np.testing.assert_allclose(water(*day[1:3]) + np.asarray(day[3]),
                                water(pick(conv.theta_soil), pick(conv.surface_water)), rtol=0, atol=1e-6)
-    gone = float(np.asarray(day[3]).mean())
+    gone = float((water(pick(conv.theta_soil), z) - water(day[1], z)).mean())   # out of the soil alone
     assert 1.0 < gone < 50.0, gone
     change = float((day[1] - pick(st.theta_soil))[:, -1].mean())
     assert abs(change) < 0.005, change
