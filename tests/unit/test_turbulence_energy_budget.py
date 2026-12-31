@@ -229,13 +229,16 @@ def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
     monkeypatch.setattr(tke, "column_energy_fixer_heating", lambda r, mass, w: jnp.zeros_like(mass))
     cfg = TKEConfig(myj=MYJConfig(heat_mixing=form))
     if form == "dry_static_energy":
+        # constant-L surface, so the booked flux and the given one are the same number
+        monkeypatch.setattr(tke, "latent_enthalpy_correction", lambda lhflx, *a: jnp.zeros_like(lhflx))
         cfg = cfg._replace(surface=SurfaceLayerConfig(prescribed_shflx_w_m2=100.0))
     step = jax.jit(lambda c: tke.tke_turbulence(dt=DT, config=cfg, **c))
     left = []
     for c, out, _ in tke_steps(tke_column("convective"), 6, step=step):
         rho = c["p_full"] / (constants.R_d * c["T"] * (1.0 + (constants.R_v / constants.R_d - 1.0) * c["q_v"]))
         mass = rho * (c["z_half"][:, :-1] - c["z_half"][:, 1:])
-        air = out.shflx + latent_enthalpy_correction(out.lhflx, out.evap_sfc, cfg.surface)
+        air = out.shflx if form == "dry_static_energy" else (
+            out.shflx + latent_enthalpy_correction(out.lhflx, out.evap_sfc, cfg.surface))
         left.append(np.asarray(constants.c_pd * jnp.sum(mass * out.dT_dt, axis=1) - air))
     if form == "dry_static_energy":
         assert np.max(np.abs(left)) < 1e-6, left

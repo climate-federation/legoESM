@@ -539,7 +539,7 @@ def vdifh(dt, lpbl, sz0, rkhs, clow, cts, species, rkh, z, rho, bottom_flux=0.0)
     rkss = rkhs * clow
     cmsb = -cmb + (rkhh + rkss) * dtozs + rho[L - 1]
     rssb = -rss[L - 2] * cf + rkct[:, L - 2] * dtozs + species[:, L - 1] * rho[L - 1]
-    s_bot = (dtozs * (rkss * sz0 + bottom_flux) + rssb) / cmsb
+    s_bot = (dtozs * rkss * sz0 + dtozs * bottom_flux + rssb) / cmsb
     return _back(cm, cr, rss, s_bot)
 
 
