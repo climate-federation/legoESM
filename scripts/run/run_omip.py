@@ -4756,6 +4756,22 @@ def _relaxation_source(state, jra55_state, grid, model, time_s,
             "relax_salt_kg_m2_day": 1e-3 * 86400.0 * rho * float(dS)}
 
 
+def _append_diagnostics(diag, day, step, scalars):
+    """Append one row to the diagnostics table (a dict of columns).
+
+    The table is written by row index, so every column gets a value in every
+    row: None, an empty cell, where a quantity has none (``chi`` needs the
+    snapshots before and after; the place of the largest current is not
+    computed for the initial state).  NaN is kept for a value that was computed
+    and is not finite."""
+    row = {"day": day, "step": step, **scalars}
+    n_rows = len(diag["day"])
+    for name in row:
+        diag.setdefault(name, [None] * n_rows)
+    for name, column in diag.items():
+        column.append(row.get(name))
+
+
 def _relaxation_text(scalars):
     """The relaxation's share of a progress line ("" without a relaxation)."""
     if "relax_heat_W_m2" not in scalars:
@@ -5517,10 +5533,8 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
 
     scalars = _extract_scalars(state, grid_type, grid, z_coord)
     scalars.update(_relaxation_scalars(state, start_step))
-    for k, v in scalars.items():
-        diag.setdefault(k, []).append(v)
-    diag["day"].append(0.0)
-    diag["step"].append(0)
+    # a restart begins at start_step
+    _append_diagnostics(diag, start_step * dt / 86400.0, start_step, scalars)
 
     t0 = time.time()
     last_print = t0
@@ -5861,7 +5875,9 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     num_sq = float(np.sum(diff * diff))
                     den_sq = float(np.sum(den * den))
                     chi = num_sq / max(den_sq, 1e-30)
-            scalars["chi"] = chi
+                    # of the middle snapshot, whose row is the last one written
+                    diag["chi"][-1] = chi
+            scalars["chi"] = None
 
             # Convert max|u| location indices → lat/lon for readability
             if grid_type == "latlon" and "j_maxu" in scalars and scalars["j_maxu"] >= 0:
@@ -5873,10 +5889,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                         scalars["lat_maxu"] = float(lat_v[j])
                         scalars["lon_maxu"] = float(lon_v[i])
 
-            diag["day"].append(day)
-            diag["step"].append(step)
-            for k, v in scalars.items():
-                diag.setdefault(k, []).append(v)
+            _append_diagnostics(diag, day, step, scalars)
             if diag_state_fn is not None:
                 diag_state_fn(_st_diag, day)
 
@@ -5954,10 +5967,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     break
                 scalars = _extract_scalars(state, grid_type, grid, z_coord)
                 scalars.update(_relaxation_scalars(state, step))
-                diag["day"].append(day)
-                diag["step"].append(step)
-                for k, v in scalars.items():
-                    diag.setdefault(k, []).append(v)
+                _append_diagnostics(diag, day, step, scalars)
                 if diag_state_fn is not None:
                     diag_state_fn(state, day)
                 elapsed_total = time.time() - t0
@@ -6081,10 +6091,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             # staggered rows) — gather the v_lower-carrying sharded state
             # at the diag cadence only.
             scalars = _extract_scalars(state, grid_type, grid, z_coord)
-            diag["day"].append(day)
-            diag["step"].append(step)
-            for k, v in scalars.items():
-                diag.setdefault(k, []).append(v)
+            _append_diagnostics(diag, day, step, scalars)
 
             now = time.time()
             if now - last_print > 15:

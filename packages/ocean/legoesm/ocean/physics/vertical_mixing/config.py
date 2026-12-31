@@ -1081,6 +1081,21 @@ class KPPConfig(NamedTuple):
     # centre-depth crossing average, centre K averaged to interfaces) or
     # "cvmix" (MOM6 surface-layer/local-pressure reference, CVMix (1-eps/2) Ri,
     # smoothed first-crossing quadratic interpolation, interface K).
+    # "legacy" stays the default (#2583, vote of 2026-12-31).  30 days of January
+    # 2010 on the 1-degree tripole, 75 levels, ERA5 forcing, start from ORAS5; rms
+    # error against ORAS5 daily means, days 1-30, ice-free cells (mean error):
+    #
+    #                     surface temperature [K]        mixed-layer depth [m]
+    #                     legacy         cvmix           legacy         cvmix
+    #   global            0.54 (+0.12)   0.73 (+0.42)    36.5 (+9.2)    23.4 (-5.6)
+    #   65S-40S           0.58 (-0.04)   0.93 (+0.61)    22.0 (+11.3)   14.6 (-8.4)
+    #   40S-15S           0.60 (+0.33)   0.89 (+0.71)     8.8 (-1.6)     9.8 (-6.1)
+    #   15S-15N           0.42 (+0.19)   0.49 (+0.33)    18.7 (-2.8)    17.9 (-8.4)
+    #   15N-40N           0.52 (-0.10)   0.49 (+0.10)    42.3 (+21.7)   20.4 (-2.1)
+    #   40N-65N           0.55 (-0.01)   0.54 (-0.07)    91.9 (+50.4)   58.3 (+4.2)
+    #
+    # One January only.  cvmix is the closer one to compiled CVMix, and its
+    # mixed layer in the southern summer is too shallow and too warm.
     bld_structure: str = "legacy"
     # cvmix structure only: CVMix floor V_t^2 >= minVtsqr [m^2/s^2], applied as
     # a C1 smooth max of this width (0 = CVMix's hard max).  Exact outside
