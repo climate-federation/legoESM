@@ -276,3 +276,13 @@ def test_uniform_levels_rounded_in_float32_are_accepted():
     nh.SpectralCompressibleEulerModel(
         core.grid, core.hc._replace(dz=dz), core.tm,
         core.model.config._replace(theta_vertical_transport="upwind3"))
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64, np.int32])
+def test_the_level_tolerance_is_float32_rounding_at_most(dtype):
+    stretched = np.linspace(15, 50, 300).astype(dtype)
+    assert not nh._uniform(stretched)
+    assert nh._uniform(np.full(300, 33, dtype=dtype))
+    one_thick = np.full(300, 100, dtype=dtype)
+    one_thick[10] = 101
+    assert not nh._uniform(one_thick)

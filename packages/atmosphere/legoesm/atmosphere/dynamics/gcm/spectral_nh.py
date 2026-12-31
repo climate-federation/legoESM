@@ -1485,8 +1485,9 @@ def _pin_stage_terrain(slow_tendency_fn, phis_hat):
 def _uniform(dz) -> bool:
     """Equal thicknesses up to the rounding of the interface heights (a
     difference of two heights near the lid keeps their absolute error)."""
-    dz = np.asarray(dz)
-    return np.ptp(dz) <= max(1e-5 * dz.max(), 4.0 * np.finfo(dz.dtype).eps * dz.sum())
+    dz = np.asarray(dz, dtype=np.float64)
+    # float32's rounding, whatever dz is stored as: a coarser type gets no more
+    return np.ptp(dz) <= max(1e-5 * dz.max(), 4.0 * np.finfo(np.float32).eps * dz.sum())
 
 
 class SpectralCompressibleEulerModel:
