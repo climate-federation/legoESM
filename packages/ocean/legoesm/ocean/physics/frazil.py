@@ -104,6 +104,7 @@ __param_spec__ = {
             "c_p_sw_j_kg_k": "Specific heat convention shared with receiving sea ice.",
             "L_f_j_kg": "Latent enthalpy convention shared with receiving sea ice.",
             "supercooling_switch_width_K": "RULE 5 smoothing width of the freeze/melt switches; numerics, not a closure.",
+            "layer_upwind_width_m": "RULE 5 smoothing width of the upwind side between layers; numerics, not a closure.",
         },
     },
 }
@@ -112,9 +113,6 @@ __param_spec__ = {
 _EQUILIBRIUM_ITERATIONS = 16
 # Residual-supercooling tolerance of the fixed-point equilibrium, per dtype.
 _EQUILIBRIUM_TOL_K = {"float64": 1e-10, "float32": 1e-4}
-# Width [m] of the smooth change of the upwind side in ``onto_model_layers`` (RULE 5);
-# the ocean step's own width (VERTICAL_UPWIND_WIDTH_M_S) over 100 s.
-_UPWIND_WIDTH_M = 1e-6
 # Sea-pressure sanity bound [Pa]; catches negative/non-finite/absurd values,
 # not dbar supplied as Pa (module docstring).
 _MAX_SEA_PRESSURE_PA = 1e8
@@ -136,6 +134,10 @@ class FrazilConfig(NamedTuple):
     # RULE 5 width [K] of the formation (x >= 0) and remelt (0 <= melt <= rising
     # ice) switches, applied in ice-fraction units w * cp / Lf; 0 = hard clip.
     supercooling_switch_width_K: float = 0.01
+    # RULE 5 width [m of water] of the change of the upwind side in
+    # ``onto_model_layers``: the ocean step's own (VERTICAL_UPWIND_WIDTH_M_S) over
+    # 100 s; 0 = hard switch.
+    layer_upwind_width_m: float = 1e-6
 
 
 class FrazilResult(NamedTuple):
@@ -169,6 +171,7 @@ def apply_frazil(T_C, S_psu, dz_m, active_mask, p_pa, config):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
     validate_smoothing_width("supercooling_switch_width_K", config.supercooling_switch_width_K)
+    validate_smoothing_width("layer_upwind_width_m", config.layer_upwind_width_m)
     if not math.isfinite(config.ice_salinity_psu) or not 0 <= config.ice_salinity_psu <= 4:
         raise ValueError("ice_salinity_psu must be finite and in [0, 4]")
 
@@ -211,7 +214,7 @@ def apply_frazil(T_C, S_psu, dz_m, active_mask, p_pa, config):
     return out._replace(T_C=jnp.where(changed, theta, T))
 
 
-def onto_model_layers(tracer, dz_m, dz_model_m, upwind_width_m=_UPWIND_WIDTH_M):
+def onto_model_layers(tracer, dz_m, dz_model_m, config):
     """``tracer`` of layers ``dz_m`` (:class:`FrazilResult`) on the layers
     ``dz_model_m`` a model has after the ice left through its sea level.
 
@@ -220,13 +223,20 @@ def onto_model_layers(tracer, dz_m, dz_model_m, upwind_width_m=_UPWIND_WIDTH_M):
     fit and carries the tracer of the layer it leaves (upwind, implicit: also more
     water than a thin layer holds makes no new extremes).  Each column keeps
     ``sum(dz * tracer)`` to round-off; without ice nothing changes.
+
+    KNOWN DIFFERENCE (RULE 5): where less than ``layer_upwind_width_m / 2`` passes an
+    interface, part of it carries the other layer's tracer, as in the ocean's
+    vertical advection.  That can go beyond the two values by at most 0.05 x
+    width / thickness of their difference (5e-8 in a layer of 1 m).  The hard limit
+    ``FrazilConfig.layer_upwind_width_m = 0`` never does.
     """
+    width = config.layer_upwind_width_m
     wet = dz_model_m > 0
     t = jnp.where(wet, tracer, 0)                               # dry storage may be nonfinite
     down = jnp.where(wet[..., 1:],                              # [m] through each interface
                      jnp.cumsum(dz_m - dz_model_m, axis=-1)[..., :-1], 0)
-    above = (jnp.where(down >= 0, 1.0, 0.0) if upwind_width_m == 0
-             else smoothstep_cubic(down / upwind_width_m + 0.5)).astype(t.dtype)
+    above = (jnp.where(down >= 0, 1.0, 0.0) if width == 0
+             else smoothstep_cubic(down / width + 0.5)).astype(t.dtype)
     from_above, from_below = down * above, down * (1 - above)
     zero = jnp.zeros_like(t[..., :1])                           # none through surface and sea floor
     top, bottom = (lambda x: jnp.concatenate([zero, x], axis=-1),

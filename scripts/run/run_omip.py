@@ -3887,7 +3887,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             # frozen ones: water moves between the layers to fit (#3505).
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             h_new = compute_layer_thickness(eta, new_state.H_bathy.data, frazil_zc).astype(res.dz_m.dtype)
-            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new) for x in (res.T_C, res.S_psu))
+            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new, frazil_cfg) for x in (res.T_C, res.S_psu))
             new_state = new_state._replace(T=new_state.T.replace(data=T_new.astype(T.dtype)),
                                            S=new_state.S.replace(data=S_new.astype(S.dtype)),
                                            eta=new_state.eta.replace(data=eta))
@@ -4238,7 +4238,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
             # frozen ones: water moves between the layers to fit (#3505).
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             h_new = compute_layer_thickness(eta, new_state.H_bathy.data, frazil_zc).astype(res.dz_m.dtype)
-            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new) for x in (res.T_C, res.S_psu))
+            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new, frazil_cfg) for x in (res.T_C, res.S_psu))
             new_state = new_state._replace(T=new_state.T.replace(data=T_new.astype(T.dtype)),
                                            S=new_state.S.replace(data=S_new.astype(S.dtype)),
                                            eta=new_state.eta.replace(data=eta))
