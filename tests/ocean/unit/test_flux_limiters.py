@@ -346,6 +346,13 @@ class TestEveryAdvectionSchemeInEveryFlowDirection:
             assert bool(jnp.all(face >= jnp.minimum(a, b) - 1e-13))
             assert bool(jnp.all(face <= jnp.maximum(a, b) + 1e-13))
 
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_ppm_on_a_ring_of_two_cells_takes_the_donor(self, sign):
+        """Shorter than its halo; both cells are extremes, so the scheme is upwind."""
+        from legoesm.ocean.advection import ppm_to_u_points
+        u = ppm_to_u_points(jnp.asarray([[[0.0], [1.0]]]), sign * jnp.ones((1, 3, 1)))
+        np.testing.assert_allclose(u[0, :, 0], [1.0, 0.0, 1.0] if sign > 0 else [0.0, 1.0, 0.0], atol=1e-14)
+
     @pytest.mark.parametrize("axis", [0, 1])
     def test_second_order_moments_in_the_mirrored_ocean(self, axis):
         from legoesm.grids.latlon import create_latlon_geometry

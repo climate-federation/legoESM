@@ -549,7 +549,7 @@ def ppm_to_u_points(
 
     # Periodic halo: with three cells in the west and two in the east every cell
     # beside a face 0..n_lon-1 gets both its edges from the 4th-order formula.
-    f_pad = jnp.concatenate([f[:, -3:, :], f, f[:, :2, :]], axis=1)
+    f_pad = jnp.pad(f, ((0, 0), (3, 2), (0, 0)), mode="wrap")
     # q_hat[k]: edge between padded cells k and k+1, kept between the two (as in
     # ppm_to_v_points), so that no face value leaves the range of its neighbours.
     left, right = f_pad[:, :-1, :], f_pad[:, 1:, :]
