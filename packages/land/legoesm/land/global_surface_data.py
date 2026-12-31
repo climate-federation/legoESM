@@ -72,6 +72,7 @@ from legoesm.grids.regridding import (
     regrid_scalar,
     regrid_scalar_nan_aware,
 )
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct
 from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid
 
 logger = logging.getLogger(__name__)
@@ -640,6 +641,8 @@ def load_global_surface_data(
                  if config.year_var in lds else np.array([0.0]))
 
         sds = with_organic_carbon_pct(sds)
+        if config.organic_var == "organic_carbon_pct":
+            raise ValueError("organic_var is organic matter in kg/m3; organic_carbon_pct is carbon in percent")
         if config.organic_var == "organic_matter_kg_m3" and config.organic_var not in sds:
             # Our maps before 2026-12-31 hold organic carbon in percent only.  Percent x bulk density
             # of cell means is twice CLM5's map (#3455), so there is no density to give: NaN, not a guess.

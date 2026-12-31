@@ -96,7 +96,8 @@ def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
     """Write ``base_nc``, a finished surfdata, once more with ``organic_matter_kg_m3``.
 
     For files made before the variable existed.  Everything else stays as it is; ``hwsd_soil_nc``
-    must be the soil the base was made of: its organic carbon has to come out equal on the base's grid.
+    must be the soil the base was made of: its layers and every other soil field have to come out equal
+    on the base's grid.
     """
     import os
 
@@ -107,13 +108,16 @@ def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
     base = with_organic_carbon_pct(xr.load_dataset(base_nc, decode_times=False))
     with xr.open_dataset(hwsd_soil_nc) as hs:
         named = with_organic_carbon_pct(hs)
-        carbon, matter = (np.moveaxis(conservative_regrid_latlon(
+        soil = {v: np.moveaxis(conservative_regrid_latlon(
             np.moveaxis(np.asarray(named[v].values, dtype=np.float64), 0, -1),
             *(np.asarray(d[c].values, dtype=np.float64) for d in (hs, base) for c in ("lat", "lon"))), -1, 0)
-            for v in ("organic_carbon_pct", "organic_matter_kg_m3"))
+            for v in _SOIL_VARS}
+        soil["soil_dz"] = hs["soil_dz"].values
+    matter = soil.pop("organic_matter_kg_m3")
+    for v, made in soil.items():
+        if made.shape != base[v].shape or not np.allclose(made, base[v].values, rtol=1e-6, atol=1e-6, equal_nan=True):
+            raise ValueError(f"{hwsd_soil_nc}: not the soil {base_nc} was made of ({v})")
     here = base["organic_carbon_pct"]
-    if carbon.shape != here.shape or not np.allclose(carbon, here.values, rtol=1e-5, atol=1e-5, equal_nan=True):
-        raise ValueError(f"{hwsd_soil_nc}: not the soil {base_nc} was made of")
     units, long_name = SURFDATA_VARS["organic_matter_kg_m3"]
     out = base.assign(organic_matter_kg_m3=(here.dims, matter.astype(here.dtype), dict(units=units, long_name=long_name)))
     out.to_netcdf(out_path)
