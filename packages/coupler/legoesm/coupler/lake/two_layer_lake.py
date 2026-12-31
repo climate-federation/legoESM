@@ -18,6 +18,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.field import Field
 from legoesm.thermo import (
+    latent_heat_fusion,
     saturation_mixing_ratio,
     saturation_mixing_ratio_ice,
 )
@@ -154,7 +155,7 @@ def step_lake(
     # Epilimnion energy balance.  Snow comes with -L_f per kg and leaves in
     # ``freshwater_flux`` below as liquid (0 per kg): the lake melts it, a frozen
     # one by freezing more of its own water.
-    snow_melt = constants.L_f * forcing.precip_snow * forcing.has_precipitation   # [W/m2]
+    snow_melt = latent_heat_fusion(constants.T_freeze) * forcing.precip_snow * forcing.has_precipitation  # [W/m2]
     cap_epi = config.rho_water * config.c_water_mass * config.h_epi
     dT_epi_dt = (sw_net + lw_net - shflx - lhflx - snow_melt - F_mix) / cap_epi
     T_trial_epi = T_epi + dt * dT_epi_dt
