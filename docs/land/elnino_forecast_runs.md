@@ -20,7 +20,10 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
    quarter of a degree; `build_luh2_surfdata.py` (plants of 2010; those since 1700 for the second stage of the fit) and
    `build_land_use_harvest.py` with LUH2 v2h.
 2. **Parameters**: `scripts/run/fitted_parameters_on_grid.py` asks the networks of the fit at the half-degree places. The fit itself was
-   made at 2 degrees with CRU-JRA's weather. Averaged back to 2 degrees the parameters agree with the fit (correlation .97 to .999).
+   made at 2 degrees with CRU-JRA's weather. Averaged over the half-degree places that have the main plant type of their 2-degree cell (76 %),
+   the parameters correlate with the fit at .95 to .999; averaged over all places at .86 to .97, because the plants differ. The second stage
+   (turnover of wood, soil and litter) was trained once more, as the first training kept no network: misfit 1.152 against 1.157, the same world
+   totals, but stocks of wood and soil that differ by 3 to 5 % from place to place. The budget's runs keep the first.
 3. **Weather**: `scripts/data/prepare_daily_weather.py` keeps the means of every day; temperature, humidity, wind and longwave radiation get the
    average daily cycle of the place and month in CRU-JRA, sunlight follows the sun, rain falls as on a similar day. Against six-hourly weather
    photosynthesis changes by +1.2 % and evaporation by +1.4 %; the difference between an El Nino year and the year before stays the same
@@ -41,6 +44,7 @@ Carbon Budget (`gcb2026_trendy_runs.md`); grid, weather, maps, burned area and d
 
 ## Measured
 - A model year takes 54 minutes on four nodes with processors (3.6 node-hours; 77,201 places with land).
+- On one A100 it would take 112 minutes, by the time of 120 model hours.
 - 2010 with the same daily ERA5 weather: photosynthesis 141.6 PgC at half a degree, 141.8 at 2 degrees; evaporation 72 and 75 thousand km3,
   because rain is less spread out and wets the leaves less.
 - A year cut on 1 December ends in the state of the uncut year to the last bit.
