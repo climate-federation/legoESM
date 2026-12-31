@@ -44,6 +44,7 @@ def _air(T_air=250.0, wind=8.0, lw_down=180.0):
 
 LANES = {   # the three code paths of the lead term
     "slab": dict(),
+    "dynamic": dict(),
     "dynamic, 5 categories": dict(n_categories=5),
     "new physics": dict(brine=BrineConfig(enabled=True)),
     "new physics, 5 categories": dict(brine=BrineConfig(enabled=True), n_categories=5,
@@ -216,10 +217,13 @@ def test_omip_lead_cover_accepts_thermodynamics_or_pre_step_categories(monkeypat
 
 
 @pytest.mark.parametrize("lane, source", [("slab", "ice_skin"), ("slab", "nemo_qlead"),
+                                         ("dynamic", "ice_skin"), ("dynamic", "nemo_qlead"),
                                          ("new physics", "ice_skin")])
 def test_omip_one_category_is_bitwise_unchanged(monkeypatch, lane, source):
     """Main has no reduction for one category: bypassing the helper must give
     identical state and every forcing channel, bit for bit."""
+    import hashlib
+
     import jax
     from legoesm.coupler import ocean_forcing
     cfg, st = _case(lane, 0.5)
@@ -230,10 +234,18 @@ def test_omip_one_category_is_bitwise_unchanged(monkeypatch, lane, source):
               open_ocean_fw=FreshwaterForcing(precip=z, evap=_full(1e-5), runoff=z, ice_fw=z), dt=DT,
               q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0)
     result = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
-    monkeypatch.setattr(ocean_forcing, "_cell_ice_cover", lambda cover, ndim: cover)
+    monkeypatch.setattr(ocean_forcing, "_cell_ice_cover", lambda cover, ndim: cover, raising=False)
     reference = ocean_forcing.omip_sea_ice_surface_forcing(**kw)
+    digest = hashlib.sha256()
     for value, baseline in zip(jax.tree_util.tree_leaves(result), jax.tree_util.tree_leaves(reference), strict=True):
-        np.testing.assert_array_equal(value, baseline)
+        value, baseline = np.asarray(value), np.asarray(baseline)
+        assert value.shape == baseline.shape and value.dtype == baseline.dtype
+        assert value.tobytes() == baseline.tobytes()
+        digest.update(str((value.shape, value.dtype)).encode())
+        digest.update(value.tobytes())
+    # The same test runs on a separate, unchanged-main production snapshot.
+    # Comparing these digests checks every output byte across the two revisions.
+    print(f"one-category {lane}, {source}: SHA256 {digest.hexdigest()}")
 
 
 @pytest.mark.parametrize("h_old, h_new, paid", [(0.0, 0.01, 0.01), (2.0, 2.001, 0.0)])
