@@ -342,11 +342,11 @@ class CoupledESMDriver:
         # mirrors ``_cwv_prev``/``_sst_mean_init`` first-call seeding: the
         # segment-boundary area integral of W_atm[+condensate]+W_land+W_ice on
         # the atm grid [kg], stored between segments so the residual first
-        # appears on the SECOND diag.  ``_last_f_ocean_applied_integral_ranklocal``
-        # is the water the ocean received [kg/s], from its volume change over the
-        # coupling step, stashed in ``_step_ocean`` (dynamic ocean only).  All rank-local.
+        # appears on the SECOND diag.  ``_ocean_received_ranklocal``
+        # is the water [kg] the ocean received since the last diag, from its volume,
+        # summed in ``_step_ocean`` (dynamic ocean only).  All rank-local.
         self._water_store_prev_integral_ranklocal = None
-        self._last_f_ocean_applied_integral_ranklocal = None
+        self._ocean_received_ranklocal = None
 
     @property
     def output_dir(self) -> Path:
@@ -2547,8 +2547,10 @@ class CoupledESMDriver:
             from legoesm.diagnostics.water_budget import area_integral
             _wet = getattr(self, "_ocean_land_mask", None)
             _rise = self._ocean_state.eta.data - eta_before.data
-            self._last_f_ocean_applied_integral_ranklocal = area_integral(
-                _rise if _wet is None else _rise * _wet, _oa) * _om.config.rho_0 / dt
+            _got = area_integral(
+                _rise if _wet is None else _rise * _wet, _oa) * _om.config.rho_0
+            _sum = getattr(self, "_ocean_received_ranklocal", None)
+            self._ocean_received_ranklocal = _got if _sum is None else _sum + _got
         # Optional WOA surface T/S restoring (coupled spin-up anchor) — applied
         # once per coupling step over the full dt; no-op when the restoring
         # timescales are 0 or no WOA target was loaded (byte-identical).
@@ -3604,7 +3606,8 @@ class CoupledESMDriver:
         #     doctrine): any shape/attr surprise on an untested tile layout
         #     (e.g. subset-column multilayer land) just omits the key for that
         #     segment. ---
-        _foa = getattr(self, "_last_f_ocean_applied_integral_ranklocal", None)
+        _foa = getattr(self, "_ocean_received_ranklocal", None)
+        self._ocean_received_ranklocal = None
         if (getattr(self, "_is_dynamic_ocean", False)
                 and self._sfc_state is not None
                 and _foa is not None
@@ -3661,7 +3664,7 @@ class CoupledESMDriver:
                             water_inventory_residual(
                                 store_int,
                                 self._water_store_prev_integral_ranklocal,
-                                _foa, float(dt_segment)))
+                                _foa / float(dt_segment), float(dt_segment)))
                     self._water_store_prev_integral_ranklocal = store_int
             except Exception:
                 # A diagnostic must NEVER break the run (byte-identical

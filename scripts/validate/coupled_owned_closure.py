@@ -546,6 +546,7 @@ def main(argv=None) -> int:
         """Water [kg, from the sea level], heat [J] and salt [kg] of the 3-D ocean."""
         if slab_ocean:
             return {}
+        from legoesm.coupler.ocean_forcing import ocean_heat_capacity
         from legoesm.ocean.vertical import compute_layer_thickness
         st, oc = d._ocean_state, d._ocean_model.config
         a = oc.rho_0 * _np(d._ocean_area_w) * _np(d._ocean_land_mask)
@@ -553,7 +554,7 @@ def main(argv=None) -> int:
             jnp.asarray(st.eta.data, jnp.float64), st.H_bathy.data, d._ocean_z_coord,
             min_water_column_m=oc.min_water_column_m))
         return {"W_ocean": float(np.sum(a * _np(st.eta))),
-                "H_ocean": constants.c_sw * float(np.sum(a[..., None] * h * _np(st.T))),
+                "H_ocean": ocean_heat_capacity(oc) * float(np.sum(a[..., None] * h * _np(st.T))),
                 "S_ocean": 1e-3 * float(np.sum(a[..., None] * h * _np(st.S)))}
 
     n0 = len(MPAS_SFC_DIAG_BASE_KEYS)

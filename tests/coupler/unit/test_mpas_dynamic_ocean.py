@@ -92,7 +92,7 @@ class TestMPASDynamicOcean(unittest.TestCase):
         self.assertFalse(cfg.normalize_freshwater)
 
     def test_the_coupled_ocean_keeps_its_water_and_the_ledger_counts_what_it_got(self):
-        """One coupling step (two ocean steps) under rain, evaporation and rivers
+        """Two coupling steps (four ocean steps) under rain, evaporation and rivers
         that do not balance.  With the option named, the mean is gone and the
         ledger says so instead of the fluxes handed over."""
         from legoesm import constants
@@ -113,11 +113,12 @@ class TestMPASDynamicOcean(unittest.TestCase):
             drv._assemble_ocean_forcing = lambda atm: (sf, fw)
             drv._add_water_heat = lambda sf, fw, atm: sf
             eta0 = np.asarray(drv._ocean_state.eta.data, dtype=np.float64)
-            drv._step_ocean(None, dt)
+            for _ in range(2):          # one diagnostic segment of two coupling steps
+                drv._step_ocean(None, dt)
             got = constants.rho_ocean * np.sum(
-                area * (np.asarray(drv._ocean_state.eta.data, dtype=np.float64) - eta0)) / dt
+                area * (np.asarray(drv._ocean_state.eta.data, dtype=np.float64) - eta0)) / (2 * dt)
             handed = np.sum(area * np.asarray(fw.precip - fw.evap + fw.runoff))
-            ledger = float(drv._last_f_ocean_applied_integral_ranklocal)
+            ledger = float(drv._ocean_received_ranklocal) / (2 * dt)
             tol = 1e-4 * handed          # the ocean state is stored in 32 bit
             self.assertAlmostEqual(got, 0.0 if normalize else handed, delta=tol)
             self.assertAlmostEqual(ledger, got, delta=tol)
