@@ -61,6 +61,7 @@ export AEROSOL="${AEROSOL:-${AMIP_INPUTS}/aeropt_kinne_sw_b14_fin_1979-2014_rast
 export CLM_SURFDATA="${AMIP_INPUTS}/surfdata_1.9x2.5_16pfts_CMIP6_simyr2000_c170706.nc"
 export AMIP_SSO="${AMIP_INPUTS}/sso_stdh_2deg_from1deg.nc"
 export AMIP_LAND_MASK="${AMIP_INPUTS}/sftlf_clm_1.9x2.5.nc"
+# Made once on a login or data-access node: scripts/data/stage_production_surfdata.sh "${AMIP_INPUTS}"
 export AMIP_SURFDATA="${AMIP_INPUTS}/legoesm_surfdata_c261231.nc"
 source "${REPO}/config/amip/amip_production.sh"
 # The deck's SST keys name the PCMDI variables (tosbcs/siconcbcs, percent SIC);
@@ -71,9 +72,10 @@ AMIP_PATH_FLAGS+=( --sst-var SST_cpl --sic-var ice_cov --sic-scale 1.0 )
 # all 31 verified 2026-10-29), linked from glade; the reader re-checks each pin.
 export CAM6_AEROSOL_DIR="${CAM6_AEROSOL_DIR:-${AMIP_INPUTS}/cam6_optics}"
 AMIP_PATH_FLAGS+=( --cam6-aerosol-dir "${CAM6_AEROSOL_DIR}" )
+[[ -e "${AMIP_SURFDATA}" ]] || { echo "[chain] missing input ${AMIP_SURFDATA}: on a login node run scripts/data/stage_production_surfdata.sh ${AMIP_INPUTS}" >&2; exit 3; }
 for _f in "${ERA5_IC}" "${ETOPO}" "${SST}" "${SIC}" "${SOLAR}" "${GHG}" \
           "${OZONE}" "${AEROSOL}" "${VOLCANIC}" "${CLM_SURFDATA}" \
-          "${AMIP_SSO}" "${AMIP_LAND_MASK}" "${AMIP_SURFDATA}" \
+          "${AMIP_SSO}" "${AMIP_LAND_MASK}" \
           "${CAM6_AEROSOL_DIR}"; do
     [[ -e "${_f}" ]] || { echo "[chain] missing input ${_f}" >&2; exit 3; }
 done

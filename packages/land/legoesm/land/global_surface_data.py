@@ -567,12 +567,13 @@ def organic_matter_of_surfdata(path, grid) -> dict:
     import xarray as xr
 
     if not os.path.exists(path):
-        raise FileNotFoundError(f"land_soil_organic_source='surfdata': no surfdata file {path!r}")
+        raise FileNotFoundError(f"land_soil_organic_source='surfdata': no surfdata file {path!r}; "
+                                "scripts/data/stage_production_surfdata.sh makes production's from public downloads")
     with xr.open_dataset(path, decode_times=False) as ds:
         if "organic_matter_kg_m3" not in ds:
             raise ValueError(
                 f"land_soil_organic_source='surfdata': {path} holds no organic_matter_kg_m3. Maps have it since "
-                "legoesm_surfdata_c261231.nc; scripts/data/build_legoesm_surfdata.py --add-organic-to adds it to an older one.")
+                "legoesm_surfdata_c261231.nc; scripts/data/stage_production_surfdata.sh makes that one from public downloads.")
         gaps = int((np.isfinite(ds["sand_pct"]) & ~np.isfinite(ds["organic_matter_kg_m3"])).sum())
         if gaps:
             raise ValueError(f"land_soil_organic_source='surfdata': {path} has texture but no organic matter in {gaps} cells")
