@@ -394,9 +394,10 @@ markers = [
 # never on another component or on the coupler/driver — that one-way dependency
 # is exactly what lets `pip install legoesm-ocean` run standalone (Stage D carve).
 #
-# `ignore_imports` is the CURRENT-violation BASELINE: the contracts pass today,
-# and every entry removed is a real step toward independence (a ratchet).  The
-# goal is an empty ignore list = full component independence, enforced in CI.
+# Except for the named six-edge PERMANENT EXCEPTION below, `ignore_imports` lists
+# are CURRENT-violation BASELINES: every entry removed is a real step toward
+# independence (a ratchet).  All other ignore lists must become empty, enforced
+# in CI; the permanent exception permits exactly its six listed ML edges.
 # Run: `.venv/bin/lint-imports`
 # ---------------------------------------------------------------------------
 [tool.importlinter]
