@@ -61,7 +61,7 @@ export AEROSOL="${AEROSOL:-${AMIP_INPUTS}/aeropt_kinne_sw_b14_fin_1979-2014_rast
 export CLM_SURFDATA="${AMIP_INPUTS}/surfdata_1.9x2.5_16pfts_CMIP6_simyr2000_c170706.nc"
 export AMIP_SSO="${AMIP_INPUTS}/sso_stdh_2deg_from1deg.nc"
 export AMIP_LAND_MASK="${AMIP_INPUTS}/sftlf_clm_1.9x2.5.nc"
-export AMIP_SURFDATA="${AMIP_INPUTS}/legoesm_surfdata_c260716.nc"
+export AMIP_SURFDATA="${AMIP_INPUTS}/legoesm_surfdata_c261231.nc"
 source "${REPO}/config/amip/amip_production.sh"
 # The deck's SST keys name the PCMDI variables (tosbcs/siconcbcs, percent SIC);
 # HadOIBl carries SST_cpl and ice_cov as a FRACTION.  CLI flags win over the deck.

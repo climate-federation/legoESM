@@ -35,7 +35,7 @@ export SOLAR=$AI/solar_cmip6_14band_from_cesm_c171031.nc GHG=$AI/ghg_cmip6_from_
 export OZONE=$AI/ozone_cam6_plev_1978-2014.nc VOLCANIC=$AI/volcanic_cmip6_from_cesm_1978-2014.nc
 export AEROSOL=$AI/aeropt_kinne_sw_b14_fin_1979-2014_rast.nc; export AEROSOL_CCN=$AEROSOL
 export CLM_SURFDATA=$AI/surfdata_1.9x2.5_16pfts_CMIP6_simyr2000_c170706.nc AMIP_SSO=$AI/sso_stdh_2deg_from1deg.nc
-export AMIP_LAND_MASK=$AI/sftlf_clm_1.9x2.5.nc AMIP_SURFDATA=$AI/legoesm_surfdata_c260716.nc
+export AMIP_LAND_MASK=$AI/sftlf_clm_1.9x2.5.nc AMIP_SURFDATA=$AI/legoesm_surfdata_c261231.nc
 cd "$REPO"; source config/amip/amip_production.sh
 AMIP_PATH_FLAGS+=( --sst-var SST_cpl --sic-var ice_cov --sic-scale 1.0 )
 echo "commit $(git rev-parse --short HEAD) dirty=$(git status --porcelain | wc -l) nodes=$NN ranks=$NR $(date -u)"
