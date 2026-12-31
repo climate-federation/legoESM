@@ -781,7 +781,12 @@ def theta_upwind_energy_rate(theta, rho, omega, height_coord, config):
     the column gains ``sum cp F (pi_above - pi_below)``.  Nothing returns it as
     heat: rho*theta stays in flux form, total energy does not.  It removes
     energy where it mixes a saw-tooth at one pressure and adds energy where it
-    carries theta down through stable stratification.  ``theta``, ``rho`` at
+    carries theta down through stable stratification.  Measured: -0.017 W/m2
+    over a 12 h mountain-gap run (explicit vertical), -0.002 W/m2 on a smooth
+    gravity wave with 20 levels, against a total drift of -10 W/m2 in the gap
+    run.  The MPAS core upwinds theta horizontally only and returns what that
+    removes in its ``energy_fixer`` (uniform heating); this core has no energy
+    fixer.  ``theta``, ``rho`` at
     levels (top first), ``omega`` the upward velocity through the interfaces.
     """
     rho_w = jnp.pad(0.5 * (rho[..., :-1] + rho[..., 1:]) * omega[..., 1:-1],
