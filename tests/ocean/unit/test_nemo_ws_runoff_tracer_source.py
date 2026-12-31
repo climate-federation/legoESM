@@ -262,3 +262,43 @@ def test_fresh_water_dilutes_the_top_cell_and_not_the_column(solve):
     want[..., 0] = np.where(wet, 35.0 * 1.0e-3 * card.dt_s / (config.rho_0 * np.where(wet, top, 1.0)), 0.0)
     fell = np.where(wet[..., None], 35.0 - np.asarray(new.S.data), 0.0)
     np.testing.assert_allclose(fell, want, rtol=0, atol=1e-3 * want.max())
+
+
+def _with_nemo_continuity(**change):
+    set_policy(PrecisionPolicy.fp64())
+    card = build_lock_exchange_zco_card()
+    recipe = card.recipe
+    model = model_module.LatLonCGridOceanModel(
+        recipe.grid, recipe.z_coord,
+        recipe.model_config._replace(freshwater_closure="real_freshwater", **change),
+        _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks(literal_stage_wzv=True))
+    return card, recipe, model
+
+
+@pytest.mark.parametrize("change", [
+    {"implicit_vertical_mixing": False}, {"zdf_implicit_solver_evaluation": "shared_thomas"}])
+def test_nemo_continuity_takes_water_only_with_its_own_solve(change):
+    """Its stages already keep the water at the surface: a second dilution is refused."""
+    card, recipe, model = _with_nemo_continuity(**change)
+    zero = np.zeros(recipe.initial_state.eta.data.shape)
+    with pytest.raises(ValueError, match="a second time"):
+        model.step(recipe.initial_state, dt=card.dt_s,
+                   freshwater=FreshwaterForcing(zero, zero, zero, zero))
+
+
+def test_nemo_continuity_keeps_river_heat_with_the_river_water_in_the_top_cell():
+    """Also when the configuration spreads rivers over depth, which this continuity does not."""
+    card, recipe, model = _with_nemo_continuity(runoff_depth_spread_m=100.0)
+    state = recipe.initial_state
+    wet = np.asarray(state.land_mask.data) > 0.5
+    state = state._replace(T=state.T.replace(data=0.0 * state.T.data + 20.0 * wet[..., None]))
+    zero = np.zeros(wet.shape)
+    dry, river = (model.step(state, dt=card.dt_s, freshwater=FreshwaterForcing(zero, zero, r, zero))
+                  for r in (zero, zero + 1.0e-3))
+    # the river water has the temperature of the water it enters: nothing changes, at no level
+    change = np.abs(np.asarray(river.T.data) - np.asarray(dry.T.data))[wet]
+    warm = 1.0e-3 * card.dt_s / recipe.model_config.rho_0 * 20.0
+    top = np.asarray(compute_layer_thickness(
+        state.eta.data, state.H_bathy.data, recipe.z_coord,
+        min_water_column_m=recipe.model_config.min_water_column_m))[..., 0][wet].max()
+    assert change.max() < 1e-3 * warm / top, (change.max(axis=0) * top / warm)

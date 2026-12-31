@@ -12171,10 +12171,24 @@ class LatLonCGridOceanModel:
             # NEMO sbc_rnf_div: river water enters every level down to
             # h_rnf (same depth map the virtual closure spreads over); the
             # remaining channels enter at the surface.  Static config gate.
+            # The rk3_ws stages with NEMO's continuity (sshwzv.F90) already
+            # keep all water, rivers too, in the top cell.
+            _kept_at_surface = _nemo_ws_tracer_content_rhs is not None and (
+                _cfg_b.wzv_call2_evaluation == "nemo_literal"
+                or self._nemo_ws_test_hooks.literal_stage_wzv)
+            if _kept_at_surface and not (
+                    _cfg_b.implicit_vertical_mixing
+                    and _cfg_b.zdf_implicit_solver_evaluation == "nemo_literal"):
+                raise ValueError(
+                    "rk3_ws with NEMO's continuity (wzv_call2_evaluation='nemo_literal') "
+                    "takes surface water only with implicit_vertical_mixing=True and "
+                    "zdf_implicit_solver_evaluation='nemo_literal': its stages keep the water "
+                    "in the top cell, any other solve would see its dilution a second time.")
             _F_entry, _entry_heat = real_freshwater_entry(
                 freshwater, _F_fw_rate_now, h_k_new, mask, _cfg_b.rho_0,
                 state_new.T.data,
-                runoff_spread_m=resolve_runoff_spread_arg(_cfg_b),
+                runoff_spread_m=(
+                    None if _kept_at_surface else resolve_runoff_spread_arg(_cfg_b)),
                 runoff_t_floor_sharpness=_cfg_b.runoff_temperature_floor_sharpness,
                 # the rk3_ws stages deposit rnf_tsc themselves
                 river_heat=(
@@ -12186,13 +12200,10 @@ class LatLonCGridOceanModel:
             if _nemo_ws_tracer_content_rhs is not None:
                 # NEMO's literal vertical solve starts from the content of the
                 # stages, not from state_new: give it the water's heat too, and
-                # its place at the surface unless NEMO's continuity
-                # (sshwzv.F90) already kept it there in the stages.
+                # its place in the column where the stages did not keep it.
                 _content_T, _content_S = _nemo_ws_tracer_content_rhs
                 _nemo_ws_tracer_content_rhs = (
-                    (_content_T + dt * _entry_heat, _content_S)
-                    if (_cfg_b.wzv_call2_evaluation == "nemo_literal"
-                        or self._nemo_ws_test_hooks.literal_stage_wzv)
+                    (_content_T + dt * _entry_heat, _content_S) if _kept_at_surface
                     else (_content_T + dt * _dT_dil * h_k_new,
                           _content_S + dt * _dS_dil * h_k_new))
             state_new = state_new._replace(
