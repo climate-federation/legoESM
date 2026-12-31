@@ -70,10 +70,11 @@ def test_one_day_of_soil_water_keeps_the_ic_deep_root_zone():
     # The conversion moves water inside a column (and onto it), makes and loses none,
     np.testing.assert_allclose(water(conv.theta_soil, conv.surface_water),
                                water(st.theta_soil, st.surface_water), rtol=0, atol=1e-9)
-    # and gives the water its suction on this soil; the file's own means far less water.
+    # and gives every layer the suction of its water on this soil; the file's own means far less.
     deep = lambda theta: float(np.asarray(theta)[keep, -1].mean())
     deep0 = deep(st.theta_soil)
-    assert abs(deep(theta_from_psi(conv.psi_soil, h)) - deep0) < 1e-3
+    np.testing.assert_allclose(np.asarray(theta_from_psi(conv.psi_soil, h))[keep],
+                               np.asarray(conv.theta_soil)[keep], rtol=0, atol=1e-6)
     assert deep0 - deep(theta_from_psi(st.psi_soil, h)) > 0.05
 
     # The solver, on every tenth column.
