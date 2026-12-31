@@ -36,8 +36,13 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 NATIVE_MASK = Path("/work/bb1596/b309178/diffESM/ocean_wb/oras5_native_mask/thetao_oras_1993-01-01.nc")
 MESH_MASK = Path("/work/bd1083/b309178/diffESM/legoesm_pg/legoESM/data/grids/eORCA1.2_mesh_mask.nc")
-# KPP smooth-switch widths of the six-case AD/FD check (AD/FD 0.98-1.01 for K_v, K_h, A_h)
-KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "conv_n2_width": 4e-6, "zeta_join_width": 0.2,
+# KPP smooth-switch widths; all but conv_n2_width passed the six-case AD/FD check of Nov 2026 (0.98-1.01 for K_v, K_h, A_h)
+KPP_TRAIN_WIDTHS = {"bl_edge_width": 0.3, "zeta_join_width": 0.2,
+                    # Must stay below the true stability of the deep ocean (1e-7 to 1e-6 s-2): 4e-6,
+                    # tuned with the in-situ N2, mixes 64 % of the ocean volume although it is stable
+                    # and doubles the temperature error of six days.  3e-7: within 0.1 % of the hard
+                    # switch in the loss, 0.7 % in temperature (1e-6: 18 %).
+                    "conv_n2_width": 3e-7,
                     "nonlocal_gate_width": 4e-8, "stability_branch_width": 4e-8,
                     "n2_floor_width": 1e-8, "crossing_weight_floor": 0.01,
                     # 20 (KPP default) leaves a 2-step h_bl cycle in shallow well-mixed columns
