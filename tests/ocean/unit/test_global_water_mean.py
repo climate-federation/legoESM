@@ -86,14 +86,14 @@ def test_ocean_and_ice_together_keep_their_water(core, closure, term):
         wet = w > 0
         fresher = np.asarray(st.S.data - s1.S.data)[..., 0][wet]
         assert np.corrcoef(fresher, np.asarray(rest)[wet])[0, 1] > 0.9
-    # no water brings salt; rivers, ice water and the removed mean bring the
-    # surface temperature, rain, evaporation and restoring water nothing
+    # no water brings salt; rivers and the removed mean bring the surface
+    # temperature, rain, evaporation, ice water and restoring water nothing
     salt = (total(s1, s1.S.data) - total(st, st.S.data)) * cfg.rho_0 / w.sum() / DT
     assert abs(salt) < 1e-6 * scale * 35.0
     sst = np.asarray(st.T.data[..., 0])
     removed = mean(rain - evap + rivers - freeze + rest) + mean(freeze + snow)
     heat = (total(s1, s1.T.data) - total(st, st.T.data)) * cfg.rho_0 / w.sum() / DT
-    assert abs(heat - mean((rivers - freeze - removed) * sst)) < 1e-5 * scale * np.abs(sst).max()
+    assert abs(heat - mean((rivers - removed) * sst)) < 1e-5 * scale * np.abs(sst).max()
 
 
 def test_ice_mass_rate_is_the_change_of_ice_snow_and_ponds():

@@ -3858,9 +3858,10 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         # partial-cell coordinate from the driver's reference one).
         frazil_zc = getattr(model, "z_coord", None) or jra55_state["frazil_z_coord"]
         frazil_rho0 = float(getattr(model.config, "rho_0", _const.rho_ocean))
-        if model.config.freshwater_closure == "none" or volume_is_fixed(model.config, frazil_zc):
-            raise ValueError("--frazil takes the water of its ice out of the sea level and the ice "
-                             "gives it back as fresh water: it needs a freshwater closure (got "
+        if (model.config.freshwater_closure != "virtual_salt_flux"
+                or volume_is_fixed(model.config, frazil_zc)):
+            raise ValueError("--frazil takes the water of its ice out of the sea level: it requires "
+                             "freshwater_closure='virtual_salt_flux' (got "
                              f"{model.config.freshwater_closure!r}) and a sea surface that the "
                              "layers follow.")
 
@@ -3885,7 +3886,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             # an error of ice_mass times the difference in S (and cp*T) between
             # the frozen level and the column mean, zero in a mixed column;
             # exact: the transport between the layers that the model's own
-            # surface water has (real_freshwater_dilution_tendencies).
+            # surface water has (real_freshwater_dilution_tendencies), #3505.
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
                                            S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),
@@ -4210,9 +4211,10 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         # partial-cell coordinate from the driver's reference one).
         frazil_zc = getattr(model, "z_coord", None) or jra55_state["frazil_z_coord"]
         frazil_rho0 = float(getattr(model.config, "rho_0", _const.rho_ocean))
-        if model.config.freshwater_closure == "none" or volume_is_fixed(model.config, frazil_zc):
-            raise ValueError("--frazil takes the water of its ice out of the sea level and the ice "
-                             "gives it back as fresh water: it needs a freshwater closure (got "
+        if (model.config.freshwater_closure != "virtual_salt_flux"
+                or volume_is_fixed(model.config, frazil_zc)):
+            raise ValueError("--frazil takes the water of its ice out of the sea level: it requires "
+                             "freshwater_closure='virtual_salt_flux' (got "
                              f"{model.config.freshwater_closure!r}) and a sea surface that the "
                              "layers follow.")
 
@@ -4237,7 +4239,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
             # an error of ice_mass times the difference in S (and cp*T) between
             # the frozen level and the column mean, zero in a mixed column;
             # exact: the transport between the layers that the model's own
-            # surface water has (real_freshwater_dilution_tendencies).
+            # surface water has (real_freshwater_dilution_tendencies), #3505.
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
                                            S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),

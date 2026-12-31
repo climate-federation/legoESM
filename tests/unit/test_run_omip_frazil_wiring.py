@@ -138,16 +138,18 @@ def test_frazil_requires_the_slab_tile(tmp_path):
         _setup(tmp_path, frazil=True, sea_ice=False)
 
 
-@pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
-def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, closure):
-    """Frazil against the same step without it, on the layers as they are afterwards."""
+def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
+    """Frazil against the same step without it, on the layers as they are afterwards.
+
+    The column has one temperature and nearly one salinity: that the ice takes those of
+    the column mean, not of the frozen layer, is #3505 and does not show here."""
     from legoesm import constants
     from legoesm.ocean.vertical import compute_layer_thickness
 
     def run(frazil):
         model, state, js = _setup(tmp_path / str(frazil), frazil=frazil)
         model = type(model)(model.grid, model.z_coord,
-                            model.config._replace(freshwater_closure=closure, fix_volume=False))
+                            model.config._replace(fix_volume=False))
         if frazil:
             js["frazil_config"] = js["frazil_config"]._replace(supercooling_switch_width_K=0.0)
         # one temperature in the column: no heat moves with the thickness
@@ -176,8 +178,10 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path, clos
     assert heat - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
 
 
-def test_frazil_needs_a_volume_that_takes_its_water(tmp_path):
+@pytest.mark.parametrize("closure", ["none", "real_freshwater"])
+def test_frazil_needs_a_volume_that_takes_its_water(tmp_path, closure):
     model, _, js = _setup(tmp_path, frazil=True)
-    model = type(model)(model.grid, model.z_coord, model.config._replace(freshwater_closure="none"))
+    model = type(model)(model.grid, model.z_coord, model.config._replace(
+        freshwater_closure=closure, fix_volume=False))
     with pytest.raises(ValueError, match="out of the sea level"):
         run_omip._build_jra55_block_fn(model, js, 300.0)
