@@ -92,7 +92,10 @@ def _main_step(st, forcing, sst, salinity, cfg, scheme, sf=None, loop=runner.mai
                ice_state=st, atm_ice=forcing, sst_K=sst,
                ocn_u=jnp.zeros(SHAPE), ocn_v=jnp.zeros(SHAPE),
                ice_config=cfg, dt=DT, grid=create_synthetic_tripole(*SHAPE),
-               state=SimpleNamespace(S=SimpleNamespace(data=s3d), land_mask=SimpleNamespace(data=wet)),
+               # node cloud: the column mask is wet everywhere (cavities), the top layer is not
+               model=SimpleNamespace(mesh=SimpleNamespace(node_layer_mask=wet[..., None] > 0)),
+               state=SimpleNamespace(S=SimpleNamespace(data=s3d), land_mask=SimpleNamespace(
+                   data=wet if loop is runner.main else jnp.ones(SHAPE))),
                sf=_sf() if sf is None else sf,
                z_coord=SimpleNamespace(dz_ref=np.array([DZ])),
                _ice_freeze_scheme=scheme)

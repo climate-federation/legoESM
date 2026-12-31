@@ -3108,7 +3108,8 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                 ice_config, U_min=0.0, dt=dt, grid=None,
                 ocean_freezing_temperature_K=ice_freezing_temperature_K(
                     jnp.asarray(state.S.data)[..., 0], ice_freeze_scheme,
-                    state.land_mask.data),
+                    # wet at the surface: land_mask counts ice-shelf cavities as sea
+                    model.mesh.node_layer_mask[..., 0]),
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if getattr(ice_resp, "ice_concentration_thermo", None) is not None:
