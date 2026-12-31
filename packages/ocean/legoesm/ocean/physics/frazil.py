@@ -75,6 +75,7 @@ from legoesm import constants
 from legoesm.core.smooth import smooth_max_c1, smoothstep_cubic, validate_smoothing_width
 from legoesm.ocean.eos import (VALID_FREEZE_SCHEMES, freezing_point,
                                potential_temperature, in_situ_temperature)
+from legoesm.timestepping.tridiagonal import thomas_solve
 
 __physics_contract__ = {
     "summary": "Iterated in-situ frazil equilibrium with exact liquid mass, salt and cp*in_situ_T_C enthalpy accounting. Value guards are inert unless the driver is compiled with jax.jit(checkify.checkify(step)), user checks enabled, and err.throw() called outside JIT. Static shape/config checks always raise. Validity domain in module docstring.",
@@ -216,19 +217,26 @@ def onto_model_layers(tracer, dz_m, dz_model_m, upwind_width_m=_UPWIND_WIDTH_M):
 
     A z-star model thins all layers of the column; the ice took its water from
     the layers that froze.  Water moves through the interfaces until the layers
-    fit and carries the tracer of the layer it leaves.  Each column keeps
+    fit and carries the tracer of the layer it leaves (upwind, implicit: also more
+    water than a thin layer holds makes no new extremes).  Each column keeps
     ``sum(dz * tracer)`` to round-off; without ice nothing changes.
     """
     wet = dz_model_m > 0
     t = jnp.where(wet, tracer, 0)                               # dry storage may be nonfinite
-    down = jnp.cumsum(dz_m - dz_model_m, axis=-1)[..., :-1]     # [m] through each interface
+    down = jnp.where(wet[..., 1:],                              # [m] through each interface
+                     jnp.cumsum(dz_m - dz_model_m, axis=-1)[..., :-1], 0)
     above = (jnp.where(down >= 0, 1.0, 0.0) if upwind_width_m == 0
-             else smoothstep_cubic(down / upwind_width_m + 0.5)).astype(tracer.dtype)
-    flux = jnp.where(wet[..., 1:], down * (above * t[..., :-1] + (1 - above) * t[..., 1:]), 0)
+             else smoothstep_cubic(down / upwind_width_m + 0.5)).astype(t.dtype)
+    from_above, from_below = down * above, down * (1 - above)
     zero = jnp.zeros_like(t[..., :1])                           # none through surface and sea floor
-    gain = ((dz_m - dz_model_m) * t
-            + jnp.concatenate([zero, flux], axis=-1) - jnp.concatenate([flux, zero], axis=-1))
-    return tracer + jnp.where(wet, gain / jnp.where(wet, dz_model_m, 1), 0)
+    top, bottom = (lambda x: jnp.concatenate([zero, x], axis=-1),
+                   lambda x: jnp.concatenate([x, zero], axis=-1))
+    flux = from_above * t[..., :-1] + from_below * t[..., 1:]
+    gain = jnp.where(wet, (dz_m - dz_model_m) * t, 0) + top(flux) - bottom(flux)
+    return tracer + thomas_solve(
+        -top(from_above),
+        jnp.where(wet, dz_model_m, 1) - top(from_below) + bottom(from_above),
+        bottom(from_below), gain)
 
 
 def _apply_frazil_in_situ(T, S, dz, active, p, config):

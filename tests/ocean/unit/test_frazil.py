@@ -385,6 +385,20 @@ def test_layers_of_the_model_keep_the_content_the_ice_left(width):
     np.testing.assert_array_equal(same, s)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_layers_of_the_model_make_no_new_extremes(dtype):
+    """Ice of a deep layer that melts at the surface: twice the water of the thin
+    layer between passes through it."""
+    from legoesm.ocean.physics.frazil import onto_model_layers
+    dz, dz_model, s = (jnp.asarray(x, dtype) for x in (
+        [12.0, 1.0, 998.0], [10.0, 1.0, 1000.0], [5.0, 35.0, 35.0]))
+    out = onto_model_layers(s, dz, dz_model)
+    assert out.dtype == dtype
+    eps = float(jnp.finfo(dtype).eps)
+    assert 5.0 - 100 * eps <= float(out.min()) and float(out.max()) <= 35.0 + 100 * eps
+    assert float(jnp.sum(dz_model * out)) == pytest.approx(float(jnp.sum(dz * s)), rel=10 * eps)
+
+
 def test_layers_of_the_model_are_differentiable():
     from legoesm.ocean.physics.frazil import onto_model_layers
     s = jnp.array([30.0, 33.0, 35.0, 0.0])
