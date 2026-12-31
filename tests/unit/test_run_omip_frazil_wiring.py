@@ -107,24 +107,24 @@ def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme,
     tf_C = _freezing_C(np.asarray(s1.S.data)[3, 5, :2], p_dbar, scheme)      # saltier after freezing
     T_insitu = np.asarray(in_situ_temperature(
         jnp.asarray(np.asarray(s1.S.data)[3, 5, :2]), jnp.asarray(T_col), jnp.asarray(p_dbar)))
-    assert np.all(T_insitu >= tf_C - 1e-4), (T_col, T_insitu)
+    # Water from the level below replaces what froze.  It is at the freezing point of its
+    # own pressure, colder than that of the level above: allow its share of the layer.
+    h1 = np.asarray(compute_layer_thickness(s1.eta.data, s1.H_bathy.data, js["frazil_z_coord"]))[3, 5]
+    share = dV * js["ice_config"].rho_ice / model.config.rho_0 / h1[0]
+    assert np.all(T_insitu >= tf_C - 1e-4 - share * (tf_C[0] - tf_C[1])), (T_col, T_insitu)
     assert dV > 0.0, dV
     # Enthalpy closure at the column, against the frazil-off trajectory so the
-    # forced step's own heating cancels: rho*cp*sum(dT*h) == Lf * ice mass.
+    # forced step's own heating cancels: rho*cp*d(sum(T*h)) == Lf * ice mass.
     model0, state0, js0 = _setup(tmp_path / "off", frazil=False, scheme=scheme, H=H)
     state0, _ = _supercool(state0, js0, scheme)
     s0, _ = run_omip._build_jra55_block_fn(model0, js0, dt)(
         state0, atm_stack, runoff_stack, jnp.int32(0), js0["ice_state_init"])
-    h = np.asarray(compute_layer_thickness(s1.eta.data, s1.H_bathy.data, js["frazil_z_coord"]))[3, 5]
-    dT = (np.asarray(s1.T.data) - np.asarray(s0.T.data))[3, 5]
-    q_ocean = constants.rho_ocean * constants.c_sw * float(np.sum(dT * h))
+    h0 = np.asarray(compute_layer_thickness(s0.eta.data, s0.H_bathy.data, js["frazil_z_coord"]))[3, 5]
+    q_ocean = constants.rho_ocean * constants.c_sw * float(
+        np.sum(np.asarray(s1.T.data)[3, 5] * h1 - np.asarray(s0.T.data)[3, 5] * h0))
     ice_mass = dV * js["ice_config"].rho_ice
-    # The closure conserves cp*M*T with the frozen mass leaving the liquid:
-    # cp*(M'T' - M T) = m*Lf, i.e. cp*M*(T'-T) = m*(Lf + cp*T') with T' at the
-    # freezing point (the lane keeps the liquid thickness fixed under the
-    # virtual-salt-flux closure, so the fixed-mass sum above is what the
-    # ocean sees).
-    q_ice = ice_mass * (constants.L_f + constants.c_sw * float(np.mean(tf_C)))
+    # The closure conserves cp*M*T with the frozen mass leaving the liquid.
+    q_ice = ice_mass * constants.L_f
     assert q_ocean == pytest.approx(q_ice, rel=5e-3), (q_ocean, q_ice)
     # Water: the frozen mass left the column through sea level.
     d_eta = float((np.asarray(s1.eta.data) - np.asarray(s0.eta.data))[3, 5])
@@ -141,8 +141,17 @@ def test_frazil_requires_the_slab_tile(tmp_path):
 def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
     """Frazil against the same step without it, on the layers as they are afterwards.
 
-    The column has one temperature and nearly one salinity: that the ice takes those of
-    the column mean, not of the frozen layer, is #3505 and does not show here."""
+    The column has one temperature and nearly one salinity; the layered one is below."""
+    _budget(tmp_path, layered=False)
+
+
+def test_ice_takes_its_water_from_the_layer_that_froze(tmp_path):
+    """Cold fresh water on warm salty water (#3505): the ice leaves with the salt and heat
+    of the frozen layer, not with those of the column mean."""
+    _budget(tmp_path, layered=True)
+
+
+def _budget(tmp_path, layered):
     from legoesm import constants
     from legoesm.ocean.vertical import compute_layer_thickness
 
@@ -156,6 +165,11 @@ def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
         tf_C = _freezing_C(np.asarray(state.S.data)[3, 5, :1], _p_dbar(state, js)[:1], "unesco")
         T = np.asarray(state.T.data).copy()
         T[3, 5, :] = tf_C - 0.05
+        if layered:
+            T[3, 5, 1:] = 3.0
+            S = np.asarray(state.S.data).copy()
+            S[3, 5, 1:] += 3.0
+            state = state._replace(S=state.S.replace(data=jnp.asarray(S)))
         state = state._replace(T=state.T.replace(data=jnp.asarray(T)))
         atm, runoff = run_omip._preload_jra55_forcing_block(0, 1, 300.0, js)
         ice0 = js["ice_state_init"]

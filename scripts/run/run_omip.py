@@ -3852,7 +3852,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         raise ValueError("frazil needs the slab sea-ice tile as its recipient")
     if enable_frazil:
         from legoesm.ocean.freshwater import volume_is_fixed
-        from legoesm.ocean.physics.frazil import apply_frazil
+        from legoesm.ocean.physics.frazil import apply_frazil, onto_model_layers
         from legoesm.coupler.ocean_forcing import add_frazil_ice
         from legoesm.ocean.vertical import compute_layer_thickness
         frazil_cfg = jra55_state["frazil_config"]
@@ -3883,15 +3883,13 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             # this, so the water counts once.  Same convention as the slab tile's
             # own lead freezing (ice_fw < 0), so a later melt returns exactly
             # this water.
-            # ponytail: the z-star rescale spreads the thickness loss over the
-            # whole column while the closure removed it from the frozen level,
-            # an error of ice_mass times the difference in S (and cp*T) between
-            # the frozen level and the column mean, zero in a mixed column;
-            # exact: the transport between the layers that the model's own
-            # surface water has (real_freshwater_dilution_tendencies), #3505.
+            # The sea level thins all layers, the ice took its water from the
+            # frozen ones: water moves between the layers to fit (#3505).
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
-            new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
-                                           S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),
+            h_new = compute_layer_thickness(eta, new_state.H_bathy.data, frazil_zc).astype(res.dz_m.dtype)
+            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new) for x in (res.T_C, res.S_psu))
+            new_state = new_state._replace(T=new_state.T.replace(data=T_new.astype(T.dtype)),
+                                           S=new_state.S.replace(data=S_new.astype(S.dtype)),
                                            eta=new_state.eta.replace(data=eta))
             return new_state, add_frazil_ice(new_ice, ice_cfg, ice_mass.astype(new_ice.h_ice.data.dtype))
 
@@ -4205,7 +4203,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         raise ValueError("frazil needs the slab sea-ice tile as its recipient")
     if enable_frazil:
         from legoesm.ocean.freshwater import volume_is_fixed
-        from legoesm.ocean.physics.frazil import apply_frazil
+        from legoesm.ocean.physics.frazil import apply_frazil, onto_model_layers
         from legoesm.coupler.ocean_forcing import add_frazil_ice
         from legoesm.ocean.vertical import compute_layer_thickness
         frazil_cfg = jra55_state["frazil_config"]
@@ -4236,15 +4234,13 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
             # this, so the water counts once.  Same convention as the slab tile's
             # own lead freezing (ice_fw < 0), so a later melt returns exactly
             # this water.
-            # ponytail: the z-star rescale spreads the thickness loss over the
-            # whole column while the closure removed it from the frozen level,
-            # an error of ice_mass times the difference in S (and cp*T) between
-            # the frozen level and the column mean, zero in a mixed column;
-            # exact: the transport between the layers that the model's own
-            # surface water has (real_freshwater_dilution_tendencies), #3505.
+            # The sea level thins all layers, the ice took its water from the
+            # frozen ones: water moves between the layers to fit (#3505).
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
-            new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
-                                           S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),
+            h_new = compute_layer_thickness(eta, new_state.H_bathy.data, frazil_zc).astype(res.dz_m.dtype)
+            T_new, S_new = (onto_model_layers(x, res.dz_m, h_new) for x in (res.T_C, res.S_psu))
+            new_state = new_state._replace(T=new_state.T.replace(data=T_new.astype(T.dtype)),
+                                           S=new_state.S.replace(data=S_new.astype(S.dtype)),
                                            eta=new_state.eta.replace(data=eta))
             return new_state, add_frazil_ice(new_ice, ice_cfg, ice_mass.astype(new_ice.h_ice.data.dtype))
 

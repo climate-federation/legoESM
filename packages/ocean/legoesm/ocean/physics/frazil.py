@@ -72,7 +72,7 @@ import jax.numpy as jnp
 from jax.experimental import checkify
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max_c1, validate_smoothing_width
+from legoesm.core.smooth import smooth_max_c1, smoothstep_cubic, validate_smoothing_width
 from legoesm.ocean.eos import (VALID_FREEZE_SCHEMES, freezing_point,
                                potential_temperature, in_situ_temperature)
 
@@ -111,6 +111,9 @@ __param_spec__ = {
 _EQUILIBRIUM_ITERATIONS = 16
 # Residual-supercooling tolerance of the fixed-point equilibrium, per dtype.
 _EQUILIBRIUM_TOL_K = {"float64": 1e-10, "float32": 1e-4}
+# Width [m] of the smooth change of the upwind side in ``onto_model_layers`` (RULE 5);
+# the ocean step's own width (VERTICAL_UPWIND_WIDTH_M_S) over 100 s.
+_UPWIND_WIDTH_M = 1e-6
 # Sea-pressure sanity bound [Pa]; catches negative/non-finite/absurd values,
 # not dbar supplied as Pa (module docstring).
 _MAX_SEA_PRESSURE_PA = 1e8
@@ -205,6 +208,27 @@ def apply_frazil(T_C, S_psu, dz_m, active_mask, p_pa, config):
     # Preserve exact identity for untouched cells, avoiding conversion roundoff.
     changed = active & ((out.T_C != insitu) | (out.S_psu != S))
     return out._replace(T_C=jnp.where(changed, theta, T))
+
+
+def onto_model_layers(tracer, dz_m, dz_model_m, upwind_width_m=_UPWIND_WIDTH_M):
+    """``tracer`` of layers ``dz_m`` (:class:`FrazilResult`) on the layers
+    ``dz_model_m`` a model has after the ice left through its sea level.
+
+    A z-star model thins all layers of the column; the ice took its water from
+    the layers that froze.  Water moves through the interfaces until the layers
+    fit and carries the tracer of the layer it leaves.  Each column keeps
+    ``sum(dz * tracer)`` to round-off; without ice nothing changes.
+    """
+    wet = dz_model_m > 0
+    t = jnp.where(wet, tracer, 0)                               # dry storage may be nonfinite
+    down = jnp.cumsum(dz_m - dz_model_m, axis=-1)[..., :-1]     # [m] through each interface
+    above = (jnp.where(down >= 0, 1.0, 0.0) if upwind_width_m == 0
+             else smoothstep_cubic(down / upwind_width_m + 0.5)).astype(tracer.dtype)
+    flux = jnp.where(wet[..., 1:], down * (above * t[..., :-1] + (1 - above) * t[..., 1:]), 0)
+    zero = jnp.zeros_like(t[..., :1])                           # none through surface and sea floor
+    gain = ((dz_m - dz_model_m) * t
+            + jnp.concatenate([zero, flux], axis=-1) - jnp.concatenate([flux, zero], axis=-1))
+    return tracer + jnp.where(wet, gain / jnp.where(wet, dz_model_m, 1), 0)
 
 
 def _apply_frazil_in_situ(T, S, dz, active, p, config):
