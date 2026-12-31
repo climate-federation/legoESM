@@ -154,7 +154,7 @@ def step_lake(
     # Epilimnion energy balance.  Snow comes with -L_f per kg and leaves in
     # ``freshwater_flux`` below as liquid (0 per kg): the lake melts it, a frozen
     # one by freezing more of its own water.
-    snow_melt = constants.L_f * forcing.precip_snow   # [W/m2]
+    snow_melt = constants.L_f * forcing.precip_snow * forcing.has_precipitation   # [W/m2]
     cap_epi = config.rho_water * config.c_water_mass * config.h_epi
     dT_epi_dt = (sw_net + lw_net - shflx - lhflx - snow_melt - F_mix) / cap_epi
     T_trial_epi = T_epi + dt * dT_epi_dt
@@ -299,7 +299,7 @@ def step_lake(
     # Lakes are typically internally drained but for the tile-blend
     # accounting we still report the surface mass-flux signal.
     evap_rate = lhflx / L_eff
-    freshwater_flux = forcing.precip_total - evap_rate
+    freshwater_flux = forcing.precip_total * forcing.has_precipitation - evap_rate
     response = TileResponse(
         T_sfc=T_epi_new,
         # Reported albedo tracks the POST-step phase (like q_surface_new): the

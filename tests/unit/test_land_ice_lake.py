@@ -404,3 +404,8 @@ def test_lake_pays_the_melting_of_its_snow(T_epi, ice):
         np.testing.assert_array_equal(wet.T_epi.data, dry.T_epi.data)
     rain = step_lake(state, make_forcing(precip_total=snow, **calm), CONFIG, 1.0, DT)[0]
     np.testing.assert_array_equal(rain.T_epi.data, dry.T_epi.data)   # rain has nothing to melt
+    # Precipitation flagged as not valid brings neither water nor melting.
+    void, r_void = step_lake(state, make_forcing(precip_total=snow, precip_snow=snow, **calm)._replace(
+        has_precipitation=jnp.zeros(SHAPE)), CONFIG, 1.0, DT)
+    np.testing.assert_array_equal(void.T_epi.data, dry.T_epi.data)
+    np.testing.assert_array_equal(r_void.freshwater_flux, r_dry.freshwater_flux)
