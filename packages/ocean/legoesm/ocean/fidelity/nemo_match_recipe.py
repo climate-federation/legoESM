@@ -198,6 +198,10 @@ class NEMOMatchMPASRecipeConfig:
     # BUG before was the recipe silently taking 0.0 with nobody aware of it,
     # because the field did not exist and could not be set.
     gm_kappa_min: float = 0.0
+    # Vertical part of Redi in an implicit vertical solve, as NEMO (trazdf.F90): explicit,
+    # it is unstable in the metre-thin top layers.  None = where the vertical mixing is
+    # implicit; False = the runs before #3468 (MPAS: #3487).
+    gm_implicit_K33: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -288,9 +292,9 @@ class NEMOMatchTripoleRecipeConfig:
     # BUG before was the recipe silently taking 0.0 with nobody aware of it,
     # because the field did not exist and could not be set.
     gm_kappa_min: float = 0.0
-    # Vertical part of Redi in the implicit vertical solve, as NEMO (trazdf.F90): explicit,
+    # Vertical part of Redi in an implicit vertical solve, as NEMO (trazdf.F90): explicit,
     # it is unstable in the metre-thin top layers.  None = where the vertical mixing is
-    # implicit; False = the runs before #3468.
+    # implicit; False = the runs before #3468 (MPAS: #3487).
     gm_implicit_K33: bool | None = None
 
 
@@ -330,6 +334,8 @@ def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
         visbeck=VisbeckConfig(enabled=False),
         treguier=_treguier,
         slope_scheme="centered",
+        implicit_K33=(cfg.implicit_vertical_mixing if cfg.gm_implicit_K33 is None
+                      else cfg.gm_implicit_K33),
     )
 
 
@@ -470,11 +476,6 @@ def nemo_match_tripole_model_config(
             f"{cfg.A_h!r}, C_smag_lap={cfg.C_smag_lap!r}).")
     if physics is None:
         physics = _default_match_physics()
-    gm_redi = _nemo_match_gm_redi(cfg)
-    if gm_redi is not None:         # not in the shared block: the MPAS ocean refuses it
-        gm_redi = gm_redi._replace(implicit_K33=(
-            cfg.implicit_vertical_mixing if cfg.gm_implicit_K33 is None
-            else cfg.gm_implicit_K33))
     return LatLonCGridOceanConfig.from_flat(
         A_h=cfg.A_h,
         lateral_viscosity_mask_levels="per_level",
@@ -511,7 +512,7 @@ def nemo_match_tripole_model_config(
         bottom_drag_bg_velocity=cfg.bottom_drag_bg_velocity,
         freshwater_closure=cfg.freshwater_closure,
         normalize_freshwater=cfg.normalize_freshwater,
-        gm_redi=gm_redi,
+        gm_redi=_nemo_match_gm_redi(cfg),
         physics=physics,
     )
 

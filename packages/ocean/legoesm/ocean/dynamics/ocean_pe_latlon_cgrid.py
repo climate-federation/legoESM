@@ -475,7 +475,7 @@ def tvd_to_u_points(
     )
     delta_neg = f_left - f_right
     r_neg = grad_safe_ratio(
-        f_right2 - f_right,
+        f_right - f_right2,
         jnp.where(jnp.abs(delta_neg) > eps, delta_neg, eps),
         jnp.abs(delta_neg) > t_grad,
     )
@@ -600,7 +600,7 @@ def tvd_to_v_points(
     )
     delta_neg = f_south - f_north
     r_neg = grad_safe_ratio(
-        f_north2 - f_north,
+        f_north - f_north2,
         jnp.where(jnp.abs(delta_neg) > eps, delta_neg, eps),
         jnp.abs(delta_neg) > t_grad,
     )

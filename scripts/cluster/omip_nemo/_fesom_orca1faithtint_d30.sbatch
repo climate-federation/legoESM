@@ -25,6 +25,9 @@
 #                         unreachable on this lane; it is the lever that took the
 #                         tripole's day-30 MLD rmse from 21.0 to 16.4 m.
 #   --ice-exchange nemo_si3          the adopted SI3 exchange set.
+#   --ice-freeze-scheme unesco       freezing point from the surface salinity, as on
+#                                    the tripole and MPAS cards; wired on this lane
+#                                    since #3483 (runs before that: fixed -1.8 C).
 #   --forcing-time-interp linear     NEMO's fldread ln_tint on the forcing too.
 #   --woa-t/--woa-s                  the production card's WOCE files, explicitly.
 #   --snapshot-every-days 5          the tripole's cadence, so the runs pair
@@ -33,7 +36,7 @@
 # NOT ADDED, AND THESE ARE THE REMAINING PHYSICS GAPS vs the tripole -- every
 # one of them is rejected by the stage-B4 allowlist, i.e. the lane does not
 # wire it, so closing any of them is lane work, not a card edit:
-#   GM/Redi (the whole Treguier + nemo21 set), --ice-freeze-scheme,
+#   GM/Redi (the whole Treguier + nemo21 set),
 #   --ice-snow/--ice-snow-flooding, --geothermal, --isf, --bbl-adv,
 #   --bottom-drag-scheme, --tracer-advection, --runoff-depth-nemo-ini,
 #   --mle, --min-levels, --pgf-scheme, --momentum-rk3,
@@ -97,7 +100,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid fesom \
   --woa-t /burg/glab/users/pg2328/legoESM/data/woce_gouretski/woce_t_woa57_annual.nc \
   --woa-s /burg/glab/users/pg2328/legoESM/data/woce_gouretski/woce_s_woa57_annual.nc \
   --dm2dc --sw-rgb-chl \
-  --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --prognostic-sea-ice --ice-freeze-scheme unesco --prognostic-ice-dynamics free_drift \
   --ice-lead-freeze-source nemo_qlead \
   --fesom-vmix legoesm_tke --tke-surface-bc nemo_dirichlet --tke-surface-bc-level nemo_z0 --tke-mxl-choice 4 \
   --tke-prognostic --tke-kappa-convention veros_sqrte \

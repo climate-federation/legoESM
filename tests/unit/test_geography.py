@@ -607,6 +607,7 @@ def test_land_surfdata_is_uniform_grass_or_none(mesh, tmp_path):
     assert np.allclose(pft[..., 13], 1.0) and np.allclose(pft.sum(-1), 1.0)
     assert np.allclose(np.asarray(g.lai_monthly)[..., 13], 2.0)
     assert np.allclose(np.asarray(g.htop_monthly)[..., 13], 0.5)
+    assert np.allclose(np.asarray(g.organic)[..., 0], 0.018839999 * 1342.10425 / 0.58)   # one soil: percent x density is exact
     own = _write(mg.idealized("aquaplanet").assign(
         PCT_NAT_PFT=(("natpft", "lsmlat", "lsmlon"), np.zeros((15, 1, 1)))),
         tmp_path, "own.nc")

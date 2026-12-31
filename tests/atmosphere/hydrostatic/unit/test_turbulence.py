@@ -16,6 +16,7 @@ import numpy as np
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import ke_dissipation_heating
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.atmosphere.physics.turbulence.config import (
     SurfaceLayerConfig,
@@ -544,6 +545,16 @@ class TestLouis:
 # TKE tests
 # ===========================================================================
 
+def _tke_column_heat(out, tke_new, tke_old, u, v, p_half, dt):
+    """[W/m2] column heating less the friction heat plus the turbulent energy
+    gained (each slot holds half of each adjacent layer): the surface heat."""
+    mass = (p_half[:, 1:] - p_half[:, :-1]) / constants.g
+    heat = constants.c_pd * (out.dT_dt - ke_dissipation_heating(u, v, out.du_dt, out.dv_dt, dt))
+    d = tke_new - tke_old
+    store = jnp.sum(0.5 * mass * d, axis=1) + jnp.sum(0.5 * mass[:, 1:] * d[:, :-1], axis=1)
+    return np.asarray(jnp.sum(mass * heat, axis=1) + store / dt)
+
+
 class TestTKE:
     """Tests for prognostic TKE turbulence."""
 
@@ -593,12 +604,12 @@ class TestTKE:
         u, v, T, q_v, p_full, p_half, z_full, z_half, rho = _make_column_data(ncol, nlev)
         T_sfc = T[:, -1] + 3.0
         q_sfc = saturation_mixing_ratio(T_sfc, p_full[:, -1])
-        out, _ = tke_turbulence(u, v, T, q_v, jnp.full((ncol, nlev), 0.2), p_full, p_half,
-                                z_full, z_half, T_sfc, q_sfc, rho, dt=60.0, config=TKEConfig())
+        tke0 = jnp.full((ncol, nlev), 0.2)
+        out, tke1 = tke_turbulence(u, v, T, q_v, tke0, p_full, p_half,
+                                   z_full, z_half, T_sfc, q_sfc, rho, dt=60.0, config=TKEConfig())
         assert bool(jnp.all(out.shflx > 0)) and bool(jnp.all(out.dT_dt[:, -1] > 0))
-        dp = p_half[:, 1:] - p_half[:, :-1]
-        heating = jnp.sum(out.dT_dt * dp, axis=1) / constants.g * constants.c_pd
-        np.testing.assert_allclose(np.asarray(heating), np.asarray(out.shflx), rtol=0.1)
+        heat = _tke_column_heat(out, tke1, tke0, u, v, p_half, 60.0)
+        np.testing.assert_allclose(heat, np.asarray(out.shflx), rtol=0.1)
 
     def test_reported_evaporation_is_the_water_the_column_gained(self):
         """MYJ's implicit surface term exchanges against the updated lowest level,
@@ -632,11 +643,13 @@ class TestTKE:
         mom_y = np.asarray(jnp.sum(out.dv_dt * dp, axis=1) / constants.g)
         np.testing.assert_allclose(mom_y, 0.1, rtol=0.1)
         cfg = TKEConfig(surface=SurfaceLayerConfig(prescribed_shflx_w_m2=100.0))
-        out, _ = tke_turbulence(jnp.zeros_like(u), jnp.zeros_like(v), T, q_v, tke0,
-                                p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho,
-                                dt=60.0, config=cfg)
-        heating = np.asarray(jnp.sum(out.dT_dt * dp, axis=1) / constants.g * constants.c_pd)
-        np.testing.assert_allclose(heating, 100.0, rtol=0.1)
+        calm = jnp.zeros_like(u)
+        out, tke1 = tke_turbulence(calm, calm, T, q_v, tke0,
+                                   p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho,
+                                   dt=60.0, config=cfg)
+        heat = _tke_column_heat(out, tke1, tke0, calm, calm, p_half, 60.0)
+        np.testing.assert_allclose(heat, 100.0, rtol=0.1)
+        np.testing.assert_allclose(heat, 100.0, rtol=1e-4)   # float32: the air gets it all
 
     def test_moisture_tendency_is_myj_dqdt(self):
         """dq_v/dt is WRF's specific-humidity DQDT, i.e. RQVBLTEN*(1-q_new)^2

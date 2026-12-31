@@ -2513,17 +2513,19 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
                     "(overrides the calibration)", float(_tau_d))
     # Soil freeze/thaw, same placement: the bake rebuilds ``thermal`` with
     # the switch at its library default, so it must be set after it.
-    if config.land_soil_heat_scheme == "clm5":
-        from legoesm.land.clm_surface_map import clm5_soil_thermal_config
+    if config.land_soil_heat_scheme != "calibrated":
+        from legoesm.land import clm_surface_map
         from legoesm.land.soil_grid import make_soil_grid
-        cfg = cfg._replace(thermal=clm5_soil_thermal_config(
-            surface_map, make_soil_grid(cfg.soil_grid).z_node))
+        cfg = cfg._replace(thermal={
+            "clm5": clm_surface_map.clm5_soil_thermal_config,
+            "calibrated_organic": clm_surface_map.calibrated_organic_soil_thermal_config,
+        }[config.land_soil_heat_scheme](surface_map, make_soil_grid(cfg.soil_grid).z_interface))
     logger.info("  land soil heat conductivity and capacity: %s", config.land_soil_heat_scheme)
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
         _soil = clm5_soil_hydraulics_config(
-            surface_map, make_soil_grid(cfg.soil_grid).z_node, cfg.hydraulics)
+            surface_map, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
         # an ice sheet holds no supercooled water
         _icefree = 1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]
         cfg = cfg._replace(
@@ -3546,6 +3548,8 @@ class ModelDriver:
             _firn = getattr(self.config, "land_ice_sheet_firn_density_kg_m3", None)
             if _firn is not None:
                 base["land_ice_sheet_firn"] = np.float64(_firn)
+            if getattr(self.config, "land_soil_heat_scheme", None) == "calibrated_organic":     # likewise
+                base["land_soil_organic_heat"] = np.float64(1.0)
             for _f, _v in self._land_ml_state._asdict().items():
                 # Optional fields (TgC, surface_water) may be None — np.asarray
                 # would pickle a 0-d object array into the npz and crash the
@@ -3673,6 +3677,7 @@ class ModelDriver:
         # so it never leaks into the next re-save.
         _ckpt_dz = self._carry_aux.pop("land_soil_dz", None)
         _ckpt_firn = self._carry_aux.pop("land_ice_sheet_firn", None)
+        _ckpt_organic = self._carry_aux.pop("land_soil_organic_heat", None) is not None
         keys = [k for k in self._carry_aux if k.startswith("land_ml_")]
         if not keys:
             return
@@ -3688,6 +3693,13 @@ class ModelDriver:
                 "sheets changes at this restart; budgets start here.",
                 *("deep ice" if v is None else f"snow and firn of {float(v):g} kg/m3"
                   for v in (_ckpt_firn, _firn)))
+        if self._land_ml_state is not None and _ckpt_organic is not (
+                getattr(self.config, "land_soil_heat_scheme", None) == "calibrated_organic"):
+            logger.warning(
+                "The checkpoint's land was %swritten with land_soil_heat_scheme='calibrated_organic', "
+                "this run has %r. Soil temperatures and water are kept, so the heat stored in the soil "
+                "changes at this restart; budgets start here.",
+                "" if _ckpt_organic else "not ", getattr(self.config, "land_soil_heat_scheme", None))
         # Pop the namespaced keys regardless of land type so a stray land_ml_*
         # (e.g. a slab run chained off a multilayer checkpoint) is never left to
         # leak forward into the next _checkpoint_carry_aux() re-save.
@@ -9651,6 +9663,8 @@ class ModelDriver:
                 if self.config.land_ice_sheet_firn_density_kg_m3 is not None:
                     _save["land_ice_sheet_firn"] = np.float64(
                         self.config.land_ice_sheet_firn_density_kg_m3)
+                if self.config.land_soil_heat_scheme == "calibrated_organic":
+                    _save["land_soil_organic_heat"] = np.float64(1.0)
                 for _f, _v in _lm_out._asdict().items():
                     if _v is not None:
                         _save[f"land_ml_{_f}"] = np.asarray(_v)
@@ -11016,7 +11030,7 @@ class ModelDriver:
                     self._carry_aux[_k] = jnp.asarray(d[_k])
                 # Stage the soil column too (own namespace, not a state field)
                 # so the shared restore refuses a state from another column.
-                for _k in ("land_soil_dz", "land_ice_sheet_firn"):
+                for _k in ("land_soil_dz", "land_ice_sheet_firn", "land_soil_organic_heat"):
                     if _k in d.files:
                         self._carry_aux[_k] = np.asarray(d[_k])
                 self._restore_land_ml_from_carry_aux()
@@ -11545,6 +11559,7 @@ class ModelDriver:
             if isinstance(self._carry_aux, dict):
                 self._carry_aux.pop("land_soil_dz", None)
                 self._carry_aux.pop("land_ice_sheet_firn", None)
+                self._carry_aux.pop("land_soil_organic_heat", None)
             # Double-moment tracers cannot be band-scattered here: carry_aux is
             # broadcast whole to every rank, so any persisted dmtr_* would give
             # every rank GLOBAL-shape DM state instead of its band. Fail fast

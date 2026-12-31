@@ -1057,6 +1057,12 @@ def build_parser():
                              "voronoi only). Unset = the lane's own closure "
                              "(KPP on MPAS); 'tke' = the OMIP MPAS production "
                              "NEMO ORCA1 zdftke card (prognostic TKE)")
+    parser.add_argument("--ice-freeze-scheme", default=None,
+                        choices=["constant", "linear_S", "unesco"],
+                        help="Freezing point of the sea for the ice (--ocean "
+                             "dynamic only). Unset = unesco, from the surface "
+                             "salinity; constant = fixed -1.8 C, the default "
+                             "until #3483, to reproduce older runs")
     parser.add_argument("--ocean-tracer-dt-level-ratio", type=float, nargs="+",
                         default=None,
                         help="Depth-dependent tracer time step (--ocean dynamic "
@@ -1102,7 +1108,7 @@ def build_parser():
                              "The land mask + bathymetry come from this file.")
     parser.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
                         default=None,
-                        help="Tripole ocean only. Vertical part of Redi mixing in the implicit vertical "
+                        help="Tripole and MPAS ocean. Vertical part of Redi mixing in the implicit vertical "
                              "solve (default where the vertical mixing is implicit); "
                              "--no-gm-implicit-k33 names the explicit form of runs "
                              "before #3468, which is unstable in thin top layers.")
@@ -1381,9 +1387,9 @@ def main(argv=None, *, build_only=False):
             "ocean via the conservative cross-grid remap; a co-located 3-D "
             f"ocean dycore for --grid {args.grid_type} does not exist.")
     if args.gm_implicit_k33 is not None and not (
-            args.ocean == "dynamic" and args.tripole_mesh):
-        raise SystemExit("--gm-implicit-k33 is wired for the tripole ocean only "
-                         "(--ocean dynamic --tripole-mesh).")
+            args.ocean == "dynamic" and (args.tripole_mesh or args.grid_type == "voronoi")):
+        raise SystemExit("--gm-implicit-k33 is wired for the tripole and the MPAS ocean only "
+                         "(--ocean dynamic with --tripole-mesh or --grid voronoi).")
     if args.ocean_vertical_mixing is not None and not (
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
@@ -1392,6 +1398,9 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
                          "dynamic ocean only (--ocean dynamic --grid voronoi).")
+    if args.ice_freeze_scheme is not None and args.ocean != "dynamic":
+        raise SystemExit("--ice-freeze-scheme needs --ocean dynamic: a slab ocean has no "
+                         "salinity, its ice freezes at the fixed -1.8 C.")
     if args.ocean != "dynamic" and args.ocean_ic in ("qobs", "deepmip_eocene"):
         raise SystemExit(f"--ocean-ic {args.ocean_ic} starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
@@ -1458,6 +1467,10 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_H_max_m"] = args.ocean_H_max
         overrides["ocean_ic"] = args.ocean_ic
         overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
+        if args.gm_implicit_k33 is not None and args.grid_type == "voronoi":
+            overrides["mpas_gm_implicit_k33"] = args.gm_implicit_k33
+        if args.ice_freeze_scheme is not None:
+            overrides["ice_freeze_scheme"] = args.ice_freeze_scheme
         if args.ocean_tracer_dt_level_ratio is not None:
             overrides["ocean_tracer_dt_level_ratio"] = tuple(
                 args.ocean_tracer_dt_level_ratio)

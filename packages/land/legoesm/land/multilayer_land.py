@@ -1174,7 +1174,8 @@ def _step_multilayer_land_impl(
             _traits = config.surface_scheme.plant_hydraulics
             _k_root = soil_to_root_conductance(
                 _plant_kind, _each(_lp_types.LAI), _stem, _psi_types, _soil_of(_K_liq),
-                grid.z_interface, _traits)
+                grid.z_interface, _traits,
+                None if config.thermal.bedrock is None else _soil_of(config.thermal.bedrock))
             _leaf_stress = lambda *leaves: leaf_stress(  # noqa: E731
                 *leaves, _stem, _each(_lp_types.hc), _k_root, _psi_types, grid.z_node, _plant_kind,
                 _traits)
@@ -2198,6 +2199,9 @@ def _step_multilayer_land_impl(
         # CLM5: only the liquid water moves, by its own suction; the ice stays where it is.
         _liquid = jnp.minimum(theta, jnp.maximum(
             liquid_water_content(T_soil, theta, config.thermal)[0], least_liquid(config.hydraulics)))
+        if config.thermal.bedrock is not None:
+            # Rock's least liquid lies below the solver's dry floor: every frozen step would fill it up.
+            _liquid = jnp.where(config.thermal.bedrock, theta, _liquid)
         _from_ice = ice_drawn_by_evaporation(
             theta[:, 0], _liquid[:, 0], -flux_top * dt / dz[0], _richards.ice_smoothing)
         _ice = (theta - _liquid).at[:, 0].add(-_from_ice)                                     # m3/m3
@@ -2231,7 +2235,7 @@ def _step_multilayer_land_impl(
         surface_water=_pond,
         log_impedance=_log_imped,
         ice_volume=_ice,
-        evap_slope=_evap_slope, T_top=T_soil[:, 0],
+        evap_slope=_evap_slope, T_top=T_soil[:, 0], rock=config.thermal.bedrock,
     )
     _less_evap = richards_out.flux_top - _flux_solve
     evap_bare = evap_bare - _less_evap * rho_w

@@ -74,7 +74,7 @@ run_arm () {
     --C-smag-lap 3.0 --smag-cfl-safety 0.125 --ew-cyclic-overlap --nemo-vertical \
     --partial-cell --pgf-scheme smc03 --adaptive-implicit-vertadv --momentum-rk3 \
     --geothermal --runoff --sss-restore --sss-restore-tau-days 45.5 \
-    --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice \
+    --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant \
     --prognostic-ice-dynamics free_drift --years 0.0137 --snapshot-every-days 30 \
     --diag-every-days 5 --tracer-advection superbee --runoff-depth-nemo-ini \
     --river-mouth-restoring-gate --bottom-drag-scheme nemo_quadratic \

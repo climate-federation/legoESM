@@ -33,11 +33,10 @@ thicknesses.
 This module implements the lat-lon C-grid family version (regular lat-lon +
 ORCA tripole, array layout ``(n_lat, n_lon, nlev)``) as pure JAX with STATIC
 unrolled level loops — jit/grad safe.  East-west periodicity: faces are built
-for column pairs ``(i, i+1)`` for ``i in 0..n_lon-2`` (interior faces only;
-after a step on the tripole the two copied columns of ``ew_cyclic_overlap``
-are filled, so the seam exchange is represented through them, and on a regular
-grid the wrap face is omitted — one face of ~360 at 1 deg, negligible and
-safe).  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
+for column pairs ``(i, i+1)``.  The pair of the last and the first column has a
+face too when the grid is periodic (``periodic`` of :func:`bbl_static_geometry`);
+with the two copied columns of ``ew_cyclic_overlap`` that seam is among the
+stored pairs, and the copies are filled after the exchange.  References: Beckmann & Doscher (1997) JPO; Campin & Goosse (1999)
 Tellus; NEMO 5.0.2 ``TRA/trabbl.F90``.
 """
 
@@ -51,7 +50,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.operators_latlon_cgrid import north_neighbor_T
-from legoesm.grids.halo_latlon import refuse_split_latitude
+from legoesm.grids.halo_latlon import refuse_split_latitude, refuse_split_longitude
 
 
 __physics_contract__ = {
@@ -100,8 +99,9 @@ class BBLGeometry(NamedTuple):
     """Static BBL face geometry (NEMO tra_bbl_init).
 
     All arrays are FACE-indexed: i-faces ``(n_lat, n_lon-1)`` between columns
-    ``(j, i)`` and ``(j, i+1)``; j-faces ``(n_lat-1, n_lon)`` between
-    ``(j, i)`` and ``(j+1, i)``.
+    ``(j, i)`` and ``(j, i+1)``, or ``(n_lat, n_lon)`` when the last one joins
+    the last and the first column (``periodic``); j-faces ``(n_lat-1, n_lon)``
+    between ``(j, i)`` and ``(j+1, i)``.
     """
     mgrhu: jnp.ndarray      # i-face slope sign: +1 deeper at i+1, -1 deeper at i, 0 flat
     mgrhv: jnp.ndarray      # j-face slope sign
@@ -135,6 +135,11 @@ class BBLDiffusiveGeometry(NamedTuple):
     t_active: jnp.ndarray
     u_active: jnp.ndarray
     v_active: jnp.ndarray
+
+
+def _i_pairs(a, n_faces: int):
+    """West and east column of every i-face; ``n_faces = n_lon`` wraps."""
+    return a[:, :n_faces], jnp.roll(a, -1, axis=1)[:, :n_faces]
 
 
 def _gather_level(field: jnp.ndarray, level: jnp.ndarray) -> jnp.ndarray:
@@ -333,11 +338,16 @@ def apply_bbl_diffusive_tendency(
     return apply(dT_dt, T), apply(dS_dt, S)
 
 
-def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray
-                        ) -> BBLGeometry:
+def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray, *,
+                        periodic: bool) -> BBLGeometry:
     """Build the static BBL geometry from per-cell REFERENCE layer
     thicknesses ``h_ref`` (n_lat, n_lon, nlev; 0 below the seafloor —
     partial-cell aware) and the 2-D ocean ``land_mask``.
+
+    ``periodic``, a property of the grid with no default: True when the last
+    column is the western neighbour of the first, so the pair gets its i-face;
+    False when copies of the edge columns are stored (there the pair is an
+    ordinary one) or walls close the basin.
 
     NEMO equivalents: ``mbkt`` (bottom level), ``gdept_0`` at the bottom
     (here: cumulative mid-cell depth), ``mgrhu/v = sign(d_bot(i+1)-d_bot(i))``,
@@ -345,6 +355,7 @@ def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray
     bottom thicknesses.
     """
     refuse_split_latitude("the advective bottom boundary layer")
+    refuse_split_longitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref, dtype=jnp.float64)
     mask = jnp.asarray(land_mask, dtype=jnp.float64)
     wet3 = h > 1.0e-3  # coeff-ok: wet-cell thickness floor [m]
@@ -356,17 +367,16 @@ def bbl_static_geometry(h_ref: jnp.ndarray, land_mask: jnp.ndarray
     dep_bot = jnp.take_along_axis(z_mid, bot_k[..., None], axis=-1)[..., 0]
     e3_bot = jnp.take_along_axis(h, bot_k[..., None], axis=-1)[..., 0]
 
-    def _faces(a_l, a_r):
-        return a_l, a_r
-
     # --- i-faces: columns (j, i) vs (j, i+1) -------------------------------
-    dL, dR = dep_bot[:, :-1], dep_bot[:, 1:]
+    nf = h.shape[1] if periodic else h.shape[1] - 1
+    dL, dR = _i_pairs(dep_bot, nf)
+    kL, kR = _i_pairs(bot_k, nf)
+    mL, mR = _i_pairs(mask, nf)
     mgrhu = jnp.sign(dR - dL)
-    ku_s = jnp.where(mgrhu >= 0, bot_k[:, :-1], bot_k[:, 1:])     # shallow col
-    ku_d = jnp.maximum(bot_k[:, :-1], bot_k[:, 1:])               # NEMO mbku_d
-    e3u_bbl = jnp.minimum(e3_bot[:, :-1], e3_bot[:, 1:])
-    u_active = ((mask[:, :-1] > 0.5) & (mask[:, 1:] > 0.5)
-                & (mgrhu != 0)).astype(jnp.float64)
+    ku_s = jnp.where(mgrhu >= 0, kL, kR)                          # shallow col
+    ku_d = jnp.maximum(kL, kR)                                    # NEMO mbku_d
+    e3u_bbl = jnp.minimum(*_i_pairs(e3_bot, nf))
+    u_active = ((mL > 0.5) & (mR > 0.5) & (mgrhu != 0)).astype(jnp.float64)
 
     # --- j-faces: columns (j, i) vs (j+1, i) -------------------------------
     dS_, dN = dep_bot[:-1, :], dep_bot[1:, :]
@@ -411,6 +421,7 @@ def nemo_bbl_static_geometry(
     ``(ny-1,nx,nlev)``.
     """
     refuse_split_latitude("the advective bottom boundary layer")
+    refuse_split_longitude("the advective bottom boundary layer")
     h = jnp.asarray(h_ref)
     mask = jnp.asarray(land_mask, dtype=h.dtype)
     if h.ndim != 3 or mask.shape != h.shape[:2]:
@@ -522,16 +533,16 @@ def bbl_transports(T: jnp.ndarray, S: jnp.ndarray, geom: BBLGeometry,
 
     def _face_tr(axis):
         if axis == 0:   # j-faces
-            sl1 = (slice(0, -1), slice(None)); sl2 = (slice(1, None), slice(None))
+            pairs = lambda a: (a[:-1], a[1:])  # noqa: E731
             mgrh, e3, act, width = (geom.mgrhv, geom.e3v_bbl,
                                     geom.v_active, dx_v)
         else:           # i-faces
-            sl1 = (slice(None), slice(0, -1)); sl2 = (slice(None), slice(1, None))
+            pairs = lambda a: _i_pairs(a, geom.mgrhu.shape[1])  # noqa: E731
             mgrh, e3, act, width = (geom.mgrhu, geom.e3u_bbl,
                                     geom.u_active, dy_u)
-        T1, T2, S1, S2 = Tb[sl1], Tb[sl2], Sb[sl1], Sb[sl2]
-        a_bar = 0.5 * (alpha[sl1] + alpha[sl2])
-        b_bar = 0.5 * (beta[sl1] + beta[sl2])
+        (T1, T2), (S1, S2) = pairs(Tb), pairs(Sb)
+        a_bar = 0.5 * sum(pairs(alpha))
+        b_bar = 0.5 * sum(pairs(beta))
         # shelf = up-slope column, deep = down-slope column (by mgrh)
         T_sh = jnp.where(mgrh >= 0, T1, T2)
         T_dp = jnp.where(mgrh >= 0, T2, T1)
@@ -558,18 +569,16 @@ def apply_bbl_adv_tendency(dT_dt, dS_dt, T, S, h_k, area, geom: BBLGeometry,
     def _apply(dpt, pt, tr, axis):
         if axis == 1:   # i-faces between (j,i) and (j,i+1)
             mgrh, ks, kd, act = geom.mgrhu, geom.ku_s, geom.ku_d, geom.u_active
-            sl_L = (slice(None), slice(0, -1))
-            sl_R = (slice(None), slice(1, None))
+            pairs = lambda a: _i_pairs(a, mgrh.shape[1])  # noqa: E731
         else:           # j-faces
             mgrh, ks, kd, act = geom.mgrhv, geom.kv_s, geom.kv_d, geom.v_active
-            sl_L = (slice(0, -1), slice(None))
-            sl_R = (slice(1, None), slice(None))
+            pairs = lambda a: (a[:-1], a[1:])  # noqa: E731
         zu = jnp.abs(tr) * act
         up = mgrh >= 0   # True: LEFT column is shelf, RIGHT is deep
 
         # gathered shelf/deep columns (face-shaped, full nlev)
-        pt_L, pt_R = pt[sl_L], pt[sl_R]
-        iv_L, iv_R = inv_v[sl_L], inv_v[sl_R]
+        pt_L, pt_R = pairs(pt)
+        iv_L, iv_R = pairs(inv_v)
         pt_sh = jnp.where(up[..., None], pt_L, pt_R)
         pt_dp = jnp.where(up[..., None], pt_R, pt_L)
         iv_sh = jnp.where(up[..., None], iv_L, iv_R)
@@ -606,9 +615,13 @@ def apply_bbl_adv_tendency(dT_dt, dS_dt, T, S, h_k, area, geom: BBLGeometry,
         # un-gather face contributions back onto LEFT/RIGHT cell columns
         d_L = jnp.where(up[..., None], d_sh, d_dp)
         d_R = jnp.where(up[..., None], d_dp, d_sh)
-        dpt = dpt.at[sl_L].add(d_L.astype(dpt.dtype))
-        dpt = dpt.at[sl_R].add(d_R.astype(dpt.dtype))
-        return dpt
+        d_L, d_R = d_L.astype(dpt.dtype), d_R.astype(dpt.dtype)
+        if axis == 0:
+            return dpt.at[:-1].add(d_L).at[1:].add(d_R)
+        dpt = dpt.at[:, :mgrh.shape[1]].add(d_L)
+        if mgrh.shape[1] == dpt.shape[1]:       # the last face feeds the first column
+            return dpt + jnp.roll(d_R, 1, axis=1)
+        return dpt.at[:, 1:].add(d_R)
 
     for axis in (1, 0):
         dT_dt = _apply(dT_dt, T, utr if axis == 1 else vtr, axis)
@@ -678,7 +691,7 @@ def apply_bbl_adv_step(state, geom: BBLGeometry, dt: float, *, h_k,
     geom : BBLGeometry from :func:`bbl_static_geometry` (STATIC, build once)
     h_k : (n_lat, n_lon, nlev) thickness the model stores tracer content with
         [m]: ``compute_layer_thickness`` at the sea surface of ``state``
-    dy_u_faces : (n_lat, n_lon-1) i-face widths [m] (NEMO e2u at the face)
+    dy_u_faces : widths [m] of the i-faces of ``geom`` (NEMO e2u at the face)
     dx_v_faces : (n_lat-1, n_lon) j-face widths [m] (NEMO e1v)
     nlev : static Python int.
 

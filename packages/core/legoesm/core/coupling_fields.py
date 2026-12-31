@@ -171,10 +171,11 @@ class TileResponse(NamedTuple):
     freshwater_flux: jax.Array
     # Heat flux extracted from the ocean by this tile [W/m²,
     # positive = ocean LOSES energy to this tile].  Sea-ice draws
-    # heat from the warm ocean to melt at its base (F_ocean), and
-    # latent heat of fusion is removed from the ocean when open
-    # water freezes — both should be subtracted from the ocean
-    # column heat budget.  Land/lake tiles return zeros (no direct
+    # heat from the warm ocean to melt at its base (F_ocean, > 0),
+    # and open water that freezes GIVES the ocean its latent heat
+    # of fusion (< 0): the ocean gets the open water's heat loss to
+    # the air from the coupler.  Subtract it from the ocean column
+    # heat budget.  Land/lake tiles return zeros (no direct
     # ocean exchange).  Ocean tile reports zero (it is the source,
     # not a sink).  Audit F8.
     ocean_heat_extraction: jax.Array

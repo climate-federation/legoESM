@@ -4392,6 +4392,10 @@ ice.  The conductive term is treated backward-Euler, which is unconditionally
 stable for thin ice; $T_i$ is capped at the fresh-ice melting point
 (0\,$^\circ$C), and the energy the implicit update would put above that cap
 melts ice from the top, limited to the ice present.
+Over an ocean with salinity, $T_f$ is the UNESCO freezing point of the surface
+water's own salinity by default, in the forced ocean drivers and in the coupled
+driver; over a slab ocean it is fixed at $-1.8\,^\circ$C, which can also be
+selected by name.
 
 \subsection{Growth and Melt}
 \begin{equation}

@@ -26,7 +26,9 @@ from legoesm.core.precision import PrecisionPolicy, set_policy
 from legoesm.ocean.fidelity.nemo_testcase_recipe import (
     build_lock_exchange_zco_card,
 )
+from legoesm.ocean.freshwater import FreshwaterForcing
 from legoesm.ocean.state import OceanSurfaceForcing
+from legoesm.ocean.vertical import compute_layer_thickness
 
 from tests.ocean.unit.test_nemo_ws_tracer_rk3 import _lock_model
 
@@ -128,3 +130,38 @@ def test_a_malformed_content_pair_raises():
             state, dt=card.dt_s,
             surface_forcing=OceanSurfaceForcing(
                 runoff_tracer_content=(np.zeros(shape),)))
+
+
+@pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
+def test_the_river_water_does_not_bring_its_heat_a_second_time(closure):
+    """``runoff_tracer_content`` is the heat of the river water: with both given it enters once.
+
+    Without the implicit solve, which starts from the content of the stages."""
+    set_policy(PrecisionPolicy.fp64())
+    card = build_lock_exchange_zco_card()
+    recipe, state = card.recipe, card.recipe.initial_state
+    config = recipe.model_config._replace(freshwater_closure=closure,
+                                          implicit_vertical_mixing=False)
+    model = model_module.LatLonCGridOceanModel(
+        recipe.grid, recipe.z_coord, config,
+        _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks())
+    weight = np.asarray(recipe.grid.area_T) * np.asarray(state.land_mask.data)
+    zero = np.zeros(weight.shape)
+    runoff = zero + 1.0e-3
+    content = runoff * np.asarray(state.T.data)[..., 0] / config.rho_0
+
+    def heat(x):
+        h = compute_layer_thickness(x.eta.data, x.H_bathy.data, recipe.z_coord,
+                                    min_water_column_m=config.min_water_column_m)
+        return np.sum(weight[..., None] * np.asarray(x.T.data) * np.asarray(h))
+
+    def gain(**forcing):
+        return heat(model.step(state, dt=card.dt_s, **forcing)) - heat(state)
+
+    given = card.dt_s * np.sum(weight * content)
+    rivers = FreshwaterForcing(zero, zero, runoff, zero)
+    carried = OceanSurfaceForcing(runoff_tracer_content=(content, zero))
+    round_off = 1e-13 * heat(state)
+    assert round_off < 1e-3 * given
+    assert abs(gain(freshwater=rivers) - given) < round_off      # the water brings it alone
+    assert abs(gain(freshwater=rivers, surface_forcing=carried) - given) < round_off

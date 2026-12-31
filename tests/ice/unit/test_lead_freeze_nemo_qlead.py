@@ -98,15 +98,16 @@ def test_supercooled_full_cover_frazil_restores_freezing():
     assert float(np.asarray(out["conc"]).max()) <= 1.0 + 1e-12
 
 
-def test_ice_skin_ignores_the_new_inputs_and_debits_the_ocean():
+def test_ice_skin_ignores_the_new_inputs_and_credits_the_ocean():
     """Legacy path: kwargs inert (bit-identical with/without), and the lead
-    latent is a positive extraction (the ocean is debited)."""
+    latent is a negative extraction (the ocean gets it, #3504)."""
     cfg, out = _run("ice_skin", conc=0.5, sst_offset_K=0.0)
     _, out_none = _run("ice_skin", conc=0.5, sst_offset_K=0.0, q_open=None)
     for k in ("h", "conc", "ocean_heat_extraction", "delta_V_lead_freeze"):
         np.testing.assert_array_equal(np.asarray(out[k]),
                                       np.asarray(out_none[k]))
     assert float(np.asarray(out["delta_V_lead_freeze"]).max()) > 0.0
+    np.testing.assert_allclose(np.asarray(out["ocean_heat_extraction"]), -_lead_term(cfg, out), rtol=1e-12)
     _, out0 = _run("ice_skin", conc=0.5, sst_offset_K=+0.5)  # gate closed
     assert float(np.abs(np.asarray(out0["delta_V_lead_freeze"])).max()) == 0.0
 

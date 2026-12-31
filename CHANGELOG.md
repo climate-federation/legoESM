@@ -102,6 +102,45 @@ All notable changes to legoESM. Format roughly follows
   call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
   0.7 ms. Values are unchanged.
 
+- **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
+  north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio
+  of westward and southward flow with the wrong sign: plain upwind on smooth slopes, and extremes that grew. Heat and
+  salt were and are conserved. Results of all lat-lon and tripole ocean runs with these schemes change; MPAS does not.
+
+- **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
+  onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
+  `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry
+  cells as they are; `run_omip_core2.py`, `run_omip.py` and the coupled model (with the water part of each
+  cell) pass it. Results of runs with moving ice change. In 23 January days on the 1 degree tripole grid about
+  a tenth of the ice had been lost onto land.
+
+- **Sea ice: the ocean melts the snow it gets from ice that retreats, melts away or ridges (#3503).** The
+  water arrived as liquid and nobody paid `L_f` per kg. Ridging now uses the density of the run's own snow
+  (`SnowConfig.rho_snow`), too. Results of runs with the snow model change.
+
+- **Sea ice: sea water that freezes in flooded snow (#3502) and pond water that refreezes give their latent
+  heat to the ocean.** The first gave it to nobody (`L_f` per kg lost), the second charged the ocean for it
+  (`2 L_f` per kg lost). Results of runs with the snow model and flooding, or with melt ponds, change.
+
+- **Sea ice: water that freezes in a lead gives its latent heat to the ocean (#3504).** With
+  `lead_freeze_source="ice_skin"` (the default of `SeaIceConfig`, `run_omip.py --jra55-sea-ice` and the
+  coupled model; the only form of the slab and the older dynamic path) the ocean was charged that heat
+  instead, so ocean plus ice lost `2 L_f` per kg of new ice more than the air took. Results of these runs
+  change; `run_omip_core2.py` runs `nemo_qlead` by default and does not.
+
+- **Sea ice in `run_omip_core2.py`: sea water freezes at the point of its own surface salinity by default
+  (#3483).** The fixed -1.8 C cooled water fresher than about 32.8 PSU below its freezing point. New
+  default `unesco` for `--prognostic-sea-ice` (both time loops) and for `--freeze-floor` / `--ice-thermo`
+  (the cube has no freeze floor and says so now). `--freeze-scheme` where nothing reads it is refused.
+  `--ice-freeze-scheme constant` / `--freeze-scheme constant` give the old value; the job scripts that
+  reproduce or extend an older run name it. Restarts record the scheme and warn when it changes.
+  **Results change.**
+
+- **The same freezing point in the coupled driver over a dynamic ocean and in the JRA55 lane of
+  `run_omip.py` (#3483).** `CoupledConfig.ice_freeze_scheme` / `--ice-freeze-scheme`, default `unesco`,
+  `constant` = the fixed value; a slab ocean keeps the fixed value. In `run_omip.py` it also sets the
+  temperature floor and `--frazil`, which now uses the pressure of the actual cell. **Results change.**
+
 - **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
   (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
   Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor

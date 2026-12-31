@@ -190,7 +190,7 @@ class SoilThermalConfig(NamedTuple):
     # --- soil heat formulas -----------------------------------------------
     # "calibrated": Johansen with the fields above (the offline fit's form);
     # "clm5": :func:`_clm5_thermal_conductivity`, with ``k_solid`` and ``C_soil``
-    # from ``clm_surface_map.clm5_soil_thermal_config``.
+    # from ``clm_surface_map.clm5_soil_thermal_config``.  Both read ``organic_frac``.
     scheme: str = "calibrated"
     organic_frac: float = 0.0              # [-] organic share, () or (ncol, nlayers)
     kersten_smoothing_width: float = 0.05  # [-] 0 = CLM5's hard max(0, Kersten)
@@ -505,6 +505,8 @@ def compute_thermal_conductivity(
     k_dry = (
         thermal_config.k_dry_coeff_a * rho_b + thermal_config.k_dry_offset_w_per_m_k
     ) / (constants.rho_soil_particle - thermal_config.k_dry_density_coeff * rho_b)
+    # ... with the organic share (0 = minerals only; ``k_solid`` and ``C_soil`` hold it already)
+    k_dry = k_dry * (1.0 - thermal_config.organic_frac) + K_ORGANIC_DRY * thermal_config.organic_frac
 
     # Saturated conductivity (geometric mean)
     k_sat = (thermal_config.k_solid ** (1.0 - theta_sat)
