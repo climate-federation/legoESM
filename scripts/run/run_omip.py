@@ -4711,7 +4711,7 @@ def _relaxation_sums(T, S, jac, wet_area, refs):
             jnp.sum(w * (refs["sponge_S_ref"] - S)))
 
 
-def _relaxation_source(state, jra55_state, grid, z_coord, model, time_s,
+def _relaxation_source(state, jra55_state, grid, model, time_s,
                        refs=None, shard_fn=None):
     """Heat [W/m2] and salt [kg/m2/day] the polar relaxation (``--sponge-*``)
     adds at this moment, per m2 of sea: the means of rho c_p h gamma (T_ref - T)
@@ -4724,6 +4724,9 @@ def _relaxation_source(state, jra55_state, grid, z_coord, model, time_s,
     from legoesm import constants as _const
     from legoesm.ocean.vertical import compute_ocean_jacobian
 
+    # The step's own coordinate: the driver's is the full-cell one in lat-lon
+    # runs with bathymetry.
+    z_coord = model.z_coord
     if "_relaxation_refs" not in jra55_state:
         area = getattr(grid, "areaCell", None)
         fields = {"sponge_gamma": jra55_state["sponge_gamma_2d"],
@@ -5508,7 +5511,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             return {}
         sharded = spmd_step is not None
         return _relaxation_source(
-            st, jra55_state, grid, z_coord, model, at_step * dt,
+            st, jra55_state, grid, model, at_step * dt,
             refs=jra55_state.get("_spmd_refs") if sharded else None,
             shard_fn=spmd_shard_ref if sharded else None)
 

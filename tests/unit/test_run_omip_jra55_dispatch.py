@@ -619,7 +619,7 @@ def test_printed_relaxation_source_is_what_the_step_adds(tiny_jra55_run_full):
         return model.config.rho_0 * (q * area).sum() / area.sum()
 
     got = run_omip._relaxation_source(
-        state, jra55_state, grid, model.z_coord, model,
+        state, jra55_state, grid, model,
         time_s=ramp * jra55_state["T_ramp_seconds"])
     heat = constants.c_sw * (content(out[ramp], "T") - content(out[0.0], "T")) / dt
     salt = 86.4 * (content(out[ramp], "S") - content(out[0.0], "S")) / dt
@@ -639,12 +639,11 @@ def test_relaxation_is_in_every_row_of_the_diagnostics(
     jra55_state["T_ramp_seconds"] = 0.0                 # full rate from day 0 on
     if single_step:
         jra55_state["_use_single_step"] = True
-    start = run_omip._relaxation_source(state, dict(jra55_state), grid, model.z_coord,
-                                        model, 0.0)
+    start = run_omip._relaxation_source(state, dict(jra55_state), grid, model, 0.0)
     out, diag, _, ok, _ = run_omip._run_omip_loop(
         model, state, "latlon", grid, model.z_coord, dt=300.0, n_steps=4,
         diag_every=2, jra55_state=jra55_state)
-    end = run_omip._relaxation_source(out, jra55_state, grid, model.z_coord, model, 1200.0)
+    end = run_omip._relaxation_source(out, jra55_state, grid, model, 1200.0)
     assert ok and diag["step"] == [0, 2, 4]
     for k in ("relax_heat_W_m2", "relax_salt_kg_m2_day"):
         assert len(diag[k]) == 3

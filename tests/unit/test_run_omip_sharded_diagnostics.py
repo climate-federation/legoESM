@@ -135,24 +135,39 @@ def test_relaxation_source_matches_between_sharded_and_replicated():
 
 def _check_relaxation():
     """#3556: the relaxation's heat and salt off a sharded state, its reference
-    fields laid out by the driver's own function."""
+    fields laid out by the driver's own function; partial bottom cells, whose
+    thickness only the model's own coordinate knows."""
     from functools import partial
     from types import SimpleNamespace
 
+    import jax.numpy as jnp
+
+    from legoesm import constants
     from legoesm.ocean.dynamics.sharded_ocean_step import shard_forcing_latlon
     from legoesm.ocean.sponge import compute_sponge_gamma_latlon
+    from legoesm.ocean.vertical import (
+        compute_layer_thickness, create_partial_cell_coordinate)
     from legoesm.parallel.mesh import create_latlon_mesh
     run_omip = _load_run_omip()
-    state, grid, z_coord = _state()
-    model = SimpleNamespace(config=SimpleNamespace(rho_0=1025.0))
-    refs = {"sponge_gamma_2d": jax.numpy.asarray(
-                compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)),
-            "sponge_T_ref_3d": state.T.data + 1.0,
-            "sponge_S_ref_3d": state.S.data - 0.5}
-    ref = run_omip._relaxation_source(state, dict(refs), grid, z_coord, model, 9e4)
+    state, grid, z_full = _state()
+    wet = np.asarray(state.land_mask.data) > 0.5
+    depth = np.where(wet, np.linspace(700.0, 3900.0, _N_LAT * _N_LON).reshape(wet.shape), 0.0)
+    z_coord = create_partial_cell_coordinate(z_full, jnp.asarray(depth))
+    state = state._replace(H_bathy=state.H_bathy.replace(data=jnp.asarray(depth)))
+    model = SimpleNamespace(z_coord=z_coord, config=SimpleNamespace(rho_0=1025.0))
+    gamma = compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)
+    by_level = 1.0 + jnp.arange(_NLEV)          # a cell below the floor would count
+    refs = {"sponge_gamma_2d": jnp.asarray(gamma),
+            "sponge_T_ref_3d": state.T.data + by_level,
+            "sponge_S_ref_3d": state.S.data - 0.5 * by_level}
+    ref = run_omip._relaxation_source(state, dict(refs), grid, model, 9e4)
     got = run_omip._relaxation_source(
-        _sharded(state), dict(refs), grid, z_coord, model, 9e4,
+        _sharded(state), dict(refs), grid, model, 9e4,
         shard_fn=partial(shard_forcing_latlon, mesh=create_latlon_mesh(n_devices=4).mesh))
-    assert ref["relax_heat_W_m2"] > 1.0 and ref["relax_salt_kg_m2_day"] < 0.0
+    area = np.asarray(grid.area) * wet
+    h = np.asarray(compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord))
+    pull = 1025.0 * (gamma * area * (h * np.asarray(by_level)).sum(-1)).sum() / area.sum()
+    np.testing.assert_allclose(ref["relax_heat_W_m2"], constants.c_sw * pull, rtol=1e-10)
+    np.testing.assert_allclose(ref["relax_salt_kg_m2_day"], -0.5 * 86.4 * pull, rtol=1e-10)
     for k in ref:
         np.testing.assert_allclose(got[k], ref[k], rtol=1e-12)
