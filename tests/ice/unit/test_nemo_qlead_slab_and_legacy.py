@@ -168,7 +168,8 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(monkeypatch
     h = jnp.full((3, 2), DZ)
     monkeypatch.setattr(vertical, "compute_layer_thickness", lambda *a: h)
     inputs = run_omip._lead_heat_budget_inputs(
-        SimpleNamespace(config=SimpleNamespace(), z_coord=None))
+        SimpleNamespace(config=SimpleNamespace(rho_0=1025.0), z_coord=None))
+    dz_eff = DZ * 1025.0 * constants.c_sw / RC
     zero, snow = jnp.zeros(3), jnp.full(3, 1e-4)
     state = SimpleNamespace(eta=SimpleNamespace(data=zero), H_bathy=SimpleNamespace(data=zero))
     sf = SimpleNamespace(q_net=zero, sw_down=None, chl=None)
@@ -178,7 +179,7 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(monkeypatch
                      FreshwaterForcing(precip=snow, evap=evap, runoff=zero, ice_fw=zero),
                      False, precip_total=snow, precip_snow=precip_snow, T_air_K=T,
                      ocean_sst_K=T)
-        np.testing.assert_allclose(out["ocean_dz_top_m"], DZ)
+        np.testing.assert_allclose(out["ocean_dz_top_m"], dz_eff)
         return out["q_open_top"], out["q_cell_top"]
 
     per_open, per_cell = heat(snow, zero, jnp.full(3, constants.T_freeze))
@@ -207,9 +208,10 @@ def test_heat_given_to_the_whole_cell_freezes_ice_under_full_cover():
 def test_two_categories_full_cover_frazil_is_not_lost(new_physics):
     """The thick category covers the cell, the thin one is empty: supercooled
     water still freezes, and the ice mass gains what the ocean is given."""
-    kw = dict(n_categories=2, dynamics="free_drift", itd_remap="lipscomb2001")
+    # "simple" keeps the legacy dynamic path; "lipscomb2001" alone leaves it
+    kw = dict(n_categories=2, dynamics="free_drift", itd_remap="simple")
     if new_physics:
-        kw["snow"] = SnowConfig(enabled=True)
+        kw.update(itd_remap="lipscomb2001", snow=SnowConfig(enabled=True))
     cfg = _cfg(**kw)
     ice = slab_to_dynamic(_ice(1.0, 1.0))
     cats = lambda f, a, b: f.replace(data=jnp.stack(

@@ -3841,11 +3841,16 @@ def _lead_heat_budget_inputs(model):
     surface forcing and the rain and snow put into its top cell (NEMO icesbc
     zqld), at that cell's live thickness.  Only the part of the water's heat
     that changes temperature counts, over the whole cell: ice without a snow
-    reservoir lets rain and snow through to the ocean."""
+    reservoir lets rain and snow through to the ocean.  The ice scheme works out
+    the heat to freezing with the library's density and heat capacity, so the
+    thickness it is given is scaled to the heat capacity of the model's cell."""
     from legoesm.ocean.physics.shortwave_penetration import top_cell_surface_heat
-    from legoesm.coupler.ocean_forcing import surface_water_heat
+    from legoesm.coupler.ocean_forcing import ocean_heat_capacity, surface_water_heat
     from legoesm.ocean.vertical import compute_layer_thickness
+    from legoesm import constants
     cfg = getattr(getattr(model.config, "physics", None), "surface_forcing", None)
+    heat_capacity = (model.config.rho_0 * ocean_heat_capacity(model.config)
+                     / (constants.rho_ocean * constants.c_p_seawater))
 
     def inputs(state, sf, fw, zero_fluxes, **water):
         h = compute_layer_thickness(
@@ -3859,7 +3864,7 @@ def _lead_heat_budget_inputs(model):
             skin_fraction=getattr(cfg, "shortwave_skin_fraction", None),
             chl=sf.chl)
         on = 0.0 if zero_fluxes else 1.0
-        return dict(q_open_top=on * heat, ocean_dz_top_m=h[..., 0],
+        return dict(q_open_top=on * heat, ocean_dz_top_m=heat_capacity * h[..., 0],
                     q_cell_top=on * q_rain)
 
     return inputs
