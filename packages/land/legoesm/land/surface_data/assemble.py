@@ -117,6 +117,8 @@ def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
     for v, made in soil.items():
         if made.shape != base[v].shape or not np.allclose(made, base[v].values, rtol=1e-6, atol=1e-6, equal_nan=True):
             raise ValueError(f"{hwsd_soil_nc}: not the soil {base_nc} was made of ({v})")
+    if "organic_matter_kg_m3" in base:
+        raise ValueError(f"{base_nc} has organic_matter_kg_m3 already")
     here = base["organic_carbon_pct"]
     units, long_name = SURFDATA_VARS["organic_matter_kg_m3"]
     out = base.assign(organic_matter_kg_m3=(here.dims, matter.astype(np.float32), dict(units=units, long_name=long_name)))

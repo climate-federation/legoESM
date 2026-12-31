@@ -125,6 +125,8 @@ def test_files_with_the_old_label_read_the_same(tmp_path):
         assert set(ds) == set(ref) and ds["organic_matter_kg_m3"].attrs["units"] == "kg m-3"
     with pytest.raises(FileExistsError):
         add_organic_matter(files[1], soil, added)
+    with pytest.raises(ValueError, match="already"):
+        add_organic_matter(added, soil, str(tmp_path / "no.nc"))
     for v in ("sand_pct", "clay_pct", "organic_carbon_pct", "bulk_density", "soil_dz"):
         with xr.open_dataset(soil) as ds:
             ds.load().assign({v: ds[v] * 1.01}).to_netcdf(other)

@@ -10,7 +10,7 @@ Pipeline (host-side, run once):
 
   1. :func:`build_smu_lookup` — for every ``(SMU, layer)`` collapse the component
      set to a single ``SHARE``-weighted mean of sand / clay / organic-carbon /
-     organic-matter / bulk-density, masking the ``-9`` missing-data sentinel per property.  Result
+     organic-matter / bulk-density, masking the negative codes (no soil, no data) per property.  Result
      is a dense lookup indexed by SMU id and layer.
   2. :func:`aggregate_hwsd2_soil` — stream the SMU raster, map each pixel through
      the lookup, and ``cos(lat)`` area-weight to the coarse grid (per-layer,
@@ -116,7 +116,7 @@ def read_hwsd2_layers(path: str):
         from contextlib import closing
         with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as con:
             df = pd.read_sql(f"select {', '.join(_USECOLS)} from HWSD2_LAYERS", con)
-        return df.assign(**{c: pd.to_numeric(df[c]) for c in _USECOLS if c not in ("LAYER", "WRB2")})
+        return df.assign(**{c: pd.to_numeric(df[c], errors="coerce") for c in _USECOLS if c not in ("LAYER", "WRB2")})
     return pd.read_csv(path, usecols=_USECOLS, low_memory=False)
 
 

@@ -645,7 +645,7 @@ def load_global_surface_data(
             raise ValueError("organic_var is organic matter in kg/m3; organic_carbon_pct is carbon in percent")
         if config.organic_var == "organic_matter_kg_m3" and config.organic_var not in sds:
             # Our maps before 2026-12-31 hold organic carbon in percent only.  Percent x bulk density
-            # of cell means is twice CLM5's map (#3455), so there is no density to give: NaN, not a guess.
+            # of cell means is twice CLM5's map in the top 20 cm (#3455), so there is no density to give: NaN, not a guess.
             logger.warning("the surface map holds no organic matter density: GlobalSurfaceData.organic is NaN")
             organic = sds[config.bulk_density_var] * np.nan
         else:
