@@ -140,6 +140,19 @@ def test_filters_once_a_step(run, calls, tmp_path):
     assert _high(out) < 1e-10
 
 
+@pytest.mark.parametrize("option", [{"outer_integrator": "ab2"}, {"freeze_floor": True}])
+def test_functional_step_refuses_what_it_would_leave_out(option):
+    from types import SimpleNamespace
+    from legoesm.coupler.functional_rollout import make_coupled_functional_step
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    model = SimpleNamespace(config=LatLonCGridOceanConfig.from_flat(**option), grid=None)
+    with pytest.raises(ValueError, match="forward_euler"):
+        make_coupled_functional_step(
+            atm_step_fn=lambda s, _dt: s, sigma=create_sigma_coordinate(n_levels=5),
+            atm_dt=DT, n_atm_substeps=1, ocean_model=model, ocean_dt=DT)
+
+
 def _worker(tmp_dir):
     """Two devices against one, with the filter; and that the filter is what they agree on."""
     from legoesm.core.precision import PrecisionPolicy, set_policy

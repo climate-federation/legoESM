@@ -386,6 +386,12 @@ def make_coupled_functional_step(
                 "clock t_seconds into the ocean step; disable "
                 "tidal_forcing or pass a clocked step wrapper."
             )
+        if (getattr(_ocfg, "outer_integrator", "forward_euler") != "forward_euler"
+                or getattr(_ocfg, "freeze_floor", False)):
+            raise ValueError(
+                "make_coupled_functional_step steps the ocean with outer_integrator="
+                "'forward_euler' and freeze_floor=False only: it carries no earlier "
+                "tendencies, and its heat budget has no entry for the floor's heat.")
         odt_cfg = float(ocean_dt) if ocean_dt is not None else coupling_dt
         if odt_cfg <= 0.0:
             raise ValueError(f"ocean_dt must be > 0, got {odt_cfg!r}")

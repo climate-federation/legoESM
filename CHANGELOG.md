@@ -110,8 +110,8 @@ All notable changes to legoESM. Format roughly follows
 - **Ocean, lat-lon: `run_omip.py` with JRA55 forcing filters the polar currents on one device, too.** The
   compiled loop over the steps called a part of the step that ends before the polar filter, so the filter that
   the lat-lon grid with topography always asks for ran with several devices and with restoring forcing only. Now
-  one device and several give the same run. The functional (differentiable) coupled step had the same gap, and
-  left out the freezing floor and the Adams-Bashforth step as well.
+  one device and several give the same run. The functional (differentiable) coupled step had the same gap; it
+  now refuses `freeze_floor` and every `outer_integrator` but `"forward_euler"`, which it ignored without a word.
   Changed results: `run_omip.py --grid latlon` with JRA55 forcing on one device
   (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`). No switch back.
 - **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
