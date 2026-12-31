@@ -5,6 +5,8 @@ An experiment is fully described by a YAML file with this schema::
     grid:
       type: latlon | gaussian | cubed_sphere
       resolution: int
+      lon_start: float                 # degrees east of the first cell centre of a latlon grid (default 0;
+                                       # 0.25 puts a 0.5-degree grid on that of CRU-JRA, ERA5 and LUH2)
 
     physics:
       land_mode: multilayer | slab
@@ -34,8 +36,9 @@ An experiment is fully described by a YAML file with this schema::
       theta_fc_per_pft: [17 floats]    #   MultiLayerLandConfig values)
 
     forcing:
-      source: cru_jra | crujra_v4_trendy | synthetic
-      data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root
+      source: cru_jra | crujra_v4_trendy | prepared_columns | synthetic
+      data_dir: <path or "">           # "" -> synthetic; crujra_v4_trendy: GCB forcing root; prepared_columns:
+                                       #   folder of columns_<year>.npz (scripts/data/prepare_daily_weather.py), for a run from a restart
       cache_dir: <path>                # crujra_v4_trendy only: where the .gz files are decompressed
       prefix: <cru-jra filename prefix>
       suffix: <optional after-year suffix>
@@ -68,6 +71,7 @@ An experiment is fully described by a YAML file with this schema::
       carbon_ic: <path to a global_carbon_ic.npz or "">   # "" -> cold pools
 
     land_frac_min: float                # surfdata land threshold (default 0.0 = any land)
+    land_lat_min: float                 # degrees north: land south of it is left out, as ocean (default -90 = none)
     land_mask_file: <optional CMIP6 sftlf path>
 
     output:
@@ -127,7 +131,7 @@ _RETIRED_SELECTOR_KEYS = ("albedo_calibration", "root_calibration")
 _SOIL_N_LAYERS_DEFAULT = SoilGridConfig().n_layers
 _SOIL_DEPTH_M_DEFAULT = SoilGridConfig().total_depth
 _SOIL_GROWTH_FACTOR_DEFAULT = SoilGridConfig().growth_factor
-_FORCING_SOURCES = ("cru_jra", "crujra_v4_trendy", "synthetic")
+_FORCING_SOURCES = ("cru_jra", "crujra_v4_trendy", "prepared_columns", "synthetic")
 
 # --- Schema SANITY bounds for user-supplied stomatal overrides (name, lo, hi) ---
 # NOT physics coefficients: these only bracket obvious typos at config-load time.
@@ -158,6 +162,7 @@ class LMIPConfig(NamedTuple):
     restart: dict
     output: dict
     land_frac_min: float
+    land_lat_min: float
     land_mask_file: str
     raw: dict                          # the un-merged dict, for provenance
 
@@ -184,6 +189,10 @@ def validate_config(data: dict) -> LMIPConfig:
     grid = data["grid"]
     if grid["type"] not in _GRID_TYPES:
         raise ValueError(f"grid.type={grid['type']!r} not in {_GRID_TYPES}")
+    grid = {"lon_start": 0.0, **grid}
+    spacing = 180.0 / int(grid["resolution"])
+    if grid["lon_start"] and not (grid["type"] == "latlon" and 0.0 < grid["lon_start"] < spacing):
+        raise ValueError(f"grid.lon_start={grid['lon_start']} must be from 0 to below the {spacing} degrees of a cell, and the grid latlon")
 
     req("physics", ("land_mode", "surface_scheme", "bulk_scheme"))
     physics = data["physics"]
@@ -465,10 +474,10 @@ def validate_config(data: dict) -> LMIPConfig:
     # data_dir non-emptiness, so a mismatch would silently run the OTHER forcing
     # than declared (source='cru_jra' + empty data_dir -> silent synthetic).
     _data_dir = str(forcing.get("data_dir") or "")
-    if forcing["source"] in ("cru_jra", "crujra_v4_trendy") and not _data_dir:
+    if forcing["source"] != "synthetic" and not _data_dir:
         raise ValueError(
             f"forcing.source={forcing['source']!r} requires a non-empty forcing.data_dir "
-            "(the staged CRU-JRA directory); use source='synthetic' for a "
+            "(the directory of the weather); use source='synthetic' for a "
             "no-data smoke run.")
     if forcing["source"] == "synthetic" and _data_dir:
         raise ValueError(
@@ -586,6 +595,10 @@ def validate_config(data: dict) -> LMIPConfig:
                     "whole stomatal configuration, so the value would vanish "
                     "without a word. Drop one of the two.")
 
+    land_lat_min = float(data.get("land_lat_min", -90.0))
+    if not -90.0 <= land_lat_min < 90.0:
+        raise ValueError(f"land_lat_min must be a latitude from -90 to below 90 degrees north (got {land_lat_min})")
+
     return LMIPConfig(
         grid=grid,
         physics=physics,
@@ -595,6 +608,7 @@ def validate_config(data: dict) -> LMIPConfig:
         restart=restart,
         output=output,
         land_frac_min=float(data.get("land_frac_min", 0.0)),
+        land_lat_min=land_lat_min,
         land_mask_file=str(data.get("land_mask_file", "")),
         raw=data,
     )

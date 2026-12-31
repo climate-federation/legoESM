@@ -62,6 +62,7 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple, Optional
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 
@@ -387,11 +388,7 @@ def _remap_soil_layers(
     order = np.argsort(src_depth)
     src_sorted = jnp.asarray(src_depth[order], dtype=field.dtype)
     field_sorted = field[:, order]
-    # Interpolate each column independently along the depth axis.
-    return jnp.stack(
-        [jnp.interp(dst_depth, src_sorted, field_sorted[i]) for i in range(field.shape[0])],
-        axis=0,
-    )
+    return jax.vmap(lambda column: jnp.interp(dst_depth, src_sorted, column))(field_sorted)
 
 
 # ===========================================================================

@@ -83,6 +83,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm import constants
 from legoesm.core.smooth import max_rel, positive_part_c1
 
 # Fixed hydraulic-fit coefficients (not tunable).
@@ -253,8 +254,11 @@ def hydraulics_beside_ice(config: SoilHydraulicsConfig, ice_volume, smoothing: f
 def lift_beside_ice(liquid, ice_volume, config: SoilHydraulicsConfig, dz, smoothing: float):
     """``(liquid, onto_the_ground [m])``: liquid that the pores beside ``ice_volume`` (its true
     volume) do not hold goes to the layer above, layer by layer, at last onto the ground (CLM5
-    SoilHydrologyMod LateralFlowPowerLaw, "excess water above saturation").  Each layer lets go
-    smoothly over a band of ``_LIFT_BAND * smoothing`` of its volume (0 = hard)."""
+    SoilHydrologyMod LateralFlowPowerLaw, "excess water above saturation").  The top layer counts its
+    ice as the volume of its water there (``watsat*dz - h2osoi_ice``), so it fills to its pores before
+    water comes onto the ground; the layers below count the 9 % more that ice takes.  Each layer lets
+    go smoothly over a band of ``_LIFT_BAND * smoothing`` of its volume (0 = hard)."""
+    ice_volume = jnp.asarray(ice_volume).at[:, 0].multiply(constants.rho_ice / constants.rho_water)
     over = (liquid - hydraulics_beside_ice(config, ice_volume, smoothing).theta_sat) * dz
     sharp = 1.0 / (_LIFT_BAND * smoothing * dz) if smoothing else jnp.full(dz.shape, jnp.inf)
 

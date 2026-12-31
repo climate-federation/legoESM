@@ -2536,6 +2536,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
     if config.land_soil_water_scheme == "clm5":
         from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
         from legoesm.land.soil_grid import make_soil_grid
+        from legoesm.land.soil_thermal import CLM5_FREEZE_CURVE_WIDTH_K
         _soil = clm5_soil_hydraulics_config(
             surface_map, make_soil_grid(cfg.soil_grid).z_interface, cfg.hydraulics)
         # an ice sheet holds no supercooled water
@@ -2543,6 +2544,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         cfg = cfg._replace(
             hydraulics=_soil, plant_water_limits="suction",
             richards=cfg.richards._replace(interface_conductivity="mean_wetness"), thermal=cfg.thermal._replace(
+                freeze_curve_width_K=CLM5_FREEZE_CURVE_WIDTH_K,
                 supercooled=_soil._replace(theta_sat=_soil.theta_sat * _icefree)))
     logger.info("  land soil water retention and conductivity: %s", config.land_soil_water_scheme)
     cfg = cfg._replace(ground_exchange=config.land_ground_exchange)

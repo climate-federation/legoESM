@@ -119,6 +119,14 @@ def era5_soil_temperature(T_ic, soil_dz, dst_lat, dst_lon, replace,
     return T, dist
 
 
+def _metadata(src) -> dict:
+    """Metadata of a state, whose grid must begin at 0 degrees east like every grid built here."""
+    meta = json.loads(str(src["metadata_json"]))
+    if meta.get("lon_start"):
+        raise SystemExit(f"a state on a grid that begins at {meta['lon_start']} degrees east (grid.lon_start) is not supported")
+    return meta
+
+
 def _cols_rad(grid) -> tuple[np.ndarray, np.ndarray]:
     """Per-column (lat, lon) in radians, in the surfdata loader's order.
 
@@ -298,7 +306,7 @@ def main_era5_soil_t(args) -> int:
     except Exception:
         sha = "unknown"
     md5 = lambda p: hashlib.md5(pathlib.Path(p).read_bytes()).hexdigest()
-    meta = json.loads(str(src["metadata_json"]))
+    meta = _metadata(src)
     meta.update({
         "soil_t_source": "ERA5 stl1-4 (GRIB params 139,170,183,236)",
         "soil_t_time": list(ftime),
@@ -448,7 +456,7 @@ def main_lift_only(args) -> int:
     if src["theta_soil"].dtype != np.float64:
         raise SystemExit("source theta_soil is not float64: the lifted floor "
                          "would be rounded below the run's float64 floor.")
-    meta_src = json.loads(str(src["metadata_json"]))
+    meta_src = _metadata(src)
     if (meta_src.get("grid_type"), str(meta_src.get("resolution"))) != (
             args.target_grid, str(args.target_resolution)):
         raise SystemExit(
@@ -608,7 +616,7 @@ def main(argv=None) -> int:
         print(f"wrote {args.out}: {args.source} unchanged plus its "
               "soil-hydraulics stamp")
         return 0
-    meta = json.loads(str(src["metadata_json"]))
+    meta = _metadata(src)
     ncol_src = src["T_soil"].shape[0]
 
     src_grid = _ic_grid(meta["grid_type"], int(meta["resolution"]))

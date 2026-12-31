@@ -43,6 +43,7 @@ from scripts.validate.ocean_fidelity.testcases.nemo_si3_o17_ad_probe import (
     DEFAULT_MASTER,
     _case,
 )
+from tests._nemo_si3_oracle import needs_oracle
 
 REPO = Path(__file__).resolve().parents[3]
 # Eager binary64 digests of the 7x7 mixed-regime card (one aEVP subcycle) after
@@ -150,8 +151,15 @@ def _assert_digest(tree, pinned: str, baseline, label: str) -> None:
     )
 
 
+# These comparisons with NEMO need records that exist only on the machine that
+# produced them, so they run NOWHERE automatically: a skip is not a pass.
+needs_master = needs_oracle(DEFAULT_MASTER)
+
+
 @pytest.fixture(scope="module")
 def mixed():
+    if needs_master.args[0]:
+        pytest.skip(needs_master.kwargs["reason"])
     entry, forcing, card = _case(DEFAULT_MASTER)
     return entry, forcing, card._replace(aevp=card.aevp._replace(n_subcycles=1))
 
@@ -446,6 +454,7 @@ def test_o17_record_reader_is_self_describing_and_rejects_truncation(tmp_path) -
         scorer.read_record(record)
 
 
+@needs_oracle(budget.DEFAULT_NEMO_SRC)
 def test_o17_record_layout_is_source_derived_at_the_real_orca2_extent() -> None:
     layout = budget.record_layout()
     shapes = {kind: {name: shape for name, shape, _ in fields} for kind, fields in layout.items()}
@@ -628,6 +637,7 @@ def test_o17_remap_uses_direct_before_volume_area_quotient(mixed, monkeypatch) -
     )
 
 
+@needs_master
 def test_o17_inactive_category_open_water_snowfall_nan_fix_and_plant(monkeypatch) -> None:
     """Prove O17 open-water snowfall has 0 NaNs now and fails under the 96bb44f0aeee unguarded plant."""
     entry, forcing, card = _case(DEFAULT_MASTER)
@@ -763,6 +773,7 @@ def test_o17_inactive_category_open_water_snowfall_nan_fix_and_plant(monkeypatch
         )
 
 
+@needs_master
 def test_o17_newly_guarded_outputs_reverse_mode_matches_central_differences_and_plants() -> None:
     """Prove per-entry-relative central FD on all newly guarded outputs and fail under plants."""
     from legoesm import constants

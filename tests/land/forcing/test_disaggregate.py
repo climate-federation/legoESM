@@ -57,6 +57,7 @@ def test_shortwave_conserves_interval_mean(dt_s):
 def test_precip_constant_hold_conserves_mass():
     f, cols, lat, lon = _cols(n_time=4)
     n_int = cols.prectmms.shape[0]
+    cols = cols._replace(prectmms=cols.prectmms * (1.0 + np.arange(n_int))[:, None])     # another rain every six hours
     dt_s = _SEC_PER_HOUR
     tq = _aligned_times(n_int, dt_s)
     atm = cru_jra.disaggregate_forcing(cols, lat, lon, tq)

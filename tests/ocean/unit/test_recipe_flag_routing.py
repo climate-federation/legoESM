@@ -317,6 +317,19 @@ def test_the_coupled_mpas_ocean_keeps_the_explicit_form_when_it_is_named(flags, 
     assert e.value.args[0].gm_redi.implicit_K33 is want
 
 
+def test_the_coupled_mpas_ocean_drops_the_mean_of_its_water_only_when_named(tmp_path):
+    """#3438: from the command line to the coupled configuration; refused for other oceans."""
+    from scripts.run import run_coupled
+    base = ["--grid", "voronoi", "--resolution", "3", "--ocean", "dynamic", "--days", "1",
+            "--output", str(tmp_path)]
+    for flags, want in ([], False), (["--ocean-normalize-freshwater"], True):
+        d = run_coupled.main(base + flags, build_only=True)
+        assert d.coupled_cfg.mpas_normalize_freshwater is want
+    with pytest.raises(SystemExit, match="MPAS dynamic ocean only"):
+        run_coupled.main(["--ocean", "slab", "--ocean-normalize-freshwater", "--days", "1",
+                          "--output", str(tmp_path)], build_only=True)
+
+
 @pytest.mark.parametrize("saved, flags, want", [
     (None, [], True), (None, ["--no-gm-implicit-k33"], False),
     ({}, [], False), ({"gm_implicit_k33": True}, [], True), ({}, ["--gm-implicit-k33"], True)])

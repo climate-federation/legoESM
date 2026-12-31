@@ -147,6 +147,28 @@ def test_biophys_driver_synthetic_smoke(tmp_path):
         assert ds[v].attrs.get("long_name"), f"{v} missing long_name"
 
 
+def test_the_grid_begins_at_lon_start(tmp_path):
+    """The columns begin there, take the map's land there and are written there; other grids know no such start."""
+    import netCDF4
+    import xarray as xr
+    mod = _load_driver()
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd))
+    with netCDF4.Dataset(sd, "a") as ds:
+        ds["f_land"][:, :, :3] = 0.0                                              # none from 0 to 45 degrees east: the first cell
+    assert _run_config(mod, _write_smoke_config(tmp_path, sd, extra_overrides=["grid.lon_start=22.5"]), tmp_path / "out") == 0
+    with xr.open_dataset(tmp_path / "out" / "lmip_biophys.step.nc") as ds:
+        np.testing.assert_allclose(ds.lon, 22.5 + 45.0 * np.arange(8), rtol=1e-6)
+        assert ds.land_fraction[:, 0].max() == 0 and ds.land_fraction[:, 1:].min() > 0
+        assert np.isnan(ds.T_sfc[:, :, 0]).all() and np.isfinite(ds.T_sfc[:, :, 1:]).all()
+    state = max((tmp_path / "out").glob("restart_*.npz"))
+    with pytest.raises(SystemExit, match="begins at 22.5 degrees east, this run's at 0.0"):
+        _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "other", restart_from=str(state))
+    shifted, plain = mod.make_grid("latlon", 4, 22.5), mod.make_grid("latlon", 4)
+    np.testing.assert_allclose(shifted.area, plain.area, rtol=1e-6)
+    with pytest.raises(ValueError, match="lon_start"):
+        mod.make_grid("gaussian", 4, 22.5)
+
+
 def test_canopy_run_tapes_gpp_and_et(tmp_path):
     """A two-leaf-canopy run tapes GPP [gC/m2/day] and ET [mm/day]: GPP is finite,
     never negative (gross uptake), and positive where the lit canopy photosynthesises;
@@ -267,7 +289,7 @@ def test_one_whole_year_gets_the_files_of_that_year(tmp_path):
     assert (tmp_path / "out" / "restart_2001_d000h00.npz").exists()
 
 
-def test_oversize_forcing_estimate_fails_fast(tmp_path):
+def test_oversize_forcing_estimate_fails_fast(tmp_path, monkeypatch):
     """Per-year forcing must fit in the soft budget (24 GiB).  Chunked scan
     caps peak memory at ONE year, so it's the year-size that matters — but
     even one year at a tiny dt on a 2° grid can blow the budget."""
@@ -284,6 +306,18 @@ def test_oversize_forcing_estimate_fails_fast(tmp_path):
     rc = _run_config(mod, cfg_path, out)
     assert rc == 2                                            # over-budget
     assert not list(out.glob("restart_*.npz"))
+
+    class Passed(Exception):
+        pass
+
+    def next_step(*_):
+        raise Passed
+    monkeypatch.setattr(mod, "build_land_model", next_step)
+    monkeypatch.setattr(mod.jax, "process_count", lambda: 23)
+    argv = ["--config", str(cfg_path), "--output-dir", str(out)]
+    with pytest.raises(Passed):                               # 23 processes stage 705 columns each: 23 GiB
+        mod.main(argv)
+    assert mod.main([*argv, "--n-devices", "64"]) == 2        # filled up to 768, 12 for each device: 25 GiB
 
 
 def test_missing_forcing_year_fails_fast_not_synthetic(tmp_path):
@@ -1143,22 +1177,63 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
     assert [mod.weather_year_of(always, y) for y in (1901, 1920, 1921, 2025)] == [1901, 1920, 1901, 1905]
     sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1902, 1903))
 
-    def run(name, first, *more):
+    def run(name, first, *more, start=""):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
             f"forcing.year_start={first}", f"forcing.year_end={first + 1}",
             "time.dt=3600.0", "time.n_steps=48", "time.start_doy=364.0", *more])
-        code = _run_config(mod, cfg, folder / "out")
+        code = _run_config(mod, cfg, folder / "out", str(start))
         return code, code == 0 and np.load(max((folder / "out").glob("restart_*.npz")))
 
     (_, own), (_, again) = run("own", 1902), run("again", 1904, "forcing.recycled_weather=[1902,1903]")
     for k in ("T_soil", "theta_soil", "snow_depth"):
         np.testing.assert_array_equal(again[k], own[k], err_msg=k)
     assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    from legoesm.land.forcing import keep_forcing_columns, prepared_columns_file          # the same weather, prepared beforehand for the run's land
+    lat, lon = (np.asarray(a) for a in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    (tmp_path / "ready").mkdir()
+    for year in (1902, 1903):
+        with np.load(keep_forcing_columns(lat, lon, year=year, data_dir=tmp_path / "weather", cache_dir=tmp_path / "cache")) as z:
+            north = np.flatnonzero(np.rad2deg(lat) > -60)
+            np.savez(prepared_columns_file(tmp_path / "ready", year), column=north, lat_deg=np.rad2deg(lat)[north], lon_deg=np.rad2deg(lon)[north],
+                     **{k: v[:, north] if v.ndim == 2 else v for k, v in z.items()})
+    ready = ("land_lat_min=-60", "forcing.source=prepared_columns", f"forcing.data_dir={tmp_path / 'ready'}", "forcing.cache_dir=")
+    start = max((tmp_path / "own" / "out").glob("restart_*.npz"))
+    (_, plain), (_, same) = run("on", 1902, "land_lat_min=-60", start=start), run("prepared", 1902, *ready, start=start)
+    assert not np.array_equal(plain["T_soil"], own["T_soil"])
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(same[k], plain[k], err_msg=k)
+    assert run("missing", 1903, *ready)[0] == 2
     capsys.readouterr()
     assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
     assert "year 1905: missing" in capsys.readouterr().err
+
+
+def test_a_year_in_two_runs_is_joined_for_the_forecast_files(tmp_path):
+    """One run ends on November 30, the next goes on from there: the tool for the forecast project's files finds the
+    twelve months and 365 days of that year in what the driver wrote."""
+    from scripts.data import forecast_submission as F
+    sd = tmp_path / "sd.nc"; _write_surfdata(str(sd)); _write_weather(tmp_path / "weather", (1901, 1902, 1903))
+    tapes = ", ".join(f"{{name: {f}, freq: {f}, average: mean, vars: [T_sfc]}}" for f in ("monthly", "daily"))
+
+    def run(name, years, start_doy, days, start=""):
+        folder = tmp_path / name; folder.mkdir()
+        cfg = _write_smoke_config(folder, sd, extra_overrides=[
+            "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", "time.dt=21600.0",
+            f"time.n_steps={4 * days}", f"time.start_doy={start_doy}", f"output.tapes=[{tapes}]"])
+        assert _run_config(_load_driver(), cfg, folder / "out", str(start)) in (0, 1)
+        return folder / "out"
+
+    shared = run("S2", (1901, 1902), 0.0, 365 + 334)
+    folders = [shared, run("S2_m01", (1902, 1903), 334.0, 31 + 31, shared / "restart_1902_d334h00.npz")]
+    (month, days), (day, one) = (F.read_year(folders, tape, 1902, ("skinT",)) for tape in ("monthly", "daily"))
+    np.testing.assert_array_equal(days, F.MONTH_DAYS)
+    np.testing.assert_array_equal(one, np.ones(365))
+    for part in (slice(304, 334), slice(334, 365)):                                          # November and December, on both sides of the seam
+        np.testing.assert_allclose(day["skinT"][0][part].mean(0), month["skinT"][0][10 if part.start == 304 else 11], rtol=1e-12)
+    assert F.read_year(folders, "daily", 1903, ("skinT",))[1].size == 31
 
 
 @pytest.mark.parametrize("snow", ["single", "layered"])
@@ -1225,7 +1300,8 @@ def test_a_run_stopped_and_continued_ends_like_the_uninterrupted_one(tmp_path, s
 def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
     """A map with an ocean, run on its land columns and (``land_frac_min`` below zero) on all of them: the same land, with
     forest cleared at New Year, harvest, fire, fitted leaves and conservative weather.  In the restart file the ocean keeps the
-    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one."""
+    state the run started from, also when that came from a file.  Three processes with two devices each give the files of one.
+    ``land_lat_min`` leaves out the land south of it in the same way."""
     import netCDF4
     import xarray as xr
     mod = _load_driver()
@@ -1248,7 +1324,7 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             tapes = {k: ds[k].values.reshape(ds.sizes["time"], -1) for k in names}
             return tapes, ds["land_fraction"].values.ravel() > 0, max(out.glob("restart_*.npz"))
 
-    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from=""):
+    def run(name, least_land, start_doy=364.0, years=(1902, 1903), restart_from="", south=-90.0):
         folder = tmp_path / name; folder.mkdir()
         cfg = _write_smoke_config(folder, sd, extra_overrides=[
             "physics.surface_scheme=two_leaf_canopy", "physics.bulk_scheme=most", "physics.stomata_enabled=true",
@@ -1256,7 +1332,7 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
             f"physics.carbon_parameters={tmp_path / 'fit.npz'}", f"forcing.burned_area_file={tmp_path / 'ba.nc'}", "land_use_change.scheme=clearing",
             f"land_use_change.harvest_file={tmp_path / 'wood.nc'}",
             "forcing.source=crujra_v4_trendy", f"forcing.data_dir={tmp_path / 'weather'}", f"forcing.cache_dir={tmp_path / 'cache'}",
-            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}",
+            f"forcing.year_start={years[0]}", f"forcing.year_end={years[1]}", f"land_frac_min={least_land}", f"land_lat_min={south}",
             "time.dt=3600.0", f"time.n_steps={24 * (1 + years[1] - years[0])}", f"time.start_doy={start_doy}", "grid.resolution=4",
             f"output.tapes=[{{name: step, freq: step, average: inst, vars: [{', '.join(names)}]}}]"])
         assert _run_config(mod, cfg, folder / "out", restart_from=str(restart_from)) == 0
@@ -1274,6 +1350,12 @@ def test_ocean_columns_are_left_out_and_change_nothing_on_land(tmp_path):
         np.testing.assert_allclose(b[k][land], a[k][land], rtol=1e-9, atol=1e-12, err_msg=k)
         np.testing.assert_array_equal(c[k][~land], b[k][~land], err_msg=k)
     assert not np.array_equal(c["T_soil"][land], b["T_soil"][land])
+
+    north, kept_land, _ = run("north", 0.0, south=0.0)
+    np.testing.assert_array_equal(kept_land, land & (lat > 0))
+    for k in names:
+        assert np.all(np.isnan(north[k][:, ~kept_land])), k
+        np.testing.assert_allclose(north[k][:, kept_land], tapes[k][:, kept_land], rtol=1e-11, err_msg=k)
 
     # Both started as programs of their own: pytest builds the grid in double precision, the driver by itself in single.
     kept = lambda: len(list((tmp_path / "cache").glob("columns_190[23]_*.npz")))

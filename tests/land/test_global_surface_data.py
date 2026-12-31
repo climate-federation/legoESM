@@ -178,6 +178,19 @@ def test_remap_soil_layers_linear():
     assert out[1, 0] < out[1, 1]
 
 
+def test_soil_layers_of_all_columns_in_one_go(monkeypatch):
+    """The numbers of a loop over the columns, bit for bit, without the loop: a half-degree map has 259,200."""
+    r = np.random.default_rng(0)
+    src, dst = np.array([.05, 1.2, .3, 2.5, .01]), np.array([.0, .02, .2, .7, 2.5, 4.])
+    field = jnp.asarray(r.uniform(0., 100., (200, 5)))
+    order = np.argsort(src)
+    want = [jnp.interp(jnp.asarray(dst, field.dtype), jnp.asarray(src[order], field.dtype), column) for column in field[:, order]]
+    calls, interp = [], jnp.interp
+    monkeypatch.setattr(jnp, "interp", lambda *a: calls.append(1) or interp(*a))
+    np.testing.assert_array_equal(_remap_soil_layers(field, src, dst), np.stack(want))
+    assert len(calls) == 1
+
+
 # ---------------------------------------------------------------------------
 # Time interpolation
 # ---------------------------------------------------------------------------
