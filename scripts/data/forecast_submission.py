@@ -46,16 +46,18 @@ def files_of(folders, tape, year):
     return found
 
 
-def read_year(folders, tape, year, names):
-    """``{name: (values, unit)}`` and the days of every slot, joined from the ``folders`` that hold a part of ``year``."""
+def read_year(folders, tape, year, names, places=None):
+    """``{name: (values, unit)}`` and the days of every slot, joined from the ``folders`` that hold a part of ``year``.
+
+    ``places`` (lat, lon, land fraction) is what every file must have; default: what the first one has."""
     import xarray as xr
-    parts, days, middles, places = [], [], [], None
+    parts, days, middles = [], [], []
     for path in files_of(folders, tape, year):
         with xr.open_dataset(path, decode_times=False) as ds:
             here = [ds[k].values for k in ("lat", "lon", "land_fraction")]
             places = places or here
             if ds.attrs["year_label"] != str(year) or not all(map(np.array_equal, here, places)):
-                raise ValueError(f"{path} holds the year {ds.attrs['year_label']}, or its places are not those of the first part")
+                raise ValueError(f"{path} holds the year {ds.attrs['year_label']}, or other places than the first file")
             parts.append({name: T.read_sum(ds, MONTHLY[name][1]) for name in names})
             days.append(ds.n_steps.values * ds.attrs["dt"] / 86400.0)
             middles.append(ds.time.values % 365.0)
@@ -72,8 +74,7 @@ def convert(config, folders, first, last, name, out, model="legoESM", last_month
     from legoesm.land.surface_params import CLM5_PFT_NAMES
     config = yaml.safe_load(Path(config).read_text())
     with xr.open_dataset(files_of(folders, "monthly", first)[0], decode_times=False) as ds:
-        lat, lon, land = ds.lat.values, ds.lon.values, ds.land_fraction.values
-    places = [v.ravel() for v in np.meshgrid(lat, lon, indexing="ij")]
+        places = lat, lon, land = ds.lat.values, ds.lon.values, ds.land_fraction.values
     cover, plants_of = T.cover_of_runs(config, lat), config["surfdata"].get("cover_year")
     modelled = land > config.get("land_frac_min", 0.0)                       # the driver's own rule
     Path(out).mkdir(parents=True, exist_ok=True)
@@ -82,13 +83,13 @@ def convert(config, folders, first, last, name, out, model="legoESM", last_month
     files.modelled = modelled
     for year in range(first, last + 1):
         start = (year - 1960) * 365.0
-        month, days = read_year(folders, "monthly", year, MONTHLY)
+        month, days = read_year(folders, "monthly", year, MONTHLY, places)
         if not np.array_equal(days, MONTH_DAYS[:last_month if year == last else 12]):
             raise ValueError(f"{year} has the months {days.tolist()} [days] in {folders}")
         off = month["nbp"][0] - sum(sign * month[k][0] for k, sign in T.BALANCE.items())
         if not np.nanmax(np.abs(off)) <= 1e-5 * np.nanmax(np.abs(month["gpp"][0])):
             raise ValueError(f"{year}: gpp - ra - rh - fFire - fLuc differs from nbp by {np.nanmax(np.abs(off)):.3g} kg m-2 s-1")
-        day, one = read_year(folders, "daily", year, DAILY)
+        day, one = read_year(folders, "daily", year, DAILY, places)
         if not np.array_equal(one, np.ones(int(days.sum()))):
             raise ValueError(f"{year} has {len(one)} days in {folders}, its months have {days.sum():.0f}")
         ends = np.cumsum(MONTH_DAYS[:len(days)])
@@ -99,7 +100,7 @@ def convert(config, folders, first, last, name, out, model="legoESM", last_month
             if not np.nanmax(np.abs(of_months - month[k][0])) <= 1e-5 * np.nanmax(np.abs(month[k][0])):
                 raise ValueError(f"{year}: the days of {k} do not have the mean of their month")
             files.write(f"{k}_daily", MONTHLY[k][0], unit, values, start + np.arange(len(one)) + 0.5, variable=k)
-        burned = load_burned_area(config["forcing"]["burned_area_file"], [year], *places).reshape(12, *land.shape)[:len(days)]
+        burned = load_burned_area(config["forcing"]["burned_area_file"], [year], *(v.ravel() for v in np.meshgrid(lat, lon, indexing="ij"))).reshape(12, *land.shape)[:len(days)]
         files.write("burntArea", "Burnt Area Fraction", "%", 100.0 * burned * land, start + ends - days / 2, comment=BURNT)
         files.write("landCoverFrac", "Fractional Land Cover of PFT", "%", 100.0 * cover(plants_of or year)[None] * land, [start + 182.5], ("pft", CLM5_PFT_NAMES))
     files.close()

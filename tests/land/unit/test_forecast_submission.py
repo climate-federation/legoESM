@@ -111,11 +111,13 @@ def test_days_of_another_run_are_refused(runs):
         convert(runs, ("S2",), (2025, 2025), "S2")
 
 
-def test_a_part_of_another_year_or_other_places_is_refused(runs):
-    part = runs / "S2_m07" / "lmip_biophys.monthly.2026.nc"
-    with xr.open_dataset(part, decode_times=False) as ds:
+@pytest.mark.parametrize("file, change", [
+    ("S2_m07/lmip_biophys.monthly.2026.nc", lambda ds: ds.assign_attrs(year_label="2027")),
+    ("S2_m07/lmip_biophys.monthly.2026.nc", lambda ds: ds.assign(land_fraction=ds.land_fraction[::-1])),
+    ("S2_m07/lmip_biophys.daily.2027.nc", lambda ds: ds.assign_coords(lon=ds.lon + 45.0))])          # the only part of a later year
+def test_a_file_of_another_year_or_other_places_is_refused(runs, file, change):
+    with xr.open_dataset(runs / file, decode_times=False) as ds:
         good = ds.load()
-    for wrong in (good.assign_attrs(year_label="2027"), good.assign(land_fraction=good.land_fraction[::-1])):
-        wrong.to_netcdf(part)
-        with pytest.raises(ValueError, match="places are not those of the first part"):
-            convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07", 6)
+    change(good).to_netcdf(runs / file)
+    with pytest.raises(ValueError, match="or other places than the first file"):
+        convert(runs, ("S2", "S2_m07"), (2026, 2027), "S2_m07", 6)
