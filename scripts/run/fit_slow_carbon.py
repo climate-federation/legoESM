@@ -65,9 +65,13 @@ class History(NamedTuple):
 
 def first_plants(kind):
     """(place,) main plant type of the first year that has one, from ``kind`` (year, place); 0 where none ever does."""
-    if np.any((kind[0] > 0) != (kind[1] > 0)):
-        raise ValueError('places with plants in only one of the first two years: slow_history gives the first the factors of the second')
     return np.take_along_axis(kind, (kind > 0).argmax(0)[None], axis=0)[0]
+
+
+def refuse_plants_in_one_of_the_first_two_years(kind):
+    """:func:`slow_history` gives the first year the factors of the second, and bare ground has none."""
+    if np.any((kind[0] > 0) != (kind[1] > 0)):
+        raise ValueError('places with plants in only one of the first two years')
 
 
 def bounded(base, low, high, delta):
@@ -101,6 +105,10 @@ def litter_factor_bounds():
     return low / default.decomp_rate, high / default.decomp_rate
 
 
+def init_network(n_input, seed):
+    return init_dense_mlp(n_input, 3, 32, 3, key=jax.random.PRNGKey(seed))
+
+
 def factors(network, reference, predictors, n_type):
     """(wood, soil, litter) factors, each (place, type), the same for all plants of a place; 1 for the untrained network and on bare ground (type 0)."""
     def run(net):
@@ -129,8 +137,8 @@ def residuals(model, observed):
 
 
 def train(history, predictors, observed, area, config, *, seed, n_type, updates=UPDATES):
-    """(:func:`factors`, misfit of every update).  ``predictors``: (place, predictor).  ``observed`` is NaN at places that must not be used."""
-    network = reference = init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(seed))
+    """(:func:`factors`, misfit of every update, (network, untrained network)).  ``predictors``: (place, predictor).  ``observed`` is NaN at places that must not be used."""
+    network = reference = init_network(predictors.shape[-1], seed)
     weight = {n: np.isfinite(o) * area / (np.isfinite(o) * area).sum() for n, o in observed.items()}
 
     @eqx.filter_jit
@@ -150,7 +158,7 @@ def train(history, predictors, observed, area, config, *, seed, n_type, updates=
         log.append(float(data))
         if not np.isfinite(log[-1]):
             raise FloatingPointError(f'update {len(log)}: misfit {log[-1]}')
-    return factors(network, reference, predictors, n_type), log
+    return factors(network, reference, predictors, n_type), log, (network, reference)
 
 
 def score(model, observed, area, places):
@@ -281,9 +289,12 @@ def main(argv=None):
     observed = {'biomass': np.where(plants, biomass, np.nan), 'soil': np.where(plants, soil, np.nan)}
     held = observations.fluxnet_holdout(ex.pft, ex.land, fraction=cfg['held_out_places'], seed=cfg['seed'])[land]
     area = ex.area[land]
-    predictors = leaf.static_predictors(ex.lat[land], ex.lon[land], jnp.asarray(first_plants(np.stack(kind))), ex.n_pft)
+    kind = np.stack(kind)
+    refuse_plants_in_one_of_the_first_two_years(kind)
+    first = first_plants(kind)
+    predictors = leaf.static_predictors(ex.lat[land], ex.lon[land], jnp.asarray(first), ex.n_pft)
     config = ex.model.carbon
-    fit, log = train(history, predictors, {n: np.where(held, np.nan, o) for n, o in observed.items()}, area, config, seed=cfg['seed'], n_type=ex.n_pft)
+    fit, log, networks = train(history, predictors, {n: np.where(held, np.nan, o) for n, o in observed.items()}, area, config, seed=cfg['seed'], n_type=ex.n_pft)
 
     result = {'misfit': [log[0], log[-1]]}
     model = {}
@@ -292,7 +303,8 @@ def main(argv=None):
         result[name] = {which: score(model[name], observed, area, places) for which, places in (('fitted places', ~held), ('held-out places', held))}
     a.out.mkdir(parents=True, exist_ok=True)
     write_parameters(a.out / 'parameters.npz', fitted, ex.pft[fitted['place']], land, *fit)
-    np.savez(a.out / 'stocks.npz', land=land, held=held, area=area, misfit=log, **{f'{n}_factor': f for n, f in zip(('wood', 'soil', 'litter'), fit)},
+    leaf.save_checkpoint(networks, a.out / 'network.eqx')
+    np.savez(a.out / 'stocks.npz', land=land, first_type=first, held=held, area=area, misfit=log, **{f'{n}_factor': f for n, f in zip(('wood', 'soil', 'litter'), fit)},
              **{f'observed_{k}': v for k, v in observed.items()}, **{f'{w}_{k}': v for w, m in model.items() for k, v in m.items()})
     (a.out / 'result.json').write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps(result, indent=1))
