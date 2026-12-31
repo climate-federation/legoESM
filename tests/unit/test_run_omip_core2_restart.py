@@ -990,6 +990,17 @@ def test_restart_loader_receives_the_resolved_ocean_config():
         configs = [k.value for k in call.keywords if k.arg == "ocean_config"]
         assert len(configs) == 1
         assert ast.dump(configs[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
+    # Also pin the production digest call: testing the helper alone would miss
+    # a caller reverting to repr(model.config) and rejecting old inactive cards.
+    model_items = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
+                   and any(isinstance(v, ast.Constant) and v.value == "model_config="
+                           for v in n.values)]
+    assert len(model_items) == 1
+    calls = [n for n in ast.walk(model_items[0]) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name)
+             and n.func.id == "_restart_model_config_repr"]
+    assert len(calls) == 1
+    assert ast.dump(calls[0].args[0]) == ast.dump(ast.parse("model.config", mode="eval").body)
 
 
 @pytest.mark.parametrize("integrator", ["forward_euler", "ab2", "leapfrog", "nemo_mlf"])

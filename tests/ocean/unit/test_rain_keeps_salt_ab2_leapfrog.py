@@ -67,6 +67,7 @@ def _run(stepper, rain, n_steps=12, uniform=False, restart_path=None, **cfg_kw):
         return [float((area[..., None] * h * np.asarray(x)).sum())
                 for x in (s.T.data, s.S.data, np.ones_like(h))]
     before = budget(state)
+    initial_state = state
     for i in range(n_steps):
         state = model.step(state, dt=DT, freshwater=water)
         if restart_path is not None and i + 1 == n_steps // 2:
@@ -74,7 +75,7 @@ def _run(stepper, rain, n_steps=12, uniform=False, restart_path=None, **cfg_kw):
 
             save_run_restart(restart_path, state, step=i + 1,
                              time_days=0.0, grid_type="latlon")
-            state, _, _ = load_run_restart(restart_path, state, grid_type="latlon",
+            state, _, _ = load_run_restart(restart_path, initial_state, grid_type="latlon",
                                            ocean_config=cfg)
     return before, budget(state), state
 

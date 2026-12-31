@@ -1761,6 +1761,9 @@ def load_run_restart(path: str | Path, template_state, *,
     Without a configuration, older AB2 tracer history is conservatively refused;
     with one, rigid-lid and unsplit AB2 remain readable because their carry meaning
     did not change. Configurations that never read this history also remain readable.
+    This is a continuation guard, not a history migration between solvers. Supply
+    the configuration fingerprint to reject a solver change; deliberately waiving
+    that check does not convert AB2 carries between concentration and content.
 
     These guards detect configuration DRIFT, archive TRUNCATION/CORRUPTION and
     STRUCTURAL tampering (a slot renamed, relabelled, removed or smuggled into
