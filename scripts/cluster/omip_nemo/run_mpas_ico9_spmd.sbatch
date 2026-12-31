@@ -80,12 +80,12 @@ RUNOFF_FILE=${RUNOFF_FILE:-/pool/data/AWICM/FESOM2/FORCING/JRA55-do-v1.4.0/CORE2
 # biharmonic vorticity damping K_zeta is OFF (user decision 2026-09-15): the
 # model-derived dx^3 value is ~2e11 m^4/s at ico9, 20x the FESOM-scaled B_h, so
 # leaving it on would make the lane's biharmonic dissipation non-FESOM.
-# Polar relaxation, ON (as in every run of this card so far, there as an unnamed
-# default): T and S go back to the start field at every depth, with 5 days
-# poleward of 60 degrees, fading out over the 5 degrees before it.  It adds heat
-# and salt that no surface flux accounts for; the progress lines print them.
-# RELAX=--jra55-no-sponge switches it off (#3556).
-RELAX=${RELAX:---sponge-lat-min -60 --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5}
+# No relaxation to climatology poleward of 60 degrees (owner's decision,
+# 31 December 2026, #3556): the polar ocean under the ice is the model's own.
+# Runs before that date had it on, as an unnamed default of the driver, and are
+# not comparable.  To switch it on: RELAX="--sponge-lat-min -60
+# --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5"
+RELAX=${RELAX:---jra55-no-sponge}
 K_ZETA=${K_ZETA:-0}
 B_H=${B_H:-1.0e10}
 C_SMAG=${C_SMAG:-0.316}

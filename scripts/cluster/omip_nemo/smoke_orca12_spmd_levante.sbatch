@@ -32,15 +32,16 @@ WRITE=${WRITE_STATE:+}; [ -n "${WRITE_STATE:-}" ] || WRITE="--checkpoint-days 0 
 # 512 GB node). 2 per node fits; the other two GPUs of the node stay idle.
 TPN=${TPN:-2}
 # Probe knobs: DIAG_EVERY (blowup-onset resolution, 1 = every step), EXTRA
-# (extra run_omip flags, e.g. "--jra55-no-sponge" or
+# (extra run_omip flags, e.g.
 # "--jra55-zero-surface-fluxes"), MEMPROBE=1 (per-device live-array report).
 DIAG_EVERY=${DIAG_EVERY:-20}
 EXTRA=${EXTRA:-}
-# Polar relaxation, ON (as in every run of this card so far, there as an unnamed
-# default): T and S go back to the start field at every depth, with 5 days
-# poleward of 60 degrees, fading out over the 5 degrees before it.  The progress
-# lines print the heat and salt it adds.  RELAX=--jra55-no-sponge: off (#3556).
-RELAX=${RELAX:---sponge-lat-min -60 --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5}
+# No relaxation to climatology poleward of 60 degrees (owner's decision,
+# 31 December 2026, #3556): the polar ocean under the ice is the model's own.
+# Runs before that date had it on, as an unnamed default of the driver, and are
+# not comparable.  To switch it on: RELAX="--sponge-lat-min -60
+# --sponge-lat-max 60 --sponge-width-deg 5 --sponge-tau-days 5"
+RELAX=${RELAX:---jra55-no-sponge}
 # GM/Redi OFF to match the FESOM2 reference (user decision 2026-09-15).
 # Lateral viscosity as FESOM2's FLOOR: no Laplacian, biharmonic B = gamma0*h^3 on
 # the local face size (fesom_jax gamma0 = 0.003 m/s; FESOM's gamma1/gamma2
