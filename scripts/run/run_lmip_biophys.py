@@ -85,7 +85,8 @@ from legoesm.land.boundary_data import cover_fracs, init_land_surface_data, make
 from legoesm.land.carbon.fire import burning_at, clm5_fire_params
 from legoesm.land.carbon_diagnostics import multilayer_step_carbon_diagnostics
 from legoesm.land.forcing import (
-    CRUJRA_V4_SOURCE, keep_forcing_columns, load_annual_co2, load_burned_area, load_dead_trees, stage_forcing, stage_forcing_years)
+    CRUJRA_V4_SOURCE, PREPARED_SOURCE, keep_forcing_columns, load_annual_co2, load_burned_area, load_dead_trees,
+    prepared_columns_file, stage_forcing, stage_forcing_years)
 from legoesm.land.observation_operators import lai_grid_mean, total_water_storage
 from legoesm.land.forcing.wood_harvest import load_wood_harvest
 from legoesm.land.land_use_change import LandProducts, clear_plants, harvest, release_products, yearly_harvest
@@ -952,7 +953,8 @@ def run(args) -> int:
     # Forcing reader selection, passed to every staging call below.
     _src = getattr(args, "forcing_source", "cru_jra")
     _stage_kw = ({"source": _src, "cache_dir": args.forcing_cache_dir}
-                 if _src == CRUJRA_V4_SOURCE else {})
+                 if _src == CRUJRA_V4_SOURCE else {"source": _src} if _src == PREPARED_SOURCE else {})
+    _weather = "CRU-JRA" if _src != PREPARED_SOURCE else f"{args.forcing_dir}/columns_*.npz"
 
     # Per-year forcing-file check.  When a data_dir is set, EVERY year in the
     # range must have its Solr file staged.  Silent fallback to synthetic for
@@ -965,14 +967,17 @@ def run(args) -> int:
         for y in weather_years:
             p = (Path(args.forcing_dir) / f"crujra3/crujra.v4.10.5d.tmp.{y}.365d.noc.nc.gz"
                  if _src == CRUJRA_V4_SOURCE
+                 else prepared_columns_file(args.forcing_dir, y) if _src == PREPARED_SOURCE
                  else Path(args.forcing_dir) / f"{args.prefix}.Solr.{y}{args.suffix}.nc")
             if not p.exists():
                 missing.append((y, p))
         if missing:
-            print("ERROR: CRU-JRA forcing not staged for the requested years:",
+            print(f"ERROR: {_weather} forcing not staged for the requested years:",
                   file=sys.stderr)
             for y, p in missing:
                 print(f"  year {y}: missing {p}", file=sys.stderr)
+            if _src == PREPARED_SOURCE:
+                return 2
             print("\nStage them first from a login node (repo root):",
                   file=sys.stderr)
             for y, _ in missing:
@@ -988,7 +993,7 @@ def run(args) -> int:
     dt = float(args.dt)
     model_times_s = build_model_times(args.start_doy, dt, args.n_steps, synthetic=synthetic)
     forcing_desc = ("synthetic" if synthetic
-                    else f"CRU-JRA{' v4.10' if _src == CRUJRA_V4_SOURCE else ''} {year_start}"
+                    else f"{_weather}{' v4.10' if _src == CRUJRA_V4_SOURCE else ''} {year_start}"
                     + (f"-{year_end}" if multi_year else "")
                     + ("" if args.recycled_weather is None else f" (weather of {weather_years[0]}-{weather_years[-1]})")
                     + (f" CO2 {float(_co2_fixed)} ppm" if _co2_fixed is not None else ""))
@@ -1545,7 +1550,7 @@ def run(args) -> int:
                 "year": year_start, "year_end": year_end, "dt": dt,
                 "n_steps": args.n_steps, "start_doy": args.start_doy,
                 "n_devices": n_devices,
-                "forcing": ("synthetic" if synthetic else "CRU-JRA"),
+                "forcing": ("synthetic" if synthetic else _weather),
                 "carbon_prognostic": _carbon_prognostic,
                 "carbon": config.carbon.scheme, "carbon_parameters": carbon_parameters, "leaf_allocation": config.carbon.leaf_allocation,
                 "burned_area": _burned_area_of_run, "harvest": _harvest_file,

@@ -1175,6 +1175,17 @@ def test_recycled_weather_is_that_of_the_years_named_in_step_with_the_calendar(t
     for k in ("T_soil", "theta_soil", "snow_depth"):
         np.testing.assert_array_equal(again[k], own[k], err_msg=k)
     assert not np.array_equal(own["T_soil"], run("other", 1903, "forcing.recycled_weather=[1902,1903]")[1]["T_soil"])
+    from legoesm.land.forcing import keep_forcing_columns, prepared_columns_file                     # the same weather, prepared beforehand
+    lat, lon = (np.asarray(a) for a in mod.grid_latlon_rad(mod.make_grid("latlon", 4)))
+    (tmp_path / "ready").mkdir()
+    for year in (1902, 1903):
+        with np.load(keep_forcing_columns(lat, lon, year=year, data_dir=tmp_path / "weather", cache_dir=tmp_path / "cache")) as z:
+            np.savez(prepared_columns_file(tmp_path / "ready", year), lat_deg=np.rad2deg(lat), lon_deg=np.rad2deg(lon), **z)
+    ready = ("forcing.source=prepared_columns", f"forcing.data_dir={tmp_path / 'ready'}", "forcing.cache_dir=")
+    _, same = run("prepared", 1902, *ready)
+    for k in ("T_soil", "theta_soil", "snow_depth"):
+        np.testing.assert_array_equal(same[k], own[k], err_msg=k)
+    assert run("missing", 1903, *ready)[0] == 2
     capsys.readouterr()
     assert run("ended", 1904, "forcing.recycled_weather=[1902,1903]", "forcing.recycled_until=1904")[0] == 2
     assert "year 1905: missing" in capsys.readouterr().err

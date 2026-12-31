@@ -259,6 +259,8 @@ def read_crujra_year(
 
 # --- TRENDY CRU-JRA v4.10 raw files (GCB2026 bucket layout) ---
 CRUJRA_V4_SOURCE = "crujra_v4_trendy"
+# --- Weather prepared for the run's columns, six-hourly, one file a year ---
+PREPARED_SOURCE = "prepared_columns"
 _V4_MET_PATTERN = "crujra3/crujra.v4.10.5d.{var}.{year}.365d.noc.nc.gz"
 _V4_SW_PATTERN = "Radiation/Processed/tswrf_v15_{year}.nc.gz"
 # variable -> required ``units`` attribute (exact string as distributed)
@@ -864,6 +866,12 @@ def keep_forcing_columns(lat_rad, lon_rad, *, year: int, data_dir, cache_dir, k_
     return kept
 
 
+def prepared_columns_file(data_dir, year) -> Path:
+    """The weather of a year for ``source="prepared_columns"``: the fields of :class:`LandForcingColumns` with the
+    clocks of CRU-JRA, and ``lat_deg``, ``lon_deg`` of the columns."""
+    return Path(data_dir) / f"columns_{year}.npz"
+
+
 def stage_forcing(
     lat_rad,
     lon_rad,
@@ -902,15 +910,21 @@ def stage_forcing(
     i_lo = max(0, int(np.floor(tq.min() / step_s)) - 1)
     i_hi = min(_CRUJRA_STEPS_PER_YEAR - 1, int(np.floor(tq.max() / step_s)) + 2)
     idx = np.arange(i_lo, i_hi + 1)
-    if source == CRUJRA_V4_SOURCE and data_dir is not None and cache_dir is not None:
+    kept = None
+    if source == PREPARED_SOURCE:
+        kept = prepared_columns_file(data_dir, year)
+    elif source == CRUJRA_V4_SOURCE and data_dir is not None and cache_dir is not None:
         kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
-        if kept.exists():
-            where = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
-            with np.load(kept) as f:
-                cols = LandForcingColumns(**{k: a[np.ix_(idx, where)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
-                                             for k in f.files for a in [f[k]]})
-            return disaggregate_forcing(cols, np.asarray(lat_rad)[where], np.asarray(lon_rad)[where], tq, co2_ppmv=co2_ppmv,
-                                        snow_ramp_k=snow_ramp_k, freq_hours=freq_hours, dtype=dtype)
+    if kept is not None and (source == PREPARED_SOURCE or kept.exists()):
+        where = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
+        with np.load(kept) as f:
+            for name, own in (("lat_deg", lat_rad), ("lon_deg", lon_rad)) if source == PREPARED_SOURCE else ():
+                if f[name].shape != np.shape(own) or np.abs(f[name] - np.rad2deg(np.asarray(own, np.float64))).max() > _CENTRE_SNAP_DEG:
+                    raise ValueError(f"{kept}: {name} is not that of the run's columns")
+            cols = LandForcingColumns(**{k: a[np.ix_(idx, where)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
+                                         for k in LandForcingColumns._fields for a in [f[k]]})
+        return disaggregate_forcing(cols, np.asarray(lat_rad)[where], np.asarray(lon_rad)[where], tq, co2_ppmv=co2_ppmv,
+                                    snow_ramp_k=snow_ramp_k, freq_hours=freq_hours, dtype=dtype)
     forcing = load_cru_jra(
         year, data_dir=data_dir, prefix=prefix, suffix=suffix,
         time_indices=idx, allow_synthetic=allow_synthetic,
@@ -1031,6 +1045,8 @@ __all__ = [
     "CRUJRA_FREQ_HOURS",
     "CRUJRA_FILE_PREFIX",
     "CRUJRA_V4_SOURCE",
+    "PREPARED_SOURCE",
+    "prepared_columns_file",
     "read_crujra_v4_year",
     "LandForcing",
     "LandForcingColumns",
