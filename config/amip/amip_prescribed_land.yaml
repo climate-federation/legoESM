@@ -37,6 +37,7 @@ land_prescribed_ice_sheet_z0_m: 0.0024
 
 # ---- no land model ------------------------------------------------------------
 use_multilayer_land: false
+land_soil_heat_scheme: calibrated   # no soil layers, no soil heat scheme
 slab_land_active: false
 land_update_seconds: 0.0
 mpas_land_beta_soil: false

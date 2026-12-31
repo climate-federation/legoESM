@@ -1679,6 +1679,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(default), the same with the surface file's organic "
                              "matter mixed in, or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-soil-organic-source", dest="land_soil_organic_source",
+                        choices=("clm_surfdata", "surfdata"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_organic_source,
+                        help="Organic matter of --land-soil-heat-scheme calibrated_organic: "
+                             "from --clm-surfdata-path (default) or from --surfdata.")
     parser.add_argument("--land-snow-ground-heat", dest="land_snow_ground_heat",
                         choices=("shared", "own"),
                         default=_EXPERIMENT_DEFAULTS.land_snow_ground_heat,
@@ -4441,6 +4446,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_soil_organic_source=args.land_soil_organic_source,
         land_soil_water_scheme=args.land_soil_water_scheme,
         land_soil_column=args.land_soil_column,
         land_plant_water_stress=args.land_plant_water_stress,

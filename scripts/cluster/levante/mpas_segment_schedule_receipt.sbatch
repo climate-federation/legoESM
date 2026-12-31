@@ -39,7 +39,7 @@ set -uo pipefail
 # (the SOTA deck's IC) instead of the pinned gproxy_L21 derivative of it --
 # a recorded deviation (user 2026-11-04): the receipt certifies memory and
 # AD-vs-FD, not climate.
-: "${AMIP_SURFDATA:=/work/bb1596/b309178/diffESM/legoesm_ap/data/legoesm_surfdata_c260716.nc}"
+: "${AMIP_SURFDATA:=/work/bb1596/b381103/diffESM/data/surface/legoesm_surfdata_c261231.nc}"
 : "${ERA5_IC:=/work/bb1596/b309178/diffESM/legoesm_ap_main/data/era5_ic_1979-01-01.zarr}"
 export AMIP_SURFDATA ERA5_IC
 # The deck's land IC is the res-6 spun-up state; the strict loader refuses a

@@ -292,6 +292,7 @@ land_canopy_interception: true         # rain held on leaves evaporates first (C
 # KNOWN DIFFERENCES: always five layers (CLM5 1 to 12), and a layer never holds more
 # meltwater than ice.
 land_soil_heat_scheme: clm5
+land_soil_organic_source: clm_surfdata   # ORGANIC, as CLM5
 # Water in the soil as CLM5's: pores, suction and conductivity per layer from minerals and
 # organic matter, water that stays liquid below freezing, frozen soil that conducts with its
 # liquid water, and plants that dry out by suction.  The soil itself is the original's own

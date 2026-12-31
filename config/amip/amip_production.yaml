@@ -468,6 +468,16 @@ multilayer_soil_depth: 3.0
 # Soil freeze/thaw ON (user 2026-09-26), as in CLM5 and as the land IC spin-up
 # ran; the land calibration's tables were fitted with it off.
 land_soil_freeze_thaw: true
+# The soil's heat values hold its organic matter: production's calibrated minerals with
+# the organic matter of our own soil map (HWSD2, from the --surfdata file)
+# mixed in layer by layer (#3455).  NEW BASELINE: runs before this had mineral soil alone,
+# which carries too much heat in the cold regions.  Land alone at 14 flux towers in 2005,
+# error of the heat at 4 cm: 5 to 37 % smaller at all 13 towers that measure it.
+land_soil_heat_scheme: calibrated_organic
+# Needs a --surfdata file with organic_matter_kg_m3: legoesm_surfdata_c261231.nc or newer.
+# Against 670 cells with measured profiles, top 20 cm: 0.81 of the measured organic matter,
+# CLM's file 0.53.
+land_soil_organic_source: surfdata
 # Snowpack: five insulating layers as thick as CLM5's, with its conductivity and its store
 # of meltwater; solved with the soil and the canopy's implicit ground flux.  NEW BASELINE:
 # runs before this had one store of snow without a temperature of its own (bulk).  Land
