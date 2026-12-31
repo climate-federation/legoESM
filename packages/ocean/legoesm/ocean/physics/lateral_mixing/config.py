@@ -486,9 +486,9 @@ class GMRediConfig(NamedTuple):
     # (backward-Euler), matching Veros (core/isoneutral/diffusion.py:
     # delta = dt/dzw·K_33). The explicit F_z then carries ONLY the off-diagonal
     # skew. Stiff-stable; required to reproduce Veros's dtemp_iso (which folds the
-    # implicit K_33 increment into the diagnosed isoneutral tendency).  On the lat-lon
-    # C-grid model only; needs implicit_vertical_mixing=True.  Works with every
-    # slope_scheme, each with its own slopes; "nemo_iso_lap" only with
+    # implicit K_33 increment into the diagnosed isoneutral tendency).  Lat-lon C-grid
+    # (needs implicit_vertical_mixing=True) and MPAS (its own solve right after the
+    # explicit part).  Works with every slope_scheme, each with its own slopes; "nemo_iso_lap" only with
     # slope_positions="nemo_native".  That operator leaves K_33 to the implicit solve
     # whatever this flag says (as NEMO does), so with False it has no K_33 at all.
     K_iso_steep: float = 0.0

@@ -1008,17 +1008,35 @@ class MPASOceanModel(IntegrationMixin):
         # at docs/ocean/experiments/gm_redi_mpas_plan.md); the triad
         # branch raises NotImplementedError.
         if config.gm_redi is not None:
-            dT_gm, dS_gm = gm_redi_tracer_tendency_mpas(
+            dT_gm, dS_gm, *_k33 = gm_redi_tracer_tendency_mpas(
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, min_water_column_m=config.min_water_column_m,
+                return_K33=config.gm_redi.implicit_K33,
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
+            if _k33:
+                # The vertical diagonal of Redi, backward Euler, with the slopes of the
+                # explicit part.  NEMO (trazdf.F90) solves it together with the vertical
+                # diffusion; here that solve (2a) comes first: splitting error O(dt).
+                _dz = jnp.maximum(compute_layer_thickness(
+                    state.eta.data, state.H_bathy.data, z_coord,
+                    min_water_column_m=config.min_water_column_m), 1e-10)
+                _wet = active_3d > 0.5
+                _T0, _S0 = T_new * active_3d, S_new * active_3d
+                _T1, _S1 = implicit_vertical_diffusion_ocean_pair(
+                    _T0, _S0, _k33[0], _dz if r_tr is None else _dz / r_tr,
+                    build_dz_half(_dz), dt)
+                if r_tr is not None:
+                    acc_T = acc_T + _extra(_T1 - _T0, _dz)
+                    acc_S = acc_S + _extra(_S1 - _S0, _dz)
+                T_new = jnp.where(_wet, _T1, T_new)
+                S_new = jnp.where(_wet, _S1, S_new)
 
         # 2c. Fox-Kemper MLE submesoscale restratification (forward-Euler
         # bolus tracer tendency, same additive pattern as GM/Redi above).
