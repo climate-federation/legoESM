@@ -33,6 +33,9 @@ BARE = OceanPhysicsConfig(
     convection=OceanConvectionConfig(scheme="none"), surface_forcing=SurfaceForcingConfig(scheme="none"),
     shortwave_penetration=None)
 FLUX_FRICTION = dict(lateral_viscosity_operator="flux_divergence", lateral_viscosity_mask_levels="surface")
+LEAPFROG = dict(
+    gm_redi=GM, coriolis_scheme="explicit_ab2", vorticity_scheme="een_total",
+    tracer_combine="thickness_weighted", asselin_gamma=0.0)
 CASES = {
     # one entry per user of the coordinate's wet cells named in #3479
     "advection": dict(tracer_advection="tvd"),
@@ -40,14 +43,20 @@ CASES = {
     "both": dict(tracer_advection="superbee", gm_redi=GM),
     "flux friction": dict(tracer_advection="none", **FLUX_FRICTION),
     "momentum mask per level": dict(tracer_advection="none", momentum_face_mask="3d"),
-    "eddy energy, realized": dict(gm_redi=GM._replace(eke=EKEConfig(gm_source_mode="realized"))),
+    "eddy energy, realized": dict(gm_redi=GM._replace(eke=EKEConfig(eke_3d=True, gm_source_mode="realized"))),
     "eddy energy, geometric": dict(gm_redi=GM._replace(
         eke=EKEConfig(closure="geometric", geometric=GeometricConfig()))),
+    # the mixing a driver runs with
+    "kpp": dict(gm_redi=GM, physics=BARE._replace(vertical_mixing=VerticalMixingConfig(scheme="kpp"))),
     # the other time steps, each of which takes the coordinate itself
     "ab2": dict(gm_redi=GM, outer_integrator="ab2"),
-    "leapfrog": dict(
-        gm_redi=GM, outer_integrator="leapfrog", coriolis_scheme="explicit_ab2",
-        vorticity_scheme="een_total", tracer_combine="thickness_weighted", asselin_gamma=0.0),
+    "leapfrog": dict(LEAPFROG, outer_integrator="leapfrog"),
+    "nemo leapfrog": dict(LEAPFROG, outer_integrator="nemo_mlf", zdf_implicit_solver_evaluation="nemo_literal"),
+    "staged rk3": dict(
+        momentum_time_integrator="rk3_ws", tracer_time_integrator="rk3_ws", tracer_advection="fct2",
+        momentum_advection="flux_form", momentum_flux_scheme="none", vertical_momentum_scheme="none",
+        barotropic_solver="explicit_substep", barotropic_slow_forcing_depth_evaluation="min_rule_live",
+        barotropic_face_depth="nemo_ssh_avg", surface_stress_implicit=True, implicit_vertical_mixing=False),
 }
 
 
@@ -102,9 +111,12 @@ def with_eddy_energy(state, cfg):
     eke = cfg.gm_redi.eke if cfg.gm_redi is not None else None
     if eke is None:
         return state
-    size, units = ((3.0, "m^3/s^2") if eke.closure == "geometric" else (1.0e-3, "m^2/s^2"))
+    if eke.eke_3d:         # on the interfaces between the layers
+        shape = state.T.data.shape[:2] + (state.T.data.shape[2] - 1,)
+        return state._replace(eke=Field(
+            data=jnp.full(shape, 1.0e-3), name="eke", dims=("lat", "lon", "level"), units="m^2/s^2"))
     return state._replace(eke=Field(
-        data=size * state.land_mask.data, name="eke", dims=("lat", "lon"), units=units))
+        data=3.0 * state.land_mask.data, name="eke", dims=("lat", "lon"), units="m^3/s^2"))
 
 
 def assert_same_water(a, b, points):
@@ -122,7 +134,7 @@ def test_one_step_is_the_same_with_and_without_depth_on_land(case):
     a, b = (LatLonCGridOceanModel(grid, z, cfg).step(state, DT) for z in (filled, rock))
     assert np.abs(np.asarray(b.T.data - state.T.data)).max() > 0
     if cfg.gm_redi is not None and cfg.gm_redi.eke is not None:
-        points = dict(points, eke=points["eta"])
+        points = dict(points, eke=points["T"][..., 1:] if cfg.gm_redi.eke.eke_3d else points["eta"])
     assert_same_water(a, b, points)
 
 
