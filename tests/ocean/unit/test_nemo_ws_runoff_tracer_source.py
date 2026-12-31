@@ -201,3 +201,38 @@ def test_the_solve_keeps_the_heat_of_rivers_and_of_the_water_the_normalisation_t
     for solve in (False, True):
         old, new = heat(solve)
         assert abs(new - old - given) < 1e-13 * old + 1e-6 * given, solve
+
+
+@pytest.mark.parametrize("solve", [False, True])
+@pytest.mark.parametrize("water", ["precip", "runoff"])
+def test_water_on_a_fixed_volume_reaches_the_solve_as_salt_and_heat(water, solve):
+    """Where the volume cannot take the water, salt goes for it, and for rain the heat its
+    flux carries: -S_ref F and -T F, with and without the implicit solve."""
+    set_policy(PrecisionPolicy.fp64())
+    card = build_lock_exchange_zco_card()
+    recipe, state = card.recipe, card.recipe.initial_state
+    config = recipe.model_config._replace(implicit_vertical_mixing=solve, prescribed_flow="zero")
+    model = model_module.LatLonCGridOceanModel(
+        recipe.grid, recipe.z_coord, config,
+        _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks())
+    weight = np.asarray(recipe.grid.area_T) * np.asarray(state.land_mask.data)
+    layers = weight[..., None] * np.asarray(compute_layer_thickness(
+        0.0 * state.eta.data, state.H_bathy.data, recipe.z_coord,
+        min_water_column_m=config.min_water_column_m))
+    zero = np.zeros(weight.shape)
+    flux = dict(precip=zero, evap=zero, runoff=zero, ice_fw=zero)
+    flux[water] = zero + 1.0e-3
+    dry = model.step(state, dt=card.dt_s, freshwater=FreshwaterForcing(zero, zero, zero, zero))
+    wet = model.step(state, dt=card.dt_s, freshwater=FreshwaterForcing(**flux))
+    came = card.dt_s * np.sum(weight * flux[water]) / config.rho_0
+    warm = card.dt_s * np.sum(weight * flux[water] * np.asarray(state.T.data)[..., 0]) / config.rho_0
+    for name, want in (("S", -config.S_ref * came), ("T", -warm if water == "precip" else 0.0)):
+        got = np.sum(layers * (np.asarray(getattr(wet, name).data) - np.asarray(getattr(dry, name).data)))
+        assert abs(got - want) < 1e-5 * abs(config.S_ref * came), name
+
+
+@pytest.mark.parametrize("name", ["surface_forcing_implicit", "sponge_forcing_implicit"])
+def test_sources_this_solve_would_drop_are_refused(name):
+    config = build_lock_exchange_zco_card().recipe.model_config
+    with pytest.raises(ValueError, match="would drop it"):
+        model_module.LatLonCGridOceanModel._validate_config(config._replace(**{name: True}))

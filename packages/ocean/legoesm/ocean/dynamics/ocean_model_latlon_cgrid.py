@@ -6374,6 +6374,15 @@ class LatLonCGridOceanModel:
                 "sponge_forcing_implicit=False to keep the explicit "
                 "stage-10c sponge placement.")
 
+        if (config.tracer_time_integrator == "rk3_ws" and config.implicit_vertical_mixing
+                and config.zdf_implicit_solver_evaluation == "nemo_literal"
+                and (config.surface_forcing_implicit or config.sponge_forcing_implicit)):
+            raise ValueError(
+                "surface_forcing_implicit / sponge_forcing_implicit put their tracer source on "
+                "the state before the vertical solve; with tracer_time_integrator='rk3_ws' and "
+                "zdf_implicit_solver_evaluation='nemo_literal' that solve starts from the "
+                "content of the stages and would drop it. Set them to False.")
+
         # Veros u_centered dzw slot for the implicit vertical-diffusion solves
         # lives INSIDE the backward-Euler tracer/friction solve (it picks the
         # gradient divisor there); with explicit vertical mixing there is no
@@ -12139,6 +12148,11 @@ class LatLonCGridOceanModel:
             # the same water (NEMO linear-free-surface trasbc emp*sst term).
             _dT_twin = virtual_closure_temperature_twin(
                 freshwater, state_new.T.data[..., 0], dz_0, _cfg_b.rho_0, mask)
+            if _nemo_ws_tracer_content_rhs is not None:     # as in 8-real below
+                _content_T, _content_S = _nemo_ws_tracer_content_rhs
+                _nemo_ws_tracer_content_rhs = (
+                    _content_T.at[..., 0].add(dt * _dT_twin * dz_0),
+                    _content_S + (S_fw - state_new.S.data) * h_k_new)
             state_new = state_new._replace(
                 S=state_new.S.replace(data=S_fw),
                 T=state_new.T.replace(data=state_new.T.data.at[..., 0].add(
