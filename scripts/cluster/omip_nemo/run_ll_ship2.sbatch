@@ -32,7 +32,7 @@ WSIC=$ROOT/data/woce_gouretski/woce_s_woa57_annual.nc
 SSSCLIM=$INP/sss_climatology_for_restoring.nc
 echo HOST $(hostname); date; git -C $WT log --oneline -1
 GA="--grid latlon_bathy --latlon-res 180x360 --mesh $ROOT/data/grids/eORCA1.2_mesh_mask.nc --dt 150 --min-levels 2 --mask-marginal-seas"
-COMMON="--nemo-vertical --partial-cell --pgf-scheme smc03 --adaptive-implicit-vertadv --momentum-rk3 --geothermal --runoff --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift --years 0.25 --snapshot-every-days 30 --diag-every-days 5"
+COMMON="--nemo-vertical --partial-cell --pgf-scheme smc03 --adaptive-implicit-vertadv --momentum-rk3 --geothermal --runoff --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift --years 0.25 --snapshot-every-days 30 --diag-every-days 5"
 P45="--bottom-drag-scheme nemo_quadratic --iwm --iwm-forcing-file $INP/zdfiwm_forcing_TRA.nc --dm2dc --isf --isf-forcing-file $INP/runoff-icb_DaiTrenberth_Depoorter.nc --bbl-adv"
 LABEL=ll_ship2
 OUT=$ROOT/results/omip_nemo/nemolev_${LABEL}

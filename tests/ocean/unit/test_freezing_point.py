@@ -13,7 +13,7 @@ Checks:
     depressions at S=35 (unesco ~-1.92 C, NOT -1.8);
   * SIGN: T_f is monotone DECREASING in salinity, and pressure LOWERS it;
   * the function is differentiable (grad finite, incl. at S=0), jit-safe, and
-    vmap-safe, and floors negative-S overshoots without NaN;
+    vmap-safe, and continues smoothly to negative-S overshoots;
   * unknown scheme raises ``ValueError`` (dispatch hardening);
   * the consumer configs default to ``scheme="constant"`` (byte-identical opt-in);
   * CONSUMER WIRING (MED-1 follow-up; codex "unwired consumers"): the scheme
@@ -38,6 +38,7 @@ os.environ.setdefault("JAX_ENABLE_X64", "1")
 
 import jax
 import jax.numpy as jnp
+import jax.test_util
 import numpy as np
 import pytest
 
@@ -173,9 +174,7 @@ def test_linear_S_is_pressure_independent():
 def test_grad_finite_and_negative(scheme):
     """d T_f / d S is finite everywhere (incl. S=0) and negative for S>0.
 
-    At exactly S=0 the ``jnp.maximum(S, 0)`` guard's subgradient is tie-broken by
-    JAX, so only FINITENESS is asserted there (the S**1.5 term is grad-safe at 0,
-    unlike S*sqrt(S)); strict negativity is checked at strictly-positive S.
+    (The |S|**1.5 term is grad-safe at 0, unlike S*sqrt(S).)
     """
     g = jax.grad(lambda s: freezing_point(s, 0.0, scheme=scheme))
     assert np.isfinite(float(g(0.0))), f"{scheme} grad not finite at S=0"
@@ -206,11 +205,52 @@ def test_vmap_safe():
 
 
 @pytest.mark.parametrize("scheme", ["linear_S", "unesco"])
-def test_negative_salinity_guarded(scheme):
-    """A negative-S overshoot is floored at 0 (no NaN, returns T0)."""
-    tf = float(freezing_point(-5.0, 0.0, scheme=scheme))
-    assert np.isfinite(tf)
-    assert tf == pytest.approx(_T0_K, abs=1e-9)  # clamped S=0 -> pure water
+def test_smooth_through_zero_salinity(scheme):
+    """No kink at S = 0 (a floor at 0 halves the slope there): value 0 C, and the slope
+    from below, from above and by AD is the linear coefficient."""
+    f = lambda s: freezing_point(s, 0.0, scheme=scheme)
+    h = 1e-7
+    below, above = ((float(f(x + h)) - float(f(x))) / h for x in (-h, 0.0))
+    for slope in (below, above, float(jax.grad(f)(0.0))):
+        assert slope == pytest.approx(-0.0575, abs=2e-6)
+
+
+@pytest.mark.parametrize("S, gap_K", [(-1e-3, 5.7554e-5), (-1e-2, 5.7669e-4), (-0.1, 5.8019e-3)])
+def test_negative_salinity_gap_to_a_floor_is_recorded(S, gap_K):
+    """KNOWN DIFFERENCE for S < 0 only: a floor at 0 would give 0 C, the smooth form a
+    little more (NEMO's EOS-80 branch: NaN)."""
+    assert float(freezing_point(S, 0.0, scheme="unesco")) - _T0_K == pytest.approx(gap_K, rel=1e-4)
+
+
+@pytest.mark.parametrize("S", [0.5, 5.0, 15.0, 25.0, 32.8, 35.0, 40.0])
+def test_unesco_derivative_matches_finite_differences(S):
+    jax.test_util.check_grads(lambda s: freezing_point(s, 0.0, scheme="unesco"), (jnp.asarray(S),),
+                              order=2, atol=1e-6, rtol=1e-6)
+
+
+def test_ice_surrogates_follow_the_salinity_by_default(monkeypatch):
+    """--freeze-floor / --ice-thermo without --freeze-scheme: the drivers' default; the fixed
+    value where it is named and where nothing reads the scheme (the cube has no floor)."""
+    from legoesm.ocean.eos import DRIVER_FREEZE_SCHEME
+    from scripts.run import run_omip_core2 as R
+    assert DRIVER_FREEZE_SCHEME == "unesco"
+    p = R._build_arg_parser()
+
+    def res(*a):
+        monkeypatch.setattr("sys.argv", ["run", "--grid", "tripole", *a])
+        return R._resolve_freeze_scheme(p.parse_args())
+    assert res("--freeze-floor") == res("--ice-thermo") == "unesco"
+    for named in (["--freeze-scheme", "constant"], ["--freeze-scheme=constant"]):
+        assert res("--freeze-floor", *named) == "constant"
+    assert res() == "constant" and res("--freeze-floor", "--grid", "cubed_sphere") == "constant"
+    assert res("--ice-thermo", "--grid", "cubed_sphere") == "unesco"
+    # a FESOM run carries no trace of the option, so its stage gate (raises) accepts it
+    monkeypatch.setattr("sys.argv", ["run"])
+    for ice in ([], ["--prognostic-sea-ice"]):
+        args = p.parse_args(["--grid", "fesom", "--fesom-mesh-dir", "/unused", *ice])
+        args.freeze_scheme = R._resolve_freeze_scheme(args)
+        args.ice_freeze_scheme = R._resolve_ice_freezing(args.ice_freeze_scheme, args.prognostic_sea_ice)
+        R.validate_fesom_stage(args, p)
 
 
 # ---------------------------------------------------------------------------
