@@ -150,27 +150,30 @@ def test_compiled_loop_over_steps(case, primed):
     cfg = config(**CASES[case])
     state = with_eddy_energy(state, cfg)
 
-    def run(z):
-        model = LatLonCGridOceanModel(grid, z, cfg)
-        if primed:
-            model.prime_step_caches(state)
-        # The arrays of the coordinate are arguments.  As constants they give the compiler two
-        # programs, one per coordinate, which round the sea level differently (1e-16 m).
-        arrays = [c and dict(h_partial=c.h_partial, is_active=c.is_active)
-                  for c in (model.z_coord, model._rock_coord)]
+    models = [LatLonCGridOceanModel(grid, z, cfg) for z in (filled, rock)]
+    if primed:
+        for m in models:
+            m.prime_step_caches(state)
 
-        def step(s, arrays):
-            m = copy.copy(model)
-            m.z_coord, m._rock_coord = (
-                c and c._replace(**a) for c, a in zip((model.z_coord, model._rock_coord), arrays))
-            return m._step_impl(s, DT)
+    # One program for both coordinates, their arrays are its arguments.  As constants they
+    # give two programs, which round the sea level differently (1e-16 m).
+    def arrays(m):
+        return [c and {n: getattr(c, n) for n in ("h_partial", "is_active", "bottom_level")}
+                for c in (m.z_coord, m._rock_coord)]
 
-        first = jax.jit(step)(state, arrays)        # the carry of the loop
-        assert (model._rock_coord is not None) == primed
-        return jax.jit(lambda s, a: jax.lax.scan(
-            lambda c, _: (step(c, a), None), s, None, length=3)[0])(first, arrays)
+    def step(s, given):
+        m = copy.copy(models[0])
+        m.z_coord, m._rock_coord = (
+            c and c._replace(**a) for c, a in zip((m.z_coord, m._rock_coord), given))
+        return m._step_impl(s, DT)
 
-    assert_same_water(run(filled), run(rock), points)
+    first = jax.jit(step)                       # its result is the carry of the loop
+    loop = jax.jit(lambda s, given: jax.lax.scan(
+        lambda c, _: (step(c, given), None), s, None, length=3)[0])
+    a, b = (loop(first(state, arrays(m)), arrays(m)) for m in models)
+    assert first._cache_size() == loop._cache_size() == 1
+    assert all((m._rock_coord is not None) == primed for m in models)
+    assert_same_water(a, b, points)
 
 
 def test_values_in_the_rock_change_nothing():
