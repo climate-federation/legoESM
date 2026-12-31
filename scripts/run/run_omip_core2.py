@@ -8375,11 +8375,13 @@ def main() -> int:
                          f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}); "
                          "it would be silently ignored.")
     if args.zad_bottom_face_mask is not None and not (
-            args.grid == "tripole" and args.vertical_momentum_scheme == "nemo_advective"):
+            args.grid == "tripole" and args.vertical_momentum_scheme == "nemo_advective"
+            and args.momentum_advection in (None, "vector_invariant")):
         raise SystemExit("--zad-bottom-face-mask needs --grid tripole with "
-                         "--vertical-momentum-scheme nemo_advective "
-                         f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}); "
-                         "it would be silently ignored.")
+                         "--vertical-momentum-scheme nemo_advective and no WENO "
+                         "--momentum-advection "
+                         f"(got {args.grid!r}, {args.vertical_momentum_scheme!r}, "
+                         f"{args.momentum_advection!r}); it would be silently ignored.")
     if args.dm2dc_hold_s is not None:
         _h = float(args.dm2dc_hold_s)
         if (not args.dm2dc or _h <= 0 or 86400.0 % _h != 0.0

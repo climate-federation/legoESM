@@ -101,6 +101,8 @@ def test_the_orca1_card_uses_nemos_flow_at_sea_floor_steps():
 
 @pytest.mark.parametrize("extra", [
     ["--grid", "tripole"],                                                     # upwind: not read
+    ["--grid", "tripole", "--vertical-momentum-scheme", "nemo_advective",
+     "--momentum-advection", "weno5"],                                         # WENO's own vertical part
     ["--grid", "mpas", "--vertical-momentum-scheme", "nemo_advective"]])       # no such setting
 def test_bottom_face_mask_flag_refused_where_nothing_reads_it(monkeypatch, extra):
     monkeypatch.setattr(sys, "argv", ["run_omip_core2.py", *extra,
