@@ -111,11 +111,11 @@ Our entries for Table S1 of the budget's supplement (doi:10.5194/essd-2026-895),
 
 | process | our model | |
 |---|---|---|
-| wood harvest and forest degradation | yes | LUH2-GCB2026's harvest, 23 % of it stays as litter |
-| shifting cultivation / subgrid scale transitions | yes | in forests; not on land without forest (0.1 PgC a year) |
-| cropland harvest (R, L) | yes (R+L) | 45 % of the growth is removed, the rest becomes litter |
-| peat fires | no | their burned area is in the input, but the model has no peat |
-| fire as a management tool | yes (l) | fires on fields are part of the burned area; those of deforestation are not, clearing counts them |
+| wood harvest and forest degradation | yes | LUH2-GCB2026's harvest; 23 % of the wood above the ground and all coarse roots stay as litter, the rest goes to products |
+| shifting cultivation / subgrid scale transitions | yes | in forests; not on land without forest (0.1 PgC a year in LUH3) |
+| cropland harvest (R, L) | yes (R+L) | 45 % of the leaves and roots that crops shed is removed, the rest becomes litter |
+| peat fires | yes (l) | their burned area is in the input; they burn the model's litter and soil, which has no peat of its own |
+| fire as a management tool | yes (l) | fires on fields are part of the burned area; those that clear forest are not, cleared plants go to litter and products |
 | N fertilisation, tillage, irrigation, wetland drainage, erosion, peat drainage | no | |
 | grazing and mowing harvest (R, L) | no | |
 | ecosystem demography / vegetation competition | no / no | plant cover is prescribed |
