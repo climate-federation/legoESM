@@ -4212,6 +4212,10 @@ class LatLonCGridOceanModel:
                 "depth-limited face walls: the step-entry TKE shear builds its face "
                 "masks without the walls; use tke_shear_evaluation_stage="
                 "'implicit_solve_state'.")
+        if getattr(self.grid, "face_nlev_u", None) is not None and is_tripolar(self.grid):
+            raise ValueError(
+                "depth-limited face walls are not wired into the north fold of a tripolar "
+                "grid (the fold copies face values without the walls)")
         if ((getattr(self.grid, "face_nlev_u", None) is None)
                 != (getattr(self.grid, "face_nlev_v", None) is None)):
             raise ValueError(

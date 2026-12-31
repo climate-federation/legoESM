@@ -448,10 +448,11 @@ def test_tvd_faces_do_not_see_water_behind_a_wall(sign):
 
 @pytest.mark.parametrize("sign", (1.0, -1.0))
 @pytest.mark.parametrize("pair", (False, True))
-def test_advection_in_the_model_does_not_see_water_behind_a_wall(pair, sign):
+def test_advection_in_the_model_does_not_see_water_behind_a_wall(pair, sign, monkeypatch):
     """The same for the model's flux divergence of one tracer and of a tracer pair."""
     from legoesm.ocean.dynamics.latlon_cgrid_operators import face_wall_gates
     from legoesm.ocean.dynamics import ocean_model_latlon_cgrid as M
+    monkeypatch.setenv("LEGOESM_TRACER_PAIR", "1")      # the stacked T/S reconstruction
     grid = _geom()
     gu, gv = face_wall_gates(grid, NLEV, jnp.float64)
     h, w = jnp.full((N_LAT, N_LON, NLEV), 500.0), jnp.zeros((N_LAT, N_LON, NLEV + 1))
@@ -459,16 +460,22 @@ def test_advection_in_the_model_does_not_see_water_behind_a_wall(pair, sign):
 
     def div(T):
         T = jnp.asarray(T)
-        return np.asarray(M.compute_advection_flux_div_pair(T, 2.0 * T, *args)[0][0] if pair
-                          else M._compute_advection_flux_div(T, *args)[0])
-    j, i = np.meshgrid(np.arange(N_LAT), np.arange(N_LON), indexing="ij")
-    T = np.random.default_rng(4).normal(10.0, 0.3, (N_LAT, N_LON, NLEV)) + (2.0 * j + 2.0 * (i % 4))[..., None]
-    east, north = T.copy(), T.copy()
+        if not pair:
+            return np.asarray(M._compute_advection_flux_div(T, *args)[0])
+        (a, _), (b, _) = M.compute_advection_flux_div_pair(T, 2.0 * T, *args)
+        return np.concatenate([a, b], axis=-1)
+    # slopes that keep their sign across every wall, else the limiter is zero there anyway
+    ramp = np.add.outer(2.0 * np.arange(N_LAT), [0.0, 2.0, 4.0, 6.0, 8.0, 4.7, 1.3, -2.0])
+    T = np.random.default_rng(4).normal(10.0, 0.2, (N_LAT, N_LON, NLEV)) + ramp[..., None]
+    east, north, south = T.copy(), T.copy(), T.copy()
     east[:, 4:, K_WALL:] += 0.7                     # the other zonal basin
-    north[3, 1, K_WALL:] += 0.7                     # the cell behind the meridional sill
-    np.testing.assert_array_equal(div(east)[:, :4, K_WALL:], div(T)[:, :4, K_WALL:])
-    np.testing.assert_array_equal(div(north)[1:3, 1, K_WALL:], div(T)[1:3, 1, K_WALL:])
-    assert np.abs(div(east) - div(T)).max() > 0 and np.abs(div(north) - div(T)).max() > 0
+    north[3, 1, K_WALL:] += 0.7                     # the cell north of the meridional sill
+    south[2, 1, K_WALL:] += 0.7                     # and the one south of it
+    deep = np.tile(np.arange(NLEV) >= K_WALL, 1 + pair)
+    np.testing.assert_array_equal(div(east)[:, :4, deep], div(T)[:, :4, deep])
+    np.testing.assert_array_equal(div(north)[1:3, 1][:, deep], div(T)[1:3, 1][:, deep])
+    np.testing.assert_array_equal(div(south)[3:5, 1][:, deep], div(T)[3:5, 1][:, deep])
+    assert all(np.abs(div(q) - div(T)).max() > 0 for q in (east, north, south))
 
 
 @pytest.mark.parametrize("scheme", ("ppm", "dst3", "weno5"))
@@ -491,6 +498,12 @@ def test_walls_refuse_step_entry_tke_shear():
 
 
 # ---------------------------------------------------------------- configuration
+
+def test_walls_refuse_a_folded_grid():
+    grid, z, _ = _setup()
+    with pytest.raises(ValueError, match="walls are not wired into the north fold"):
+        _model(grid._replace(fold=grid.fold._replace(is_active=True)), z)
+
 
 def test_half_configured_walls_are_refused():
     grid, z, _ = _setup()
