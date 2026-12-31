@@ -649,7 +649,7 @@ class TestTKE:
                                    dt=60.0, config=cfg)
         heat = _tke_column_heat(out, tke1, tke0, calm, calm, p_half, 60.0)
         np.testing.assert_allclose(heat, 100.0, rtol=0.1)
-        np.testing.assert_allclose(heat, np.asarray(out.shflx), rtol=1e-4)   # float32
+        np.testing.assert_allclose(heat, 100.0, rtol=1e-4)   # float32: the air gets it all
 
     def test_moisture_tendency_is_myj_dqdt(self):
         """dq_v/dt is WRF's specific-humidity DQDT, i.e. RQVBLTEN*(1-q_new)^2

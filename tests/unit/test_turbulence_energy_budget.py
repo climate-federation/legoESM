@@ -22,7 +22,7 @@ from legoesm.atmosphere.physics.turbulence.integration import _read_turb_carry  
 from legoesm.atmosphere.physics.turbulence.myj_wrf import MYJConfig, TKE_FLOOR_J_KG  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.surface_layer import latent_enthalpy_correction  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import (  # noqa: E402
-    CLUBBLiteConfig, LouisConfig, SmagorinskyConfig, TKEConfig,
+    CLUBBLiteConfig, LouisConfig, SmagorinskyConfig, SurfaceLayerConfig, TKEConfig,
 )
 from legoesm.atmosphere.physics.turbulence.vertical_diffusion import (  # noqa: E402
     dry_static_energy_diffusion_increment, implicit_vertical_diffusion_theta,
@@ -228,6 +228,8 @@ def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
     monkeypatch.setattr(tke, "ke_dissipation_heating", lambda u, *a: jnp.zeros_like(u))
     monkeypatch.setattr(tke, "column_energy_fixer_heating", lambda r, mass, w: jnp.zeros_like(mass))
     cfg = TKEConfig(myj=MYJConfig(heat_mixing=form))
+    if form == "dry_static_energy":
+        cfg = cfg._replace(surface=SurfaceLayerConfig(prescribed_shflx_w_m2=100.0))
     step = jax.jit(lambda c: tke.tke_turbulence(dt=DT, config=cfg, **c))
     left = []
     for c, out, _ in tke_steps(tke_column("convective"), 6, step=step):
@@ -237,6 +239,8 @@ def test_tke_heat_mixing_keeps_the_column_enthalpy(form, monkeypatch):
         left.append(np.asarray(constants.c_pd * jnp.sum(mass * out.dT_dt, axis=1) - air))
     if form == "dry_static_energy":
         assert np.max(np.abs(left)) < 1e-6, left
+        # and the flux it booked is the flux it was given
+        np.testing.assert_allclose(out.shflx, 100.0, rtol=1e-12)
     else:
         assert np.max(np.abs(left)) > 1.0, left
 

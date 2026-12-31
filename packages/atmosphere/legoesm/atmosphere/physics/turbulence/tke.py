@@ -28,12 +28,15 @@ Host glue, not part of the oracle (declared departures):
   the kinetic energy it takes from the wind, and mixes theta_e, so its column
   does not close. Here: (1) the heat diffusion mixes dry static energy
   (``MYJConfig.heat_mixing``; ``"wrf_theta_e"`` is WRF's form); (2) that
-  kinetic energy returns as heat in the layer that lost it; (3) the booked
-  ``shflx`` is the flux the implicit surface term really gave the air; (4)
+  kinetic energy returns as heat in the layer that lost it; (3) the surface
+  heat flux goes into the lowest layer as given (not WRF's implicit exchange),
+  so the air receives the ``shflx`` the surface is charged; (4)
   what is then left of enthalpy + turbulent energy against that flux (the
   change of turbulent energy, and MYJ's ``rho dz`` differing from the host's
   ``dp/g``) is spread over the turbulent layer (by mass where the whole column
-  is at the floor).
+  is at the floor).  The friction heat assumes the host steps the tendencies
+  over ``dt`` (a leapfrog core applies them over ``2 dt``, as for every
+  scheme here).
   Size of (1), 642 synthetic columns, 16 levels, 600 s, same input state: the
   lowest level's temperature tendency differs from WRF's by up to 0.17 K/h
   (convective), any level by up to 0.29 K/h (neutral), under 1e-3 K/h stable;
@@ -94,7 +97,7 @@ __physics_contract__ = {
     "sign_convention": (
         "z up; level index -1 is the surface (arrays top-down, as every "
         "lane); shflx, lhflx positive UPWARD, entering as MYJ's implicit "
-        "surface exchange (a source; shflx is what the air received).  Column: enthalpy + kinetic + turbulent "
+        "surface exchange (a source; the heat flux is given as a flux).  Column: enthalpy + kinetic + turbulent "
         "+ latent energy changes by shflx + lhflx (module docstring)."
     ),
     "conserves": ["energy"],
@@ -177,13 +180,10 @@ def tke_turbulence(
     mass = (p_half[:, 1:] - p_half[:, :-1]) / constants.g
     mass_slot = 0.5 * (mass + jnp.concatenate([mass[:, 1:], jnp.zeros_like(mass[:, :1])], axis=1))
     dT_myj = f(out.rthblten) * exner
-    # MYJ's surface term is implicit: the air received the input heat flux less
-    # rho AKHS times the lowest level's temperature change.  Book that one.
-    heat_applied = (constants.c_pd * (sflx_T - rho1 * ak * dT_myj[:, -1] * dt))
-    shflx = heat_applied - latent_enthalpy_correction(lhflx, evap_applied, config.surface)
+    surface_heat = shflx + latent_enthalpy_correction(lhflx, evap_applied, config.surface)
     residual = (constants.c_pd * jnp.sum(mass * dT_myj, axis=1)
                 + jnp.sum(mass_slot * (tke_new - tke), axis=1) / dt
-                - heat_applied)
+                - surface_heat)
     above = jnp.concatenate([jnp.full_like(tke_new[:, :1], TKE_FLOOR_J_KG), tke_new[:, :-1]], axis=1)
     weight = (0.5 * (above + tke_new) - TKE_FLOOR_J_KG) ** 2 + _CLOSURE_WEIGHT_MIN
     dT_dt = (dT_myj + ke_dissipation_heating(u, v, du_dt, dv_dt, dt)

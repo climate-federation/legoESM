@@ -526,8 +526,9 @@ def _back(cm, cr, rss, s_bottom):
     return jnp.concatenate([jnp.moveaxis(ss, 0, -1), s_bottom[..., None]], axis=-1)
 
 
-def vdifh(dt, lpbl, sz0, rkhs, clow, cts, species, rkh, z, rho):
-    """VDIFH: implicit diffusion of the mass species (rows of ``species``)."""
+def vdifh(dt, lpbl, sz0, rkhs, clow, cts, species, rkh, z, rho, bottom_flux=0.0):
+    """VDIFH: implicit diffusion of the mass species (rows of ``species``);
+    ``bottom_flux`` [species kg/m2/s] enters the lowest layer as given."""
     L = rho.shape[0]
     kk = jnp.arange(1, L)
     rkhz = rkh * (z[:L - 1] - z[2:])
@@ -538,7 +539,7 @@ def vdifh(dt, lpbl, sz0, rkhs, clow, cts, species, rkh, z, rho):
     rkss = rkhs * clow
     cmsb = -cmb + (rkhh + rkss) * dtozs + rho[L - 1]
     rssb = -rss[L - 2] * cf + rkct[:, L - 2] * dtozs + species[:, L - 1] * rho[L - 1]
-    s_bot = (dtozs * rkss * sz0 + rssb) / cmsb
+    s_bot = (dtozs * (rkss * sz0 + bottom_flux) + rssb) / cmsb
     return _back(cm, cr, rss, s_bot)
 
 
@@ -628,19 +629,24 @@ def myjpbl_column(dt, ht, dz, pmid, pint, th, t, exner, qv, qcw, qci, u, v, tke,
     # s/c_pd = T_l + g z/c_pd instead.  Stability and buoyancy (MIXLEN, PRODQ2)
     # stay WRF's, on theta_e: on a hydrostatic column ds = c_pd Exner dtheta, so
     # the local flux has the same sign and vanishes on the same adiabat; only
-    # the flux divergence changes.  The surface value keeps the lane's flux at
-    # the input state: s0 - s1 = Exner1 (THZ0 - THE1).
+    # the flux divergence changes.  The surface heat flux is the one of the
+    # input state, rho AKHS Exner1 (THZ0 - THE1), given to the lowest layer as
+    # a flux (not WRF's implicit exchange), so the air receives exactly what
+    # the surface is charged.
     exk = f(exner)
-    heat, heat_z0 = thek, thz0
-    if cfg.heat_mixing == "dry_static_energy":
+    dse = cfg.heat_mixing == "dry_static_energy"
+    heat, heat_flux = thek, zero
+    if dse:
         gz = _C.g / _CP * 0.5 * (z[:L] + z[1:])
         heat = thek * exk + gz
-        heat_z0 = heat[L - 1] + exk[L - 1] * (thz0 - thek[L - 1])
-    sz0 = jnp.stack([heat_z0, qz0, zero, zero])
-    clow = jnp.stack([jnp.ones_like(thz0), jnp.asarray(chklowq, thz0.dtype), zero, zero])
+        heat_flux = akhs_dens * exk[L - 1] * (thz0 - thek[L - 1])
+    sz0 = jnp.stack([thz0, qz0, zero, zero])
+    clow = jnp.stack([zero if dse else jnp.ones_like(thz0),
+                      jnp.asarray(chklowq, thz0.dtype), zero, zero])
     cts = jnp.stack([ct_out, zero, zero, zero])
     species = jnp.stack([heat, qk, f(qcw), f(qci)])
-    sp = vdifh(dt, lpbl, sz0, akhs_dens, clow, cts, species, akhk, z, rhok)
+    sp = vdifh(dt, lpbl, sz0, akhs_dens, clow, cts, species, akhk, z, rhok,
+               bottom_flux=jnp.stack([heat_flux, zero, zero, zero]))
     heat2, qk2, qcwk2, qcik2 = sp[0], sp[1], sp[2], sp[3]
     thek2 = (thek + (heat2 - heat) / exk if cfg.heat_mixing == "dry_static_energy"
              else heat2)
