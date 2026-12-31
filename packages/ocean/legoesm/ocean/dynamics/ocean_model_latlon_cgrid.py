@@ -6968,8 +6968,8 @@ class LatLonCGridOceanModel:
         stays at NOW.  Only the ``explicit_substep`` standard path consumes it;
         ``None`` (every other caller) seeds from the NOW state ⇒ bit-identical.
 
-        ``_diss_thickness`` (private): layer thickness by which the leap-frog
-        combine multiplies the withheld dissipative tracer increment.
+        ``_diss_thickness`` (private): layer thickness by which the AB2 and the
+        leap-frog combine multiply the withheld dissipative tracer increment.
 
         ``_ldf_state`` (private, ``nemo_mlf`` P1 single-pass transcription):
         ``(T_ldf, S_ldf, u_ldf, v_ldf)`` — the BEFORE-level (Nbb) tracers +
@@ -7409,6 +7409,18 @@ class LatLonCGridOceanModel:
             _diss_dS_incr = dt * tend.dS_diss.data
             _diss_du_incr = dt_mom * tend.du_diss.data
             _diss_dv_incr = dt_mom * tend.dv_diss.data
+            if _diss_thickness is not None:
+                # Formed at this state's thickness, stored at the caller's (the
+                # leap-frog's before pass: h_before against h_now).
+                _h_formed = compute_layer_thickness(
+                    state.eta.data, state.H_bathy.data, _zc,
+                    min_water_column_m=_cfg_b.min_water_column_m)
+                _wet_diss = _diss_thickness > 0
+                _to_stored = jnp.where(
+                    _wet_diss,
+                    _h_formed / jnp.where(_wet_diss, _diss_thickness, 1.0), 1.0)
+                _diss_dT_incr = _diss_dT_incr * _to_stored
+                _diss_dS_incr = _diss_dS_incr * _to_stored
 
         # 2. Update tracers
         T_new = state.T.data + dt * tend.dT_dt.data
@@ -10891,8 +10903,7 @@ class LatLonCGridOceanModel:
             gm_cfg = _cfg_b.gm_redi
             # The thickness the tracer increment is stored at: h_k_old * T_mid
             # below, stage 3's in the WS-RK3 lane, or the caller's for the
-            # dissipative bucket (None: the thickness at the new sea surface,
-            # where AB2 adds it).
+            # dissipative bucket (None: the thickness at the new sea surface).
             if _ab2_advective:
                 _gm_thickness = _diss_thickness
             elif getattr(_cfg_b, "tracer_time_integrator", "euler") == "rk3_ws":
@@ -16851,14 +16862,17 @@ class LatLonCGridOceanModel:
         (the barotropic gravity wave is CFL-stiff and must not be extrapolated).
         Every op is linear in the increments ⇒ differentiable.
 
-        CONSERVATION: like Veros (and like the prior AB2 scheme), this extrapolates
-        the tracer CONCENTRATION ``T``, so the area·thickness-weighted heat/salt
-        content ``Σ(T·h·area)`` is conserved EXACTLY only when the layer thickness is
-        fixed — under ``barotropic_solver="rigid_lid"`` (Veros's streamfunction rigid
-        lid; the faithful ACC config) or with ``use_conservation_fixer=True``. Under a
-        moving free surface (z*) the concentration extrapolation carries an O(Δη)
-        tracer-content drift (small: heat ~1e-7 over 200 closed-channel steps, salt at
-        round-off). The forward-Euler path conserves to machine zero regardless.
+        CONSERVATION (#3489): the extrapolated tracer quantity is the CONTENT ``h·T``
+        (Oceananigans' ``σ·c`` under z*)::
+
+            (h·T)* = h^n·T^n + (1.5+ε)·Δ(h·T)^n − (0.5+ε)·Δ(h·T)^{n-1}
+            T*     = (h·T)* / h^{n+1}
+
+        so heat and salt are conserved when the sea surface moves or water enters.
+        With a fixed thickness (``barotropic_solver="rigid_lid"``, Veros) this is the
+        extrapolation of ``T`` itself.  The thickness ``h^{n+1}`` is the barotropic
+        solve's and is not extrapolated, so a uniform tracer is not kept exactly
+        while the surface accelerates: the price of exact conservation.
 
         K-PROFILE FIDELITY: the implicit-once solve reuses the diffusivity profiles
         returned by ``tendencies`` (from the pre-step state u^n) when the vmix scheme
@@ -16879,6 +16893,9 @@ class LatLonCGridOceanModel:
         _cfg_b = self.config if config is None else config  # SPMD band override
         _grid = grid if grid is not None else self.grid
         _row_weight = explicit_row_weight(_cfg_b, _grid, dt)
+        h_k = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
         # Explicit-only forward-Euler step (skips implicit vertical mixing AND the
         # conservation fixer) + the implicit-mixing diffusivity profiles from the
         # tendencies (pre-step state u^n where the vmix scheme surfaces them; else
@@ -16890,6 +16907,7 @@ class LatLonCGridOceanModel:
             surface_forcing=surface_forcing, sponge=sponge,
             _apply_implicit_vmix=False, grid=_grid, vertex_mask=vertex_mask,
             _return_fixer_columns=True, _tracer_row_weight=_row_weight,
+            _diss_thickness=h_k,
             t_seconds=t_seconds, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
         _tke_prog = self._tke_prognostic_active()
         _tke_old = (state.tke.data if (_tke_prog and state.tke is not None)
@@ -16927,11 +16945,21 @@ class LatLonCGridOceanModel:
         # the weight-1.0 dissipative increment ``ΔT_diss`` is ADDED separately:
         #   T^{n+1} = T^n + a_n·ΔT_adv^n − a_p·ΔT_adv^{n-1} + 1.0·ΔT_diss^n
         # (Veros core/thermodynamics.py: AB2 advection, diffusion at weight 1.0).
-        dT_n = state_expl.T.data - state.T.data
-        dS_n = state_expl.S.data - state.S.data
-        dT_p = (state.T_incr_prev.data if state.T_incr_prev is not None
+        #
+        # CONTENT form: r_h = h^n/h^{n+1}.  dT_n is the explicit content increment
+        # over h^{n+1}; the carry was divided by its own new thickness, which is
+        # today's h^n, hence the factor r_h on it.  r_h == 1 at fixed thickness.
+        h_new = compute_layer_thickness(
+            state_expl.eta.data, state.H_bathy.data, _zc,
+            min_water_column_m=_cfg_b.min_water_column_m)
+        _wet = h_new > 0
+        r_h = jnp.where(_wet, h_k / jnp.where(_wet, h_new, 1.0), 1.0)
+        T_now, S_now = r_h * state.T.data, r_h * state.S.data
+        dT_n = state_expl.T.data - T_now
+        dS_n = state_expl.S.data - S_now
+        dT_p = (r_h * state.T_incr_prev.data if state.T_incr_prev is not None
                 else jnp.zeros_like(dT_n))
-        dS_p = (state.S_incr_prev.data if state.S_incr_prev is not None
+        dS_p = (r_h * state.S_incr_prev.data if state.S_incr_prev is not None
                 else jnp.zeros_like(dS_n))
         if diss_incr is not None:
             dT_diss_incr, dS_diss_incr, du_diss_incr, dv_diss_incr = diss_incr
@@ -16943,14 +16971,11 @@ class LatLonCGridOceanModel:
         # a_p·old)`` and FP addition is non-associative → ~1e-16 byte drift
         # (codex).  Kept inline.  ab2_blend is used only where the blend is a
         # STANDALONE subexpression (rigid-lid ψ, the flux-div / TKE AB2 above).
-        T_ab2 = (state.T.data + a_n * dT_n - a_p * dT_p + dT_diss_incr) * mask3
-        S_ab2 = (state.S.data + a_n * dS_n - a_p * dS_p + dS_diss_incr) * mask3
+        T_ab2 = (T_now + a_n * dT_n - a_p * dT_p + r_h * dT_diss_incr) * mask3
+        S_ab2 = (S_now + a_n * dS_n - a_p * dS_p + r_h * dS_diss_incr) * mask3
 
         # --- Momentum: AB2 the BAROCLINIC increment; keep the explicit
         #     barotropic mode (CFL-stiff, set by the barotropic solver) ---
-        h_k = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, _zc,
-            min_water_column_m=_cfg_b.min_water_column_m)
         h_u = min_cell_to_uface(h_k)
         h_v = min_cell_to_vface(h_k, _grid)
 
@@ -17156,8 +17181,7 @@ class LatLonCGridOceanModel:
                         "AB2 heat/salt fixer requires fixer_forcing_prev with "
                         "T_incr_prev; the previous external forcing cannot be "
                         "recovered from the total tracer increment.")
-                # Extrapolate physical content gains; concentration/geometry
-                # cross terms in the AB2 combine are drift, not extra forcing.
+                # Extrapolated like the tracer content above.
                 _columns = a_n * fixer_columns - a_p * _prev + _implicit_columns
                 state_ab2 = state_ab2._replace(
                     fixer_forcing_prev=jnp.moveaxis(fixer_columns, 0, -1).astype(

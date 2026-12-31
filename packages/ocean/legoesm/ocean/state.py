@@ -2511,11 +2511,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     # backward-Euler solve), the scheme is UNCONDITIONALLY stable in the vertical and
     # compatible with convective adjustment. Do NOT combine with
     # ``tracer_time_integrator="ab2"`` (double-AB2 of the explicit tracer tendency).
-    # CONSERVATION: AB2 extrapolates the tracer CONCENTRATION (like Veros), so the
-    # area·thickness-weighted heat/salt content is conserved EXACTLY only with fixed
-    # layer thickness — ``barotropic_solver="rigid_lid"`` (the faithful ACC config) or
-    # ``use_conservation_fixer=True``. Under a moving free surface it has a small
-    # O(Δη) tracer-content drift; "forward_euler" conserves to machine zero.
+    # CONSERVATION: AB2 extrapolates the tracer CONTENT h·T, so heat and salt are
+    # conserved under a moving free surface and when water enters (#3489); at fixed
+    # layer thickness (Veros's rigid lid) that is the extrapolation of T itself.
     # "leapfrog" = NEMO Modified-Leap-Frog (stpmlf.F90, key_qco): three time
     # levels Nbb(t-dt)/Nnn(t)/Naa(t+dt) with the explicit combine
     #   X(Naa) = X(Nbb) + 2dt·RHS(Nnn),   RHS incl. Coriolis (een_total EEN triad),
@@ -2545,9 +2543,9 @@ class LatLonCGridOceanConfig(NamedTuple):
     #       the Kmm ("now") thickness and the before-state carries e3t(Kbb),
     #       exactly as NEMO weights ``ts(:,:,:,:,Nrhs)``.  NEMO conserves
     #       content to roundoff (+3.4e-16 on the identical test).
-    # Default "concentration" keeps every existing config bit-identical; the
-    # NEMO/DINO oracle cards select "thickness_weighted".
-    tracer_combine: str = "concentration"
+    # Default "thickness_weighted": NEMO has no other form with a moving surface,
+    # and "concentration" also changes the salt content when it rains (#3489).
+    tracer_combine: str = "thickness_weighted"
     # Implicit (backward-Euler) vertical mixing.  When True (default):
     #   1. The PE tendency function skips the explicit ``A_v`` viscous
     #      block (lines tagged ``if config.A_v > 0 ...``).

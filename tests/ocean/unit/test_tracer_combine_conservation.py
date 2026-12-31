@@ -158,13 +158,15 @@ def test_unknown_tracer_combine_raises():
         "the tracer_combine dispatch guard was removed from _leapfrog_step")
 
 
-def test_dino_card_selects_thickness_weighted_and_default_does_not():
-    """The oracle card opts in; legoESM defaults stay bit-identical."""
+def test_thickness_weighted_is_the_default():
+    """The conserving form is what a run gets that names none (#3489)."""
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    assert LatLonCGridOceanConfig().tracer_combine == "thickness_weighted"
     from legoesm.ocean.experiments.dino import dino_config_for_recipe
     assert dino_config_for_recipe(
         "nemo_dino_kamm_mlf").tracer_combine == "thickness_weighted"
     assert dino_config_for_recipe(
-        "legoesm_default").tracer_combine == "concentration"
+        "legoesm_default").tracer_combine == "thickness_weighted"
 
 
 if __name__ == "__main__":

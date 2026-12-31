@@ -1039,10 +1039,10 @@ class DINOConfig:
     # Robert-Asselin filter coefficient (rn_atfp) for outer_integrator="leapfrog"
     # (NEMO plain RA, not Williams). NEMO default 0.1. Ignored otherwise.
     asselin_gamma: float = 0.1
-    # Leap-frog tracer combine: "concentration" (legoESM legacy) or
+    # Leap-frog tracer combine: "concentration" (legoESM before #3489) or the default
     # "thickness_weighted" (NEMO trazdf.F90:271-278 — conserves tracer CONTENT
     # under the moving z-star coordinate). See LatLonCGridOceanConfig.
-    tracer_combine: str = "concentration"
+    tracer_combine: str = "thickness_weighted"
     # Global eta-volume projection (legoESM stabilizer). NEMO has no analogue --
     # ssh_nxt is conservative by construction -- and the projection's uniform
     # shift breaks flux-form constancy preservation, so the oracle cards set it
