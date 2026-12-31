@@ -60,6 +60,7 @@ def _count_filter(setattr_):
 def _case(tmp_path, on=True):
     """Tiny global ocean of the driver with a wave of the grid scale in the currents of the top row."""
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.init_latlon_cgrid import replace_land_mask
     h = _load("test_run_omip_jra55_dispatch")
     tmp_path.mkdir(exist_ok=True)
     cache = h._make_synthetic_cache(tmp_path, n_lat=N_LAT, n_lon=N_LON, n_records=64)
@@ -68,6 +69,9 @@ def _case(tmp_path, on=True):
         use_polar_filter=on, polar_filter_cutoff_lat_deg=60.0))
     T, S = h._make_woa_like_targets(grid, nlev=4)
     state = h.run_omip._init_rest_state("latlon", grid, z, H_max=1000.0)
+    land = np.array(state.land_mask.data)
+    land[-1] = 1.0
+    state = replace_land_mask(state, jnp.asarray(land))
     wave = 0.05 * np.cos(2 * np.pi * K_HI * np.arange(N_LON + 1) / N_LON)
     u = np.array(state.u.data)
     u[-1, :, 0] += wave * np.asarray(state.u_mask.data)[-1]
