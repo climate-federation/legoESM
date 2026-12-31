@@ -160,6 +160,9 @@ def test_the_grid_begins_at_lon_start(tmp_path):
         np.testing.assert_allclose(ds.lon, 22.5 + 45.0 * np.arange(8), rtol=1e-6)
         assert ds.land_fraction[:, 0].max() == 0 and ds.land_fraction[:, 1:].min() > 0
         assert np.isnan(ds.T_sfc[:, :, 0]).all() and np.isfinite(ds.T_sfc[:, :, 1:]).all()
+    state = max((tmp_path / "out").glob("restart_*.npz"))
+    with pytest.raises(SystemExit, match="begins at 22.5 degrees east, this run's at 0.0"):
+        _run_config(mod, _write_smoke_config(tmp_path, sd), tmp_path / "other", restart_from=str(state))
     shifted, plain = mod.make_grid("latlon", 4, 22.5), mod.make_grid("latlon", 4)
     np.testing.assert_allclose(shifted.area, plain.area, rtol=1e-6)
     with pytest.raises(ValueError, match="lon_start"):

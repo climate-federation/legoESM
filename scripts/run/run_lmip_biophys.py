@@ -1108,6 +1108,9 @@ def run(args) -> int:
                 # column's label.
                 require_soil_dz=bool(getattr(
                     args, "calibrated_land_physics", False)))
+            _its_start = (restart_meta.get("metadata") or {}).get("lon_start", 0.0)
+            if _its_start != args.lon_start:                # as many columns, at other places
+                raise SystemExit(f"{args.restart_from}: of a grid that begins at {_its_start} degrees east, this run's at {args.lon_start}")
             # A restart round-trips only the prognostic fields, leaving the
             # optional structural ones (surface_water, snow/ice bands,
             # canopy_state) as None — but step_multilayer_land returns them as
@@ -1532,7 +1535,7 @@ def run(args) -> int:
             hour_of_day = int(round((doy_float - doy_int) * 24.0)) % 24
             restart_name = f"restart_{year_final:04d}_d{doy_int:03d}h{hour_of_day:02d}.npz"
             restart_meta = {
-                "grid_type": args.grid_type, "resolution": args.resolution,
+                "grid_type": args.grid_type, "resolution": args.resolution, "lon_start": args.lon_start,
                 "surface_scheme": args.surface_scheme, "bulk_scheme": args.bulk,
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.

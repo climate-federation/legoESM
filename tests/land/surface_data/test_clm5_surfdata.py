@@ -138,6 +138,12 @@ def test_the_64_crops_of_a_78_pft_file_become_rainfed_and_irrigated():
     np.testing.assert_allclose(b["pft_frac"][15:, 0, 0], [14.0, 6.0])                    # of 20 % crops
     for k in ("pft_frac", "monthly_lai", "monthly_sai", "monthly_height_top", "monthly_height_bot"):
         np.testing.assert_allclose(b[k], a[k], rtol=1e-12, err_msg=k)
+    ordered = many.rename(crop="cft").assign_coords(cft=15 + np.arange(64), natpft=np.arange(15))
+    np.testing.assert_array_equal(read_clm5_cover_veg(dataset=ordered)["pft_frac"], b["pft_frac"])
+    with pytest.raises(ValueError, match="cft is not in the order"):
+        read_clm5_cover_veg(dataset=ordered.isel(cft=slice(None, None, -1)))
+    with pytest.raises(ValueError, match="has 40 plant types"):
+        read_clm5_cover_veg(dataset=many.isel(type=slice(40)))
 
 
 def test_reconstruct_clm5_pft_frac_crop_split():
