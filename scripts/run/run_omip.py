@@ -4760,14 +4760,15 @@ def _append_diagnostics(diag, day, step, scalars):
     """Append one row to the diagnostics table (a dict of columns).
 
     The table is written by row index, so every column gets a value in every
-    row: NaN where a quantity has none (``chi`` and the place of the largest
-    current are not computed for the initial state)."""
+    row: None, an empty cell, where a quantity has none (``chi`` and the place
+    of the largest current are not computed for the initial state).  NaN is
+    kept for a value that was computed and is not finite."""
     row = {"day": day, "step": step, **scalars}
     n_rows = len(diag["day"])
     for name in row:
-        diag.setdefault(name, [float("nan")] * n_rows)
+        diag.setdefault(name, [None] * n_rows)
     for name, column in diag.items():
-        column.append(row.get(name, float("nan")))
+        column.append(row.get(name))
 
 
 def _relaxation_text(scalars):

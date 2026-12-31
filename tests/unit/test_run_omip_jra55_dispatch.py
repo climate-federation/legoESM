@@ -667,7 +667,7 @@ def test_restarted_run_labels_its_rows_and_fills_every_column(
     np.testing.assert_allclose(diag["day"], [k * dt / 86400.0 for k in diag["step"]])
     assert {k: len(v) for k, v in diag.items()} == dict.fromkeys(diag, 4)
     if not single_step:
-        assert np.isnan(diag["chi"][0]) and np.isnan(diag["lat_maxu"][0])
+        assert diag["chi"][0] is None and diag["lat_maxu"][0] is None     # empty cells
         assert np.isfinite(diag["chi"][1:]).all() and diag["chi"][-1] != 0.0
 
 
