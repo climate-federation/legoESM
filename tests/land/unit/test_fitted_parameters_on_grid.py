@@ -71,6 +71,7 @@ def test_a_climate_beyond_the_range_of_the_fit_counts_as_its_edge():
     inside = G.standardised(of_fit, of_fit)
     np.testing.assert_allclose([inside.mean(0), inside.std(0)], [np.zeros(6), np.ones(6)], atol=1e-12)
     np.testing.assert_array_equal(G.standardised(of_fit.max(0)[None] + [[0.], [5.]], of_fit), np.tile(inside.max(0), (2, 1)))
+    assert np.isnan(G.standardised(np.full((1, 6), np.inf), of_fit)).all()                       # what is no climate gets no edge
 
 
 def test_a_network_that_does_not_give_its_stored_values_is_refused(tmp_path):
@@ -85,6 +86,15 @@ def test_a_network_that_does_not_give_its_stored_values_is_refused(tmp_path):
     assert again.update == 7
     with pytest.raises(ValueError, match='does not give the stored'):
         G.stored_fit(tmp_path, ex, climate + .1)
+    other_plants = SimpleNamespace(**{**vars(ex), 'pft': np.where(ex.pft == 13, 15, ex.pft)})
+    with pytest.raises(ValueError, match='does not give the stored main_type'):
+        G.stored_fit(tmp_path, other_plants, climate)
+    with np.load(tmp_path / 'parameters.npz') as z:
+        table = z['by_type_Bday'].copy()
+        table[0, 5] *= 1.01                                                                      # what a place would get if it had other plants
+        np.savez(tmp_path / 'parameters.npz', **{**z, 'by_type_Bday': table})
+    with pytest.raises(ValueError, match='does not give the stored by_type_Bday'):
+        G.stored_fit(tmp_path, ex, climate)
 
     turnover, land = networks(G.slow.init_network(5 + N_TYPE, 0), 8), np.flatnonzero(ex.land)
     known = G.leaf.static_predictors(ex.lat[land], ex.lon[land], jnp.asarray(ex.pft[land]), N_TYPE)
