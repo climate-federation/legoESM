@@ -33,11 +33,13 @@ def variant(request, monkeypatch):
     print("PROVENANCE", subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True).strip(), request.param,
         nh.__file__, "fp64")
-    yield request.param
-    if request.param == "noheat":
-        assert calls, "the missing-heat ablation was never traced"
-    jax.clear_caches()
-    set_policy(previous)
+    try:
+        yield request.param
+        if request.param == "noheat":
+            assert calls, "the missing-heat ablation was never traced"
+    finally:
+        jax.clear_caches()
+        set_policy(previous)
 
 
 @pytest.mark.parametrize("damping", [0.1, 0.0])

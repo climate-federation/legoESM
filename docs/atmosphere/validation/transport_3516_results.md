@@ -66,7 +66,8 @@ The sign and signed order change with the **transport**, even without heat.
 Heat does not cause these four failures. The old positive-gain check remains
 correct for centred theta; the new default check uses absolute error and also
 asserts both rates are negative. The matched long-run instrument reproduces
-the old rates within 3e-5 W/m² (JIT reduction/fusion round-off); one float64 ulp
+the old rates within 3e-5 W/m²; JIT reduction/fusion round-off is the inferred,
+not independently isolated, explanation. One float64 ulp
 of total energy corresponds to 1.05e-7 W/m² at dt=5 s.
 
 Mean total-energy drift over **7200 s**, dt=5 s, SSP / WS [W/m²]:
@@ -106,3 +107,25 @@ step increases, and the negative first-step energy sign is not heat corruption.
 They do not waive PR 3516's separately agreed TC1, TC3, coupled-grid and 24-hour
 gap-flow gates. Those production cases are not verified by this lane. No GPU,
 production campaign, default change or external publication was made here.
+
+## Local budget and review dispositions
+
+The new dry upwind-work budget measures a maximum exchange of
+1679.7510707060055 W/m² and a maximum closure residual of
+3.410605131648481e-13 W/m² (relative 2.0304229544053757e-16). It separately
+checks that the calculated heat increment reaches the actual theta update.
+This is a tendency budget, not exact conservation of a finite nonlinear step.
+
+The sound file now explicitly imports the autouse float64 precision-policy
+fixture; enabling JAX x64 alone does not set that policy. The measurement
+fixture restores policy and clears caches in finally, including on a failed
+ablation-control assertion. The relatively heavy measurement file is an
+intentional committed validation lane; its full balanced arm took 765 s on CPU.
+
+Refuted review claim: 0.013 W/m² compares sound-loop against stage-held columns;
+9.27671 / 6.00354 compares SSP against WS, both using the sound-loop split.
+The centred control's existing split test measures 0.012627857631793304 W/m².
+The reviewer withdrew the blocking claim after seeing that source and log.
+The negative first-step checks intentionally pin the current signed error;
+a future energy-conservation repair should remeasure them rather than allow
+an equally large positive source to pass silently.

@@ -52,10 +52,11 @@ Time integration: split-explicit RK3.
     "ssp_rk3" (default) adds the slow tendency once per stage, before its
     substeps. KNOWN FIRST-ORDER ERROR: the stage blends damp sound. With
     centred theta, a balanced 20 m/s flow gains 0.013 W/m^2 more in one
-    step of 5 s than with the stage-held columns (no energy fixer in this core).
-    This signed energy-gain comparison belongs to centred theta. The default
-    upwind3 loses energy in the first step; transport_3516_plan.md registers
-    the separate multi-step comparison. Neither form closes total energy.
+    step of 5 s than with the stage-held columns (T10, ten levels, ten acoustic
+    substeps, implicit vertical; no energy fixer). This compares two acoustic
+    splits with SSP, separately from the SSP-versus-WS comparison in
+    transport_3516_results.md. The default upwind3 loses energy in the first
+    step. Neither form closes total energy.
     "ws_rk3" (split_explicit, MPAS-A's split) puts it into every substep, no
     blends: at dt = 5 s it is already at the small-step solution of the default
     (T10, 600 s), in about 0.7 of the time, but it damps no sound, so start-up
