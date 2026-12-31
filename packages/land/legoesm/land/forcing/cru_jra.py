@@ -918,6 +918,8 @@ def stage_forcing(
     if kept is not None and (source == PREPARED_SOURCE or kept.exists()):
         where = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
         with np.load(kept) as f:
+            if source == PREPARED_SOURCE and int(f["year"]) != year:
+                raise ValueError(f"{kept}: holds the year {int(f['year'])}")
             for name, own in (("lat_deg", lat_rad), ("lon_deg", lon_rad)) if source == PREPARED_SOURCE else ():
                 if f[name].shape != np.shape(own) or np.abs(f[name] - np.rad2deg(np.asarray(own, np.float64))).max() > _CENTRE_SNAP_DEG:
                     raise ValueError(f"{kept}: {name} is not that of the run's columns")
