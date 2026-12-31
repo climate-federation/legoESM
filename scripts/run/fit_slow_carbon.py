@@ -65,6 +65,8 @@ class History(NamedTuple):
 
 def first_plants(kind):
     """(place,) main plant type of the first year that has one, from ``kind`` (year, place); 0 where none ever does."""
+    if np.any((kind[0] > 0) != (kind[1] > 0)):
+        raise ValueError('places with plants in only one of the first two years: slow_history gives the first the factors of the second')
     return np.take_along_axis(kind, (kind > 0).argmax(0)[None], axis=0)[0]
 
 

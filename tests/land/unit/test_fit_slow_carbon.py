@@ -69,7 +69,9 @@ def test_the_factors_of_a_place_outlast_its_plants():
     """Else the stocks under today's crops are explained by crops whose soil keeps carbon for long, and new fields gain carbon."""
     history, predictors, kind = world(n=9)
     np.testing.assert_array_equal(S.first_plants(history.kind), kind)         # not the grass of the places that lose their trees
-    np.testing.assert_array_equal(S.first_plants(np.array([[0, 0, 4], [0, 15, 13], [0, 13, 0]])), [0, 15, 4])
+    np.testing.assert_array_equal(S.first_plants(np.array([[0, 0, 4], [0, 0, 13], [0, 15, 0], [0, 13, 0]])), [0, 15, 4])
+    with pytest.raises(ValueError, match='only one of the first two years'):
+        S.first_plants(np.array([[0, 4], [15, 4]]))
     net = S.init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(0))
     trained = S.init_dense_mlp(predictors.shape[-1], 3, 32, 3, key=jax.random.PRNGKey(1))
     for f in S.factors(trained, net, predictors, 17):
