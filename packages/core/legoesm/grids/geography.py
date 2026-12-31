@@ -351,7 +351,7 @@ def geography_land_surfdata(path: str):
     """The grass land surface of a geography file with no land map of its own,
     as a harmonized ``legoesm_surfdata`` dataset (the two-leaf canopy's per-PFT
     parameters); ``None`` when the file carries its own CLM land map."""
-    from legoesm.grids.surfdata_schema import surfdata_dataset
+    from legoesm.grids.surfdata_schema import OC_PER_OM, surfdata_dataset
     ds = open_geography(path)
     own = "PCT_NAT_PFT" in ds
     ds.close()
@@ -375,6 +375,8 @@ def geography_land_surfdata(path: str):
         lat=lat, lon=lon, soil_dz=np.asarray(_SURF_SOIL_DZ_M),
         sand_pct=soil([_SOIL_SAND_PCT] * nl), clay_pct=soil([_SOIL_CLAY_PCT] * nl),
         organic_carbon_pct=soil(_SURF_ORGANIC_CARBON_PCT), bulk_density=soil(_SURF_BULK_DENSITY_KG_M3),
+        organic_matter_kg_m3=soil(tuple(                                     # one soil: the product is exact
+            oc / 100.0 * rho / OC_PER_OM for oc, rho in zip(_SURF_ORGANIC_CARBON_PCT, _SURF_BULK_DENSITY_KG_M3))),
         soil_color=np.full(plane.shape, _SOIL_COLOR),
         f_land=100.0 * plane[None], f_lake=0.0 * plane[None], f_glacier=0.0 * plane[None],
         pft_frac=pft, monthly_lai=veg(_GRASS_LAI), monthly_sai=veg(_GRASS_SAI),

@@ -23,13 +23,13 @@ from __future__ import annotations
 import numpy as np
 
 from legoesm.grids.regridding import conservative_regrid_latlon
-from legoesm.grids.surfdata_schema import with_organic_carbon_pct, write_surfdata
+from legoesm.grids.surfdata_schema import SURFDATA_VARS, with_organic_carbon_pct, write_surfdata
 from legoesm.land.surface_data.sources.clm5_surfdata import (
     read_clm5_cover_veg,
     CLM5SurfdataConfig,
 )
 
-_SOIL_VARS = ("sand_pct", "clay_pct", "organic_carbon_pct", "bulk_density")
+_SOIL_VARS = ("sand_pct", "clay_pct", "organic_carbon_pct", "organic_matter_kg_m3", "bulk_density")
 
 
 def build_v1_surfdata(
@@ -74,7 +74,8 @@ def build_v1_surfdata(
         out_path,
         lat=tgt_lat, lon=tgt_lon, soil_dz=soil_dz,
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"],
+        organic_matter_kg_m3=soil["organic_matter_kg_m3"], bulk_density=soil["bulk_density"],
         soil_color=clm["soil_color"],
         year=np.array([clm["year"]], dtype=np.float64),
         f_land=clm["f_land"][None], f_lake=clm["f_lake"][None],
@@ -88,6 +89,41 @@ def build_v1_surfdata(
         source=("legoESM v1 surfdata: CLM5 cover/PFT/LAI (LANDFRAC_PFT-gated) + "
                 f"HWSD v2.0 soil; CLM source={os.path.basename(clm_path)}"),
     )
+    return out_path
+
+
+def add_organic_matter(base_nc: str, hwsd_soil_nc: str, out_path: str) -> str:
+    """Write ``base_nc``, a finished surfdata, once more with ``organic_matter_kg_m3``.
+
+    For files made before the variable existed.  Everything else stays as it is; ``hwsd_soil_nc``
+    must be the soil the base was made of: its layers and every other soil field have to come out equal
+    on the base's grid.  The base cannot tell the stones, which it never held; they come from
+    ``hwsd_soil_nc``, so that file has to be built from the HWSD2 release of the base.
+    """
+    import os
+
+    import xarray as xr
+
+    if os.path.exists(out_path):
+        raise FileExistsError(out_path)
+    base = with_organic_carbon_pct(xr.load_dataset(base_nc, decode_times=False))
+    with xr.open_dataset(hwsd_soil_nc) as hs:
+        named = with_organic_carbon_pct(hs)
+        soil = {v: np.moveaxis(conservative_regrid_latlon(
+            np.moveaxis(np.asarray(named[v].values, dtype=np.float64), 0, -1),
+            *(np.asarray(d[c].values, dtype=np.float64) for d in (hs, base) for c in ("lat", "lon"))), -1, 0)
+            for v in _SOIL_VARS}
+        soil["soil_dz"] = hs["soil_dz"].values
+    matter = soil.pop("organic_matter_kg_m3")
+    for v, made in soil.items():
+        if made.shape != base[v].shape or not np.allclose(made, base[v].values, rtol=1e-6, atol=1e-6, equal_nan=True):
+            raise ValueError(f"{hwsd_soil_nc}: not the soil {base_nc} was made of ({v})")
+    if "organic_matter_kg_m3" in base:
+        raise ValueError(f"{base_nc} has organic_matter_kg_m3 already")
+    here = base["organic_carbon_pct"]
+    units, long_name = SURFDATA_VARS["organic_matter_kg_m3"]
+    out = base.assign(organic_matter_kg_m3=(here.dims, matter.astype(np.float32), dict(units=units, long_name=long_name)))
+    out.to_netcdf(out_path)
     return out_path
 
 
@@ -163,7 +199,8 @@ def _write_transient(out_path, base, years, pft_frac, source) -> str:
         out_path,
         lat=base["tgt_lat"], lon=base["tgt_lon"], soil_dz=base["soil_dz"],
         sand_pct=soil["sand_pct"], clay_pct=soil["clay_pct"],
-        organic_carbon_pct=soil["organic_carbon_pct"], bulk_density=soil["bulk_density"],
+        organic_carbon_pct=soil["organic_carbon_pct"],
+        organic_matter_kg_m3=soil["organic_matter_kg_m3"], bulk_density=soil["bulk_density"],
         soil_color=base["soil_color"], cell_area=base["cell_area"],
         year=np.asarray(years, dtype=np.float64),
         f_land=f_land * _FRAC_TO_PCT,
