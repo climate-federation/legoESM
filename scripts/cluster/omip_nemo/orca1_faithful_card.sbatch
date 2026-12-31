@@ -73,7 +73,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid tripole \
   --A-h 2e4 --A-h-profile-file $NEMOIN/orca1_inputs/data_repository/input_fields/eddy_viscosity_3D.nc \
   --visc-schedule "$VSCHED" --lateral-side-bc no_slip \
   --vertical-momentum-scheme nemo_advective `# user-adopted vertical momentum (prod since trp_vadv_d30)` \
-  --zad-bottom-face-mask nemo_faithful `# NEMO dynzad at steps of the sea floor (#3429, 30-day pair 2026-12-31)` \
+  --zad-bottom-face-mask nemo_faithful `# NEMO dynzad: vertical flow kept at steps of the sea floor (#3429)` \
   --ke-gradient-scheme hollingsworth `# user 2026-09-28: Hollingsworth KE on prod` \
   --state-accumulate --mld-accumulate `# 5-day window means, as NEMO writes and the scorer reads` \
   --flux-accumulate `# window-mean applied q_net/sw/tau in each snapshot, for the heat-closure gate; prognostics bitwise unchanged` \
