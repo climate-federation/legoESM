@@ -245,6 +245,22 @@ class TestSharedSpongeKernel:
             compute_sponge_gamma(lat, -60.0, 60.0, 5.0, 5.0) * 5.0 * 86400.0,
             [1.0, 1.0, 1.0, 0.25, 0.0, 0.25, 1.0, 1.0, 1.0], rtol=1e-14)
 
+    def test_tripole_rate_follows_each_cells_latitude(self):
+        """Near the northern fold a row runs over many latitudes; its mean
+        (``grid.lat``) relaxed cells at 50 N and spared some at 70 N."""
+        from types import SimpleNamespace
+
+        from legoesm.ocean.sponge import (
+            compute_sponge_gamma, compute_sponge_gamma_latlon,
+        )
+        lat_T = np.array([[0.0, 0.0, 0.0], [50.0, 58.0, 80.0]])
+        grid = SimpleNamespace(lat=np.radians(lat_T.mean(1)), lat_T=np.radians(lat_T),
+                               n_lat=2, n_lon=3)
+        got = compute_sponge_gamma_latlon(grid, -60.0, 60.0, 5.0, 5.0)
+        np.testing.assert_allclose(
+            got, compute_sponge_gamma(lat_T, -60.0, 60.0, 5.0, 5.0), rtol=1e-12)
+        assert got[1, 0] == 0.0 < got[1, 1] < got[1, 2]
+
     def test_latlon_wrapper_is_kernel_broadcast(self):
         from legoesm.ocean.sponge import (
             compute_sponge_gamma, compute_sponge_gamma_latlon,

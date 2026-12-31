@@ -5502,7 +5502,18 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
     # Initial diagnostics — straight off the sharded state (_extract_scalars
     # reduces in place and handles the v_lower carrier), so the run never
     # pays for a global copy of the state to report five scalars.
+    def _relaxation_scalars(st, at_step):
+        """The relaxation's heat and salt for the diagnostics ({} without one)."""
+        if jra55_state is None or not jra55_state.get("enable_sponge"):
+            return {}
+        sharded = spmd_step is not None
+        return _relaxation_source(
+            st, jra55_state, grid, z_coord, model, at_step * dt,
+            refs=jra55_state.get("_spmd_refs") if sharded else None,
+            shard_fn=spmd_shard_ref if sharded else None)
+
     scalars = _extract_scalars(state, grid_type, grid, z_coord)
+    scalars.update(_relaxation_scalars(state, start_step))
     for k, v in scalars.items():
         diag.setdefault(k, []).append(v)
     diag["day"].append(0.0)
@@ -5827,10 +5838,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                         if spmd_gather is not None and grid_type == "latlon"
                         else state)
             scalars = _extract_scalars(_st_diag, grid_type, grid, z_coord)
-            if jra55_state.get("enable_sponge"):
-                scalars.update(_relaxation_source(
-                    state, jra55_state, grid, z_coord, model, step * dt,
-                    refs=_spmd_refs, shard_fn=_sss_shard_fn))
+            scalars.update(_relaxation_scalars(state, step))
 
             # B2: chi diagnostic from last 3 eta snapshots.  Read the GATHERED
             # state (_st_diag): under route-B the raw ``state.eta`` is sharded
@@ -5942,9 +5950,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
                     blown_up = True
                     break
                 scalars = _extract_scalars(state, grid_type, grid, z_coord)
-                if jra55_state.get("enable_sponge"):
-                    scalars.update(_relaxation_source(
-                        state, jra55_state, grid, z_coord, model, step * dt))
+                scalars.update(_relaxation_scalars(state, step))
                 diag["day"].append(day)
                 diag["step"].append(step)
                 for k, v in scalars.items():

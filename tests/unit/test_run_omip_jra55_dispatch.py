@@ -630,6 +630,28 @@ def test_printed_relaxation_source_is_what_the_step_adds(tiny_jra55_run_full):
     assert run_omip._relaxation_text({"SST": 1.0}) == ""
 
 
+@pytest.mark.parametrize("single_step", [False, True])
+def test_relaxation_is_in_every_row_of_the_diagnostics(
+        tiny_jra55_run_full, single_step):
+    """The table is written by row index: a column that misses the initial
+    sample would shift against the days."""
+    model, state, jra55_state, grid = tiny_jra55_run_full
+    jra55_state["T_ramp_seconds"] = 0.0                 # full rate from day 0 on
+    if single_step:
+        jra55_state["_use_single_step"] = True
+    start = run_omip._relaxation_source(state, dict(jra55_state), grid, model.z_coord,
+                                        model, 0.0)
+    out, diag, _, ok, _ = run_omip._run_omip_loop(
+        model, state, "latlon", grid, model.z_coord, dt=300.0, n_steps=4,
+        diag_every=2, jra55_state=jra55_state)
+    end = run_omip._relaxation_source(out, jra55_state, grid, model.z_coord, model, 1200.0)
+    assert ok and diag["step"] == [0, 2, 4]
+    for k in ("relax_heat_W_m2", "relax_salt_kg_m2_day"):
+        assert len(diag[k]) == 3
+        np.testing.assert_allclose([diag[k][0], diag[k][-1]], [start[k], end[k]], rtol=1e-9)
+    assert start["relax_heat_W_m2"] != end["relax_heat_W_m2"]
+
+
 def test_sss_restoring_pulls_S_toward_target(tiny_jra55_run_full):
     """A perturbed S field should drift back toward the WOA target."""
     model, state, jra55_state, grid = tiny_jra55_run_full
