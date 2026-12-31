@@ -133,6 +133,27 @@ def test_full_cover_in_other_categories_keeps_the_frazil_volume():
     assert float(out[0]) > 0.0 and float(out[1]) == 0.0 and float(out[2]) == 0.3
 
 
+def test_snow_holding_ice_splits_rain_at_the_cover_it_forwards_it_at():
+    """The cooling is split at the cover before the step, the rain at the cover
+    after it (the ice sends its own rain down at that one): else water is made
+    whenever the cover changes."""
+    cfg = _cfg(dynamics="free_drift", n_categories=1, itd_remap="lipscomb2001",
+               snow=SnowConfig(enabled=True))
+    zero, rain = jnp.zeros(SHAPE), jnp.full(SHAPE, 1e-4)
+    ice = slab_to_dynamic(_ice(1.0, 0.5))
+    new, fw, sf = omip_sea_ice_surface_forcing(
+        ice_state=ice, ice_config=cfg, atm=_atm(),
+        ocean_sst_K=jnp.full(SHAPE, cfg.T_freeze_ocean),
+        open_ocean_sf=OceanSurfaceForcing(
+            sw_down=zero, q_net=zero, tau_x=zero, tau_y=zero, freshwater=None),
+        open_ocean_fw=FreshwaterForcing(precip=rain, evap=zero, runoff=zero, ice_fw=zero),
+        dt=DT, grid=create_latlon_grid(*SHAPE, dtype=jnp.float64),
+        q_open_top=jnp.full(SHAPE, Q_OPEN), ocean_dz_top_m=jnp.full(SHAPE, DZ))
+    a_new = new.concentration.data.reshape(SHAPE)
+    assert np.all(np.asarray(a_new) > 0.5 + 1e-4)          # the cover did change
+    np.testing.assert_allclose(fw.precip, (1.0 - a_new) * rain, rtol=1e-12)
+
+
 def test_run_omip_defaults_to_the_open_water_budget():
     from scripts.run import run_omip
     assert run_omip.parse_args([]).ice_lead_freeze_source == "nemo_qlead"
