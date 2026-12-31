@@ -336,6 +336,16 @@ class TestEveryAdvectionSchemeInEveryFlowDirection:
         np.testing.assert_allclose(rms[name], rms[name][0], rtol=1e-6)
         assert name == "upwind" or max(rms[name]) < 0.5 * rms["upwind"][0], rms
 
+    def test_ppm_face_values_lie_between_the_two_cells(self):
+        """Random water has an extreme in most cells: there the limiter must flatten."""
+        from legoesm.ocean.advection import ppm_to_u_points, ppm_to_v_points
+        f, rng = _random((40, 48, 3)), np.random.default_rng(1)
+        u = ppm_to_u_points(f, jnp.asarray(rng.normal(size=(40, 49, 3))))[:, :48]
+        v = ppm_to_v_points(f, jnp.asarray(rng.normal(size=(41, 48, 3))))[1:-1]
+        for face, a, b in ((u, jnp.roll(f, 1, 1), f), (v, f[:-1], f[1:])):
+            assert bool(jnp.all(face >= jnp.minimum(a, b) - 1e-13))
+            assert bool(jnp.all(face <= jnp.maximum(a, b) + 1e-13))
+
     @pytest.mark.parametrize("axis", [0, 1])
     def test_second_order_moments_in_the_mirrored_ocean(self, axis):
         from legoesm.grids.latlon import create_latlon_geometry
