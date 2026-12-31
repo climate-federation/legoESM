@@ -63,8 +63,7 @@ def test_recipe_defaults():
 
 
 def test_the_vertical_part_of_redi_is_implicit_where_the_model_can():
-    """Tripole recipe and the coupled tripole ocean, not without a vertical solve and not on
-    MPAS, which has the explicit form only and refuses the flag."""
+    """Tripole and MPAS recipe and the coupled tripole ocean, not without a vertical solve."""
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
 
     assert nemo_match_tripole_model_config().gm_redi.implicit_K33
@@ -74,7 +73,9 @@ def test_the_vertical_part_of_redi_is_implicit_where_the_model_can():
         NEMOMatchTripoleRecipeConfig(implicit_vertical_mixing=False)).gm_redi.implicit_K33
     asked = NEMOMatchTripoleRecipeConfig(implicit_vertical_mixing=False, gm_implicit_K33=True)
     assert nemo_match_tripole_model_config(asked).gm_redi.implicit_K33     # the model refuses it
-    assert not nemo_match_mpas_model_config().gm_redi.implicit_K33
+    assert nemo_match_mpas_model_config().gm_redi.implicit_K33
+    assert not nemo_match_mpas_model_config(
+        NEMOMatchMPASRecipeConfig(gm_implicit_K33=False)).gm_redi.implicit_K33
 
 
 def _same_but_the_flag(named, default):

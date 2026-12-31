@@ -458,7 +458,7 @@ def main():
             kappa_Redi=args.kappa_redi if args.kappa_redi is not None else KAPPA_REDI,
             S_max=args.s_max if args.s_max is not None else S_MAX,
             visbeck=VisbeckConfig(enabled=False),
-            slope_scheme="centered",
+            slope_scheme="centered", implicit_K33=True,
         ),
         physics=physics,
     )

@@ -7706,8 +7706,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
                    default=None,
                    help="Vertical part of Redi mixing in the implicit vertical "
-                        "solve (default where the vertical mixing is implicit, "
-                        "not on --grid mpas); "
+                        "solve (default where the vertical mixing is implicit); "
                         "--no-gm-implicit-k33 names the explicit form of runs "
                         "before #3468, which is unstable in thin top layers.")
     p.add_argument("--scan-block", type=int, default=0,
