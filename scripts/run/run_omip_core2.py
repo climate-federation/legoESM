@@ -3110,6 +3110,7 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                     jnp.asarray(state.S.data)[..., 0], ice_freeze_scheme,
                     # wet at the surface: land_mask counts ice-shelf cavities as sea
                     model.mesh.node_layer_mask[..., 0]),
+                ocean_mask=model.mesh.node_layer_mask[..., 0],
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if getattr(ice_resp, "ice_concentration_thermo", None) is not None:
@@ -7235,9 +7236,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "ice forms from the open-water cooling BEYOND the "
                         "freezing deficit and its latent heat returns to the "
                         "ocean, so the top cell never drops below T_freeze. "
-                        "ice_skin: legacy ice-skin-deficit lead freeze with the "
-                        "ocean debited L_f (double-counts the coupler's open-water "
-                        "cooling; polar SST reached -3 C by day 105 on every grid).")
+                        "ice_skin: legacy, lead ice from the heat loss at the ice "
+                        "skin; the latent heat returns to the ocean, too (since "
+                        "#3504), but nothing holds the top cell at T_freeze.")
     p.add_argument("--forcing-time-interp", choices=("hold", "linear"),
                    default="hold",
                    help="Time treatment of the MONTHLY forcing climatologies "
@@ -9592,16 +9593,18 @@ def main() -> int:
                   f"/{int(bbl_geom.mgrh.shape[0])}")
         else:
             from legoesm.ocean.physics.bbl_adv import bbl_static_geometry
+            # the overlap columns make the pair (last, first) an ordinary one
+            _wrap = not args.ew_cyclic_overlap
             bbl_geom = bbl_static_geometry(
                 jnp.asarray(z_coord.h_partial),
-                jnp.asarray(state.land_mask.data))
+                jnp.asarray(state.land_mask.data), periodic=_wrap)
         if app_grid_type == "mpas":
             pass  # widths set above
         elif app_grid_type == "tripole":
             # tripole carries face metrics: dy_u (n_lat, n_lon+1 with wrap),
-            # dx_v (n_lat+1, n_lon). Interior faces: between cols i,i+1 ->
+            # dx_v (n_lat+1, n_lon). Faces between cols i,i+1 ->
             # u-face index i+1; between rows j,j+1 -> v-face index j+1.
-            _dyu = jnp.asarray(grid.dy_u)[:, 1:-1]
+            _dyu = jnp.asarray(grid.dy_u)[:, 1:None if _wrap else -1]
             _dxv = jnp.asarray(grid.dx_v)[1:-1, :]
         else:
             # regular lat-lon: dy const, dx = R cos(lat) dlon at the v-face
@@ -9613,7 +9616,7 @@ def main() -> int:
             from legoesm import constants as _const
             _R = float(getattr(grid, "radius", _const.R_earth))
             dy = _R * _dlat
-            _dyu = jnp.full((_nlat, _nlon - 1), dy)
+            _dyu = jnp.full(bbl_geom.mgrhu.shape, dy)
             _latv = 0.5 * (_lat[:-1] + _lat[1:])
             _dxv = jnp.asarray(
                 (_R * np.cos(_latv) * _dlon)[:, None]
@@ -11506,6 +11509,7 @@ def main() -> int:
                 ocean_freezing_temperature_K=ice_freezing_temperature_K(
                     jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme,
                     state.land_mask.data),
+                ocean_mask=state.land_mask.data,
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if args.ew_cyclic_overlap and app_grid_type == "tripole":

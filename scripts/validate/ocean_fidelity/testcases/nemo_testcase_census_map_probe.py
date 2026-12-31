@@ -338,7 +338,7 @@ def _bbl_geometries(card):
     )
 
     z = card.recipe.z_coord
-    legacy = bbl_static_geometry(z.h_partial, card.recipe.land_mask)
+    legacy = bbl_static_geometry(z.h_partial, card.recipe.land_mask, periodic=False)
     require(z.nemo_gdept_0 is not None, "card lacks NEMO gdept_0")
     require(z.nemo_bbl_e3u_0 is not None, "card lacks NEMO BBL e3u_0")
     require(z.nemo_bbl_e3v_0 is not None, "card lacks NEMO BBL e3v_0")

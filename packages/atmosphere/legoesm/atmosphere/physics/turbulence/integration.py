@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import warnings
 from typing import Callable, NamedTuple
 
 import jax
@@ -65,7 +66,7 @@ from legoesm.atmosphere.physics.turbulence.clubb import (
     pack_clubb_moments,
 )
 from legoesm.atmosphere.physics.turbulence.clubb_lite import clubb_lite_turbulence
-from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.atmosphere.physics.turbulence.config import TKEConfig, TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.dew_limiter import dew_limit_increase
 from legoesm.atmosphere.physics.turbulence.edmf import edmf_turbulence
 from legoesm.atmosphere.physics.turbulence.holtslag_boville import (
@@ -468,10 +469,15 @@ def _read_turb_carry(phys_state, carry_field, ncol, nlev, scheme_config, dtype):
                 "seed it with init_physics_state")
         return phys_state.qke
     floor = jnp.full((ncol, nlev), scheme_config.tke_min, dtype=dtype)
-    if phys_state is None:
-        return floor
-    carry = getattr(phys_state, carry_field)
-    return carry if carry.shape == (ncol, nlev) else floor
+    carry = None if phys_state is None else getattr(phys_state, carry_field)
+    if carry is not None and carry.shape == (ncol, nlev):
+        return carry
+    if isinstance(scheme_config, TKEConfig):   # its heating closes against this store
+        warnings.warn(
+            "turbulence='tke' without a carried PhysicsState.tke: the turbulent energy "
+            "is re-seeded on every such call, so the column energy does not close across "
+            "steps. Thread the physics state (init_physics_state).", stacklevel=2)
+    return floor
 
 
 def mynn_lane_kwargs(state, grid, sigma_coord, phys_state, T_col, p_full_col,
