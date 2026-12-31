@@ -1,0 +1,87 @@
+# Spin-up of the runs for the El Nino forecast project (protocol of 6 December 2026, https://xxmengdu.github.io/elnino-carbon-outlook/;
+# docs/land/elnino_forecast_runs.md), half a degree: CO2 of 1960, plants and harvest of 2010, burned area of 1940-1959, ERA5's weather of
+# 1960-1969 again and again, in step with the calendar (1950 and 1940 have that of 1960), so that the last year has 1969's and S2 goes on with 1960.
+# S2 differs in forcing.year_start/year_end (1960 to 30 November 2026), forcing.recycled_weather: null, forcing.co2_file instead of co2_fixed_ppm,
+# and output (config/output/elnino_forecast_runs.yaml); a forecast besides in forcing.data_dir, forcing.burned_area_file, restart.from and
+# time.start_doy: 334.
+template_name: elnino/forecast_spinup
+template_version: 1.0.0
+description: El Nino forecast project, spin-up at the conditions of 1960 with the plants of 2010, half a degree
+grid:
+  type: latlon
+  resolution: 360                 # 360 x 720, half a degree
+  lon_start: 0.25                 # centre of the first column [degrees east]: the grid of the project's files
+
+# As in gcb2026_trendy_spinup.yaml, where the choices are explained (a test compares them), but for the fitted parameters:
+# both stages of the fit asked at the half-degree places (scripts/run/fitted_parameters_on_grid.py).
+physics:
+  land_mode: multilayer
+  surface_scheme: two_leaf_canopy
+  bulk_scheme: most
+  stomatal_model: ball_berry
+  compact_batch_size: 1024
+  compact_initial_passes: 3
+  snow_albedo_feedback: true
+  snow_scheme: layered
+  interception: true
+  ground_exchange: clm5
+  enable_freeze_thaw: true
+  soil_ice_impedance_exponent: 6.0
+  albedo: {alpha_snow_max: 0.8077, alpha_snow_min: 0.5207, snow_depth_crit: 15.4229, tau_snow_decay: 317424.96}
+  glacier_albedo_vis: 0.8178
+  glacier_albedo_nir: 0.6178
+  soil_n_layers: 10
+  soil_depth_m: 3.0
+  soil_growth_factor: 2.0
+  root_depth_per_pft: [0.088, 1.706, 0.321, 0.321, 1.631, 1.675, 1.527, 1.408, 0.333, 0.716, 0.622, 0.405, 0.295, 0.507, 0.504, 0.488, 0.477]
+  theta_wp_per_pft: [0.0846, 0.0915, 0.0942, 0.0907, 0.1154, 0.0988, 0.1162, 0.1062, 0.1035, 0.0988, 0.0838, 0.0839, 0.0865, 0.0874, 0.0869, 0.0822, 0.0988]
+  theta_fc_per_pft: [0.1706, 0.2249, 0.2351, 0.2253, 0.289, 0.2492, 0.2918, 0.2676, 0.2599, 0.2635, 0.1995, 0.2045, 0.2164, 0.2171, 0.2193, 0.2123, 0.2469]
+  plant_mixture: true
+  growth_temperature: true
+  vcmax25_scale_per_pft: [1.0, 0.834, 0.834, 0.834, 0.946, 0.733, 1.072, 1.004, 1.004, 1.0, 1.0, 1.0, 0.826, 0.826, 0.504, 0.666, 1.0]
+  vc_max25: null
+  g1: null
+  gs_max: null
+  stomata_enabled: true
+  carbon_prognostic: true
+  leaf_allocation: by_leaf_area
+  use_prognostic_lai: true
+  carbon_parameters: /work/bb1596/b381103/diffESM/data/gcb2026/forecast/parameters_0p5.npz
+
+forcing:
+  source: prepared_columns        # six-hourly columns made of the project's daily weather (scripts/data/prepare_daily_weather.py)
+  data_dir: /scratch/b/b381103/gcb2026_forecast/ready_era5_0p5
+  year_start: 1955
+  year_end: 1959
+  recycled_weather: [1960, 1969]
+  co2_fixed_ppm: 316.67           # 1960 in the budget's global_co2_ann_1700_2025.txt
+  burned_area_file: /work/bb1596/b381103/diffESM/data/gcb2026/forecast/burned_area_0p5_1940_2025.nc   # the project's, as share of the land of the run's map
+surfdata:
+  path: /work/bb1596/b381103/diffESM/data/gcb2026/forecast/surfdata_luh2v2h_2010_0p5.nc               # LUH2 v2h of 2010 (scripts/data/build_luh2_surfdata.py)
+  land_cover_dataset: clm5        # the driver's word for a map of one year
+  cover_year: 2010
+land_use_change:
+  scheme: clearing                # clears nothing at a fixed cover; the harvest of 2010 goes on every year
+  harvest_file: /work/bb1596/b381103/diffESM/data/gcb2026/forecast/wood_harvest_luh2v2h_2010_0p5.nc
+time:
+  dt: 3600.0
+  n_steps: 43800                  # five years
+  start_doy: 0.0
+restart:
+  from: /work/bb1596/b381103/diffESM/data/gcb2026/runs/forecast_spin/start.npz
+  carbon_ic: ''
+land_frac_min: 0.0
+land_lat_min: -60.0               # as in the budget's runs: no Antarctica
+land_mask_file: ''
+output:
+  tapes:
+  - name: monthly
+    freq: monthly
+    average: mean
+    vars: [GPP, NBP, LAI, reverted, reverted_carbon, held_water, held_energy]
+  - name: annual
+    freq: annual
+    average: mean
+    vars: [GPP, NBP, C_total, theta_soil_top, T_soil_top, reverted_carbon, wood_deficit_draw, a_wood, wood_litter, lit_to_som, som_active_loss, som_slow_loss,
+      som_passive_loss, C_wood, C_som_active, C_som_slow, C_som_passive, wood_fire, som_active_fire, wood_harvest, wood_not_found, crop_harvest, C_product,
+      c_gpp, c_r_auto, c_r_het, c_unmet_npp_deficit, c_fire, f_luc, held_water, held_energy, step_held, step_fallback]
