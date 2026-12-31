@@ -152,7 +152,8 @@ def blend_ice_ocean_forcing(
     The CORE-II runner passes the PRE-``step_sea_ice`` concentration — the
     state the ice integrated its atmospheric fluxes over, so ice + open water
     together receive exactly the incident flux (``A + (1-A) = 1``; codex r4);
-    ``omip_sea_ice_surface_forcing`` keeps its original post-step contract.
+    ``omip_sea_ice_surface_forcing`` uses the thermodynamics-time cover for
+    ``nemo_qlead`` and the post-step cover for ``ice_skin``.
     One exception: the stress of ice with a rheology comes with the cover its momentum
     equation has used (``TileResponse.stress_cover``) and is weighted with that.
     Partition:
@@ -351,6 +352,12 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
     return (mass(new_ice) - mass(old_ice)) / dt
 
 
+def _cell_ice_cover(concentration, cell_ndim):
+    """Sum a trailing thickness-category axis; leave cell-shaped cover untouched."""
+    return (jnp.sum(concentration, axis=-1)
+            if concentration.ndim > cell_ndim else concentration)
+
+
 def omip_sea_ice_surface_forcing(
     *,
     ice_state,
@@ -463,8 +470,7 @@ def omip_sea_ice_surface_forcing(
         cover = getattr(ice_resp, "ice_concentration_thermo", None)
         if cover is None:
             cover = ice_state.concentration.data
-            if cover.ndim > ocean_sst_K.ndim:
-                cover = jnp.sum(cover, axis=-1)
+    cover = _cell_ice_cover(cover, ocean_sst_K.ndim)
 
     # `cover` (chosen above) sets the open-ocean fraction (the ONE
     # documented concentration time level for heat / SW / stress / evap).
