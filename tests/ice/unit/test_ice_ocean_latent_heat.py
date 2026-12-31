@@ -169,7 +169,7 @@ def test_the_ocean_melts_the_snow_of_ice_that_goes(ncat, h):
     """Warm water melts the ice from below; the snow of the lost area goes into the water,
     partly (retreat) or all of it (the ice is gone: no flooding, no trace left)."""
     snow = SNOW if h > 0.1 else SNOW._replace(flooding=False)
-    cfg, solid, resp, new = _still_step(ncat, h=h, h_snow=0.05, sst_above=2.0, snow=snow)
+    cfg, solid, resp, new = _still_step(ncat, h=h, h_snow=0.05, sst_above=2.0 if h > 0.1 else 20.0, snow=snow)
     lost_ice = np.asarray(resp.freshwater_flux * DT)
     np.testing.assert_allclose(lost_ice, -solid, atol=1e-9)
     left = np.asarray(new.h_snow.data * new.concentration.data).reshape(SHAPE + (-1,)).sum(-1)
