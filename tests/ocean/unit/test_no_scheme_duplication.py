@@ -140,10 +140,9 @@ def test_latlon_cgrid_pe_uses_sponge_helper():
 
 
 def test_mpas_pe_uses_sponge_helper():
-    """MPAS PE delegates tracer sponge + virtual-salt to the helpers."""
+    """MPAS PE delegates the tracer sponge to the helper."""
     text = _read(DYN / "ocean_pe_mpas.py")
     assert "apply_sponge_tracer_relaxation" in text
-    assert "apply_freshwater_virtual_salt_top" in text
 
 
 # ---------------------------------------------------------------------

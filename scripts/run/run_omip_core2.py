@@ -8181,16 +8181,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "own aeiu_2d maxes at exactly 900). Default 900.")
     p.add_argument("--freshwater-closure", type=str, default=None,
                    choices=["none", "virtual_salt_flux", "real_freshwater"],
-                   help="Ocean freshwater closure. 'virtual_salt_flux' "
-                        "(current default) applies a virtual salt flux "
-                        "-S_ref*F_fw/(rho0*dz0) ON TOP OF the z-star eta "
-                        "channel, which already conserves h*S while the "
-                        "column stretches -- a spurious salt source NEMO "
-                        "does not have under variable volume (measured at "
-                        "+10.109 psu.m of excess Arctic salt over 60 d). "
-                        "'real_freshwater' keeps the eta/volume channel and "
-                        "drops ONLY that virtual-salt term; the genuine "
-                        "sea-ice salt flux pathway is unaffected. See "
+                   help="Ocean freshwater closure. The grids of this driver "
+                        "have a free surface: the water changes the volume, "
+                        "which dilutes salt and heat, under 'real_freshwater' "
+                        "and 'virtual_salt_flux' (default) alike; a virtual "
+                        "salt flux needs a fixed volume. 'none' ignores the "
+                        "water. See "
                         "docs/dev-notes/ocean_real_freshwater_design.md.")
     p.add_argument("--freshwater-salinity", type=str, default="s_ref",
                    choices=["s_ref", "local"],
@@ -8888,26 +8884,10 @@ def main() -> int:
             "nn_sssr=2 form (divided by the LIVE surface salinity), whereas "
             "the default 's_target' is the virtual-salt conversion and would "
             "move water at the wrong rate.")
-    # The default `virtual_salt_flux` closure builds its net INTERNALLY from
-    # the FreshwaterForcing (`virtual_salt_flux(freshwater, ...)`,
-    # ocean_model_latlon_cgrid.py:5044), and that net INCLUDES `restoring`.
-    # So under that closure a populated `fw.restoring` would reach the ocean
-    # TWICE: once as volume through eta / z-star, and again as the closure's
-    # virtual-salt tendency.  (codex 9387241 RED, verified.)
-    if (args.sss_restore_channel == "water_flux"
-            and args.freshwater_closure != "real_freshwater"
-            # FESOM exemption (B4): the fesom lane has NO virtual-salt
-            # closure at all — freshwater is REAL by construction (z-star
-            # ALE + the translator's water_flux channel), so the
-            # double-application this guard prevents cannot occur, and
-            # --freshwater-closure does not reach the fesom core.
-            and args.grid != "fesom"):
-        raise SystemExit(
-            "--sss-restore-channel water_flux requires --freshwater-closure "
-            "real_freshwater: the default virtual_salt_flux closure derives "
-            "its salt tendency from the NET freshwater, which already "
-            "includes fw.restoring, so routing restoring as water would apply "
-            "it twice (volume AND virtual salt).")
+    if (args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none"
+            and args.grid != "fesom"):      # that core has its own water flux
+        raise SystemExit("--sss-restore-channel water_flux needs a freshwater "
+                         "closure; 'none' ignores all water.")
     if (args.gm_bolus_advection == "through_fct"
             and args.gm_slope_scheme != "nemo_iso_lap"):
         raise SystemExit(

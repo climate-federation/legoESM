@@ -1565,8 +1565,7 @@ class TestMPASMultiRankFreshwaterGuard:
     """Codex round-2/round-3: a multi-rank MPAS run with normalize_freshwater=True
     must FAIL-FAST (the eta + top-layer-salt freshwater means are rank-local with
     no owned-cell mask -> silent halo-double-count + inconsistent volume vs salt
-    correction on MPI Voronoi).  The guard lives at the SINGLE reduction source
-    (mpas_ocean_baroclinic_tendencies), so it also covers a DIRECT tendency call.
+    correction on MPI Voronoi).  The guard lives in the step, where the mean is taken.
     Inert single-rank (asserted across the rest of this file)."""
 
     def _fw(self, mesh):
@@ -1587,16 +1586,16 @@ class TestMPASMultiRankFreshwaterGuard:
         # is_multi_process False, so the world-size check is what trips).
         monkeypatch.setattr(R, "mpi_world_size", lambda: 2)
         with pytest.raises(NotImplementedError, match="normalize_freshwater"):
-            mpas_ocean_baroclinic_tendencies(
-                state, mesh, z_coord, cfg, freshwater=self._fw(mesh))
+            MPASOceanModel(mesh, z_coord, cfg).step(
+                state, 60.0, freshwater=self._fw(mesh))
 
     def test_singlerank_normalize_freshwater_ok(self, mesh, z_coord, state):
         """The same config single-rank must NOT raise (guard inert)."""
         cfg = MPASOceanConfig(
             normalize_freshwater=True, freshwater_closure="virtual_salt_flux")
-        tend = mpas_ocean_baroclinic_tendencies(
-            state, mesh, z_coord, cfg, freshwater=self._fw(mesh))
-        assert tend is not None
+        out = MPASOceanModel(mesh, z_coord, cfg).step(
+            state, 60.0, freshwater=self._fw(mesh))
+        assert out is not None
 
 
 class TestMPASLandFillBand:
