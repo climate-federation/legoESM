@@ -189,16 +189,21 @@ def test_moving_layers_cannot_select_the_nonconserving_combine(outer):
 
 
 @pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
-def test_band_override_cannot_restore_the_nonconserving_combine(outer, monkeypatch):
+@pytest.mark.parametrize("bad", ["concentration", "prescribed_flow"])
+def test_band_override_respects_tracer_configuration(outer, bad, monkeypatch):
     state, model = _combine_model(outer)
-    cfg = model.config._replace(tracer_combine="concentration")
+    change = ({"tracer_combine": "concentration"} if bad == "concentration"
+              else {"prescribed_flow": "zero"})
+    cfg = model.config._replace(**change)
+    error = ("tracer_combine='concentration'.*thickness_weighted" if bad == "concentration"
+             else "does not support the prescribed_flow")
 
     def should_not_step(*args, **kwargs):
         raise AssertionError("the invalid selection reached the explicit step")
 
     monkeypatch.setattr(model, "_step_impl", should_not_step)
     step = model._nemo_mlf_step if outer == "nemo_mlf" else model._leapfrog_step
-    with pytest.raises(ValueError, match="tracer_combine='concentration'.*thickness_weighted"):
+    with pytest.raises(ValueError, match=error):
         step(state, 1800.0, config=cfg)
 
 
@@ -227,9 +232,11 @@ def test_fixed_layer_forms_agree_after_real_steps(outer, fixed):
         np.testing.assert_array_equal(np.asarray(after_h), np.asarray(before_h))
         outputs.append(after)
     for name in ("T", "S"):
-        np.testing.assert_allclose(np.asarray(getattr(outputs[0], name).data),
-                                   np.asarray(getattr(outputs[1], name).data),
-                                   rtol=1e-13, atol=1e-13)
+        a, b = (np.asarray(getattr(s, name).data) for s in outputs)
+        assert np.isfinite(a).all() and np.isfinite(b).all()
+        np.testing.assert_allclose(a, b, rtol=1e-13, atol=1e-13, equal_nan=False)
+    wet = np.asarray(state.land_mask.data) > 0
+    assert np.abs(np.asarray(outputs[0].T.data - state.T.data)[wet]).max() > 1e-10
 
 
 @pytest.mark.parametrize("outer", ["leapfrog", "nemo_mlf"])
