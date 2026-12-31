@@ -415,10 +415,13 @@ def global_overturning_mpas_model_config(
 
     # The numbers of the constant mixing travel as A_v/K_v below; MPAS refuses a
     # second copy in the physics config.  A copy with OTHER numbers stays, and is refused.
+    mixing = {k: overrides.get(k, getattr(config, k)) for k in ("A_v", "K_v")}
     vm = getattr(physics, "vertical_mixing", None)
-    if vm is not None and vm.scheme == "constant" and (
-            vm.constant.A_v, vm.constant.K_v) == (config.A_v, config.K_v):
-        physics = physics._replace(vertical_mixing=vm._replace(constant=type(vm.constant)()))
+    if vm is not None and vm.scheme == "constant" and all(
+            getattr(vm.constant, k) == v for k, v in mixing.items()):
+        default = type(vm.constant)()
+        physics = physics._replace(vertical_mixing=vm._replace(
+            constant=vm.constant._replace(A_v=default.A_v, K_v=default.K_v)))
 
     # legoesm_linear_mpas_v1 reproduces the previously-inlined MPAS GO dycore
     # exactly (bit-identical).

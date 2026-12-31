@@ -204,6 +204,13 @@ class TestMPASFactory:
         other = physics._replace(vertical_mixing=vm._replace(constant=vm.constant._replace(K_v=3.0 * cfg.K_v)))
         with pytest.raises(NotImplementedError, match="A_v/K_v"):
             make_mpas_ocean_physics(global_overturning_mpas_model_config(cfg, physics=other).physics)
+        # An override counts: the same other number on both sides is one number.
+        mc = global_overturning_mpas_model_config(cfg, physics=other, K_v=3.0 * cfg.K_v)
+        assert mc.K_v == 3.0 * cfg.K_v
+        make_mpas_ocean_physics(mc.physics)
+        with pytest.raises(NotImplementedError, match="A_v/K_v"):
+            make_mpas_ocean_physics(
+                global_overturning_mpas_model_config(cfg, physics=physics, K_v=3.0 * cfg.K_v).physics)
 
     def test_base_leaves_other_fields_at_mpas_default(self):
         from legoesm.ocean.mpas_config import MPASOceanConfig

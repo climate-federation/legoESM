@@ -3,7 +3,8 @@
 The lat-lon ocean config keeps options in groups (``cfg.barotropic.barotropic_solver``);
 the parsed command line and the MPAS ocean config do not (``args.barotropic_solver``,
 ``cfg.barotropic_solver``).  A rename that turned the one into the other left scripts that
-stopped at once with an AttributeError.
+stopped at once with an AttributeError.  Only names assigned in the function itself (and
+``args``) are judged; a config handed in as a parameter is not.
 """
 from __future__ import annotations
 
@@ -28,6 +29,9 @@ def _wrong_reads(source: str) -> list[str]:
     tree, found = ast.parse(source), set()
     for scope in [tree] + [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
         nodes, wrong, other = list(ast.walk(scope)), {"args": _LATLON | _MPAS}, set()
+        if scope is not tree:                # the parameters of functions inside this one
+            other = {n.arg for n in nodes if isinstance(n, ast.arg)} - {
+                n.arg for n in ast.walk(scope.args) if isinstance(n, ast.arg)}
         for n in nodes:
             if not (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)):
                 continue
@@ -53,6 +57,8 @@ def test_the_search_finds_the_mistake():
         "2: o.barotropic.barotropic_solver"]
     assert _wrong_reads("def f():\n    c = MPASOceanConfig()\n    print(c.barotropic.x)") == ["3: c.barotropic.x"]
     assert _wrong_reads("def f():\n    c = LatLonCGridOceanConfig()\n    print(c.barotropic.x)") == []
+    assert _wrong_reads("def f():\n    c = MPASOceanConfig()\n    def g(c):\n        c.barotropic.x") == []
+    assert _wrong_reads("def f(args):\n    args.barotropic.x") == ["2: args.barotropic.x"]
     assert _wrong_reads("def f():\n    c = MPASOceanConfig()\n    c = tripole()\n    print(c.barotropic.x)") == []
 
 
