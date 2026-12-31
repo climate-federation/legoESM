@@ -11650,8 +11650,8 @@ class LatLonCGridOceanModel:
                             _h_ref, state.land_mask.data,
                             _gdept0, _e3u0, _e3v0)
                     elif _cfg_b.bbl_adv_option == 2:
-                        _bbl_geom = bbl_static_geometry(
-                            _h_ref, state.land_mask.data)
+                        _bbl_geom = bbl_static_geometry(    # a tank with walls
+                            _h_ref, state.land_mask.data, periodic=False)
                     _diffusive_geom = None
                     if _cfg_b.bbl_diffusive_option == 1:
                         _gdept0 = getattr(_zc, "nemo_gdept_0", None)
