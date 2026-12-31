@@ -663,8 +663,7 @@ def test_freeze_cap_raises_below_freeze_inside_sponge(tiny_jra55_run_full):
 
     sponge_mask = np.asarray(jra55_state["sponge_gamma_2d"]) > 0.0
     T_top_after = np.asarray(state_after.T.data[..., 0])
-    T_freeze_C = run_omip._freeze_cap_C(np.asarray(state.S.data)[..., 0],
-                                        jra55_state["ice_freeze_scheme"])[sponge_mask]
+    T_freeze_C = run_omip._freeze_cap_C(state, jra55_state["ice_freeze_scheme"])[sponge_mask]
 
     # Inside sponge: T must be >= T_freeze_C
     assert np.all(T_top_after[sponge_mask] >= np.asarray(T_freeze_C) - 1e-12)

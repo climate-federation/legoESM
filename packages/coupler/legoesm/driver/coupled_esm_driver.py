@@ -2678,10 +2678,10 @@ class CoupledESMDriver:
             from legoesm.parallel.latlon_spmd import replicate_leaf
             S = replicate_leaf(S, NamedSharding(self._ocean_spmd_mesh, P()),
                                multiprocess=jax.process_count() > 1)
-        above = ice_freezing_temperature_K(S, scheme) - constants.T_freeze_ocean
-        sea = self._ocean_land_mask > 0.5
-        above, share = (remap_field(jnp.where(sea, x, 0.0), self._grid_remapper.o2a)
-                        for x in (above, jnp.ones_like(above)))
+        above = (ice_freezing_temperature_K(S, scheme, self._ocean_land_mask)
+                 - constants.T_freeze_ocean)                    # 0 in cells without water
+        above, share = (remap_field(x, self._grid_remapper.o2a) for x in (
+            above, jnp.where(self._ocean_land_mask > 0.5, jnp.ones_like(above), 0.0)))
         return constants.T_freeze_ocean + jnp.where(
             share > 0.0, above / jnp.where(share > 0.0, share, 1.0), 0.0)
 

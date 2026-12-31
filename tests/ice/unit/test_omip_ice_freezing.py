@@ -13,7 +13,7 @@ import pytest
 from legoesm import constants
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.tripole import create_synthetic_tripole
-from legoesm.ice import SeaIceConfig, step_sea_ice
+from legoesm.ice import SeaIceConfig, sea_ice as ice_model, step_sea_ice
 from legoesm.ice.config import BrineConfig
 from legoesm.core.seawater_freezing import nemo_eos_fzp
 from legoesm.ocean.eos import ice_freezing_temperature_K
@@ -78,7 +78,8 @@ def _sf(q=0.0):
     return OceanSurfaceForcing(tau_x=z, tau_y=z, q_net=z + q, sw_down=z)
 
 
-def _main_step(st, forcing, sst, salinity, cfg, scheme, sf=None, loop=runner.main):
+def _main_step(st, forcing, sst, salinity, cfg, scheme, sf=None, loop=runner.main,
+               wet=jnp.ones(SHAPE)):
     """Execute the driver's own step call; a missing keyword must fail."""
     tree = ast.parse(inspect.getsource(loop))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
@@ -91,7 +92,7 @@ def _main_step(st, forcing, sst, salinity, cfg, scheme, sf=None, loop=runner.mai
                ice_state=st, atm_ice=forcing, sst_K=sst,
                ocn_u=jnp.zeros(SHAPE), ocn_v=jnp.zeros(SHAPE),
                ice_config=cfg, dt=DT, grid=create_synthetic_tripole(*SHAPE),
-               state=SimpleNamespace(S=SimpleNamespace(data=s3d)),
+               state=SimpleNamespace(S=SimpleNamespace(data=s3d), land_mask=SimpleNamespace(data=wet)),
                sf=_sf() if sf is None else sf,
                z_coord=SimpleNamespace(dz_ref=np.array([DZ])),
                _ice_freeze_scheme=scheme)
@@ -142,13 +143,13 @@ def test_default_is_the_point_of_the_surface_salinity():
     parser = runner._build_arg_parser()
     assert _main_scheme(["--prognostic-sea-ice"]) == "unesco"
     assert _main_scheme([]) is None                       # no ice, nothing to choose
-    assert ice_freezing_temperature_K(None, "constant") is None
+    assert ice_freezing_temperature_K(None, "constant", None) is None
     with pytest.raises(SystemExit):
         parser.parse_args(["--ice-freeze-scheme", "typo"])
     with pytest.raises(ValueError, match="Unknown"):
         runner._resolve_ice_freezing("typo", True)
     with pytest.raises(ValueError, match="Unknown"):
-        ice_freezing_temperature_K(jnp.array(SAMPLES), "typo")
+        ice_freezing_temperature_K(jnp.array(SAMPLES), "typo", 1.0)
     for scheme in SCHEMES:                                 # wired on the FESOM loop
         args = parser.parse_args(["--grid", "fesom", "--fesom-mesh-dir", "/unused",
                                   "--prognostic-sea-ice", "--ice-freeze-scheme", scheme])
@@ -169,6 +170,44 @@ def test_fesom_loop_hands_the_same_point_to_the_ice(monkeypatch):
     for a, b in zip(jax.tree_util.tree_leaves(got), jax.tree_util.tree_leaves(want)):
         np.testing.assert_array_equal(a, b)
     assert np.any(np.asarray(_ice_mass(got[0], cfg)) > 0)
+
+
+@pytest.mark.parametrize("loop", [runner.main, runner.run_fesom_forced_loop])
+@pytest.mark.parametrize("scheme", SCHEMES[1:])
+def test_no_ice_grows_on_land_and_drifts_into_the_sea(monkeypatch, scheme, loop):
+    """Land cells hold S = 0 and 0 degC: no ice may grow there, and the ice over the sea is
+    water the sea gave; drift across the coast can only take some away."""
+    monkeypatch.setattr(ice_model, "_bulk_flux_dispatch", lambda T, forcing, config, U_min: (
+        jnp.zeros_like(T) + 0.2, *[jnp.zeros_like(T)] * 3))          # wind stress alone
+    monkeypatch.setitem(globals(), "DT", 86400.0)
+    wet = jnp.ones(SHAPE).at[:, 4:8].set(0.0)
+    sea, area = np.asarray(wet) > 0, np.asarray(create_synthetic_tripole(*SHAPE).area_T)
+    st, forcing, cfg, _ = _case(1, empty=True)
+    drifts = loop is runner.main                                      # node cloud: no transport
+    cfg = cfg._replace(dynamics="free_drift", transport="advect" if drifts else "none")
+    sst = jnp.where(wet > 0, constants.T_freeze - 1.9, constants.T_freeze)
+    given = 0.0
+    for _ in range(5):
+        st, resp = _main_step(st, forcing, sst, 34.0 * wet, cfg, scheme, _sf(-100.0), loop=loop, wet=wet)
+        given -= np.sum((np.asarray(resp.freshwater_flux) * area)[sea]) * DT
+    mass = np.asarray(_ice_mass(st, cfg)) * area
+    on_sea, on_land = mass[sea].sum(), mass[~sea].sum()
+    assert on_sea > 0 and (on_land > 0) == drifts                     # something does drift
+    assert on_land < 0.01 * on_sea
+    assert on_sea - given < 1e-9 * on_sea
+
+
+@pytest.mark.parametrize("scheme", SCHEMES[1:])
+def test_the_mask_decides_not_the_salinity(scheme):
+    """Fresh SEA water keeps its own point (0 degC at S = 0); a dry cell the fixed one, whatever
+    its filler, and hands no gradient to it."""
+    S, wet = jnp.asarray([0.0, 1e-3, 34.0, 0.0, 34.0, jnp.nan]), jnp.asarray([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+    T_f = ice_freezing_temperature_K(S, scheme, wet)
+    np.testing.assert_allclose(T_f[0], constants.T_freeze, atol=1e-12)
+    np.testing.assert_array_equal(T_f[:3], ice_freezing_temperature_K(S[:3], scheme, 1.0))
+    np.testing.assert_array_equal(T_f[3:], constants.T_freeze_ocean)
+    slope = jax.grad(lambda s: jnp.sum(ice_freezing_temperature_K(s, scheme, wet)))(S)
+    assert np.all(np.asarray(slope[1:3]) < 0) and np.all(np.asarray(slope[3:]) == 0)
 
 
 @pytest.mark.parametrize("ncat", [1, 5])
@@ -246,7 +285,7 @@ def test_river_mouth_salinities_stay_finite_and_smooth(monkeypatch, ncat):
     def mass(sal):
         new, _ = step_sea_ice(st, forcing, sst, z, z, cfg, 0., DT, grid=create_synthetic_tripole(*SHAPE),
                               q_open_top=z, ocean_dz_top_m=DZ,
-                              ocean_freezing_temperature_K=ice_freezing_temperature_K(sal, "unesco"))
+                              ocean_freezing_temperature_K=ice_freezing_temperature_K(sal, "unesco", 1.0))
         return jnp.sum(_ice_mass(new, cfg)) / z.size
     capacity = constants.rho_ocean * constants.c_p_seawater * DZ
     slope = capacity * LINEAR / cfg.L_f                    # kg/m2 per PSU at salinity 0
@@ -259,7 +298,7 @@ def test_river_mouth_salinities_stay_finite_and_smooth(monkeypatch, ncat):
 @pytest.mark.parametrize("scheme", SCHEMES[1:])
 def test_eos_reference_and_kelvin_units(scheme):
     s = jnp.array((0.0,) + SAMPLES)
-    tf = ice_freezing_temperature_K(s, scheme)
+    tf = ice_freezing_temperature_K(s, scheme, 1.0)
     np.testing.assert_allclose(tf, _reference(s, scheme), atol=1e-12, rtol=0)
     assert float(tf[0]) == constants.T_freeze
     assert np.all(np.diff(tf) < 0)
@@ -350,7 +389,7 @@ def test_jit_and_nonzero_surface_salinity_gradient(monkeypatch, ncat):
         return step_sea_ice(st, forcing, sst, z, z, cfg, 0., DT,
                            grid=create_synthetic_tripole(*SHAPE),
                            q_open_top=z, ocean_dz_top_m=DZ,
-                           ocean_freezing_temperature_K=ice_freezing_temperature_K(sal, "nemo_teos10"))
+                           ocean_freezing_temperature_K=ice_freezing_temperature_K(sal, "nemo_teos10", 1.0))
     eager = run(s)
     compiled = jax.jit(run)(s)
     for a, b in zip(jax.tree_util.tree_leaves(eager), jax.tree_util.tree_leaves(compiled)):
