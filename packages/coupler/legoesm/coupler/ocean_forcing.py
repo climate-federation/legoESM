@@ -351,6 +351,19 @@ def ice_mass_rate(old_ice, new_ice, ice_config, ocean_mask, dt):
     return (mass(new_ice) - mass(old_ice)) / dt
 
 
+def open_water_top_heat(q_non_sw, sw_absorbed, dz_top_m, chl=None):
+    """Heat [W/m2 per OPEN-water area, + into ocean] the open water gives the
+    ocean's TOP layer, for the sea-ice lead heat budget
+    (``SeaIceConfig.lead_freeze_source="nemo_qlead"``; NEMO icesbc zqld =
+    (1-A)*(qns_oce + qsr_oce*frq_m)): all non-solar heat plus the share of the
+    absorbed sunlight that stays in the top cell (RGB-chl optics when ``chl``
+    is given, else two-band)."""
+    from legoesm.ocean.physics.shortwave_penetration import (
+        top_layer_absorbed_fraction,
+    )
+    return q_non_sw + sw_absorbed * top_layer_absorbed_fraction(dz_top_m, chl_surface=chl)
+
+
 def omip_sea_ice_surface_forcing(
     *,
     ice_state,
@@ -366,12 +379,17 @@ def omip_sea_ice_surface_forcing(
     grid=None,
     ocean_mask=None,
     ocean_freezing_temperature_K=None,
+    q_open_top=None,
+    ocean_dz_top_m=None,
 ):
     """Advance a slab sea-ice tile one OMIP step and return the BLENDED
     ``(new_ice_state, FreshwaterForcing, OceanSurfaceForcing)`` for the ocean.
 
     Forced-ocean (OMIP) flux partitioning between the open-ocean fraction
-    ``f_ocean = 1 - A`` and the ice fraction ``A`` (post-step concentration):
+    ``f_ocean = 1 - A`` and the ice fraction ``A`` (post-step concentration;
+    with ``lead_freeze_source="nemo_qlead"`` the cover the ice thermodynamics
+    used, so the ocean receives the cooling the lead budget assumed;
+    ``q_open_top``/``ocean_dz_top_m``: see :func:`open_water_top_heat`):
 
     * Heat / wind stress / penetrative SW from the atmosphere act only on the
       OPEN-OCEAN fraction (the ice intercepts them over its own area, handling
@@ -442,7 +460,16 @@ def omip_sea_ice_surface_forcing(
     new_ice, ice_resp = step_sea_ice(
         ice_state, atm, ocean_sst_K, u_o, v_o, ice_config, U_min, dt, grid,
         ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
+        q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
     )
+
+    cover = new_ice.concentration.data
+    if ice_config.lead_freeze_source == "nemo_qlead":
+        cover = getattr(ice_resp, "ice_concentration_thermo", None)
+        if cover is None:
+            cover = ice_state.concentration.data
+            if cover.ndim > ocean_sst_K.ndim:
+                cover = jnp.sum(cover, axis=-1)
 
     # Post-step ice concentration sets the open-ocean fraction (the ONE
     # documented concentration time level for heat / SW / stress / evap).
@@ -454,7 +481,7 @@ def omip_sea_ice_surface_forcing(
         open_sf=open_ocean_sf,
         open_fw=open_ocean_fw,
         ice_resp=ice_resp,
-        ice_concentration=new_ice.concentration.data,
+        ice_concentration=cover,
         ocean_mask=ocean_mask,
         sw_partition="prescaled",
         ice_owns_snow_reservoir=uses_new_physics(ice_config),
@@ -511,6 +538,7 @@ def add_surface_water_heat(sf: OceanSurfaceForcing, fw: FreshwaterForcing, **wat
 
 __all__ = [
     "add_surface_water_heat",
+    "open_water_top_heat",
     "ocean_heat_capacity",
     "surface_water_heat",
     "blend_ice_ocean_forcing",

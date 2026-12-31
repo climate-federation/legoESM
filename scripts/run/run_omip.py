@@ -1142,6 +1142,14 @@ def parse_args(argv: list[str] | None = None):
                        "Hunke-Dukowicz 1997 (FESOM2's whichEVP=0), 'mevp' = "
                        "Bouillon 2013 / Kimmritz 2015."
                    ))
+    p.add_argument("--ice-lead-freeze-source", default="nemo_qlead",
+                   choices=["nemo_qlead", "ice_skin"],
+                   help=("New ice in leads for --jra55-sea-ice. 'nemo_qlead' "
+                         "(default): from the heat the open water itself loses "
+                         "once the top cell is at freezing. 'ice_skin': the old "
+                         "form, from the heat balance of the ICE surface "
+                         "applied to open water, which never sees what the "
+                         "water loses; to reproduce older runs."))
     p.add_argument("--ice-categories", type=int, default=1,
                    help=(
                        "Sea-ice thickness categories for --jra55-sea-ice "
@@ -2962,6 +2970,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             unstable_scheme=args.surface_unstable_scheme,
             dynamics=_ice_dynamics,
             n_categories=_ice_ncat,
+            lead_freeze_source=args.ice_lead_freeze_source,
         )
         for _flag, _field in (
             ("ice_n_evp", "N_evp"),
@@ -2976,6 +2985,8 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             if _v is not None:
                 _ice_kw[_field] = int(_v) if _field == "N_evp" else float(_v)
         state["ice_config"] = SeaIceConfig(**_ice_kw)
+        # top-cell thickness for the lead heat budget (nemo_qlead)
+        state["ice_dz_top_m"] = float(np.asarray(z_coord.dz_ref)[0])
         # Ice state lives on the full ocean-surface 2-D grid: lat_2d/lon_2d are
         # broadcast factors ((n_lat,1) x (1,n_lon) for lat-lon; (nCells,) for
         # MPAS), so the surface shape is their broadcast — matching SST
@@ -3819,7 +3830,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
     from legoesm.coupler.ocean_forcing import (
-        add_surface_water_heat, omip_sea_ice_surface_forcing)
+        add_surface_water_heat, omip_sea_ice_surface_forcing, open_water_top_heat)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -3841,6 +3852,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     # forces enable_freeze_cap=False when ice is on (no double-capping).
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
+    ice_dz_top_m = jra55_state.get("ice_dz_top_m")
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -4054,6 +4066,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
                     ocean_mask=state_in.land_mask.data,
                     ocean_freezing_temperature_K=ice_freezing_temperature_K(
                         state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
+                    q_open_top=(0.0 if zero_fluxes else 1.0) * open_water_top_heat(
+                        q_net - sw_net, sw_net, ice_dz_top_m, chl=_chl),
+                    ocean_dz_top_m=ice_dz_top_m,
                 )
             else:
                 # Ice off: fill the vertical-mixing buoyancy channel the blend
@@ -4145,7 +4160,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     from legoesm import constants as _const
     from legoesm.coupler.coupler import ocean_tile_response
     from legoesm.coupler.ocean_forcing import (
-        add_surface_water_heat, omip_sea_ice_surface_forcing)
+        add_surface_water_heat, omip_sea_ice_surface_forcing, open_water_top_heat)
     from legoesm.core.coupling_fields import AtmToSurface
     from legoesm.ocean.freshwater import FreshwaterForcing, net_freshwater_flux
     from legoesm.ocean.state import OceanSurfaceForcing
@@ -4194,6 +4209,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     # Prognostic slab sea ice (opt-in) — see _build_jra55_block_fn.
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
+    ice_dz_top_m = jra55_state.get("ice_dz_top_m")
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -4440,6 +4456,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
                         ocean_mask=state_in.land_mask.data,
                         ocean_freezing_temperature_K=ice_freezing_temperature_K(
                             state_in.S.data[..., 0], freeze_scheme, state_in.land_mask.data),
+                        q_open_top=(0.0 if zero_fluxes else 1.0) * open_water_top_heat(
+                            q_net - sw_net, sw_net, ice_dz_top_m, chl=_chl),
+                        ocean_dz_top_m=ice_dz_top_m,
                     )
                 else:
                     # Ice off: same buoyancy-channel fill as the block path

@@ -1,0 +1,171 @@
+"""``nemo_qlead`` outside the new physics: slab ice, legacy dynamic ice, and
+the forced-ocean blend (#3520).  Each case is an analytic heat ledger."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm import constants
+from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.core.field import Field
+from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+from legoesm.grids.latlon import create_latlon_grid
+from legoesm.ice.config import SeaIceConfig, SnowConfig
+from legoesm.ice.sea_ice import step_sea_ice
+from legoesm.ice.state import SeaIceState, slab_to_dynamic
+from legoesm.ocean.freshwater import FreshwaterForcing
+from legoesm.ocean.state import OceanSurfaceForcing
+
+jax.config.update("jax_enable_x64", True)
+
+SHAPE = (12, 24)                      # the lat-lon grid of the two-category case
+DT = 3600.0
+DZ = 10.0
+Q_OPEN = -300.0                       # W/m2 per open area
+RC = constants.rho_ocean * constants.c_p_seawater
+
+
+def _atm(wind=2.0):
+    full = lambda v: jnp.full(SHAPE, v)
+    return AtmToSurface(
+        sw_down=full(0.0), lw_down=full(150.0), precip_total=full(0.0),
+        precip_snow=full(0.0), T_lowest=full(245.0), q_lowest=full(1e-4),
+        u_lowest=full(wind), v_lowest=full(0.0), p_lowest=full(9.5e4),
+        p_surface=full(1e5), rho_lowest=full(1.3), cos_zenith=full(0.0),
+        co2_ppmv=full(400.0), has_radiation=full(1.0), has_precipitation=full(0.0))
+
+
+def _ice(h, conc):
+    field = lambda v: Field(data=jnp.full(SHAPE, v), name="x", dims=("lat", "lon"), units="")
+    return SeaIceState(h_ice=field(h), T_ice=field(250.0), concentration=field(conc))
+
+
+def _step(cfg, ice, dsst, q=Q_OPEN):
+    sst = jnp.full(SHAPE, cfg.T_freeze_ocean + dsst)
+    if cfg.dynamics != "none":
+        ice = slab_to_dynamic(ice)        # the legacy dynamic path's state
+    zero = jnp.zeros(SHAPE)
+    return step_sea_ice(ice, _atm(), sst, zero, zero, cfg, 1.0, DT,
+                        q_open_top=None if q is None else jnp.full(SHAPE, q),
+                        ocean_dz_top_m=DZ)
+
+
+def _cfg(**kw):
+    return SeaIceConfig(lead_freeze_source="nemo_qlead", **kw)
+
+
+def _lead_heat(cfg, ice, dsst, q=Q_OPEN):
+    """Ocean extraction [W/m2] of the lead term: this run less the run that
+    forms none (no cooling, SST at freezing -> only basal terms, which match)."""
+    _, out = _step(cfg, ice, dsst, q)
+    _, none = _step(cfg, ice, max(dsst, 0.0), 0.0)
+    return np.asarray(out.ocean_heat_extraction - none.ocean_heat_extraction)
+
+
+@pytest.mark.parametrize("dynamics", ["none", "free_drift"])
+@pytest.mark.parametrize("conc, dsst", [(0.5, 0.0), (0.0, 0.0), (1.0, -0.5), (0.5, -0.5)])
+def test_lead_ice_is_the_open_water_deficit_and_its_heat_returns(dynamics, conc, dsst):
+    cfg = _cfg(dynamics=dynamics)
+    new, out = _step(cfg, _ice(1.0 if conc else 0.0, conc), dsst)
+    deficit = -(1.0 - conc) * Q_OPEN * DT + RC * DZ * (-dsst)     # J/m2
+    np.testing.assert_allclose(_lead_heat(cfg, _ice(1.0 if conc else 0.0, conc), dsst),
+                               -deficit / DT, rtol=1e-9)
+    # the ice gained that mass (on top of what the same cell does without it)
+    base, _ = _step(cfg, _ice(1.0 if conc else 0.0, conc), 0.0, 0.0)
+    mass = lambda s: np.asarray(s.h_ice.data * s.concentration.data) * cfg.rho_ice
+    np.testing.assert_allclose(mass(new) - mass(base), deficit / cfg.L_f, rtol=1e-9)
+
+
+def test_ice_skin_still_ignores_the_two_fields():
+    cfg = SeaIceConfig()
+    _, a = _step(cfg, _ice(1.0, 0.5), 0.0)
+    _, b = _step(cfg, _ice(1.0, 0.5), 0.0, q=None)
+    np.testing.assert_array_equal(np.asarray(a.ocean_heat_extraction),
+                                  np.asarray(b.ocean_heat_extraction))
+
+
+def test_slab_without_the_fields_is_an_error():
+    with pytest.raises(ValueError, match="q_open_top"):
+        _step(_cfg(), _ice(1.0, 0.5), 0.0, q=None)
+
+
+@pytest.mark.parametrize("source", ["nemo_qlead", "ice_skin"])
+def test_forced_ocean_blend_cools_with_the_cover_the_ice_used(source):
+    """nemo_qlead: open water gives (1 - A_before) q; ice_skin keeps the
+    post-step cover."""
+    cfg = SeaIceConfig(lead_freeze_source=source)
+    full = lambda v: jnp.full(SHAPE, v)
+    sf = OceanSurfaceForcing(sw_down=full(0.0), q_net=full(Q_OPEN), tau_x=full(0.0),
+                             tau_y=full(0.0), freshwater=None, chl=None)
+    fw = FreshwaterForcing(precip=full(0.0), evap=full(0.0), runoff=full(0.0),
+                           ice_fw=full(0.0))
+    ice = _ice(1.0, 0.5)
+    sst = full(cfg.T_freeze_ocean)
+    new, _, out = omip_sea_ice_surface_forcing(
+        ice_state=ice, ice_config=cfg, atm=_atm(), ocean_sst_K=sst,
+        open_ocean_sf=sf, open_ocean_fw=fw, dt=DT,
+        q_open_top=full(Q_OPEN), ocean_dz_top_m=DZ)
+    _, resp = step_sea_ice(ice, _atm(), sst, full(0.0), full(0.0), cfg, 1.0, DT,
+                           q_open_top=full(Q_OPEN), ocean_dz_top_m=DZ)
+    cover = 0.5 if source == "nemo_qlead" else np.asarray(new.concentration.data)
+    assert np.all(np.asarray(new.concentration.data) > 0.5)    # the two differ
+    np.testing.assert_allclose(
+        np.asarray(out.q_net),
+        (1.0 - cover) * Q_OPEN - np.asarray(resp.ocean_heat_extraction), rtol=1e-12)
+
+
+def test_full_cover_in_other_categories_keeps_the_frazil_volume():
+    """Two categories, the thick one covering the cell and the thin one empty:
+    the frazil ice of a supercooled cell must not vanish."""
+    from legoesm.ice.sea_ice import _area_for_frazil
+    cfg = _cfg()
+    conc = jnp.array([0.0, 0.0, 0.3])
+    vol = jnp.array([0.02, 0.0, 0.3])
+    frozen = jnp.array([0.02, 0.0, 0.0])
+    out = _area_for_frazil(conc, vol, frozen, cfg)
+    assert float(out[0]) > 0.0 and float(out[1]) == 0.0 and float(out[2]) == 0.3
+
+
+def test_run_omip_defaults_to_the_open_water_budget():
+    from scripts.run import run_omip
+    assert run_omip.parse_args([]).ice_lead_freeze_source == "nemo_qlead"
+    assert run_omip.parse_args(
+        ["--ice-lead-freeze-source", "ice_skin"]).ice_lead_freeze_source == "ice_skin"
+
+
+@pytest.mark.parametrize("new_physics", [False, True])
+def test_two_categories_full_cover_frazil_is_not_lost(new_physics):
+    """The thick category covers the cell, the thin one is empty: supercooled
+    water still freezes, and the ice mass gains what the ocean is given."""
+    kw = dict(n_categories=2, dynamics="free_drift", itd_remap="lipscomb2001")
+    if new_physics:
+        kw["snow"] = SnowConfig(enabled=True)
+    cfg = _cfg(**kw)
+    ice = slab_to_dynamic(_ice(1.0, 1.0))
+    cats = lambda f, a, b: f.replace(data=jnp.stack(
+        [jnp.full(SHAPE, a), jnp.full(SHAPE, b)], axis=-1))
+    zeros2 = lambda f: cats(f, 0.0, 0.0)
+    ice = ice._replace(
+        h_ice=cats(ice.h_ice, 0.0, 2.0), T_ice=cats(ice.T_ice, 250.0, 250.0),
+        concentration=cats(ice.concentration, 0.0, 1.0), h_snow=zeros2(ice.h_snow),
+        S_ice=zeros2(ice.S_ice), pond_area=zeros2(ice.pond_area),
+        pond_depth=zeros2(ice.pond_depth))
+    zero = jnp.zeros(SHAPE)
+
+    def mass_after(dsst):
+        new, out = step_sea_ice(
+            ice, _atm(wind=0.0), jnp.full(SHAPE, cfg.T_freeze_ocean + dsst), zero, zero,
+            cfg, 1.0, DT, create_latlon_grid(*SHAPE, dtype=jnp.float64),
+            q_open_top=zero, ocean_dz_top_m=DZ)
+        a = new.concentration.data
+        assert np.all(np.asarray(jnp.sum(a, axis=-1)) <= 1.0 + 1e-9)
+        return (np.asarray(cfg.rho_ice * jnp.sum(new.h_ice.data * a, axis=-1)),
+                np.asarray(out.ocean_heat_extraction))
+
+    (m_cold, q_cold), (m0, q0) = mass_after(-0.5), mass_after(0.0)
+    deficit = RC * DZ * 0.5
+    np.testing.assert_allclose(m_cold - m0, deficit / cfg.L_f, rtol=1e-8)
+    np.testing.assert_allclose(q_cold - q0, -deficit / DT, rtol=1e-8)
