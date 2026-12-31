@@ -107,6 +107,8 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5` stopped with a
+  shape error: the open water of a cell was formed from the cover of each category, not from their sum.
 - **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
   `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
   a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
