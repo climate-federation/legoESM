@@ -74,14 +74,17 @@ land_frac_min: 0.0
 land_lat_min: -60.0               # as in the budget's runs: no Antarctica
 land_mask_file: ''
 output:
-  tapes:
+  tapes:                          # few monthly means: at the end of a run every process holds all of its months
   - name: monthly
     freq: monthly
     average: mean
     vars: [GPP, NBP, LAI, reverted, reverted_carbon, held_water, held_energy]
-  - name: annual
+  - name: annual                  # as in config/output/elnino_forecast_runs.yaml
     freq: annual
     average: mean
-    vars: [GPP, NBP, C_total, theta_soil_top, T_soil_top, reverted_carbon, wood_deficit_draw, a_wood, wood_litter, lit_to_som, som_active_loss, som_slow_loss,
-      som_passive_loss, C_wood, C_som_active, C_som_slow, C_som_passive, wood_fire, som_active_fire, wood_harvest, wood_not_found, crop_harvest, C_product,
-      c_gpp, c_r_auto, c_r_het, c_unmet_npp_deficit, c_fire, f_luc, held_water, held_energy, step_held, step_fallback]
+    vars: [NBP, c_gpp, c_r_auto, c_unmet_npp_deficit, c_r_het, c_fire, f_luc,
+           C_total, C_veg, C_lit, C_soil, C_product, a_wood, wood_litter, wood_deficit_draw, wood_fire,
+           wood_harvest, wood_not_found, crop_harvest,
+           lit_to_som, som_active_fire, som_active_loss, som_slow_loss, som_passive_loss,
+           C_wood, C_som_active, C_som_slow, C_som_passive,
+           held_water, held_energy, step_held, step_fallback, reverted, reverted_carbon]
