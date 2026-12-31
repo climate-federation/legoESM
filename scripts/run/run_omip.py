@@ -1142,14 +1142,16 @@ def parse_args(argv: list[str] | None = None):
                        "Hunke-Dukowicz 1997 (FESOM2's whichEVP=0), 'mevp' = "
                        "Bouillon 2013 / Kimmritz 2015."
                    ))
-    p.add_argument("--ice-lead-freeze-source", default="nemo_qlead",
+    p.add_argument("--ice-lead-freeze-source", default=None,
                    choices=["nemo_qlead", "ice_skin"],
                    help=("New ice in leads for --jra55-sea-ice. 'nemo_qlead' "
-                         "(default): from the heat the open water itself loses "
+                         "(default for slab and simple dynamic ice): from the "
+                         "heat the open water itself loses "
                          "once the top cell is at freezing. 'ice_skin': the old "
                          "form, from the heat balance of the ICE surface "
                          "applied to open water, which never sees what the "
-                         "water loses; to reproduce older runs."))
+                         "water loses; to reproduce older runs, and the only "
+                         "choice (and default) for ice with a snow reservoir."))
     p.add_argument("--ice-categories", type=int, default=1,
                    help=(
                        "Sea-ice thickness categories for --jra55-sea-ice "
@@ -2972,7 +2974,6 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             unstable_scheme=args.surface_unstable_scheme,
             dynamics=_ice_dynamics,
             n_categories=_ice_ncat,
-            lead_freeze_source=args.ice_lead_freeze_source,
         )
         for _flag, _field in (
             ("ice_n_evp", "N_evp"),
@@ -2986,7 +2987,10 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
             _v = getattr(args, _flag, None)
             if _v is not None:
                 _ice_kw[_field] = int(_v) if _field == "N_evp" else float(_v)
-        state["ice_config"] = SeaIceConfig(**_ice_kw)
+        _ice_config = SeaIceConfig(**_ice_kw)
+        state["ice_config"] = _ice_config._replace(
+            lead_freeze_source=_lead_freeze_source(
+                args.ice_lead_freeze_source, _ice_config))
         # Ice state lives on the full ocean-surface 2-D grid: lat_2d/lon_2d are
         # broadcast factors ((n_lat,1) x (1,n_lon) for lat-lon; (nCells,) for
         # MPAS), so the surface shape is their broadcast — matching SST
@@ -3819,14 +3823,25 @@ def _seed_mass_flux_for_scan(model, state):
     return state
 
 
-def _lead_heat_budget_inputs(model, ice_holds_snow):
-    """``(state, open-water sf, open-water fw) -> q_open_top, ocean_dz_top_m
-    [, q_cell_top]`` for the sea ice's lead heat budget: the heat the model's own
+def _lead_freeze_source(requested, ice_config):
+    """``--ice-lead-freeze-source`` resolved for this ice model."""
+    from legoesm.ice import uses_new_physics
+    if not uses_new_physics(ice_config):
+        return requested or "nemo_qlead"
+    if requested == "nemo_qlead":
+        raise SystemExit(
+            "--ice-lead-freeze-source nemo_qlead is not wired for ice with a "
+            "snow reservoir (snow, brine, ridging ...); use ice_skin.")
+    return "ice_skin"
+
+
+def _lead_heat_budget_inputs(model):
+    """``(state, open-water sf, open-water fw) -> q_open_top, ocean_dz_top_m,
+    q_cell_top`` for the sea ice's lead heat budget: the heat the model's own
     surface forcing and the rain and snow put into its top cell (NEMO icesbc
-    zqld), at that cell's live thickness.  Only the part of the water's heat that
-    changes temperature counts.  An ice model with a snow reservoir
-    (``ice_holds_snow``) keeps what falls on it, so that heat is per open area;
-    otherwise it reaches the ocean over the whole cell."""
+    zqld), at that cell's live thickness.  Only the part of the water's heat
+    that changes temperature counts, over the whole cell: ice without a snow
+    reservoir lets rain and snow through to the ocean."""
     from legoesm.ocean.physics.shortwave_penetration import top_cell_surface_heat
     from legoesm.coupler.ocean_forcing import surface_water_heat
     from legoesm.ocean.vertical import compute_layer_thickness
@@ -3838,16 +3853,14 @@ def _lead_heat_budget_inputs(model, ice_holds_snow):
         q_water, q_dilution, _ = surface_water_heat(fw, **water)
         q_rain = q_water - q_dilution
         heat = top_cell_surface_heat(
-            sf.q_net + (q_rain if ice_holds_snow else 0.0), sf.sw_down, h,
+            sf.q_net, sf.sw_down, h,
             scheme=getattr(cfg, "shortwave_scheme", "auto"),
             water_type=getattr(cfg, "shortwave_water_type", "II"),
             skin_fraction=getattr(cfg, "shortwave_skin_fraction", None),
             chl=sf.chl)
         on = 0.0 if zero_fluxes else 1.0
-        out = dict(q_open_top=on * heat, ocean_dz_top_m=h[..., 0])
-        if not ice_holds_snow:
-            out["q_cell_top"] = on * q_rain
-        return out
+        return dict(q_open_top=on * heat, ocean_dz_top_m=h[..., 0],
+                    q_cell_top=on * q_rain)
 
     return inputs
 
@@ -3885,9 +3898,9 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     # forces enable_freeze_cap=False when ice is on (no double-capping).
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
-    from legoesm.ice import uses_new_physics
-    lead_heat = (_lead_heat_budget_inputs(model, uses_new_physics(ice_cfg))
-                 if enable_sea_ice else None)
+    lead_heat = (_lead_heat_budget_inputs(model)
+                 if enable_sea_ice and ice_cfg.lead_freeze_source == "nemo_qlead"
+                 else lambda *a, **k: {})
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")
@@ -4245,9 +4258,9 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     # Prognostic slab sea ice (opt-in) — see _build_jra55_block_fn.
     enable_sea_ice = bool(jra55_state.get("enable_sea_ice", False))
     ice_cfg = jra55_state.get("ice_config")
-    from legoesm.ice import uses_new_physics
-    lead_heat = (_lead_heat_budget_inputs(model, uses_new_physics(ice_cfg))
-                 if enable_sea_ice else None)
+    lead_heat = (_lead_heat_budget_inputs(model)
+                 if enable_sea_ice and ice_cfg.lead_freeze_source == "nemo_qlead"
+                 else lambda *a, **k: {})
     # None unless --ice-dynamics selects a rheology; the strain
     # rates need grid metrics, the slab path does not.
     ice_grid = jra55_state.get("ice_grid")

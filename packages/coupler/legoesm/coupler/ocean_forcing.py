@@ -459,6 +459,12 @@ def omip_sea_ice_surface_forcing(
     u_o = u_ocean if u_ocean is not None else jnp.zeros_like(ocean_sst_K)
     v_o = v_ocean if v_ocean is not None else jnp.zeros_like(ocean_sst_K)
 
+    if ice_config.lead_freeze_source == "nemo_qlead" and uses_new_physics(ice_config):
+        # A snow-holding ice sends its rain down at one cover and stores snow at
+        # another; splitting the forcing at the budget's cover makes water.
+        raise ValueError(
+            "lead_freeze_source='nemo_qlead' is not wired into this blend for ice "
+            "with a snow reservoir (uses_new_physics); use 'ice_skin'.")
     new_ice, ice_resp = step_sea_ice(
         ice_state, atm, ocean_sst_K, u_o, v_o, ice_config, U_min, dt, grid,
         ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
@@ -480,16 +486,6 @@ def omip_sea_ice_surface_forcing(
     # land-bearing lanes thread their land mask through.  The caller's sf
     # carries FINAL open-water values -> sw_partition="prescaled".  The
     # partition weights live ONLY in blend_ice_ocean_forcing.
-    # Rain and snow are NOT split at `cover`: a snow-holding ice forwards its
-    # own share at the post-step cover, so the direct channel takes the rest.
-    ice_precip = None
-    if (ice_config.lead_freeze_source == "nemo_qlead"
-            and uses_new_physics(ice_config) and open_ocean_fw is not None):
-        a_post = new_ice.concentration.data
-        if a_post.ndim > ocean_sst_K.ndim:
-            a_post = jnp.sum(a_post, axis=-1)
-        ice_precip = jnp.clip(a_post, 0.0, 1.0) * open_ocean_fw.precip
-
     fw, sf = blend_ice_ocean_forcing(
         open_sf=open_ocean_sf,
         open_fw=open_ocean_fw,
@@ -498,7 +494,6 @@ def omip_sea_ice_surface_forcing(
         ocean_mask=ocean_mask,
         sw_partition="prescaled",
         ice_owns_snow_reservoir=uses_new_physics(ice_config),
-        ice_precip=ice_precip,
     )
     if fw is not None:
         wet = jnp.ones_like(ocean_sst_K) if ocean_mask is None else ocean_mask

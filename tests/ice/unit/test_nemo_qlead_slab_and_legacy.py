@@ -133,39 +133,34 @@ def test_full_cover_in_other_categories_keeps_the_frazil_volume():
     assert float(out[0]) > 0.0 and float(out[1]) == 0.0 and float(out[2]) == 0.3
 
 
-def test_snow_holding_ice_splits_rain_at_the_cover_it_forwards_it_at():
-    """The cooling is split at the cover before the step, the rain at the cover
-    after it (the ice sends its own rain down at that one): else water is made
-    whenever the cover changes."""
-    cfg = _cfg(dynamics="free_drift", n_categories=1, itd_remap="lipscomb2001",
+def test_forced_blend_refuses_the_budget_for_snow_holding_ice():
+    cfg = _cfg(dynamics="free_drift", itd_remap="lipscomb2001",
                snow=SnowConfig(enabled=True))
-    zero, rain = jnp.zeros(SHAPE), jnp.full(SHAPE, 1e-4)
-    ice = slab_to_dynamic(_ice(1.0, 0.5))
-    new, fw, sf = omip_sea_ice_surface_forcing(
-        ice_state=ice, ice_config=cfg, atm=_atm(),
-        ocean_sst_K=jnp.full(SHAPE, cfg.T_freeze_ocean),
-        open_ocean_sf=OceanSurfaceForcing(
-            sw_down=zero, q_net=zero, tau_x=zero, tau_y=zero, freshwater=None),
-        open_ocean_fw=FreshwaterForcing(precip=rain, evap=zero, runoff=zero, ice_fw=zero),
-        dt=DT, grid=create_latlon_grid(*SHAPE, dtype=jnp.float64),
-        q_open_top=jnp.full(SHAPE, Q_OPEN), ocean_dz_top_m=jnp.full(SHAPE, DZ))
-    a_new = new.concentration.data.reshape(SHAPE)
-    assert np.all(np.asarray(a_new) > 0.5 + 1e-4)          # the cover did change
-    np.testing.assert_allclose(fw.precip, (1.0 - a_new) * rain, rtol=1e-12)
+    zero = jnp.zeros(SHAPE)
+    with pytest.raises(ValueError, match="snow reservoir"):
+        omip_sea_ice_surface_forcing(
+            ice_state=slab_to_dynamic(_ice(1.0, 0.5)), ice_config=cfg, atm=_atm(),
+            ocean_sst_K=jnp.full(SHAPE, cfg.T_freeze_ocean),
+            open_ocean_sf=OceanSurfaceForcing(
+                sw_down=zero, q_net=zero, tau_x=zero, tau_y=zero, freshwater=None),
+            open_ocean_fw=None, dt=DT,
+            q_open_top=zero, ocean_dz_top_m=jnp.full(SHAPE, DZ))
 
 
 def test_run_omip_defaults_to_the_open_water_budget():
     from scripts.run import run_omip
-    assert run_omip.parse_args([]).ice_lead_freeze_source == "nemo_qlead"
-    assert run_omip.parse_args(
-        ["--ice-lead-freeze-source", "ice_skin"]).ice_lead_freeze_source == "ice_skin"
+    assert run_omip.parse_args([]).ice_lead_freeze_source is None
+    slab, snowy = SeaIceConfig(), SeaIceConfig(snow=SnowConfig(enabled=True))
+    assert run_omip._lead_freeze_source(None, slab) == "nemo_qlead"
+    assert run_omip._lead_freeze_source("ice_skin", slab) == "ice_skin"
+    assert run_omip._lead_freeze_source(None, snowy) == "ice_skin"
+    with pytest.raises(SystemExit):
+        run_omip._lead_freeze_source("nemo_qlead", snowy)
 
 
-@pytest.mark.parametrize("ice_holds_snow", [False, True])
-def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(
-        monkeypatch, ice_holds_snow):
-    """Snow takes its heat of fusion from the top cell, over the whole cell when
-    the ice keeps none of it.  Rain and evaporation at the SST change no
+def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(monkeypatch):
+    """Snow takes its heat of fusion from the top cell, over the whole cell (the
+    slab keeps none of it).  Rain and evaporation at the SST change no
     temperature, below 0 degC too."""
     from legoesm.ocean import vertical
     from scripts.run import run_omip
@@ -173,7 +168,7 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(
     h = jnp.full((3, 2), DZ)
     monkeypatch.setattr(vertical, "compute_layer_thickness", lambda *a: h)
     inputs = run_omip._lead_heat_budget_inputs(
-        SimpleNamespace(config=SimpleNamespace(), z_coord=None), ice_holds_snow)
+        SimpleNamespace(config=SimpleNamespace(), z_coord=None))
     zero, snow = jnp.zeros(3), jnp.full(3, 1e-4)
     state = SimpleNamespace(eta=SimpleNamespace(data=zero), H_bathy=SimpleNamespace(data=zero))
     sf = SimpleNamespace(q_net=zero, sw_down=None, chl=None)
@@ -184,12 +179,11 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(
                      False, precip_total=snow, precip_snow=precip_snow, T_air_K=T,
                      ocean_sst_K=T)
         np.testing.assert_allclose(out["ocean_dz_top_m"], DZ)
-        return out["q_open_top"], out.get("q_cell_top", zero)
+        return out["q_open_top"], out["q_cell_top"]
 
     per_open, per_cell = heat(snow, zero, jnp.full(3, constants.T_freeze))
-    fusion = -constants.L_f * snow
-    np.testing.assert_allclose(per_open, fusion if ice_holds_snow else zero, rtol=1e-9)
-    np.testing.assert_allclose(per_cell, zero if ice_holds_snow else fusion, rtol=1e-9)
+    np.testing.assert_allclose(per_open, zero, atol=1e-9)
+    np.testing.assert_allclose(per_cell, -constants.L_f * snow, rtol=1e-9)
     for evap in (zero, 3.0 * snow):
         per_open, per_cell = heat(zero, evap, jnp.full(3, constants.T_freeze - 1.8))
         np.testing.assert_allclose(per_open + per_cell, 0.0, atol=1e-9)
