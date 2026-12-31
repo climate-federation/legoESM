@@ -615,6 +615,11 @@ def smooth_abs(x: jax.Array, epsilon: float = 1e-7) -> jax.Array:
     return jnp.sqrt(x * x + epsilon)
 
 
+def rest_exact_abs(u, width):
+    """|u|, or ``hypot(u, width) - width`` (exactly 0 at rest) for ``width > 0``."""
+    return u ** 2 / (jnp.hypot(u, width) + width) if width > 0 else jnp.abs(u)
+
+
 def smooth_round(x: jax.Array, width: float) -> jax.Array:
     """Nearest-integer rounding as a C2 staircase (RULE 5): equal to ``n``
     except where ``frac(x)`` is within ``width/2`` of 1/2, where it rises to

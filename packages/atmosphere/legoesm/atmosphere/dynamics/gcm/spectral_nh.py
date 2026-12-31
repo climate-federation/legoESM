@@ -50,9 +50,13 @@ Time integration: split-explicit RK3.
     n = 28; #2823).
     ``outer_integrator`` (#2823):
     "ssp_rk3" (default) adds the slow tendency once per stage, before its
-    substeps.  KNOWN FIRST-ORDER ERROR: the stage blends damp sound and a
-    balanced 20 m/s flow gains 0.013 W/m^2 more in one step of 5 s than with
-    the stage-held columns (no energy fixer in this core).
+    substeps. KNOWN FIRST-ORDER ERROR: the stage blends damp sound. With
+    centred theta, a balanced 20 m/s flow gains 0.013 W/m^2 more in one
+    step of 5 s than with the stage-held columns (T10, ten levels, ten acoustic
+    substeps, implicit vertical; no energy fixer). This compares two acoustic
+    splits with SSP, separately from the SSP-versus-WS comparison in
+    transport_3516_results.md. The default upwind3 loses energy in the first
+    step. Neither form closes total energy.
     "ws_rk3" (split_explicit, MPAS-A's split) puts it into every substep, no
     blends: at dt = 5 s it is already at the small-step solution of the default
     (T10, 600 s), in about 0.7 of the time, but it damps no sound, so start-up
@@ -80,6 +84,7 @@ References
 from __future__ import annotations
 
 from functools import partial
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import jax
@@ -112,6 +117,7 @@ from legoesm.atmosphere.dynamics.shared.sound_filter import (
     reference_sound_speed,
     sound_filter_w,
 )
+from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import mpas_vertical_flux_ho
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient, half_to_full
 from legoesm.core.field import Field
@@ -119,6 +125,7 @@ from legoesm.core.operators_3d import (
     vertical_advection_height,
     vertical_transport_mass_flux,
 )
+from legoesm.core.smooth import rest_exact_abs
 from legoesm.core.sponge import sponge_profile
 from legoesm.grids.gaussian import (
     GaussianGrid,
@@ -256,6 +263,14 @@ class SpectralNHConfig(NamedTuple):
     # substep (module header; needs the sound-loop split and
     # n_acoustic_substeps a multiple of 6).
     outer_integrator: str = "ssp_rk3"
+    # Vertical transport of theta in the sound loop (_theta_vertical_update):
+    # "upwind3" (default) or "centred" (#3459).  "upwind3" needs uniform
+    # levels; stretched ones take "centred".  The next two only act on "upwind3".
+    theta_vertical_transport: str = "upwind3"
+    theta_coef_3rd_order: float = 0.25    # upwind share, MPAS-A's value
+    # |mass flux| in the upwind part is hypot(F, width) - width [kg/m^2/s];
+    # 0 gives |F|.
+    theta_upwind_width_flux: float = 1.0e-3
     # Sound-wave filter of the sound loop (``dynamics.shared.sound_filter``,
     # as in the MPAS core), dimensionless; 0 = no filter.  Along the levels it
     # is a viscosity sound_damping * c_s * width with width = pi a / n_t, the
@@ -751,6 +766,103 @@ def _moist_acoustic_terms(rho_p, theta_p, theta_total, water, height_coord, conf
             moist[1], theta_p + (moist[1] - theta_total))
 
 
+def _theta_interface_flux(theta, rho_w, coef, height_coord, config):
+    """MPAS-A theta flux at the interfaces, positive DOWNWARD [K kg/m^2/s]."""
+    nlev = theta.shape[-1]
+    pad = (*((0, 0),) * (rho_w.ndim - 1), (1, 1))
+    size = jnp.pad(rest_exact_abs(rho_w[..., 1:-1], config.theta_upwind_width_flux), pad)
+    return mpas_vertical_flux_ho(
+        theta.reshape(-1, nlev, 1), -rho_w.reshape(-1, nlev + 1, 1),
+        size.reshape(-1, nlev + 1, 1),
+        SimpleNamespace(dsigma=height_coord.dz),   # it only reads the widths
+        coef).reshape(rho_w.shape)
+
+
+def _exner(rho_theta):
+    return (constants.R_d * rho_theta / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+
+
+def _upwind_face_energy(upwind, exner):
+    """Internal energy [W/m2] the upwind part of the theta flux (positive
+    DOWNWARD) adds at each interior interface: ``cp F_up (pi_above - pi_below)``
+    with ``F_up`` upward, from ``dU/d(rho theta) = cp pi``."""
+    return -constants.c_pd * upwind[..., 1:-1] * (exner[..., :-1] - exner[..., 1:])
+
+
+def _theta_upwind_heating(upwind, exner, rho, J, dz):
+    """``dtheta/dt`` [K/s] that takes that energy back: each interface's share
+    half to the cell above and half to the cell below (nothing leaves the
+    column)."""
+    face = _upwind_face_energy(upwind, exner)
+    pad = ((0, 0),) * (face.ndim - 1)
+    cell = 0.5 * (jnp.pad(face, (*pad, (1, 0))) + jnp.pad(face, (*pad, (0, 1))))
+    return -cell / (constants.c_pd * exner * rho * J[..., None] * dz)
+
+
+def theta_upwind_energy_rate(theta, rho, omega, height_coord, config):
+    """Internal energy the upwind part of ``"upwind3"`` moves [W/m2 per column].
+
+    Positive = it would add energy.  ``_theta_vertical_update`` returns this
+    amount as heat of the other sign, so this is the size of that source, not a
+    loss.  ``theta``, ``rho`` at levels (top first), ``omega`` the upward
+    velocity through the interfaces.
+    """
+    rho_w = jnp.pad(0.5 * (rho[..., :-1] + rho[..., 1:]) * omega[..., 1:-1],
+                    (*((0, 0),) * (rho.ndim - 1), (1, 1)))
+    upwind = (_theta_interface_flux(
+        theta, rho_w, config.theta_coef_3rd_order, height_coord, config)
+        - _theta_interface_flux(theta, rho_w, 0.0, height_coord, config))
+    return _upwind_face_energy(upwind, _exner(rho * theta)).sum(-1)
+
+
+def _theta_vertical_update(theta_total, theta_p, omega, rho_w, rho_new, dt_s,
+                           height_coord, J, config):
+    """``theta'`` after one sound substep of vertical transport by ``omega``.
+
+    ``"centred"``: ``-omega dtheta/dz`` over two levels, zero in the top and
+    bottom levels.  It cannot see a saw-tooth from level to level, so nothing
+    removes one (#3459).
+
+    ``"upwind3"`` (default): the flux form on the mass flux ``rho_w`` [kg/m^2/s, upward]
+    that moves the density, with MPAS-A's upwind-biased 3rd-order interface
+    values (``mpas_vertical_flux_ho``; unlimited, ``|omega|`` smoothed over
+    ``theta_upwind_width_flux``, whose 0 gives the kinked ``|F|``), then the
+    internal energy the upwind part moved is given back as heat in the same
+    column (``_theta_upwind_heating``; either sign, not clipped; it closes to
+    second order in ``dt_s``).  ``J rho theta`` then changes by interface
+    fluxes, none through the lid or the ground, plus that NAMED HEAT SOURCE,
+    IN EACH SUBSTEP.  Dry energy: water loading is not in ``pi`` here.  ``rho_new`` is the density after the
+    vertical flux.  The step's total is not closed by this: the horizontal
+    term stays the advective one of the slow tendency, and the ssp_rk3 stage
+    blends average rho and theta separately.  The interface values are those
+    of a uniform grid (as MPAS-A applies them), so the model refuses
+    stretched levels.
+    """
+    if config.theta_vertical_transport == "centred":
+        nlev = theta_total.shape[-1]
+        if nlev > 2:
+            dz_half = height_coord.dz_half
+            inner_grad = (theta_total[..., :-2] - theta_total[..., 2:]) / (
+                dz_half[:-1] + dz_half[1:])
+            dtheta_dz = jnp.pad(
+                inner_grad, (*((0, 0),) * (theta_total.ndim - 1), (1, 1)))
+        else:
+            dtheta_dz = jnp.zeros_like(theta_total)
+        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
+        return theta_p - dt_s * w_full / J[..., None] * dtheta_dz
+    g = _theta_interface_flux(
+        theta_total, rho_w, config.theta_coef_3rd_order, height_coord, config)
+    upwind = g - _theta_interface_flux(
+        theta_total, rho_w, 0.0, height_coord, config)
+    heating = _theta_upwind_heating(
+        upwind, _exner(rho_new * theta_total), rho_new, J, height_coord.dz)
+    # d(J rho theta) - theta d(J rho), per unit time and height, with a minus sign
+    excess = ((g[..., 1:] - g[..., :-1])
+              + theta_total * (rho_w[..., 1:] - rho_w[..., :-1])) / height_coord.dz
+    return theta_p - dt_s * excess / (J[..., None] * rho_new) + dt_s * heating
+
+
 def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
@@ -826,19 +938,9 @@ def _acoustic_substeps_grid(
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
-        nlev_local = theta_total.shape[-1]
-        if nlev_local > 2:
-            dz_half_val = height_coord.dz_half
-            dz_centered = dz_half_val[:-1] + dz_half_val[1:]
-            inner_grad = (
-                theta_total[..., :-2] - theta_total[..., 2:]
-            ) / dz_centered
-            theta_pad_axes = ((0, 0),) * (theta_total.ndim - 1)
-            dtheta_dz = jnp.pad(inner_grad, (*theta_pad_axes, (1, 1)))
-        else:
-            dtheta_dz = jnp.zeros_like(theta_total)
-        theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
+        theta_p_new = _theta_vertical_update(
+            theta_total, theta_p_c, omega, rho_w, rho_0 + rho_p_new,
+            dt_s, height_coord, J, config)
 
         if return_mass_flux:
             # Positive upward, indexed top to bottom: density uses
@@ -869,8 +971,9 @@ def _acoustic_substeps_grid_semi_implicit(
     bands come from the shared :func:`precompute_si_tridiag_bands`
     (stretched-grid metric, both couplings on the boundary diagonal).  The
     substep body is not delegated to ``semi_implicit_acoustic_column_kernel``
-    because this model's θ' update zeroes ``∂θ/∂z`` on the top and bottom
-    levels where the shared kernel uses one-sided differences.
+    because this model's θ' update is its own (:func:`_theta_vertical_update`).
+    Only w is solved implicitly: the θ' transport, reference stratification
+    included, is explicit with the new w.
     """
     g = config.g
     c_p = constants.c_pd
@@ -938,15 +1041,9 @@ def _acoustic_substeps_grid_semi_implicit(
         rho_p_new = rho_p_c - dt_s * vert_div
 
         # --- Backward: update theta' ---
-        w_full = 0.5 * (omega[..., :-1] + omega[..., 1:])
-        if nlev > 2:
-            dz_centered = dz_half[:-1] + dz_half[1:]
-            inner_grad = (theta_total[..., :-2] - theta_total[..., 2:]) / dz_centered
-            theta_pad_axes = ((0, 0),) * (theta_total.ndim - 1)
-            dtheta_dz = jnp.pad(inner_grad, (*theta_pad_axes, (1, 1)))
-        else:
-            dtheta_dz = jnp.zeros_like(theta_total)
-        theta_p_new = theta_p_c - dt_s * w_full / J[..., None] * dtheta_dz
+        theta_p_new = _theta_vertical_update(
+            theta_total, theta_p_c, omega, rho_w, rho_0 + rho_p_new,
+            dt_s, height_coord, J, config)
 
         if return_mass_flux:
             # Positive upward, indexed top to bottom: density uses
@@ -1408,6 +1505,14 @@ def _pin_stage_terrain(slow_tendency_fn, phis_hat):
     return pinned
 
 
+def _uniform(dz) -> bool:
+    """Equal thicknesses up to the rounding of the interface heights (a
+    difference of two heights near the lid keeps their absolute error)."""
+    dz = np.asarray(dz, dtype=np.float64)
+    # float32's rounding, whatever dz is stored as: a coarser type gets no more
+    return np.ptp(dz) <= max(1e-5 * dz.max(), 4.0 * np.finfo(np.float32).eps * dz.sum())
+
+
 class SpectralCompressibleEulerModel:
     """Spectral non-hydrostatic compressible Euler model.
 
@@ -1436,6 +1541,27 @@ class SpectralCompressibleEulerModel:
         self.height_coord = height_coord
         self.terrain_metric = terrain_metric
         self.config = config or SpectralNHConfig()
+        if self.config.theta_vertical_transport not in ("centred", "upwind3"):
+            raise ValueError(
+                "spectral NH: unknown theta_vertical_transport "
+                f"{self.config.theta_vertical_transport!r}; expected "
+                "'centred' or 'upwind3'.")
+        if not 0.0 <= self.config.theta_coef_3rd_order <= 1.0:
+            raise ValueError(
+                "spectral NH: theta_coef_3rd_order must be in [0, 1] (a negative "
+                "one amplifies a saw-tooth).")
+        if not self.config.theta_upwind_width_flux >= 0.0:
+            raise ValueError("spectral NH: theta_upwind_width_flux must be >= 0.")
+        dz = height_coord.dz
+        # numpy, not jnp: captured concrete levels stay concrete under an outer
+        # jit; levels passed in as traced arguments cannot be checked: refused
+        if (self.config.theta_vertical_transport == "upwind3"
+                and (isinstance(dz, jax.core.Tracer) or not _uniform(dz))):
+            raise ValueError(
+                "spectral NH: theta_vertical_transport='upwind3' needs uniform "
+                "levels known at construction (its interface values would "
+                "distort a straight profile); other levels need "
+                "theta_vertical_transport='centred'.")
         if (self._is_ws_rk3()
                 and not self.config.substep_horizontal_acoustic):
             raise ValueError(

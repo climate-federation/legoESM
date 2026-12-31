@@ -19,7 +19,8 @@ from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm import spectral_nh as nh
 from legoesm.atmosphere.dynamics.shared.sound_filter import reference_sound_speed
 from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
-from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import probe
+from tests.atmosphere.nonhydrostatic.unit.test_spectral_nh_full_split_2823 import (
+    fp64_policy, probe)  # noqa: F401
 
 ALPHA = 0.1
 
@@ -100,30 +101,44 @@ def test_the_filter_pushes_the_wind_like_a_pressure():
     assert float(jnp.abs(dw[..., (0, -1)]).max()) == 0.0
 
 
-def _shortest_vertical_wave(damping, courant, n=40):
-    """w changing sign from level to level: log of the wave's size after each of
-    ``n`` substeps of ``courant * dz / c_s``."""
+def _vertical_wave_experiment(damping, *, transport=None, amplitude=1e-3):
+    """The sound test's flow and its norm, shared by the stability probe."""
     core, cfg = _rest(sound_damping=damping)
+    if transport is not None:
+        cfg = cfg._replace(theta_vertical_transport=transport)
     hc = core.hc
     dz, c = float(hc.dz[0]), float(reference_sound_speed(hc).mean())
     nlev = hc.n_levels
     k = np.arange(1, nlev)
     rho_h = 0.5 * np.asarray(hc.rho_ref[1:] + hc.rho_ref[:-1])
-    w0 = 1e-3 * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
+    w0 = amplitude * (-1.0) ** k * np.sin(np.pi * k / nlev) / np.sqrt(rho_h)
     shape = (core.grid.n_lat, core.grid.n_lon)
     w = jnp.pad(jnp.broadcast_to(w0, (*shape, nlev - 1)), ((0, 0), (0, 0), (1, 1)))
     zero = jnp.zeros((*shape, nlev))
     fields = (jnp.zeros((core.grid.n_sh, nlev), complex), w, zero, zero)
-    step = jax.jit(lambda f: _substep(core, cfg, f, courant * dz / c))
+
+    def log_size(f):
+        _, wn, theta, rho = f
+        p = constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
+            rho, theta, hc) / c
+        return jnp.log(jnp.sqrt(
+            (hc.rho_ref * p ** 2).sum(-1)
+            + (rho_h * wn[..., 1:-1] ** 2).sum(-1)).mean())
+
+    return core, cfg, dz / c, fields, log_size
+
+
+def _shortest_vertical_wave(damping, courant, n=40, *, transport=None):
+    """Log wave size after each of n sound substeps (sample 0 is after step 1)."""
+    core, cfg, crossing, fields, log_size = _vertical_wave_experiment(
+        damping, transport=transport)
+    step = jax.jit(lambda f: _substep(core, cfg, f, courant * crossing))
     size = []
     for _ in range(n):
         _, div, w, theta, flux = step(fields)
-        rho = fields[3] + (flux[2][..., 1:] - flux[2][..., :-1]) / hc.dz
+        rho = fields[3] + (flux[2][..., 1:] - flux[2][..., :-1]) / core.hc.dz
         fields = (div, w, theta, rho)
-        p = constants.c_pd * hc.theta_ref * nh.compute_exner_perturbation(
-            rho, theta, hc) / c
-        size.append(float(np.log(np.sqrt(
-            (hc.rho_ref * p ** 2).sum(-1) + (rho_h * w[..., 1:-1] ** 2).sum(-1)).mean())))
+        size.append(float(log_size(fields)))
     return np.array(size)
 
 
@@ -134,12 +149,16 @@ def test_vertical_sound_decays_at_the_predicted_rate(damping):
     assert abs(rate - 0.5 * np.log(1.0 - 4.0 * damping * 0.4)) < 0.01, rate
 
 
-def test_step_refuses_the_substep_that_amplifies_sound():
-    core, cfg = _rest(sound_damping=ALPHA)
+def test_centred_theta_step_refuses_the_substep_that_amplifies_sound():
+    """The former form stays finite at sample 20 of this deliberately unstable
+    experiment; upwind3 with heat has already left the physical domain then.
+    The default is checked before that nonlinear failure in the next test.
+    """
+    core, cfg = _rest(sound_damping=ALPHA, theta_vertical_transport="centred")
     limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
-    a = _shortest_vertical_wave(ALPHA, 0.95 * limit)
+    a = _shortest_vertical_wave(ALPHA, 0.95 * limit, transport="centred")
     assert a[-1] < a[0]
-    a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20)
+    a = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=20, transport="centred")
     assert a[-1] - a[0] > 5.0
     model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
     crossing = float((core.hc.dz / reference_sound_speed(core.hc)).min())
@@ -156,6 +175,34 @@ def test_step_refuses_the_substep_that_amplifies_sound():
     assert np.isfinite(si._sound_substep_max)
     # the check holds no traced work: step() runs inside an outer jit
     jax.jit(lambda x: model.step(x, 0.5 * dt_max))(core.state0)
+
+
+def test_upwind3_step_refuses_sound_growth_before_nonlinear_failure():
+    """The default amplifies the unsafe wave by >exp(5) while still finite.
+
+    At step 18 the heat return evaluates an unphysical state in this private,
+    unchecked loop. Public step() refuses its step size before advancing.
+    Measured 2000-step boundary: 5.5615--5.5621 s; guard: 5.1839 s.
+    """
+    core, cfg, _, fields, _ = _vertical_wave_experiment(ALPHA)
+    assert cfg.theta_vertical_transport == "upwind3"
+    limit = np.sqrt(1.0 + ALPHA ** 2) - ALPHA
+    safe = _shortest_vertical_wave(ALPHA, 0.95 * limit)
+    assert np.isfinite(safe).all() and safe[-1] < safe[0]
+    unsafe = _shortest_vertical_wave(ALPHA, 1.05 * limit, n=12)
+    assert np.isfinite(unsafe).all()
+    assert unsafe[-1] - unsafe[0] > 5.0
+    model = nh.SpectralCompressibleEulerModel(core.grid, core.hc, core.tm, cfg)
+    wave = core.state0._replace(w_hat=core.state0.w_hat.replace(
+        data=sh_analysis_3d(core.grid, fields[1])))
+    dt_max = cfg.n_acoustic_substeps * model._sound_substep_max
+    out = model.step(wave, 0.99 * dt_max)
+    assert all(bool(jnp.isfinite(x).all()) for x in jax.tree.leaves(out))
+    assert float(jnp.abs(out.w_hat.data).max()) > 0.0
+    np.testing.assert_allclose(model.compute_dry_mass(out),
+                               model.compute_dry_mass(wave), rtol=1e-14)
+    with pytest.raises(ValueError, match="sound substep"):
+        model.step(wave, 1.01 * dt_max)
 
 
 def _stiff_column_radius(x2, d):
