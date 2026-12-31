@@ -136,3 +136,52 @@ def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil, scheme,
 def test_frazil_requires_the_slab_tile(tmp_path):
     with pytest.raises(SystemExit, match="requires --jra55-sea-ice"):
         _setup(tmp_path, frazil=True, sea_ice=False)
+
+
+def test_ice_from_the_water_books_water_salt_and_latent_heat_once(tmp_path):
+    """Frazil against the same step without it, on the layers as they are afterwards.
+
+    The column has one temperature and nearly one salinity: that the ice takes those of
+    the column mean, not of the frozen layer, is #3505 and does not show here."""
+    from legoesm import constants
+    from legoesm.ocean.vertical import compute_layer_thickness
+
+    def run(frazil):
+        model, state, js = _setup(tmp_path / str(frazil), frazil=frazil)
+        model = type(model)(model.grid, model.z_coord,
+                            model.config._replace(fix_volume=False))
+        if frazil:
+            js["frazil_config"] = js["frazil_config"]._replace(supercooling_switch_width_K=0.0)
+        # one temperature in the column: no heat moves with the thickness
+        tf_C = _freezing_C(np.asarray(state.S.data)[3, 5, :1], _p_dbar(state, js)[:1], "unesco")
+        T = np.asarray(state.T.data).copy()
+        T[3, 5, :] = tf_C - 0.05
+        state = state._replace(T=state.T.replace(data=jnp.asarray(T)))
+        atm, runoff = run_omip._preload_jra55_forcing_block(0, 1, 300.0, js)
+        ice0 = js["ice_state_init"]
+        s, ice = run_omip._build_jra55_block_fn(model, js, 300.0)(
+            state, atm, runoff, jnp.int32(0), ice0)
+        h = np.asarray(compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord),
+                       dtype=np.float64)[3, 5]
+        m = [float((np.asarray(i.h_ice.data) * np.asarray(i.concentration.data))[3, 5])
+             * js["ice_config"].rho_ice for i in (ice0, ice)]
+        rho = model.config.rho_0
+        return (m[1] - m[0], rho * h.sum(), rho * 1e-3 * (h * np.asarray(s.S.data)[3, 5]).sum(),
+                rho * constants.c_sw * (h * np.asarray(s.T.data)[3, 5]).sum(),
+                float(np.asarray(s.S.data)[3, 5].mean()))
+
+    ice, water, salt, heat, S = run(True)
+    none, water0, salt0, heat0, _ = run(False)
+    assert none == 0.0 < ice
+    assert water - water0 == pytest.approx(-ice, rel=1e-6)
+    assert abs(salt - salt0) < 1e-2 * (1e-3 * S * ice)
+    assert heat - heat0 == pytest.approx(constants.L_f * ice, rel=5e-3)
+
+
+@pytest.mark.parametrize("closure", ["none", "real_freshwater"])
+def test_frazil_needs_a_volume_that_takes_its_water(tmp_path, closure):
+    model, _, js = _setup(tmp_path, frazil=True)
+    model = type(model)(model.grid, model.z_coord, model.config._replace(
+        freshwater_closure=closure, fix_volume=False))
+    with pytest.raises(ValueError, match="out of the sea level"):
+        run_omip._build_jra55_block_fn(model, js, 300.0)

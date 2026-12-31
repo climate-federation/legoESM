@@ -3024,9 +3024,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
     # level into ice mass handed to the slab tile.  Off (default) ⇒ the block
     # scan is byte-identical.  The ice tile is the recipient, so the slab must
     # be on; the slab exchanges fresh water, so the frazil ice is fresh (see
-    # below); the lane's freshwater closure must be the virtual salt
-    # flux (the module's salt rejection IS that closure; the liquid thickness
-    # is then not a prognostic to update).
+    # below); the sea level must carry the water (checked where the step is built).
     state["enable_frazil"] = False
     if getattr(args, "frazil", False):
         from legoesm.ocean.physics.frazil import FrazilConfig
@@ -3851,6 +3849,7 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
     if enable_frazil and not enable_sea_ice:
         raise ValueError("frazil needs the slab sea-ice tile as its recipient")
     if enable_frazil:
+        from legoesm.ocean.freshwater import volume_is_fixed
         from legoesm.ocean.physics.frazil import apply_frazil
         from legoesm.coupler.ocean_forcing import add_frazil_ice
         from legoesm.ocean.vertical import compute_layer_thickness
@@ -3859,9 +3858,12 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
         # partial-cell coordinate from the driver's reference one).
         frazil_zc = getattr(model, "z_coord", None) or jra55_state["frazil_z_coord"]
         frazil_rho0 = float(getattr(model.config, "rho_0", _const.rho_ocean))
-        if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
-            raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
-                             f"(got {model.config.freshwater_closure!r}).")
+        if (model.config.freshwater_closure != "virtual_salt_flux"
+                or volume_is_fixed(model.config, frazil_zc)):
+            raise ValueError("--frazil takes the water of its ice out of the sea level: it requires "
+                             "freshwater_closure='virtual_salt_flux' (got "
+                             f"{model.config.freshwater_closure!r}) and a sea surface that the "
+                             "layers follow.")
 
         def _frazil(new_state, new_ice):
             T, S = new_state.T.data, new_state.S.data
@@ -3873,19 +3875,18 @@ def _build_jra55_block_fn(model, jra55_state, dt, spmd_step=None):
             res = apply_frazil(T, S, h.astype(T.dtype), active,
                                p_pa.astype(T.dtype), frazil_cfg)
             ice_mass = res.ice_mass_per_area_kg_m2
-            # The frozen liquid leaves the column the way the lane's freshwater
-            # fluxes do (freshwater_eta_tendency moves eta under the virtual-
-            # salt closure too): the z-star Jacobian carries the thickness
-            # loss the contract asks for, and the module's salinity update is
-            # the closure's virtual salt.  Same convention as the slab tile's
+            # The frozen liquid leaves the column through the sea level, outside
+            # the model's step: the layers shrink with it, and the module's new
+            # salinity keeps their salt.  The freshwater closure has no part in
+            # this, so the water counts once.  Same convention as the slab tile's
             # own lead freezing (ice_fw < 0), so a later melt returns exactly
             # this water.
             # ponytail: the z-star rescale spreads the thickness loss over the
             # whole column while the closure removed it from the frozen level,
-            # a per-layer inventory error of order x*dz_k/H (mm of water over
-            # a km column) -- the same approximation every surface freshwater
-            # flux makes on this coordinate; exact per-layer thickness needs
-            # the real_freshwater closure with a prognostic thickness.
+            # an error of ice_mass times the difference in S (and cp*T) between
+            # the frozen level and the column mean, zero in a mixed column;
+            # exact: the transport between the layers that the model's own
+            # surface water has (real_freshwater_dilution_tendencies), #3505.
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
                                            S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),
@@ -4201,6 +4202,7 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
     if enable_frazil and not enable_sea_ice:
         raise ValueError("frazil needs the slab sea-ice tile as its recipient")
     if enable_frazil:
+        from legoesm.ocean.freshwater import volume_is_fixed
         from legoesm.ocean.physics.frazil import apply_frazil
         from legoesm.coupler.ocean_forcing import add_frazil_ice
         from legoesm.ocean.vertical import compute_layer_thickness
@@ -4209,9 +4211,12 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
         # partial-cell coordinate from the driver's reference one).
         frazil_zc = getattr(model, "z_coord", None) or jra55_state["frazil_z_coord"]
         frazil_rho0 = float(getattr(model.config, "rho_0", _const.rho_ocean))
-        if getattr(model.config, "freshwater_closure", "virtual_salt_flux") != "virtual_salt_flux":
-            raise ValueError("--frazil requires freshwater_closure='virtual_salt_flux' "
-                             f"(got {model.config.freshwater_closure!r}).")
+        if (model.config.freshwater_closure != "virtual_salt_flux"
+                or volume_is_fixed(model.config, frazil_zc)):
+            raise ValueError("--frazil takes the water of its ice out of the sea level: it requires "
+                             "freshwater_closure='virtual_salt_flux' (got "
+                             f"{model.config.freshwater_closure!r}) and a sea surface that the "
+                             "layers follow.")
 
         def _frazil(new_state, new_ice):
             T, S = new_state.T.data, new_state.S.data
@@ -4223,19 +4228,18 @@ def _build_jra55_block_fn_interp(model, jra55_state, dt, spmd_step=None):
             res = apply_frazil(T, S, h.astype(T.dtype), active,
                                p_pa.astype(T.dtype), frazil_cfg)
             ice_mass = res.ice_mass_per_area_kg_m2
-            # The frozen liquid leaves the column the way the lane's freshwater
-            # fluxes do (freshwater_eta_tendency moves eta under the virtual-
-            # salt closure too): the z-star Jacobian carries the thickness
-            # loss the contract asks for, and the module's salinity update is
-            # the closure's virtual salt.  Same convention as the slab tile's
+            # The frozen liquid leaves the column through the sea level, outside
+            # the model's step: the layers shrink with it, and the module's new
+            # salinity keeps their salt.  The freshwater closure has no part in
+            # this, so the water counts once.  Same convention as the slab tile's
             # own lead freezing (ice_fw < 0), so a later melt returns exactly
             # this water.
             # ponytail: the z-star rescale spreads the thickness loss over the
             # whole column while the closure removed it from the frozen level,
-            # a per-layer inventory error of order x*dz_k/H (mm of water over
-            # a km column) -- the same approximation every surface freshwater
-            # flux makes on this coordinate; exact per-layer thickness needs
-            # the real_freshwater closure with a prognostic thickness.
+            # an error of ice_mass times the difference in S (and cp*T) between
+            # the frozen level and the column mean, zero in a mixed column;
+            # exact: the transport between the layers that the model's own
+            # surface water has (real_freshwater_dilution_tendencies), #3505.
             eta = new_state.eta.data - (ice_mass / frazil_rho0).astype(new_state.eta.data.dtype)
             new_state = new_state._replace(T=new_state.T.replace(data=res.T_C.astype(T.dtype)),
                                            S=new_state.S.replace(data=res.S_psu.astype(S.dtype)),
