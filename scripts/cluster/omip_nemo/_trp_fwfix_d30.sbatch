@@ -40,7 +40,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid tripole \
   --adaptive-implicit-vertadv --momentum-rk3 --geothermal --runoff \
   --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
   --freshwater-closure real_freshwater --sss-restore-channel water_flux --sss-restore-normalization live_s \
-  --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --ice-lead-freeze-source nemo_qlead \
   --years $([ "$LEG" = 1 ] && echo 0.0411 || echo 0.0822) --snapshot-every-days 15 --diag-every-days 5 \
   --restart-save $OUT/restart_leg$LEG.npz $([ "$LEG" = 2 ] && echo "--restart-from $OUT/restart_leg1.npz") \

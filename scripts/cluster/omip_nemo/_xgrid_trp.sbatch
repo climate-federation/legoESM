@@ -68,7 +68,7 @@ IC="--woa-init --woa-t $R/data/woce_gouretski/woce_t_woa57_annual.nc \
 --ice-init /burg-archive/glab/users/pg2328/nemo_orca1/nemo_5.0.1/cfgs/ORCA1/INPUTS/Ice_initialization.nc"
 COMMON="--dt 150 --nemo-vertical --partial-cell --adaptive-implicit-vertadv \
 --momentum-rk3 --geothermal --runoff --sss-restore --sss-restore-tau-days 45.5 \
---sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice \
+--sss-restore-bound-mmday 4 --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant \
 --prognostic-ice-dynamics free_drift --years 0.0821355 --snapshot-every-days 30 \
 --diag-every-days 5 --tracer-advection superbee --runoff-depth-nemo-ini \
 --river-mouth-restoring-gate --bottom-drag-scheme nemo_quadratic\

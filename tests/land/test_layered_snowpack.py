@@ -18,7 +18,7 @@ from jax.test_util import check_grads
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
 from legoesm.land.boundary_data.gap_fill import bare_canopy_params
-from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config
+from legoesm.land.clm_surface_map import clm5_soil_hydraulics_config, with_clm5_bedrock
 from legoesm.land.multilayer_land import (
     MultiLayerLandConfig, init_multilayer_land_state, seed_snow_layers,
     step_multilayer_land_with_diagnostics)
@@ -29,7 +29,7 @@ from legoesm.land.snow_column import (
     snow_add_base_ice, snow_add_mass,
     snow_phase_and_percolate, snow_remap_compact, snow_thermal_props,
     total_water)
-from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+from legoesm.land.soil_grid import CLM5_GRID, SoilGridConfig, make_soil_grid
 from legoesm.land.soil_hydraulics import SoilHydraulicsConfig
 from legoesm.land.soil_thermal import (
     SoilThermalConfig, _soil_heat_system, add_moved_water_heat, compute_apparent_heat_capacity,
@@ -1547,6 +1547,92 @@ def test_a_store_that_freezes_away_under_a_dry_wind_closes():
     for s1, r, o in out:
         _assert_store_step_closes(cfg, s, s1, r, o, f)
         s = s1
+
+
+def test_soil_column_on_bedrock_drains_sideways_and_closes():
+    """CLM5's 25 layers on rock at 1, 3 and 50 m, full below 2 m, warm rain and then frost: water and
+    energy close every step with the water that leaves sideways, the rock takes none, and the steep
+    columns drain what their water table asks for (0.001 mm/s x slope x saturated metres)."""
+    cfg, _, lp = _water_on_the_ground()
+    cfg = with_clm5_bedrock(_clm5_soil(cfg._replace(soil_grid=CLM5_GRID), 3), dict(bedrock_depth=np.array([1.0, 3.0, 50.0])))
+    rock, z = cfg.thermal.bedrock, make_soil_grid(cfg.soil_grid).z_node
+    pores = jnp.broadcast_to(cfg.hydraulics.theta_sat, rock.shape)
+    s = init_multilayer_land_state(3, cfg, T_init=283.0, theta_init=jnp.where(z > 2.0, 1.0, 0.7) * pores)
+    s = seed_snow_layers(s, cfg)
+    assert (s.theta_soil[rock] < 1e-5).all()
+    lp = lp._replace(topographic_slope_deg=jnp.array([0.2, 5.0, 10.0]))
+    first = None
+    for f, k in ((_forcing(3, T_air=284.0, rain=3e-4, sw=100.0, lw=330.0, q=0.007), 8),
+                 (_forcing(3, T_air=262.0, sw=0.0, lw=200.0, q=0.001), 8)):
+        _, out = _run(cfg, s, f, k, 1800.0, lp=lp)
+        for s1, r, o in out:
+            _assert_store_step_closes(cfg, s, s1, r, o, f)
+            np.testing.assert_allclose(s1.theta_soil[rock], s.theta_soil[rock], rtol=1e-9)
+            first, s = s1.runoff_subsurface if first is None else first, s1
+    # table at 1.95 m, between the middles of the last layer 70 % full and the first full one
+    np.testing.assert_allclose(first[1:], 1e-3 * np.tan(np.radians([5.0, 10.0])) * (np.array([3.26, 8.60]) - 1.95), rtol=0.01)
+
+
+def _wet_soil_that_freezes():
+    """Nearly full soils just above freezing under four frosty days, no rain: ice needs 9 % more room
+    and pushes liquid up onto the ground, where it freezes."""
+    cfg, _, lp = _water_on_the_ground()
+    cfg = _clm5_soil(cfg, 3)
+    s = init_multilayer_land_state(3, cfg, T_init=274.0, theta_init=0.98 * jnp.broadcast_to(
+        cfg.hydraulics.theta_sat, (3, cfg.soil_grid.n_layers)))
+    return (cfg, seed_snow_layers(s, cfg), _forcing(3, T_air=258.0, sw=0.0, lw=190.0, q=0.0008),
+            lp._replace(saturated_area=jnp.zeros(3), topographic_slope_deg=jnp.full(3, 0.2)))
+
+
+def test_a_wet_soil_that_freezes_lifts_water_and_closes():
+    """Water and energy close in every step.  The water on the ground is no more than the expansion
+    of the ice, grows with a shorter step (the drainage between two lifts is split from the freezing,
+    as in CLM5) by less than a factor of two, and hardly depends on the smooth band.  Measured
+    [kg/m2], of 123 that freeze: 1.58 at 1800 s, 2.30 at 900 s, 1.60 with hard switches."""
+    cfg, s0, f, lp = _wet_soil_that_freezes()
+
+    def lifted(cfg, dt, days=4):
+        s = s0
+        _, out = _run(cfg, s, f, int(days * 86400 / dt), dt, lp=lp)
+        for s1, r, o in out:
+            _assert_store_step_closes(cfg, s, s1, r, o, f, dt)
+            s = s1
+        on_ground = lambda s: s.snow_depth + RHO_W * s.surface_water  # noqa: E731
+        ice = lambda s: RHO_W * jnp.sum((s.theta_soil - liquid_water_content(  # noqa: E731
+            s.T_soil, s.theta_soil, cfg.thermal)[0]) * make_soil_grid(cfg.soil_grid).dz, 1)
+        return np.asarray(on_ground(s) - on_ground(s0)), np.asarray(ice(s) - ice(s0))
+    (up, ice), (half, _) = lifted(cfg, 1800.0), lifted(cfg, 900.0)
+    hard, _ = lifted(cfg._replace(richards=cfg.richards._replace(ice_smoothing=1e-6)), 1800.0)
+    room = (constants.rho_water / constants.rho_ice - 1.0) * ice
+    assert (up > 0.0).all() and (up <= room).all() and (half <= room).all(), (up, half, room)
+    assert (half >= up).all() and (half < 2.0 * up).all(), (up, half)
+    np.testing.assert_allclose(up, hard, rtol=0.1)
+
+
+def test_gradient_of_the_water_a_freezing_soil_lifts():
+    """d(water and snow on the ground after two steps)/d(soil temperature [K], soil water [share])
+    from the step of the first two days that lifts most: a wetter soil lifts more, and both slopes
+    equal central differences."""
+    from legoesm.land.soil_hydraulics import psi_from_theta
+    cfg, s, f, lp = _wet_soil_that_freezes()
+    step = jax.jit(lambda s: step_multilayer_land_with_diagnostics(
+        s, f, cfg, 1.0, 1800.0, lat=jnp.full(3, 0.9), land_params=lp)[0])
+    on_ground = lambda s: jnp.sum(s.snow_depth + RHO_W * s.surface_water)  # noqa: E731
+    states = [s]
+    for _ in range(96):
+        states.append(step(states[-1]))
+    lifted = np.diff([float(on_ground(s)) for s in states])
+    s = states[int(lifted.argmax())]
+    assert lifted.max() > 0.01, lifted
+
+    def after(x):
+        theta = s.theta_soil * (1.0 + x[1])
+        new = s._replace(T_soil=s.T_soil + x[0], theta_soil=theta, psi_soil=psi_from_theta(theta, cfg.hydraulics))
+        return on_ground(step(step(new)))
+    g, h = np.asarray(jax.grad(after)(jnp.zeros(2))), 1e-5
+    fd = np.asarray([(after(h * e) - after(-h * e)) / (2 * h) for e in jnp.eye(2)])
+    assert np.isfinite(g).all() and abs(g[0]) > 1e-3 and g[1] > 0.1, (g, fd, lifted.argmax(), lifted.max())
+    np.testing.assert_allclose(g, fd, rtol=1e-3)
 
 
 def test_the_store_needs_its_inputs():

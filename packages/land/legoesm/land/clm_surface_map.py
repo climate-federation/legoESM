@@ -220,6 +220,7 @@ TUNED_GLACIER_CBOOST_MULTILAYER = 3.4524
 _GLACIER_PORE_WATER = 0.28      # [m3/m3] frozen water our glacier columns hold (0.25 to 0.30)
 _GLACIER_COLD_K = 240.0         # [K] all pore water but the residual film is ice
 # --- organic matter in the soil (CLM5 SoilStateInitTimeConstMod.F90) ---
+_ROCK_PORES = 0.02              # [m3/m3] of bedrock, dry: small, above soil_hydraulics.ICE_FREE_PORES_MIN
 _ORGANIC_PEAT_KG_M3 = 130.0     # [kg/m3] density at which the soil is all peat (organic_max)
 # lower edges [m] of the ten surface-file levels of PCT_SAND, PCT_CLAY, ORGANIC (zisoifl)
 _SURFDATA_LEVEL_BOTTOM_M = (0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.8289, 1.3828, 2.2961, 3.4331)
@@ -431,6 +432,7 @@ def load_clm_surface(path, tgt_lat_deg, tgt_lon_deg, *, vg_air_entry_m) -> dict:
     # Sub-grid elevation std [m] (drives the elevation-band snow scheme); zero
     # (flat) when the surfdata predates STD_ELEV, e.g. a synthetic test map.
     std_elev = ds["STD_ELEV"].values if "STD_ELEV" in ds.variables else None
+    bedrock_depth = ds["zbedrock"].values if "zbedrock" in ds.variables else None      # [m]
 
     # regrid to target columns
     pct_nat_c = _nearest_regrid(slat, slon, pct_nat, tgt_lat_deg, tgt_lon_deg)  # (n_nat, ncol)
@@ -483,6 +485,8 @@ def load_clm_surface(path, tgt_lat_deg, tgt_lon_deg, *, vg_air_entry_m) -> dict:
                 # organic matter density per surface-file level [kg/m3], (ncol, level)
                 organic=(None if organic is None else jnp.asarray(
                     _nearest_regrid(slat, slon, organic, tgt_lat_deg, tgt_lon_deg)).T),
+                bedrock_depth=(None if bedrock_depth is None else jnp.asarray(
+                    _nearest_regrid(slat, slon, bedrock_depth, tgt_lat_deg, tgt_lon_deg))),     # [m]
                 # per-cell CLM soil-colour bare-soil albedo (spatial 'bright desert' map)
                 soil_albedo=jnp.asarray(soil_alb_c),
                 # sub-grid elevation std [m] (elevation-band snow scheme)
@@ -692,6 +696,24 @@ def clm5_soil_hydraulics_config(surface_map: dict, z_mid, base):
         b_ch=mix(mineral.b_ch, jnp.minimum(peat(_PEAT_B_CH), _PEAT_B_CH[2])),
         psi_sat=mix(mineral.psi_sat, -jnp.minimum(peat(_PEAT_SUCTION_SAT_M), _PEAT_SUCTION_SAT_M[2])),
         K_sat=rest * k_rest + connected * k_peat)
+
+
+def with_clm5_bedrock(cfg, surface_map: dict):
+    """``cfg`` (MultiLayerLandConfig on CLM5's soil grid) with CLM5's rock below the soil, from ``zbedrock``
+    of the surface file: rock conducts and stores heat as granite and has next to no pores.  The water step
+    then has a water table and no drainage through the bottom (:mod:`~legoesm.land.water_table`)."""
+    from legoesm.land.soil_grid import make_soil_grid
+    from legoesm.land.soil_thermal import C_BEDROCK_J_M3_K
+    from legoesm.land.water_table import bedrock_layers
+    if surface_map.get("bedrock_depth") is None:
+        raise ValueError("the clm5 soil column needs zbedrock in the CLM surface file")
+    rock = bedrock_layers(surface_map["bedrock_depth"], make_soil_grid(cfg.soil_grid).z_interface)
+    tight = lambda h: None if h is None else h._replace(  # noqa: E731
+        theta_sat=jnp.where(rock, _ROCK_PORES, h.theta_sat), b_ch=jnp.where(rock, 1.0, h.b_ch))
+    thermal = cfg.thermal
+    return cfg._replace(hydraulics=tight(cfg.hydraulics), thermal=thermal._replace(
+        bedrock=rock, supercooled=tight(thermal.supercooled),
+        C_soil=jnp.where(rock, C_BEDROCK_J_M3_K / (1.0 - _ROCK_PORES), thermal.C_soil)))
 
 
 def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: float):

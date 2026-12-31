@@ -201,7 +201,7 @@ _RUN_METADATA_KEYS: frozenset[str] = frozenset({
     "_slot_kinds", "_ice_slot_kinds", "_excluded",
     "_dt_seconds", "_n_forcing_records", "_x64",
     "_state_class", "_ice_class", "_inventory", "_ice_inventory",
-    "_config_fingerprint", "_parent",
+    "_config_fingerprint", "_parent", "_freezing_scheme",
 })
 # Metadata that EVERY v2 archive must carry (the optional remainder is the
 # caller-supplied fingerprint triple + _sha).
@@ -948,7 +948,8 @@ def save_run_restart(path: str | Path, state, *,
                      config_fingerprint: str | None = None,
                      parent: str | None = None,
                      ice_state=None,
-                     sha: str | None = None) -> Path:
+                     sha: str | None = None,
+                     freezing_scheme: str | None = None) -> Path:
     """Write a RESUMABLE checkpoint: full ocean carry + sea ice + step counter.
 
     Parameters
@@ -988,6 +989,9 @@ def save_run_restart(path: str | Path, state, *,
         fresh run.
     sha : str, optional
         Source revision, recorded for provenance.
+    freezing_scheme : str, optional
+        Name of the freezing point the sea ice used, so that a resume under another
+        one is announced (:func:`freezing_scheme_note`).
     """
     out_path = Path(path)
     # Namespace guard (codex r5 LOW): the sea-ice slots are stored under an
@@ -1044,6 +1048,8 @@ def save_run_restart(path: str | Path, state, *,
     payload["_parent"] = np.asarray(str(parent) if parent else "")
     if sha is not None:
         payload["_sha"] = np.asarray(str(sha))
+    if freezing_scheme is not None:
+        payload["_freezing_scheme"] = np.asarray(str(freezing_scheme))
     # Drift gate: every metadata key this writer emits must be declared in
     # _RUN_METADATA_KEYS, or the reader would treat it as an orphan payload.
     _undeclared = sorted(k for k in payload
@@ -1285,6 +1291,7 @@ def _parse_run_metadata(f, in_path: Path) -> dict[str, Any]:
         "_ice_class": ("US", None, False),
         "_config_fingerprint": ("US", None, False),
         "_parent": ("US", None, False),
+        "_freezing_scheme": ("US", None, False),
     }
     out: dict[str, Any] = {}
     for key, (kinds, lo, integral) in _HDR.items():
@@ -1371,6 +1378,18 @@ def _expected_payload_keys(kinds: dict, prefix: str) -> set[str]:
         else:
             out.add(prefix + name)
     return out
+
+
+def freezing_scheme_note(saved: str | None, current: str) -> str | None:
+    """Words for the log when a run resumes under another freezing point than the one
+    its archive was made with, or when the archive names none (before #3483)."""
+    if saved == current:
+        return None
+    made = (f"was made with the freezing point {saved!r}" if saved is not None else
+            "names no freezing point: made without sea ice, or before #3483, when ice froze at "
+            "a fixed -1.8 C ('constant') unless --ice-freeze-scheme said otherwise")
+    return (f"WARNING: this archive {made}; this run uses {current!r}. If the two differ, "
+            "the freezing point changes here and the run is no continuation.")
 
 
 def _validate_run_header(meta: dict, in_path: Path, *,
@@ -1717,7 +1736,8 @@ def load_run_restart(path: str | Path, template_state, *,
                      dt_seconds: float | None = None,
                      n_forcing_records: int | None = None,
                      config_fingerprint: str | None = None,
-                     carries_rk3_after_ssh: bool = False) -> tuple:
+                     carries_rk3_after_ssh: bool = False,
+                     freezing_scheme: str | None = None) -> tuple:
     """Resume from a :func:`save_run_restart` archive.
 
     Returns ``(state, ice_state, meta)`` where ``ice_state`` is ``None`` when
@@ -1751,6 +1771,11 @@ def load_run_restart(path: str | Path, template_state, *,
     with np.load(in_path, allow_pickle=False) as f:
         meta = _parse_run_metadata(f, in_path)
         payload_keys = [k for k in f.files if not k.startswith("_")]
+        # Before the header is checked: a refused archive then still says why.
+        if freezing_scheme is not None:
+            note = freezing_scheme_note(meta.get("freezing_scheme"), freezing_scheme)
+            if note:
+                print(f"[restart] {note} ({in_path})", flush=True)
         _validate_run_header(
             meta, in_path, grid_type=grid_type, dt_seconds=dt_seconds,
             n_forcing_records=n_forcing_records,

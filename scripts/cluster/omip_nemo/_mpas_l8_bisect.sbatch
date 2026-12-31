@@ -43,7 +43,7 @@ BASE="--grid mpas --mpas-level 8 --mpas-lloyd 50 --nemo-vertical
 "
 NEMOIC="--nemo-monthly-init $NEMOIN/orca1_inputs/data_repository/initial_conditions/woce_temp_monthly_init_4p2.nc $NEMOIN/orca1_inputs/data_repository/initial_conditions/woce_salt_monthly_init_4p2.nc"
 WOA="--woa-init"
-ICE="--sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift --ice-lead-freeze-source nemo_qlead --ice-ocean-heat-coeff 70 --ice-init $NEMOIN/Ice_initialization.nc"
+ICE="--sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift --ice-lead-freeze-source nemo_qlead --ice-ocean-heat-coeff 70 --ice-init $NEMOIN/Ice_initialization.nc"
 TKE="--mpas-vmix tke --tke-surface-bc nemo_dirichlet --tke-mxl-choice 3 --tke-prognostic --tke-kappa-convention veros_sqrte"
 ISF="--isf --isf-forcing-file $NEMOIN/orca1_inputs/data_repository/input_fields/runoff-icb_DaiTrenberth_Depoorter.nc"
 IWM="--iwm --iwm-forcing-file $NEMOIN/orca1_inputs/data_repository/input_fields/zdfiwm_forcing_TRA.nc"
