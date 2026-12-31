@@ -123,16 +123,32 @@ def _is_violation(toks) -> bool:
     return False
 
 
-# Verified sigma fallbacks (shrink-only).  Each entry: file -> reason that
-# was checked in code when it was written.
+# Verified sigma fallbacks (shrink-only), by their text: line numbers went stale with
+# every edit above them.  Each entry: file -> reason that was checked in code when it
+# was written.
 ALLOWLIST = {
     # DiagnosticCollector._p_full / _dp keep a pure-sigma fallback for
     # vcoord=None; the only production construction (model_driver
     # ``self.diagnostics = DiagnosticCollector(... vcoord=self.sigma``)
     # always passes the coordinate, and
     # tests/unit/test_diagnostics_hybrid_pressure.py pins the fallback.
-    "packages/coupler/legoesm/driver/diagnostics.py": [850, 857],
+    "packages/coupler/legoesm/driver/diagnostics.py": [
+        "return jnp.asarray(p_s)[..., None] * jnp.asarray(self.sigma_full)",
+        "return jnp.asarray(p_s)[..., None] * jnp.asarray(self.dsigma)",
+    ],
 }
+
+
+def split_allowed(source, hits, allowed):
+    """``(hits the allowlist does not cover, entries without a hit)``; an entry covers ONE line."""
+    lines, left, rest = source.splitlines(), list(allowed), []
+    for h in hits:
+        text = lines[h - 1].strip()
+        if text in left:
+            left.remove(text)
+        else:
+            rest.append(h)
+    return rest, left
 
 
 def _scanned_files():
@@ -143,17 +159,26 @@ def _scanned_files():
 @pytest.mark.parametrize("path", list(_scanned_files()),
                          ids=lambda p: str(p.relative_to(REPO)))
 def test_no_sigma_pressure_reimpl(path):
-    hits = sigma_pressure_violations(path.read_text())
-    allowed = ALLOWLIST.get(str(path.relative_to(REPO)), [])
-    stale = [a for a in allowed if a not in hits]
+    source = path.read_text()
+    hits, stale = split_allowed(
+        source, sigma_pressure_violations(source), ALLOWLIST.get(str(path.relative_to(REPO)), []))
     assert not stale, f"ALLOWLIST entries no longer match a hit: {stale}"
-    hits = [h for h in hits if h not in allowed]
     assert not hits, (
         f"{path.relative_to(REPO)} lines {hits}: pressure built from p_s * "
         "sigma_full/sigma_half (or pressure_from_sigma).  Use "
         "sigma_coord.pressure_at_full(p_s) / pressure_at_half(p_s); on the "
         "hybrid (cam_l32) lane sigma_full is A_full+B_full and the product is "
         "the wrong pressure.")
+
+
+def test_allowed_line_covers_itself_only():
+    line = "return p_s * sigma_full"
+    twice = f"def f(p_s, sigma_full):\n    x = 1\n    {line}\n\ndef g(p_s, sigma_full):\n    {line}\n"
+    hits = sigma_pressure_violations(twice)
+    assert hits == [3, 6]
+    assert split_allowed(twice, hits, [line, line]) == ([], [])
+    assert split_allowed(twice, hits, [line]) == ([6], [])                # a copy is a new hit
+    assert split_allowed(twice, hits, [line, line, line]) == ([], [line])  # one that is gone is stale
 
 
 def test_ratchet_is_not_vacuous():
