@@ -444,6 +444,9 @@ def omip_sea_ice_surface_forcing(
         ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
     )
 
+    cover = new_ice.concentration.data
+    if cover.ndim > ocean_sst_K.ndim:
+        cover = jnp.sum(cover, axis=-1)        # the cell's cover, over the thickness categories
     # Post-step ice concentration sets the open-ocean fraction (the ONE
     # documented concentration time level for heat / SW / stress / evap).
     # ocean_mask defaults to None (all ocean) for flat-bottom callers;
@@ -454,7 +457,7 @@ def omip_sea_ice_surface_forcing(
         open_sf=open_ocean_sf,
         open_fw=open_ocean_fw,
         ice_resp=ice_resp,
-        ice_concentration=new_ice.concentration.data,
+        ice_concentration=cover,
         ocean_mask=ocean_mask,
         sw_partition="prescaled",
         ice_owns_snow_reservoir=uses_new_physics(ice_config),

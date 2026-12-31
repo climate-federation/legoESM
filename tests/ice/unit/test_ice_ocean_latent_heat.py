@@ -72,6 +72,12 @@ def _solid(state, cfg):
     return np.asarray(m.sum(-1) if m.ndim > len(SHAPE) else m)
 
 
+def _cover(state):
+    """Cover of the cell by ice of all categories."""
+    c = np.asarray(state.concentration.data)
+    return c.sum(-1) if c.ndim > len(SHAPE) else c
+
+
 def _step(state, cfg, sst):
     extra = dict(q_open_top=_full(Q_OPEN), ocean_dz_top_m=10.0) if cfg.lead_freeze_source == "nemo_qlead" else {}
     return step_sea_ice(state, _air(), _full(sst), _full(0.), _full(0.), cfg, 1.0, DT, **extra)
@@ -92,7 +98,7 @@ def test_water_that_freezes_in_a_lead_gives_its_heat_to_the_ocean(lane, cover):
                                -cfg.L_f * lead, rtol=1e-10)
 
 
-@pytest.mark.parametrize("lane", ["slab", "new physics"])
+@pytest.mark.parametrize("lane", ["slab", "dynamic, 5 categories", "new physics", "new physics, 5 categories"])
 def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
     """The forced-ocean driver: ``q_net * dt`` of the ocean plus ``-L_f`` times the new ice is
     the heat the air took over the open water, no more."""
@@ -103,10 +109,29 @@ def test_omip_ocean_and_ice_lose_what_the_open_water_gives_to_the_air(lane):
         ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean),
         open_ocean_sf=OceanSurfaceForcing(sw_down=z, q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
         open_ocean_fw=FreshwaterForcing(precip=z, evap=z, runoff=z, ice_fw=z), dt=DT)
-    ice, cover = _solid(new, cfg), np.asarray(new.concentration.data)
+    ice, cover = _solid(new, cfg), _cover(new)
     assert np.all(ice > 0.1)
     np.testing.assert_allclose(sf.q_net * DT - cfg.L_f * ice, (1.0 - cover) * Q_OPEN * DT, rtol=1e-9)
     np.testing.assert_allclose(fw.ice_fw * DT, -ice, rtol=1e-10)
+
+
+@pytest.mark.parametrize("lane", ["dynamic, 5 categories", "new physics, 5 categories"])
+def test_omip_open_water_is_what_all_categories_leave(lane):
+    """Ice in two categories: sunlight and evaporation of the open water count with one minus
+    the cover of both (#3521; the driver stopped with a shape error)."""
+    from legoesm.coupler.ocean_forcing import omip_sea_ice_surface_forcing
+    cfg, st = _case(lane, 0.3)
+    thick = lambda f, v: f.replace(data=f.data.at[..., 3].set(v))
+    st = st._replace(h_ice=thick(st.h_ice, 3.0), concentration=thick(st.concentration, 0.2))
+    z = _full(0.)
+    new, fw, sf = omip_sea_ice_surface_forcing(
+        ice_state=st, ice_config=cfg, atm=_air(), ocean_sst_K=_full(cfg.T_freeze_ocean + 1.0),
+        open_ocean_sf=OceanSurfaceForcing(sw_down=_full(100.), q_net=_full(Q_OPEN), tau_x=z, tau_y=z),
+        open_ocean_fw=FreshwaterForcing(precip=z, evap=_full(1e-5), runoff=z, ice_fw=z), dt=DT)
+    cover = _cover(new)
+    assert np.all((cover > 0.45) & (cover < 0.6)) and np.all(np.asarray(new.concentration.data).max(-1) < 0.4)
+    np.testing.assert_allclose(sf.sw_down, 100.0 * (1.0 - cover), rtol=1e-12)
+    np.testing.assert_allclose(fw.evap, 1e-5 * (1.0 - cover), rtol=1e-12)
 
 
 @pytest.mark.parametrize("h_old, h_new, paid", [(0.0, 0.01, 0.01), (2.0, 2.001, 0.0)])
