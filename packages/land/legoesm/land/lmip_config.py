@@ -71,6 +71,7 @@ An experiment is fully described by a YAML file with this schema::
       carbon_ic: <path to a global_carbon_ic.npz or "">   # "" -> cold pools
 
     land_frac_min: float                # surfdata land threshold (default 0.0 = any land)
+    land_lat_min: float                 # degrees north: land south of it is left out, as ocean (default -90 = none)
     land_mask_file: <optional CMIP6 sftlf path>
 
     output:
@@ -161,6 +162,7 @@ class LMIPConfig(NamedTuple):
     restart: dict
     output: dict
     land_frac_min: float
+    land_lat_min: float
     land_mask_file: str
     raw: dict                          # the un-merged dict, for provenance
 
@@ -593,6 +595,10 @@ def validate_config(data: dict) -> LMIPConfig:
                     "whole stomatal configuration, so the value would vanish "
                     "without a word. Drop one of the two.")
 
+    land_lat_min = float(data.get("land_lat_min", -90.0))
+    if not -90.0 <= land_lat_min < 90.0:
+        raise ValueError(f"land_lat_min must be a latitude from -90 to below 90 degrees north (got {land_lat_min})")
+
     return LMIPConfig(
         grid=grid,
         physics=physics,
@@ -602,6 +608,7 @@ def validate_config(data: dict) -> LMIPConfig:
         restart=restart,
         output=output,
         land_frac_min=float(data.get("land_frac_min", 0.0)),
+        land_lat_min=land_lat_min,
         land_mask_file=str(data.get("land_mask_file", "")),
         raw=data,
     )

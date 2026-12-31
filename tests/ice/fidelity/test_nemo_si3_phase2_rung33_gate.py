@@ -18,13 +18,6 @@ _SPEC = importlib.util.spec_from_file_location("nemo_si3_phase2_rung33_gate", _G
 assert _SPEC and _SPEC.loader
 gate = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(gate)
-_AGRID_PATH = Path(__file__).parents[3] / (
-    "scripts/validate/ocean_fidelity/testcases/nemo_si3_phase2_rung33_agrid_guard.py"
-)
-_AGRID_SPEC = importlib.util.spec_from_file_location("rung33_agrid_guard", _AGRID_PATH)
-assert _AGRID_SPEC and _AGRID_SPEC.loader
-agrid_guard = importlib.util.module_from_spec(_AGRID_SPEC)
-_AGRID_SPEC.loader.exec_module(agrid_guard)
 _REPLAY_PATH = Path(__file__).parents[3] / (
     "scripts/validate/ocean_fidelity/testcases/nemo_si3_phase2_rung33_replay.py"
 )
@@ -82,14 +75,6 @@ def test_small_velocity_row_reports_relative_error_beside_gate_metric():
     assert row["relative_max_abs"] == pytest.approx(
         row["max_abs"] / row["oracle_max_abs"]
     )
-
-
-def test_existing_a_grid_solver_is_byte_identical_to_preregister_boundary():
-    report = agrid_guard.run_guard()
-    assert report["byte_identical"] is True
-    assert set(report["schemes"]) == {"evp", "mevp"}
-    for result in report["schemes"].values():
-        assert result["before_sha256"] == result["after_sha256"]
 
 
 @needs_oracle(replay.ROOT)

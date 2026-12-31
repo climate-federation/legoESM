@@ -218,6 +218,7 @@ def args_from_config(cfg, cli_args) -> argparse.Namespace:
         forcing_cache_dir=cfg.forcing.get("cache_dir", ""),
         land_mask_file=cfg.land_mask_file,
         land_frac_min=cfg.land_frac_min,
+        land_lat_min=cfg.land_lat_min,
         # CLI overrides the config here for chaining ergonomics.
         restart_from=cli_args.restart_from or cfg.restart.get("from", ""),
         carbon_ic=cfg.restart.get("carbon_ic", ""),
@@ -335,7 +336,7 @@ _VAR_META = {
                         "units": "1"},
     "n_steps":        {"long_name": "number of model steps in this slot (a run may cover a year or month in part)",
                        "units": "1"},
-    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier)", "units": "1",
+    "land_fraction":  {"long_name": "surfdata land fraction (land + lake + glacier), 0 for land south of land_lat_min", "units": "1",
                        "standard_name": "land_area_fraction"},
     "revert_count":   {"long_name": "count of steps the NaN-revert guard fired for this cell",
                        "units": "1"},
@@ -1079,6 +1080,7 @@ def run(args) -> int:
     # so analysis can area-weight or threshold as it sees fit.  (Forcing is now
     # finite on every land column -- CRU-JRA regrids from land-only source -- so no
     # threshold is needed to dodge unforced coastal cells.)
+    land_fraction = np.where(np.rad2deg(np.asarray(lat_rad)) < args.land_lat_min, 0.0, land_fraction)
     land = land_fraction > args.land_frac_min
 
     if args.land_mode == "slab":
@@ -1113,6 +1115,9 @@ def run(args) -> int:
                 # column's label.
                 require_soil_dz=bool(getattr(
                     args, "calibrated_land_physics", False)))
+            _its_start = (restart_meta.get("metadata") or {}).get("lon_start", 0.0)
+            if _its_start != args.lon_start:                # as many columns, at other places
+                raise SystemExit(f"{args.restart_from}: of a grid that begins at {_its_start} degrees east, this run's at {args.lon_start}")
             # A restart round-trips only the prognostic fields, leaving the
             # optional structural ones (surface_water, snow/ice bands,
             # canopy_state) as None — but step_multilayer_land returns them as
@@ -1537,7 +1542,7 @@ def run(args) -> int:
             hour_of_day = int(round((doy_float - doy_int) * 24.0)) % 24
             restart_name = f"restart_{year_final:04d}_d{doy_int:03d}h{hour_of_day:02d}.npz"
             restart_meta = {
-                "grid_type": args.grid_type, "resolution": args.resolution,
+                "grid_type": args.grid_type, "resolution": args.resolution, "lon_start": args.lon_start,
                 "surface_scheme": args.surface_scheme, "bulk_scheme": args.bulk,
                 # Sourced from the CONSTRUCTED config (not args) so provenance
                 # reflects the physics actually run.

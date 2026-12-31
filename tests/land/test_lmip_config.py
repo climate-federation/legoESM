@@ -39,6 +39,14 @@ def test_the_first_longitude_lies_in_the_first_cell_of_a_latlon_grid():
             validate_config({**_minimal(), "grid": bad})
 
 
+def test_land_south_of_a_latitude_can_be_left_out():
+    assert validate_config(_minimal()).land_lat_min == -90.0                       # default applied: no land is left out
+    assert validate_config({**_minimal(), "land_lat_min": -60}).land_lat_min == -60.0
+    for bad in (-90.5, 90.0, float("nan")):
+        with pytest.raises(ValueError, match="land_lat_min must be a latitude"):
+            validate_config({**_minimal(), "land_lat_min": bad})
+
+
 def test_snow_layers_are_chosen_by_name_and_need_the_multilayer_land():
     assert validate_config(_minimal()).physics["snow_scheme"] == "single"          # default applied
     layered = _minimal()

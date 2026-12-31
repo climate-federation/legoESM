@@ -527,11 +527,12 @@ def build_forcing_weights(
     # ~1e-7 sliver overlaps give 21x21 source cells per column instead of 4x4
     # (vote 2026-12-12, codex/GLM/author A/A/A).
     exact_lat = -90.0 + (np.arange(lat_c.size) + 0.5) * 180.0 / lat_c.size  # coeff-ok: latitude span of a global grid, degrees
-    exact_lon = np.arange(lon_c.size) * 360.0 / lon_c.size
+    start = np.round(lon_c[0] / _CENTRE_SNAP_DEG) * _CENTRE_SNAP_DEG       # grid.lon_start of the run
+    exact_lon = start + np.arange(lon_c.size) * 360.0 / lon_c.size
     if not (np.allclose(lat_c, exact_lat, rtol=0.0, atol=_CENTRE_SNAP_DEG)
             and np.allclose(lon_c, exact_lon, rtol=0.0, atol=_CENTRE_SNAP_DEG)):
         raise ValueError("conservative forcing regrid: model columns are not the "
-                         "regular grid -90+(i+1/2)*180/nlat, j*360/nlon")
+                         "regular grid -90+(i+1/2)*180/nlat, start+j*360/nlon")
     lat_c, lon_c = exact_lat, exact_lon
     cons = conservative_latlon_regrid_weights(
         np.asarray(forcing.lat, dtype=np.float64), np.asarray(forcing.lon, dtype=np.float64),
@@ -785,11 +786,11 @@ def disaggregate_forcing(
         if np.abs(tiles - np.round(tiles)).max() > 1e-6:
             raise ValueError(f"model steps of {dt:g} s from {tq[0]:g} s do not tile the "
                              f"{freq_hours}-hour means of this forcing")
-    # precip -> constant hold over the containing 6-h interval: round to the
-    # nearest midpoint stamp (CLM), or floor to the interval-start stamp (v4.10)
+    # precip -> constant hold over the containing 6-h interval, whose stamp is its
+    # midpoint (CLM) or its start (v4.10).  A step that starts an interval belongs to it.
     _k = (tq - cols.time_s[0]) / step_s
     k_pr = np.clip(
-        (np.floor(_k) if cols.interval_start_means else np.round(_k)).astype(int),
+        np.floor(_k if cols.interval_start_means else _k + 0.5).astype(int),
         0, cols.prectmms.shape[0] - 1,
     )
     precip = np.asarray(cols.prectmms)[k_pr]                  # (n_steps, ncol)
