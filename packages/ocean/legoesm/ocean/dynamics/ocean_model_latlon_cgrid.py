@@ -12185,10 +12185,16 @@ class LatLonCGridOceanModel:
                 h_k_new, mask, F_entry=_F_entry, entry_heat=_entry_heat)
             if _nemo_ws_tracer_content_rhs is not None:
                 # NEMO's literal vertical solve starts from the content of the
-                # stages, not from state_new: give it the heat of the water too.
+                # stages, not from state_new: give it the water's heat too, and
+                # its place at the surface unless NEMO's continuity
+                # (sshwzv.F90) already kept it there in the stages.
                 _content_T, _content_S = _nemo_ws_tracer_content_rhs
                 _nemo_ws_tracer_content_rhs = (
-                    _content_T + dt * _entry_heat, _content_S)
+                    (_content_T + dt * _entry_heat, _content_S)
+                    if (_cfg_b.wzv_call2_evaluation == "nemo_literal"
+                        or self._nemo_ws_test_hooks.literal_stage_wzv)
+                    else (_content_T + dt * _dT_dil * h_k_new,
+                          _content_S + dt * _dS_dil * h_k_new))
             state_new = state_new._replace(
                 S=state_new.S.replace(
                     data=state_new.S.data + (dt * _dS_dil).astype(_S_dtype)),

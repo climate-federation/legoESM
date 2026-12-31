@@ -236,3 +236,29 @@ def test_sources_this_solve_would_drop_are_refused(name):
     config = build_lock_exchange_zco_card().recipe.model_config
     with pytest.raises(ValueError, match="would drop it"):
         model_module.LatLonCGridOceanModel._validate_config(config._replace(**{name: True}))
+
+
+@pytest.mark.parametrize("solve", [False, True])
+def test_fresh_water_dilutes_the_top_cell_and_not_the_column(solve):
+    """Uniform salinity, no mixing: rain lowers the salinity of the top cell by S F dt / (rho_0 h)
+    and of no other, with and without the implicit solve."""
+    set_policy(PrecisionPolicy.fp64())
+    card = build_lock_exchange_zco_card()
+    recipe, state = card.recipe, card.recipe.initial_state
+    wet = np.asarray(state.land_mask.data) > 0.5
+    state = state._replace(S=state.S.replace(data=0.0 * state.S.data + 35.0 * wet[..., None]))
+    config = recipe.model_config._replace(
+        freshwater_closure="real_freshwater", implicit_vertical_mixing=solve)
+    model = model_module.LatLonCGridOceanModel(
+        recipe.grid, recipe.z_coord, config,
+        _nemo_ws_test_hooks=model_module._NEMOWSRK3TestHooks())
+    zero = np.zeros(wet.shape)
+    new = model.step(state, dt=card.dt_s,
+                     freshwater=FreshwaterForcing(zero + 1.0e-3, zero, zero, zero))
+    top = np.asarray(compute_layer_thickness(
+        state.eta.data, state.H_bathy.data, recipe.z_coord,
+        min_water_column_m=config.min_water_column_m))[..., 0]
+    want = np.zeros(state.S.data.shape)
+    want[..., 0] = np.where(wet, 35.0 * 1.0e-3 * card.dt_s / (config.rho_0 * np.where(wet, top, 1.0)), 0.0)
+    fell = np.where(wet[..., None], 35.0 - np.asarray(new.S.data), 0.0)
+    np.testing.assert_allclose(fell, want, rtol=0, atol=1e-3 * want.max())
