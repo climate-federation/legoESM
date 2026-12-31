@@ -40,7 +40,12 @@ fetch() {  # sha256 url file
         DOWNLOAD="$(mktemp "$3.XXXXXX")"
         curl -fL --retry 3 --retry-delay 5 -sS -o "$DOWNLOAD" "$2" || { echo "FAILED: download of $3 from $2" >&2; exit 4; }
         echo "$1  $DOWNLOAD" | sha256sum -c --status || { echo "FAILED: $3 from $2 is not the expected file (sha256)" >&2; exit 4; }
-        mv -n -- "$DOWNLOAD" "$3"
+        # mktemp starts at 0600; publish with normal file permissions for this umask.
+        local mode
+        printf -v mode '%03o' "$((0666 & ~$(umask)))"
+        chmod "$mode" "$DOWNLOAD"
+        # Coreutils 9.2--9.4 return failure when -n skips an existing file.
+        mv -n -- "$DOWNLOAD" "$3" || [[ -f "$3" ]]
         rm -f -- "$DOWNLOAD"
     fi
     echo "$1  $3" | sha256sum -c --status || { echo "FAILED: $3 is there but is not the expected file (sha256); move it away" >&2; exit 4; }
@@ -59,5 +64,5 @@ TMP="$(mktemp -d "$DIR/hwsd2/build.XXXXXX")"
 JAX_PLATFORMS=cpu "$PY" "$REPO/scripts/data/build_legoesm_surfdata.py" --hwsd-bil "$TMP/HWSD2.bil" \
     --hwsd-attr "$DIR/hwsd2/HWSD2.sqlite" --intermediate "$TMP/soil.nc" --rows-per-chunk 1 \
     --add-organic-to "$DIR/legoesm_surfdata_c260716.nc" --out "$TMP/out.nc"
-mv -n -- "$TMP/out.nc" "$OUT"
+mv -n -- "$TMP/out.nc" "$OUT" || [[ -f "$OUT" ]]
 echo "made: $OUT"
