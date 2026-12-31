@@ -27,20 +27,21 @@ A reset is a new start state, not a flux. Its carbon (`analytic_reset_PgC`) is b
 pool in the restart and in the table below, never as uptake.
 
 ## Land use
-The runs use one map with the plant cover of every year from 1700 to 2024
-(`scripts/data/build_luh2_surfdata.py`: CLM5's map in 2000, moved by the LUH3 land-use history).
+The runs use one map with the plant cover of every year from 1700 to 2025
+(`scripts/data/build_luh2_surfdata.py`: CLM5's map in 2000, moved by the land-use history that all models of the
+budget get, LUH2-GCB2026 v1.1, <https://zenodo.org/records/21307170>).
 `surfdata.cover_year: 1700` holds the first one, here and in the runs without land-use change.
 Without that key every model year has its own cover; plants on land that changed its type leave
 the pools at New Year (`land_use_change.scheme: clearing`), and their carbon returns to the
 atmosphere from wood products (`f_luc`, part of `NBP`).
 
 What people take without changing the plant cover comes from `land_use_change.harvest_file`
-(`scripts/data/build_land_use_harvest.py`, LUH3), in every hour of the year whose cover the model year has:
+(`scripts/data/build_land_use_harvest.py`, the same data), in every hour of the year whose cover the model year has:
 
 | | PgC a year in 1700 / 1950 / 2020 | goes to |
 |---|---|---|
-| trees cut for fuel and timber | 0.10 / 0.75 / 1.45 | 23 % stays as litter; fuel is gone within about a year, timber within ten or a hundred |
-| forest cleared where as much grows back (shifting cultivation) | 0.19 / 0.50 / 0.52 | as cleared forest |
+| trees cut for fuel and timber | 0.10 / 0.75 / 1.43 | 23 % stays as litter; fuel is gone within about a year, timber within ten or a hundred |
+| forest cleared where as much grows back (shifting cultivation) | 0.19 / 0.44 / 0.44 | as cleared forest |
 | crops | 45 % of their growth | gone within about a year instead of becoming litter |
 
 The first two are wood above the ground; 0.3 of coarse roots for every unit of it becomes litter. `wood_harvest`

@@ -19,8 +19,9 @@ protocol (Sitch et al. 2024; GCB2026). They start from the last state of the spi
   from the state of the second; its earlier years are the other run's.
 - **Burned area** is an observed input, so it follows the calendar in every run but S0. The fires of a
   run still depend on its own fuel.
-- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`). In the
-  present data (LUH3) the cover ends in 2024 and the harvest in 2023; the last year is repeated.
+- **Land use** is the plant cover and the harvest of wood and crops (`gcb2026_trendy_spinup_loop.md`),
+  from the budget's own data, LUH2-GCB2026 v1.1 (<https://zenodo.org/records/21307170>): states of 850-2026,
+  transitions of 850-2025, so every year of the runs has its own.
 
 ## What the budget asks
 From the Global Carbon Budget 2026 (doi:10.5194/essd-2026-895, supplement S.2.3, S.4.1 and S.4.2):
