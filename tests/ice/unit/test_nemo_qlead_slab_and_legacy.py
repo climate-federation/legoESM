@@ -140,25 +140,51 @@ def test_run_omip_defaults_to_the_open_water_budget():
         ["--ice-lead-freeze-source", "ice_skin"]).ice_lead_freeze_source == "ice_skin"
 
 
-def test_run_omip_lead_heat_includes_the_snow_that_falls_in_the_open_water(monkeypatch):
-    """NEMO zqld counts the heat of rain, snow and evaporation: snow on open
-    water at 0 degC takes its heat of fusion from the top cell."""
+@pytest.mark.parametrize("ice_holds_snow", [False, True])
+def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(
+        monkeypatch, ice_holds_snow):
+    """Snow takes its heat of fusion from the top cell, over the whole cell when
+    the ice keeps none of it.  Rain and evaporation at the SST change no
+    temperature, below 0 degC too."""
     from legoesm.ocean import vertical
     from scripts.run import run_omip
 
     h = jnp.full((3, 2), DZ)
     monkeypatch.setattr(vertical, "compute_layer_thickness", lambda *a: h)
     inputs = run_omip._lead_heat_budget_inputs(
-        SimpleNamespace(config=SimpleNamespace(), z_coord=None))
+        SimpleNamespace(config=SimpleNamespace(), z_coord=None), ice_holds_snow)
     zero, snow = jnp.zeros(3), jnp.full(3, 1e-4)
     state = SimpleNamespace(eta=SimpleNamespace(data=zero), H_bathy=SimpleNamespace(data=zero))
-    at_0 = jnp.full(3, constants.T_freeze)
-    out = inputs(state, SimpleNamespace(q_net=zero, sw_down=None, chl=None),
-                 FreshwaterForcing(precip=snow, evap=zero, runoff=zero, ice_fw=zero),
-                 False, precip_total=snow, precip_snow=snow, T_air_K=at_0,
-                 ocean_sst_K=at_0)
-    np.testing.assert_allclose(out["q_open_top"], -constants.L_f * snow, rtol=1e-9)
-    np.testing.assert_allclose(out["ocean_dz_top_m"], DZ)
+    sf = SimpleNamespace(q_net=zero, sw_down=None, chl=None)
+
+    def heat(precip_snow, evap, T):
+        out = inputs(state, sf,
+                     FreshwaterForcing(precip=snow, evap=evap, runoff=zero, ice_fw=zero),
+                     False, precip_total=snow, precip_snow=precip_snow, T_air_K=T,
+                     ocean_sst_K=T)
+        np.testing.assert_allclose(out["ocean_dz_top_m"], DZ)
+        return out["q_open_top"], out.get("q_cell_top", zero)
+
+    per_open, per_cell = heat(snow, zero, jnp.full(3, constants.T_freeze))
+    fusion = -constants.L_f * snow
+    np.testing.assert_allclose(per_open, fusion if ice_holds_snow else zero, rtol=1e-9)
+    np.testing.assert_allclose(per_cell, zero if ice_holds_snow else fusion, rtol=1e-9)
+    per_open, per_cell = heat(zero, snow, jnp.full(3, constants.T_freeze - 1.8))
+    np.testing.assert_allclose(per_open + per_cell, 0.0, atol=1e-9)
+
+
+def test_heat_given_to_the_whole_cell_freezes_ice_under_full_cover():
+    """q_cell_top is not weighted by the open area."""
+    cfg = _cfg()
+    sst = jnp.full(SHAPE, cfg.T_freeze_ocean)
+    kw = dict(q_open_top=jnp.zeros(SHAPE), ocean_dz_top_m=jnp.full(SHAPE, DZ))
+    mass = []
+    for cell in (0.0, -40.0):
+        new, _ = step_sea_ice(_ice(1.0, 1.0), _atm(), sst, jnp.zeros(SHAPE),
+                              jnp.zeros(SHAPE), cfg, 1.0, DT,
+                              q_cell_top=jnp.full(SHAPE, cell), **kw)
+        mass.append(cfg.rho_ice * new.h_ice.data * new.concentration.data)
+    np.testing.assert_allclose(mass[1] - mass[0], 40.0 * DT / cfg.L_f, rtol=1e-8)
 
 
 @pytest.mark.parametrize("new_physics", [False, True])

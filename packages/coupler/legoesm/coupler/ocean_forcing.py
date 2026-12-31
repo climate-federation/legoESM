@@ -382,6 +382,7 @@ def omip_sea_ice_surface_forcing(
     ocean_freezing_temperature_K=None,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
 ):
     """Advance a slab sea-ice tile one OMIP step and return the BLENDED
     ``(new_ice_state, FreshwaterForcing, OceanSurfaceForcing)`` for the ocean.
@@ -462,6 +463,7 @@ def omip_sea_ice_surface_forcing(
         ice_state, atm, ocean_sst_K, u_o, v_o, ice_config, U_min, dt, grid,
         ocean_freezing_temperature_K=ocean_freezing_temperature_K, ocean_mask=ocean_mask,
         q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+        q_cell_top=q_cell_top,
     )
 
     cover = new_ice.concentration.data

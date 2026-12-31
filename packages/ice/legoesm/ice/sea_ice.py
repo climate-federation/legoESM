@@ -352,6 +352,7 @@ def step_sea_ice(
     *,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
     ocean_freezing_temperature_K=None,
     rn_amax_2d=None,
     ocean_mask=None,
@@ -365,6 +366,9 @@ def step_sea_ice(
     ``q_open_top`` [W/m2 per OPEN-water area, + into ocean] and
     ``ocean_dz_top_m`` [m] feed ``SeaIceConfig.lead_freeze_source ==
     "nemo_qlead"`` (NEMO's lead heat budget); ignored under "ice_skin".
+    ``q_cell_top`` [W/m2 per CELL area, + into ocean] is heat the top cell gets
+    whatever the ice cover: without a snow reservoir the rain and snow reach the
+    ocean over the whole cell.
 
     ``ocean_freezing_temperature_K`` is the ocean's surface liquidus [K], with
     exactly the SST shape (no ice-category axis). None retains the configured
@@ -627,7 +631,8 @@ def step_sea_ice(
             state = dynamic_to_slab(state)
         out = _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
                          config, U_min, dt,
-                         q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m)
+                         q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                         q_cell_top=q_cell_top)
     elif uses_new_physics(config):
         # Extended physics path: snow / brine / ridging / ponds /
         # delta-Eddington / Lipscomb 2001 remap.  Requires
@@ -650,6 +655,10 @@ def step_sea_ice(
         # categories (grid-aware) so a stale state cannot silently run a
         # multi-category config (skipping ITD remap / ridging) or vice versa.
         _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
+        if q_cell_top is not None:
+            raise ValueError(
+                "q_cell_top is for ice without a snow reservoir (slab / legacy "
+                "dynamic); here the open water's rain and snow go in q_open_top.")
         out = _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
                                config, U_min, dt, grid,
                                q_open_top=q_open_top,
@@ -664,7 +673,8 @@ def step_sea_ice(
             _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
         out = _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
                             config, U_min, dt, grid, wet=wet,
-                            q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m)
+                            q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                            q_cell_top=q_cell_top)
     return out if wet is None else _leave_dry_cells(state, *out, wet)
 
 
@@ -1434,7 +1444,7 @@ def _nemo_si3_ice_flx_other(
     return {"qsb_ice_bot": qsb, "fhld": fhld, "qlead": qlead}
 
 def _nemo_lead_ice_volume(q_open_top, ocean_dz_top_m, ocean_sst, lead_area,
-                          config, dt, enable_lead_freeze):
+                          config, dt, enable_lead_freeze, q_cell_top=None):
     """New lead ice [m3/m2 of cell] of ``lead_freeze_source="nemo_qlead"``.
 
     NEMO SI3 lead heat budget, icesbc.F90:357-405 (5.0.1):
@@ -1452,6 +1462,8 @@ def _nemo_lead_ice_volume(q_open_top, ocean_dz_top_m, ocean_sst, lead_area,
             "lead_freeze_source='nemo_qlead' needs q_open_top and "
             "ocean_dz_top_m (step_sea_ice kwargs).")
     zqld = lead_area * jnp.asarray(q_open_top) * dt
+    if q_cell_top is not None:
+        zqld = zqld + jnp.asarray(q_cell_top) * dt
     zqfr = (constants.rho_ocean * constants.c_p_seawater
             * jnp.asarray(ocean_dz_top_m)
             * (config.T_freeze_ocean - ocean_sst))
@@ -1562,6 +1574,7 @@ def _step_slab(
     dt: float,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
 ) -> tuple[SeaIceState, TileResponse]:
     """Original slab sea ice model (backward compatible)."""
     if not config.ponds.enabled and config.ponds.scheme != "cesm":
@@ -1580,6 +1593,7 @@ def _step_slab(
         h, T_ice, conc, forcing, ocean_sst, config, U_min, dt,
         shflx=shflx, lhflx=lhflx, return_diagnostics=True,
         q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+        q_cell_top=q_cell_top,
     )
 
     # ---------- Ice velocity (free drift, diagnostic) ----------
@@ -1750,6 +1764,7 @@ def _step_dynamic(
     wet=None,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
 ):
     """Dynamic sea ice step: dynamics → transport → thermodynamics → ITD remap.
 
@@ -1922,6 +1937,7 @@ def _step_dynamic(
                 enable_lead_freeze=bool(enable_lead_freeze_k),
                 return_diagnostics=True,
                 q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+                q_cell_top=q_cell_top,
             )
 
         # cat-0 deposits the lead freeze; cats 1+ skip it.  Implemented
@@ -2036,6 +2052,7 @@ def _step_dynamic(
             h, T_ice, conc, forcing, ocean_sst, config, U_min, dt,
             shflx=shflx_sc, lhflx=lhflx_sc, return_diagnostics=True,
             q_open_top=q_open_top, ocean_dz_top_m=ocean_dz_top_m,
+            q_cell_top=q_cell_top,
         )
         # Per-cell ice->ocean freshwater / heat / atmosphere-mass from the
         # per-process diagnostics (F11) — same decomposition as the slab path.
@@ -2128,6 +2145,7 @@ def _thermo_single(
     return_diagnostics: bool = False,
     q_open_top=None,
     ocean_dz_top_m=None,
+    q_cell_top=None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Thermodynamic update for a single thickness class.
 
@@ -2405,7 +2423,7 @@ def _thermo_single(
     elif config.lead_freeze_source == "nemo_qlead":
         delta_V_lead = _nemo_lead_ice_volume(
             q_open_top, ocean_dz_top_m, ocean_sst, lead_area, config, dt,
-            enable_lead_freeze)
+            enable_lead_freeze, q_cell_top)
         # Area growth reads dh_dt_open * lead_area; at A = 1 the frazil volume
         # thickens the pack instead (V_after keeps it).
         dh_dt_open = delta_V_lead / (dt * jnp.maximum(lead_area, 1e-6))
