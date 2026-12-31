@@ -39,6 +39,13 @@ def test_hand_closed_budget_gives_zero_rows():
         assert abs(rows[r]) < 1e-12, (r, rows[r])
 
 
+def test_ocean_that_drops_its_water_shows_in_the_ocean_row():
+    s0, s1, f = _closed()
+    assert "ocean_water" not in probe.budget_rows(s0, s1, f)      # a slab
+    s0, s1 = dict(s0, W_ocean=5.0), dict(s1, W_ocean=5.0)         # was handed 1.0
+    assert np.isclose(probe.budget_rows(s0, s1, f)["ocean_water"], -1.0)
+
+
 def test_known_leak_lands_in_its_row():
     s0, s1, f = _closed()
     s1 = dict(s1, W_land=s1["W_land"] + 0.3)
