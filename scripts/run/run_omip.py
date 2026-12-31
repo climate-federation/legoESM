@@ -5661,7 +5661,7 @@ def _run_omip_loop(model, state, grid_type, grid, z_coord, dt, n_steps,
             "Use the block-scan path (default) or drop --jra55-sea-ice."
         )
     if use_scan_blocks:
-        # Scan blocks trace _step_impl directly (bypassing the public
+        # Scan blocks trace the un-jitted step directly (bypassing the public
         # step shim) — prime the build-once caches from the CONCRETE
         # initial state so the traced body captures the vertex mask as
         # a constant (codex review MAJOR; census 8474554).
