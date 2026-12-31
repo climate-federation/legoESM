@@ -220,9 +220,17 @@ TUNED_GLACIER_CBOOST_MULTILAYER = 3.4524
 _GLACIER_PORE_WATER = 0.28      # [m3/m3] frozen water our glacier columns hold (0.25 to 0.30)
 _GLACIER_COLD_K = 240.0         # [K] all pore water but the residual film is ice
 # --- organic matter in the soil (CLM5 SoilStateInitTimeConstMod.F90) ---
+_ROCK_PORES = 0.02              # [m3/m3] of bedrock, dry: small, above soil_hydraulics.ICE_FREE_PORES_MIN
 _ORGANIC_PEAT_KG_M3 = 130.0     # [kg/m3] density at which the soil is all peat (organic_max)
 # lower edges [m] of the ten surface-file levels of PCT_SAND, PCT_CLAY, ORGANIC (zisoifl)
 _SURFDATA_LEVEL_BOTTOM_M = (0.0175, 0.0451, 0.0906, 0.1655, 0.2891, 0.4929, 0.8289, 1.3828, 2.2961, 3.4331)
+# Water in organic soil, value at the surface, its change down to the depth where peat is sapric, and its bound there.
+_SAPRIC_DEPTH_M = 0.5
+_PEAT_THETA_SAT = (0.93, -0.1, 0.83)          # [m3/m3], at least
+_PEAT_B_CH = (2.7, 9.3, 12.0)                 # [-], at most
+_PEAT_SUCTION_SAT_M = (0.0103, -0.0002, 0.0101)   # [m], at most: CLM5's own min(10.3 - 0.2 z / 0.5, 10.1)
+_PEAT_K_SAT_M_S = (2.8e-4, -2.799e-4)         # [m/s], at least the minerals'
+_PERCOLATION_THRESHOLD, _PERCOLATION_EXPONENT = 0.5, 0.139   # organic share above which its pores connect
 # scalar fallback Ch (PFT mean) for the rare no-grid path where the per-cell map
 # (clm_multilayer_ch) cannot be built; the per-cell value is used when a grid exists.
 TUNED_CH_MULTILAYER = float(np.mean(_TUNED_PFT_CH_MULTILAYER))
@@ -424,6 +432,7 @@ def load_clm_surface(path, tgt_lat_deg, tgt_lon_deg, *, vg_air_entry_m) -> dict:
     # Sub-grid elevation std [m] (drives the elevation-band snow scheme); zero
     # (flat) when the surfdata predates STD_ELEV, e.g. a synthetic test map.
     std_elev = ds["STD_ELEV"].values if "STD_ELEV" in ds.variables else None
+    bedrock_depth = ds["zbedrock"].values if "zbedrock" in ds.variables else None      # [m]
 
     # regrid to target columns
     pct_nat_c = _nearest_regrid(slat, slon, pct_nat, tgt_lat_deg, tgt_lon_deg)  # (n_nat, ncol)
@@ -468,9 +477,16 @@ def load_clm_surface(path, tgt_lat_deg, tgt_lon_deg, *, vg_air_entry_m) -> dict:
                 glacier_frac=jnp.asarray(np.clip(glac_c / 100.0, 0.0, 1.0)),
                 # per-cell %sand/%clay (root-zone mean) -> per-cell soil thermal props
                 pct_sand=jnp.asarray(sand_c), pct_clay=jnp.asarray(clay_c),
+                # the same per surface-file level [%], (ncol, level)
+                pct_sand_levels=jnp.asarray(_nearest_regrid(
+                    slat, slon, ds["PCT_SAND"].values, tgt_lat_deg, tgt_lon_deg)).T,
+                pct_clay_levels=jnp.asarray(_nearest_regrid(
+                    slat, slon, ds["PCT_CLAY"].values, tgt_lat_deg, tgt_lon_deg)).T,
                 # organic matter density per surface-file level [kg/m3], (ncol, level)
                 organic=(None if organic is None else jnp.asarray(
                     _nearest_regrid(slat, slon, organic, tgt_lat_deg, tgt_lon_deg)).T),
+                bedrock_depth=(None if bedrock_depth is None else jnp.asarray(
+                    _nearest_regrid(slat, slon, bedrock_depth, tgt_lat_deg, tgt_lon_deg))),     # [m]
                 # per-cell CLM soil-colour bare-soil albedo (spatial 'bright desert' map)
                 soil_albedo=jnp.asarray(soil_alb_c),
                 # sub-grid elevation std [m] (elevation-band snow scheme)
@@ -620,30 +636,117 @@ def clm_multilayer_thermal_config(surface_map: dict):
     return SoilThermalConfig(C_soil=c_eff.reshape(-1, 1), k_solid=k_eff.reshape(-1, 1))
 
 
-def clm5_soil_thermal_config(surface_map: dict, z_mid):
+def _file_level(z_interface):
+    """Index of the surface-file level whose sand, clay and organic matter CLM5 gives to each soil layer: the
+    first for the top layer, below it the one that holds the layer's BOTTOM (SoilStateInitTimeConstMod.F90)."""
+    level = np.searchsorted(_SURFDATA_LEVEL_BOTTOM_M, np.asarray(z_interface)[1:], side="right")
+    level[0] = 0
+    return np.minimum(level, len(_SURFDATA_LEVEL_BOTTOM_M) - 1)
+
+
+def calibrated_organic_soil_thermal_config(surface_map: dict, z_interface):
+    """:func:`clm_multilayer_thermal_config` with the organic matter of the surface file mixed into its calibrated
+    minerals, per layer: conductivity and heat capacity of the solids here, the dry conductivity in
+    :func:`legoesm.land.soil_thermal.compute_thermal_conductivity`.  Formulas and minerals stay the calibrated ones.
+
+    A layer between the depths ``z_interface`` [m] holds the MEAN organic matter of its depth (share = density /
+    130 kg/m3; below the file, its last level), so the column holds what the file holds.  The calibrated minerals
+    read a mean too (one texture per column, the file's top five levels).  KNOWN DIFFERENCE to CLM5 and to
+    :func:`clm5_soil_thermal_config`: they read the one level at the layer's bottom (:func:`_file_level`), which on
+    this land's ten layers of doubling thickness would lose 37 % of the file's organic matter.  Glacier shares hold none."""
+    from legoesm.land.soil_thermal import C_ORGANIC_SOLID, K_ORGANIC_SOLID
+    if surface_map.get("organic") is None:
+        raise ValueError("the calibrated_organic soil heat scheme needs ORGANIC in the CLM surface file")
+    edges, bottom = np.asarray(z_interface, np.float64), np.array((*_SURFDATA_LEVEL_BOTTOM_M[:-1], np.inf))
+    overlap = np.maximum(np.minimum(bottom[:, None], edges[1:]) - np.maximum(np.r_[0.0, bottom[:-1]][:, None], edges[:-1]), 0.0)
+    organic = (jnp.clip(jnp.asarray(surface_map["organic"]) @ (overlap / np.diff(edges)) / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
+               * (1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]))
+    base = clm_multilayer_thermal_config(surface_map)
+    k_mineral, c_mineral = (x[:, None] for x in multilayer_thermal_arrays(      # without the ice of glacier shares
+        surface_map["pft_fractions"], surface_map["pct_sand"], surface_map["pct_clay"],
+        jnp.zeros_like(jnp.asarray(surface_map["glacier_frac"])), _TUNED_PFT_KSCALE_MULTILAYER,
+        _TUNED_PFT_CSCALE_MULTILAYER, TUNED_GLACIER_CBOOST_MULTILAYER))
+    return base._replace(organic_frac=organic, k_solid=base.k_solid + organic * (K_ORGANIC_SOLID - k_mineral),
+                         C_soil=base.C_soil + organic * (C_ORGANIC_SOLID - c_mineral))
+
+
+def clm5_soil_thermal_config(surface_map: dict, z_interface):
     """Per-column, per-layer :class:`SoilThermalConfig` with CLM5's soil heat formulas (``scheme="clm5"``).
 
     Minerals from texture WITHOUT the calibrated plant-type factors of :func:`clm_multilayer_thermal_config`, mixed
-    with the organic matter of the surface file (its density / 130 kg/m3, taken from the file level that holds the
-    layer's middle ``z_mid`` [m]).  Glacier shares keep their ice endpoint and hold no organic matter."""
+    with the organic matter of the surface file (its density / 130 kg/m3), both from the level :func:`_file_level`
+    of layers between the depths ``z_interface`` [m].  Glacier shares keep their ice endpoint and hold no organic matter."""
     from legoesm.land.soil_texture import (
         soil_solid_conductivity, soil_solid_heat_capacity)
     from legoesm.land.soil_thermal import (
         C_ORGANIC_SOLID, K_ORGANIC_SOLID, SoilThermalConfig)
     if surface_map.get("organic") is None:
         raise ValueError("the clm5 soil heat scheme needs ORGANIC in the CLM surface file")
-    sand, clay, glacier = (surface_map[k] for k in ("pct_sand", "pct_clay", "glacier_frac"))
-    level = np.minimum(np.searchsorted(_SURFDATA_LEVEL_BOTTOM_M, np.asarray(z_mid)),
-                       len(_SURFDATA_LEVEL_BOTTOM_M) - 1)
-    share = jnp.clip(jnp.asarray(surface_map["organic"])[:, level] / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
+    level, glacier = _file_level(z_interface), surface_map["glacier_frac"]
+    sand, clay, density = (jnp.asarray(surface_map[k])[:, level] for k in ("pct_sand_levels", "pct_clay_levels", "organic"))
+    share = jnp.clip(density / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
     organic = share * (1.0 - jnp.clip(jnp.asarray(glacier), 0.0, 1.0)[:, None])
-    k_eff, c_eff = (x[:, None] for x in multilayer_thermal_arrays(
-        surface_map["pft_fractions"], sand, clay, glacier, (1.0,) * _N_PFT, (1.0,) * _N_PFT,
-        TUNED_GLACIER_CBOOST_MULTILAYER))
+    k_eff, c_eff = jax.vmap(lambda s, c: multilayer_thermal_arrays(
+        surface_map["pft_fractions"], s, c, glacier, (1.0,) * _N_PFT, (1.0,) * _N_PFT,
+        TUNED_GLACIER_CBOOST_MULTILAYER), in_axes=1, out_axes=1)(sand, clay)
     return SoilThermalConfig(
         scheme="clm5", organic_frac=organic,
-        k_solid=k_eff + organic * (K_ORGANIC_SOLID - soil_solid_conductivity(sand, clay)[:, None]),
-        C_soil=c_eff + organic * (C_ORGANIC_SOLID - soil_solid_heat_capacity(sand, clay)[:, None]))
+        k_solid=k_eff + organic * (K_ORGANIC_SOLID - soil_solid_conductivity(sand, clay)),
+        C_soil=c_eff + organic * (C_ORGANIC_SOLID - soil_solid_heat_capacity(sand, clay)))
+
+
+def clm5_soil_hydraulics_config(surface_map: dict, z_interface, base):
+    """``base`` with CLM5's soil water properties per column and layer (SoilStateInitTimeConstMod.F90).
+
+    Minerals by Cosby et al. (1984) from the texture of the surface-file level :func:`_file_level` of layers between
+    the depths ``z_interface`` [m], mixed by volume with organic matter (its density / 130 kg/m3) whose properties change from fibric to sapric
+    peat over 0.5 m; retention and conductivity after Clapp and Hornberger (1978).  Water passes the connected part of
+    the organic matter (percolation) beside the rest, where minerals and organic matter lie in series.  Glacier shares
+    hold no organic matter, as in :func:`clm5_soil_thermal_config`."""
+    from legoesm.land.pedotransfer import cosby_hydraulic_params
+    if surface_map.get("organic") is None:
+        raise ValueError("the clm5 soil water scheme needs ORGANIC in the CLM surface file")
+    edges, level = np.asarray(z_interface), _file_level(z_interface)
+    z = 0.5 * (edges[1:] + edges[:-1])
+    at = lambda name: jnp.asarray(surface_map[name])[:, level]  # noqa: E731
+    organic = (jnp.clip(at("organic") / _ORGANIC_PEAT_KG_M3, 0.0, 1.0)
+               * (1.0 - jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0)[:, None]))
+    mineral = cosby_hydraulic_params(at("pct_sand_levels"), at("pct_clay_levels"))
+    depth = jnp.asarray(z / _SAPRIC_DEPTH_M)
+    peat = lambda c: c[0] + c[1] * depth  # noqa: E731
+    mix = lambda soil, om: soil + organic * (om - soil)  # noqa: E731
+    k_peat = jnp.maximum(peat(_PEAT_K_SAT_M_S), mineral.K_sat)
+    connected = organic * jnp.where(
+        organic > _PERCOLATION_THRESHOLD,
+        (jnp.where(organic > _PERCOLATION_THRESHOLD, organic - _PERCOLATION_THRESHOLD, 1.0)
+         / (1.0 - _PERCOLATION_THRESHOLD)) ** _PERCOLATION_EXPONENT,
+        0.0)
+    rest = 1.0 - connected
+    k_rest = rest / jnp.maximum((1.0 - organic) / mineral.K_sat + (organic - connected) / k_peat, 1e-30)
+    return base._replace(
+        retention_curve="clapp_hornberger", theta_r=0.0,
+        theta_sat=mix(mineral.theta_sat, jnp.maximum(peat(_PEAT_THETA_SAT), _PEAT_THETA_SAT[2])),
+        b_ch=mix(mineral.b_ch, jnp.minimum(peat(_PEAT_B_CH), _PEAT_B_CH[2])),
+        psi_sat=mix(mineral.psi_sat, -jnp.minimum(peat(_PEAT_SUCTION_SAT_M), _PEAT_SUCTION_SAT_M[2])),
+        K_sat=rest * k_rest + connected * k_peat)
+
+
+def with_clm5_bedrock(cfg, surface_map: dict):
+    """``cfg`` (MultiLayerLandConfig on CLM5's soil grid) with CLM5's rock below the soil, from ``zbedrock``
+    of the surface file: rock conducts and stores heat as granite and has next to no pores.  The water step
+    then has a water table and no drainage through the bottom (:mod:`~legoesm.land.water_table`)."""
+    from legoesm.land.soil_grid import make_soil_grid
+    from legoesm.land.soil_thermal import C_BEDROCK_J_M3_K
+    from legoesm.land.water_table import bedrock_layers
+    if surface_map.get("bedrock_depth") is None:
+        raise ValueError("the clm5 soil column needs zbedrock in the CLM surface file")
+    rock = bedrock_layers(surface_map["bedrock_depth"], make_soil_grid(cfg.soil_grid).z_interface)
+    tight = lambda h: None if h is None else h._replace(  # noqa: E731
+        theta_sat=jnp.where(rock, _ROCK_PORES, h.theta_sat), b_ch=jnp.where(rock, 1.0, h.b_ch))
+    thermal = cfg.thermal
+    return cfg._replace(hydraulics=tight(cfg.hydraulics), thermal=thermal._replace(
+        bedrock=rock, supercooled=tight(thermal.supercooled),
+        C_soil=jnp.where(rock, C_BEDROCK_J_M3_K / (1.0 - _ROCK_PORES), thermal.C_soil)))
 
 
 def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: float):
@@ -661,6 +764,9 @@ def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: 
     ``firn_ground``: the snow thermal node leaves them alone."""
     from legoesm.land.soil_thermal import (
         compute_apparent_heat_capacity, compute_thermal_conductivity, snow_thermal_conductivity)
+    soil = thermal
+    if thermal.supercooled is not None:      # the pore water of an ice sheet freezes completely
+        thermal = thermal._replace(supercooled=None, theta_liq_residual_frac=0.0)
     solid = 1.0 - hydraulics.theta_sat
     water = jnp.minimum(_GLACIER_PORE_WATER, hydraulics.theta_sat)
     # both mixtures at solid-part values 0 and 1: the capacity is linear in C_soil, the conductivity in
@@ -675,9 +781,9 @@ def firn_glacier_thermal(thermal, surface_map: dict, hydraulics, density_kg_m3: 
         raise ValueError(f"firn density {density_kg_m3} kg/m3: the frozen pore water alone stores or conducts more")
     share = jnp.clip(jnp.asarray(surface_map["glacier_frac"]), 0.0, 1.0).reshape(-1, 1)
     c_ice = constants.rho_ice * constants.c_pi * TUNED_GLACIER_CBOOST_MULTILAYER
-    return thermal._replace(
-        C_soil=thermal.C_soil + share * (c_firn - c_ice),
-        k_solid=thermal.k_solid + share * (ratio ** (1.0 / solid) - constants.k_ice_default),
+    return soil._replace(
+        C_soil=soil.C_soil + share * (c_firn - c_ice),
+        k_solid=soil.k_solid + share * (ratio ** (1.0 / solid) - constants.k_ice_default),
         firn_ground=share[:, 0] > 0.5)
 
 

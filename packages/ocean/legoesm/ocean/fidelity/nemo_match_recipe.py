@@ -198,6 +198,10 @@ class NEMOMatchMPASRecipeConfig:
     # BUG before was the recipe silently taking 0.0 with nobody aware of it,
     # because the field did not exist and could not be set.
     gm_kappa_min: float = 0.0
+    # Vertical part of Redi in an implicit vertical solve, as NEMO (trazdf.F90): explicit,
+    # it is unstable in the metre-thin top layers.  None = where the vertical mixing is
+    # implicit; False = the runs before #3468 (MPAS: #3487).
+    gm_implicit_K33: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -288,6 +292,10 @@ class NEMOMatchTripoleRecipeConfig:
     # BUG before was the recipe silently taking 0.0 with nobody aware of it,
     # because the field did not exist and could not be set.
     gm_kappa_min: float = 0.0
+    # Vertical part of Redi in an implicit vertical solve, as NEMO (trazdf.F90): explicit,
+    # it is unstable in the metre-thin top layers.  None = where the vertical mixing is
+    # implicit; False = the runs before #3468 (MPAS: #3487).
+    gm_implicit_K33: bool | None = None
 
 
 def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
@@ -326,6 +334,8 @@ def _nemo_match_gm_redi(cfg) -> GMRediConfig | None:
         visbeck=VisbeckConfig(enabled=False),
         treguier=_treguier,
         slope_scheme="centered",
+        implicit_K33=(cfg.implicit_vertical_mixing if cfg.gm_implicit_K33 is None
+                      else cfg.gm_implicit_K33),
     )
 
 

@@ -124,7 +124,8 @@ def _step(cfg, ocean_u, sst):
 
 
 def test_step_wires_ice_ocean_relative_velocity():
-    """The full step charges the ocean conc * qsb(u_ice_new - u_ocean)."""
+    """The full step charges the ocean conc * qsb(u_ice_new - u_ocean), and the melting
+    of the snow that falls into the water with the ice this heat removes (#3503)."""
     shape = (8, 12)
     base = SeaIceConfig(dynamics="free_drift", brine=BrineConfig(enabled=True),
                         drag_ocean=CD_IO)
@@ -138,8 +139,12 @@ def test_step_wires_ice_ocean_relative_velocity():
     dv = np.asarray(new_state.v_ice.data)
     assert np.all(np.hypot(du, dv) > 1e-3)     # non-degenerate relative drift
     expected = RHO_CP * ZCH * np.sqrt(CD_IO * (du**2 + dv**2)) * 0.3 * 0.8
+    snow_lost = base.snow.rho_snow * np.asarray(
+        ref_state.concentration.data * ref_state.h_snow.data
+        - new_state.concentration.data * new_state.h_snow.data)     # [kg/m2]
+    assert np.all(snow_lost > 0.0)
     got = np.asarray(out.ocean_heat_extraction - ref.ocean_heat_extraction)
-    np.testing.assert_allclose(got, expected, rtol=1e-10)
+    np.testing.assert_allclose(got, expected + base.L_f * snow_lost / DT, rtol=1e-10)
     assert np.all(got > 0.0)
 
 

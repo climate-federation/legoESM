@@ -1477,7 +1477,23 @@ def test_wall_default_surface_is_frozen():
 # digest before (0e73ee06...).
 # And 1 ADDED, land_surface_water_scheme ("pond", as before), refused on this lane when set.
 # Without it the surface gives the digest before (47cdad3f...).
-_WALL_SURFACE_SHA256 = "df9eaaa1ecc0ae539c677bcde3fa45d024fe51e7ef3e868a8f42fa81ff8fdd76"
+# And 2 ADDED, land_canopy_compact_initial_passes and land_canopy_compact_batch_size (None, the
+# scheme default as before), refused on this lane when set.  Without them the surface gives the
+# digest before (df9eaaa1...).
+# And 1 ADDED, land_canopy_retry_steps (None, the scheme default as before), refused on this
+# lane when set.  Without it the surface gives the digest before (f50444b3...).
+# And 1 ADDED, clubb_surface_stress (None, the scheme default as before), refused on this lane
+# when set.  Without it the surface gives the digest before (b8c72b09...).
+# And 1 ADDED, land_soil_water_scheme ("reference", as before), refused on this lane when set.
+# Without it the surface gives the digest before (3a118455...).
+# 2026-12-30: + land_plant_water_stress (land switch, default "soil" = as before).
+# 2026-12-30: + land_rain_snow_split (land switch, default "air" = as before); without it the
+# digest before (a9488055...).
+# 2026-12-30: + land_snow_ground_heat (land switch, default "shared" = as before); without it
+# the digest before (c60546d4...).
+# 2026-12-30: + land_soil_column (land switch, default "calibrated" = as before); without it the
+# digest before (2357d478...).
+_WALL_SURFACE_SHA256 = "7651fa58f1bc30a72dae3f7cd7f77e7fe84ed1bb91bd05d33583268ac46483af"
 
 
 def test_wall_leaf_types_are_scalar():

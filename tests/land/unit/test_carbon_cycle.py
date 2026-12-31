@@ -29,6 +29,7 @@ from legoesm.land.carbon.config import (
     som_total,
 )
 from legoesm.land.carbon.carbon_cycle import (
+    allocation_by_leaf_area,
     compute_gpp,
     compute_phenology,
     init_carbon_state,
@@ -1640,6 +1641,67 @@ class TestSequentialAllocation(unittest.TestCase):
         # Woody: a_root == A_root_base, a_wood == max(A_wood_raw, 0).
         npt.assert_allclose(A_root_base, diag.a_root, rtol=1e-12)
         npt.assert_allclose(jnp.maximum(A_wood_raw, 0.0), diag.a_wood, rtol=1e-12)
+
+
+class TestAllocationByLeafArea(unittest.TestCase):
+    """``leaf_allocation="by_leaf_area"``: the more leaves a plant has, the less of its growth goes into them."""
+
+    def test_hand_values_and_closure(self):
+        lai = jnp.asarray([0.0, 0.6, 5.4])                    # leaves and reserve together: all, a half, a tenth
+        A_fol, A_lab, A_root_base, A_wood_raw = allocation_by_leaf_area(jnp.full(3, 100.0), lai, 0.6, 0.4, 0.25)
+        npt.assert_allclose(A_fol, [60.0, 30.0, 6.0], rtol=1e-12)
+        npt.assert_allclose(A_lab, [40.0, 20.0, 4.0], rtol=1e-12)
+        npt.assert_allclose(A_root_base, [0.0, 12.5, 22.5], rtol=1e-12, atol=1e-12)
+        npt.assert_allclose(A_wood_raw, [0.0, 37.5, 67.5], rtol=1e-12, atol=1e-12)
+        npt.assert_allclose(A_fol + A_lab + A_root_base + A_wood_raw, 100.0, rtol=1e-15)
+
+    def test_the_step_uses_it_and_closes_the_carbon(self):
+        state = _make_carbon_state((3,))._replace(C_fol=jnp.asarray([1.0, 50.0, 300.0]))
+        def step(gpp, **kw):
+            cfg = CarbonConfig(scheme="differland", leaf_allocation="by_leaf_area", LCMA=50.0, half_share_lai=1.0, reserve_share=0.3, **kw)
+            return step_carbon(state, jnp.full(3, 400.0), jnp.full(3, 295.0), jnp.full(3, 400.0), jnp.ones(3), jnp.full(3, 0.7), 180.0,
+                               jnp.full(3, 3e-5), cfg, 3600.0, gpp_override=jnp.full(3, gpp / _SPD), return_diagnostics=True)
+        for woody in (True, False):
+            new, _, d = step(12.0, woody=woody)
+            npp = d.npp
+            self.assertTrue(jnp.all(npp > 0))
+            leaves = npp / (1.0 + jnp.asarray([0.02, 1.0, 6.0]))
+            npt.assert_allclose(d.a_fol, 0.7 * leaves, rtol=1e-12)
+            npt.assert_allclose(d.a_lab, 0.3 * leaves, rtol=1e-12)
+            rest = npp - leaves
+            npt.assert_allclose(d.a_root, 0.25 * rest if woody else rest, rtol=1e-12)
+            npt.assert_allclose(d.a_wood, 0.75 * rest if woody else 0.0, rtol=1e-12, atol=1e-12)
+            npt.assert_allclose(sum(n - o for n, o in zip(new, state)), -d.nee / 24.0, rtol=1e-9)
+            for a, b in zip(new, step(12.0, woody=woody, f_fol=0.4, f_lab=0.3)[0]):
+                npt.assert_array_equal(a, b)                   # the fixed shares do nothing here
+        new, _, d = step(0.0)                                  # no growth to share: only respiration, from the pools
+        self.assertTrue(jnp.all(d.npp < 0) and jnp.all(d.a_fol == 0) and all(jnp.all(pool >= 0) for pool in new))
+        npt.assert_allclose(sum(n - o for n, o in zip(new, state)), -d.nee / 24.0, rtol=1e-9)
+
+    def test_a_sparse_plant_ends_at_one_leaf_area_whatever_it_starts_from(self):
+        """Growth of at most 1.5 gC/m2/day, proportional to the light that the leaves catch, 40 years in daily steps: with a
+        fixed share the plant dies out; with this rule few and many leaves end at the same leaf area."""
+        def leaf_area(allocation):
+            cfg = CarbonConfig(scheme="differland", leaf_allocation=allocation, LCMA=50.0, woody=False, evergreen=True)
+            def day(state, doy):
+                gpp = 1.5 / _SPD * (1.0 - jnp.exp(-0.5 * state.C_fol / cfg.LCMA))
+                new = step_carbon(state, jnp.full(2, 200.0), jnp.full(2, 288.0), jnp.full(2, 400.0), jnp.ones(2), jnp.zeros(2), doy,
+                                  jnp.full(2, 1e-5), cfg, 86400.0, gpp_override=gpp)[0]
+                return new, new.C_fol / cfg.LCMA
+            start = _make_carbon_state((2,))._replace(C_fol=jnp.asarray([5.0, 200.0]), C_wood=jnp.zeros(2))
+            return np.asarray(jax.lax.scan(day, start, jnp.tile(jnp.arange(1.0, 366.0), 40))[1][-1])
+        self.assertLess(np.max(leaf_area("fixed")), 0.15)      # 0.10, and falling by a third in every ten years
+        few, many = leaf_area("by_leaf_area")
+        npt.assert_allclose([few, many], 1.247, rtol=1e-3)
+
+    def test_unknown_name_and_the_closed_form_are_refused(self):
+        from legoesm.land.carbon.live_pool_forward import compute_live_pools
+        one = jnp.ones(1)
+        with self.assertRaisesRegex(ValueError, "leaf_allocation='by_leaves'"):
+            step_carbon(_make_carbon_state((1,)), one, 290.0 * one, 400.0 * one, one, one, 180.0, one * 1e-5,
+                        CarbonConfig(scheme="differland", leaf_allocation="by_leaves"), 3600.0)
+        with self.assertRaisesRegex(ValueError, "fixed shares"):
+            compute_live_pools(500.0 * one, one, one, CarbonConfig(scheme="differland", leaf_allocation="by_leaf_area"))
 
 
 # ===================================================================

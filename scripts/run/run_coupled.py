@@ -372,6 +372,27 @@ def land_scheme_overrides(land_scheme: str) -> dict:
     raise ValueError(
         f"land_scheme must be one of {_LAND_SCHEMES}, got {land_scheme!r}.")
 
+def apply_couple_surface_radiation(coupled_cfg, args):
+    """--couple-surface-radiation on the EFFECTIVE configuration (preset, land
+    scheme and ocean start resolved).  Not given, it is on for a dynamic ocean
+    started from WOA only.  Asked for, it acts wherever the coupler steps the
+    land.  Where it cannot act it is off and the log says why."""
+    asked = args.couple_surface_radiation
+    if asked is None:
+        asked = args.ocean == "dynamic" and args.ocean_ic == "woa"
+    why = None
+    if coupled_cfg.atm_owns_surface or coupled_cfg.land_mode == "none":
+        why = "the coupler steps no land"
+    elif args.grid_type != "latlon":
+        why = (f"on --grid {args.grid_type} the radiation keeps the atmosphere's "
+               "own surface albedo and skin temperature")
+    elif args.dynamic_albedo:
+        why = "--dynamic-albedo is built on the atmosphere's own surface albedo"
+    if asked and why:
+        logger.warning("  --couple-surface-radiation is off: %s", why)
+    return coupled_cfg._replace(
+        couple_surface_radiation=asked and why is None)
+
 def apply_land_runoff_scheme(coupled_cfg, runoff_scheme):
     """Select LandConfig.runoff_scheme on the EFFECTIVE land configuration.
 
@@ -839,12 +860,18 @@ def build_parser():
                              "slab BC so regional SSTs are correct; generate one "
                              "with scripts/data/generate_qflux_climatology.py.")
     parser.add_argument("--couple-surface-radiation",
-                        action=argparse.BooleanOptionalAction, default=True,
+                        action=argparse.BooleanOptionalAction, default=None,
                         help="Feed the coupler's tile-blended (land+ocean) skin "
-                             "T/albedo back to atmosphere radiation (--ocean-ic "
-                             "woa). Default on; the slab-land skin feedback is "
-                             "stiff — turn off (--no-couple-surface-radiation) "
-                             "to trade land-radiation realism for stability.")
+                             "T/albedo back to atmosphere radiation, wherever the "
+                             "coupler steps the land on --grid latlon (the log "
+                             "says where it cannot act). Not given: on with "
+                             "--ocean dynamic --ocean-ic woa, else off. At "
+                             "--resolution 18 a run with weather, flag on or "
+                             "off, stops within two months unless --a-h-scale "
+                             "is raised; 10 ran 90 days, with a jet about a "
+                             "third weaker (#3391). "
+                             "The land absorbs what the radiation delivers with "
+                             "the flag on or off.")
     parser.add_argument("--couple-surface-fluxes",
                         action=argparse.BooleanOptionalAction, default=False,
                         help="Feed the coupler's tile-blended sensible/latent "
@@ -1030,6 +1057,12 @@ def build_parser():
                              "voronoi only). Unset = the lane's own closure "
                              "(KPP on MPAS); 'tke' = the OMIP MPAS production "
                              "NEMO ORCA1 zdftke card (prognostic TKE)")
+    parser.add_argument("--ice-freeze-scheme", default=None,
+                        choices=["constant", "linear_S", "unesco"],
+                        help="Freezing point of the sea for the ice (--ocean "
+                             "dynamic only). Unset = unesco, from the surface "
+                             "salinity; constant = fixed -1.8 C, the default "
+                             "until #3483, to reproduce older runs")
     parser.add_argument("--ocean-tracer-dt-level-ratio", type=float, nargs="+",
                         default=None,
                         help="Depth-dependent tracer time step (--ocean dynamic "
@@ -1073,6 +1106,17 @@ def build_parser():
                              "coupled via the Phase-2 cross-grid conservative "
                              "remap, using the OMIP-validated cold-start recipe. "
                              "The land mask + bathymetry come from this file.")
+    parser.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="Tripole and MPAS ocean. Vertical part of Redi mixing in the implicit vertical "
+                             "solve (default where the vertical mixing is implicit); "
+                             "--no-gm-implicit-k33 names the explicit form of runs "
+                             "before #3468, which is unstable in thin top layers.")
+    parser.add_argument("--ocean-normalize-freshwater", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="MPAS ocean (--grid voronoi). Remove the global mean of the water the "
+                             "ocean receives, as in forced ocean runs. In a coupled run this makes "
+                             "or destroys water; it names runs before #3438.")
     parser.add_argument(
         "--fold-convention", default="auto",
         choices=["auto", "n_lon-1-i", "(n_lon-i)%n_lon"],
@@ -1347,6 +1391,14 @@ def main(argv=None, *, build_only=False):
             f"latlon:48). The {args.grid_type} atmosphere couples to the lat-lon 3-D "
             "ocean via the conservative cross-grid remap; a co-located 3-D "
             f"ocean dycore for --grid {args.grid_type} does not exist.")
+    if args.gm_implicit_k33 is not None and not (
+            args.ocean == "dynamic" and (args.tripole_mesh or args.grid_type == "voronoi")):
+        raise SystemExit("--gm-implicit-k33 is wired for the tripole and the MPAS ocean only "
+                         "(--ocean dynamic with --tripole-mesh or --grid voronoi).")
+    if args.ocean_normalize_freshwater and not (
+            args.ocean == "dynamic" and args.grid_type == "voronoi"):
+        raise SystemExit("--ocean-normalize-freshwater is wired for the MPAS dynamic "
+                         "ocean only (--ocean dynamic --grid voronoi).")
     if args.ocean_vertical_mixing is not None and not (
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-vertical-mixing is wired for the MPAS dynamic "
@@ -1355,6 +1407,9 @@ def main(argv=None, *, build_only=False):
             args.ocean == "dynamic" and args.grid_type == "voronoi"):
         raise SystemExit("--ocean-tracer-dt-level-ratio is wired for the MPAS "
                          "dynamic ocean only (--ocean dynamic --grid voronoi).")
+    if args.ice_freeze_scheme is not None and args.ocean != "dynamic":
+        raise SystemExit("--ice-freeze-scheme needs --ocean dynamic: a slab ocean has no "
+                         "salinity, its ice freezes at the fixed -1.8 C.")
     if args.ocean != "dynamic" and args.ocean_ic in ("qobs", "deepmip_eocene"):
         raise SystemExit(f"--ocean-ic {args.ocean_ic} starts the 3-D ocean; it needs --ocean dynamic.")
     if args.ocean == "dynamic":
@@ -1421,6 +1476,11 @@ def main(argv=None, *, build_only=False):
         overrides["ocean_H_max_m"] = args.ocean_H_max
         overrides["ocean_ic"] = args.ocean_ic
         overrides["ocean_vertical_mixing"] = args.ocean_vertical_mixing
+        if args.gm_implicit_k33 is not None and args.grid_type == "voronoi":
+            overrides["mpas_gm_implicit_k33"] = args.gm_implicit_k33
+        overrides["mpas_normalize_freshwater"] = args.ocean_normalize_freshwater
+        if args.ice_freeze_scheme is not None:
+            overrides["ice_freeze_scheme"] = args.ice_freeze_scheme
         if args.ocean_tracer_dt_level_ratio is not None:
             overrides["ocean_tracer_dt_level_ratio"] = tuple(
                 args.ocean_tracer_dt_level_ratio)
@@ -1445,6 +1505,8 @@ def main(argv=None, *, build_only=False):
             ocean_grid_obj = create_tripole_grid(
                 args.tripole_mesh, fold_convention=args.fold_convention)
             overrides["tripole_mesh_path"] = args.tripole_mesh
+            if args.gm_implicit_k33 is not None:
+                overrides["tripole_gm_implicit_k33"] = args.gm_implicit_k33
             logger.info(f"  Ocean grid: TRIPOLE from {args.tripole_mesh} "
                         f"({ocean_grid_obj.n_lat}x{ocean_grid_obj.n_lon}); "
                         f"atm lat-lon -> tripole cross-grid remap")
@@ -1467,11 +1529,8 @@ def main(argv=None, *, build_only=False):
             # With real continents the atmospheric radiative surface boundary
             # SHOULD be the tile-blended (land+ocean) skin T / albedo, not the
             # ocean SST everywhere (else land cells radiate at the dynamic-ocean
-            # SST; codex MED).  But the slab-land skin temperature is a stiff
-            # radiative feedback that can destabilise the coarse coupled run, so
-            # it is gated by --couple-surface-radiation (default on; turn off to
-            # trade land-radiation realism for stability).
-            overrides["couple_surface_radiation"] = args.couple_surface_radiation
+            # SST; codex MED): --couple-surface-radiation, on by default here,
+            # applied below.
     elif args.ocean == "two_layer":
         overrides["ocean_config"] = SimpleOceanConfig(
             mode="two_layer", h_mix=args.ocean_h_mix, restore_deep=True,
@@ -1520,7 +1579,8 @@ def main(argv=None, *, build_only=False):
     if args.land_scheme is not None:
         overrides.update(land_scheme_overrides(args.land_scheme))
 
-    coupled_cfg = PRESETS[args.preset](**overrides)
+    coupled_cfg = apply_couple_surface_radiation(
+        PRESETS[args.preset](**overrides), args)
     # Runoff resolves against the EFFECTIVE land config (preset OR --land-scheme).
     coupled_cfg = apply_land_runoff_scheme(coupled_cfg, args.land_runoff_scheme)
     coupled_cfg = apply_land_two_layer_soil(coupled_cfg, args.land_two_layer_soil)

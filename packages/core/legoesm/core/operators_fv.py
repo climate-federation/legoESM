@@ -420,7 +420,7 @@ def _share_panel_edges(fx, fy):
 
 
 def fv_flux_divergence(q, u, v, grid, limiter=True,
-                       apply_fortran_xppm_boundary=False, dt=None):
+                       apply_fortran_xppm_boundary=False, dt=None, wet=None):
     """Conservative flux-form 2D transport using PPM (unsplit).
 
     Both x and y fluxes are computed on the SAME unmodified field q.
@@ -446,6 +446,10 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
         outflow of a cell is limited to what it holds
         (:func:`legoesm.core.positive_definite.flux_factor`, the exact
         ``min``).  None (default): neither.
+    wet : jax.Array or None
+        Part of each cell that is open to ``q`` (same shape, 0..1).  ``q`` is then per
+        open area: a face carries the smaller part of its two cells, so nothing enters or
+        leaves a closed cell, and ``sum(area * wet * tendency)`` is zero.
     apply_fortran_xppm_boundary : bool, default False
         Iter-891 (parallel to iter-889 production-path plumbing).
         Forwards through to ``_ppm_reconstruct_x`` / ``_ppm_reconstruct_y``
@@ -486,6 +490,12 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
     vol_x, vol_y = _share_panel_edges(
         0.25 * (across[:, :-1] + across[:, 1:]) * (hy[:, :-1] + hy[:, 1:]),
         0.25 * (along[:, :, :-1] + along[:, :, 1:]) * (hx[:, :, :-1] + hx[:, :, 1:]))
+    area = grid.area
+    if wet is not None:
+        w = pad_halo(wet, halo=1)       # the neighbour's own value, not interpolated
+        vol_x = vol_x * jnp.minimum(w[:, :-1, 1:-1], w[:, 1:, 1:-1])
+        vol_y = vol_y * jnp.minimum(w[:, 1:-1, :-1], w[:, 1:-1, 1:])
+        area = area * wet
 
     # What each cell gives away through its four faces (upwind).
     out = (jnp.maximum(vol_x[:, 1:], 0.0) * q_L_x[:, 1:],
@@ -493,7 +503,7 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
            jnp.maximum(vol_y[:, :, 1:], 0.0) * q_L_y[:, :, 1:],
            jnp.maximum(-vol_y[:, :, :-1], 0.0) * q_R_y[:, :, :-1])
     if positive:
-        content, loss = jnp.maximum(q, 0.0) * grid.area, dt * sum(out)
+        content, loss = jnp.maximum(q, 0.0) * area, dt * sum(out)
         keep = jnp.where(loss > content, flux_factor(content, loss), 1.0)
         out = tuple(keep * f for f in out)
     east, west, north, south = out
@@ -508,7 +518,10 @@ def fv_flux_divergence(q, u, v, grid, limiter=True,
     net_x = Phi_x[:, 1:, :] - Phi_x[:, :-1, :]
     net_y = Phi_y[:, :, 1:] - Phi_y[:, :, :-1]
 
-    return -(net_x + net_y) / grid.area
+    net = net_x + net_y
+    if wet is not None:     # a closed cell has no flux at all
+        return -net / jnp.where(wet > 0, area, 1.0)
+    return -net / area
 
 
 def fv_scalar_advection(q, u, v, grid, limiter=True):

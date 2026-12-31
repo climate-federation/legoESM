@@ -54,7 +54,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
-from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
+from legoesm.ocean.eos import (
+    DRIVER_FREEZE_SCHEME, VALID_FREEZE_SCHEMES, ice_freezing_temperature_K)
 
 _SEC_PER_DAY = 86400.0
 _SEC_PER_6H = 21600.0
@@ -336,6 +337,12 @@ def _validate_omip_redi_selection(redi_coefficient, gm_slope_positions,
             raise ValueError("Redi/native slope selections require enabled tripole GM/Redi")
     if gm_slope_positions is not None and gm_slope_scheme != "nemo_iso_lap":
         raise ValueError("gm_slope_positions requires gm_slope_scheme='nemo_iso_lap'")
+    if (gm_slope_scheme == "nemo_iso_lap" and gm_slope_positions != "nemo_native"
+            and grid == "tripole" and not no_gm_redi):          # else refused below, by name
+        raise ValueError(
+            "gm_slope_scheme='nemo_iso_lap' needs gm_slope_positions='nemo_native': this "
+            "operator leaves the vertical part of Redi to the implicit vertical solve, which "
+            "has no term that matches the 'mode_b' slopes")
     if redi_aht0 is not None and redi_coefficient != "nemo21":
         raise ValueError("redi_aht0 requires redi_coefficient='nemo21'")
     if redi_coefficient == "nemo21":
@@ -401,7 +408,7 @@ def _ew_overlap_fill(a: np.ndarray) -> np.ndarray:
 
     ``col[0] <- col[nx-2]``, ``col[nx-1] <- col[1]`` along axis 1 (longitude).
     For ``(n_lat, n_lon)`` masks/bathy and ``(n_lat, n_lon, nlev)`` IC fields.
-    NumPy counterpart of the model's per-step ``_apply_ew_cyclic_overlap`` so
+    NumPy counterpart of ``cyclic_overlap.fill_copies``, so
     the static geometry/IC start consistent with the reconnected seam.
     """
     a = np.array(a, copy=True)
@@ -1125,6 +1132,25 @@ def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
                 "builder applied the flag. Drop one of the two.")
 
 
+def yaml_gm_redi_block(named, block, built, flag):
+    """The GM/Redi block of a ``--config`` file with its vertical part where the run wants it.
+
+    The file's block replaces the builder's whole block.  If it does not name
+    ``implicit_K33`` (``named``: its keys) the choice of the builder stays, the default or
+    ``--gm-implicit-k33``; if it names the opposite of the flag, refuse."""
+    if block is None:
+        if flag is not None:
+            raise ValueError("--gm-implicit-k33 conflicts with --config: ocean.gm_redi is off")
+        return None
+    if "implicit_K33" not in named:
+        return block._replace(implicit_K33=built is None or built.implicit_K33)
+    if flag is not None and block.implicit_K33 != flag:
+        raise ValueError(
+            f"--{'' if flag else 'no-'}gm-implicit-k33 conflicts with --config: "
+            f"ocean.gm_redi.implicit_K33={block.implicit_K33}. Drop one of the two.")
+    return block
+
+
 def assert_tke_surface_pair_resolved(vmix_cfg) -> None:
     """Refuse a z=0 surface-TKE placement without a held Dirichlet value.
 
@@ -1323,6 +1349,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   gm_slope_scheme=None, gm_bolus_advection=None,
                   gm_msc_stabilize=None, eos=None,
                   redi_coefficient=None, redi_aht0=None, gm_slope_positions=None,
+                  gm_implicit_k33=None,
                   store_mass_flux=False, store_salt_flux=False):
     """Build the eORCA1 tripole grid + model + initial state with NEMO's mask/bathy.
 
@@ -1341,6 +1368,9 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
         gm_kappa_min, no_gm_redi, redi_aht0, n_gpus=n_gpus)
     if gm_treguier and no_gm_redi:
         raise ValueError("gm_treguier and no_gm_redi are mutually exclusive")
+    if gm_implicit_k33 is False and (gm_slope_scheme == "nemo_iso_lap" or gm_msc_stabilize):
+        raise ValueError("the NEMO operator and its stabilisation leave the vertical part "
+                         "of Redi to the implicit solve; gm_implicit_k33=False would drop it")
     # Dispatch hardening at the programmatic surface too (argparse `choices`
     # only guards the CLI): ""/None/typos must not silently run as "none".
     if kpp_bld_structure is not None and tripole_vmix != "kpp":
@@ -1560,6 +1590,9 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
             if redi_aht0 is not None:
                 _gm_kw["redi_aht0"] = redi_aht0
         _ovr["gm_redi"] = _gm_base._replace(**_gm_kw)
+    if gm_implicit_k33 is not None and not no_gm_redi:
+        _ovr["gm_redi"] = _ovr.get("gm_redi", config.flat_get("gm_redi"))._replace(
+            implicit_K33=gm_implicit_k33)
     # IMPLICIT vertical mixing (NEMO ln_zdf*, MOM6 CVMix, MPAS all do this; the
     # config default is True). _create_setup()'s arg default is False (explicit) --
     # at the NEMO 75-level grid the explicit KPP vertical-viscosity CFL blows the
@@ -1894,7 +1927,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   bottom_drag_cdmax=None, bottom_drag_z0=None,
                   bottom_drag_ke0=None, iwm=None, iwm_forcing_file=None,
                   ddm=None, vertical_mixing=None,
-                  prescribed_flow=None, no_gm_redi=False,
+                  prescribed_flow=None, no_gm_redi=False, gm_implicit_k33=None,
                   store_mass_flux=False, store_salt_flux=False):
     """Build a regular lat-lon C-grid with REALISTIC bathymetry + the run_omip
     production config (smc03 PGF, biharmonic, implicit-CN barotropic, GM/Redi,
@@ -1918,6 +1951,8 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
         # --prescribed-flow: GM bolus is parameterized advection the lever
         # cannot pin, and the model constructor rejects the combination.
         no_gm_redi=no_gm_redi,
+        implicit_vertical_mixing=True,      # see below; GM/Redi follows it
+        gm_implicit_k33=gm_implicit_k33,
         dz_ref_override=dz_ref_override,
         # KPP boundary-layer-depth override (Ri_crit / Cv): None reproduces the
         # default KPPConfig byte-for-byte; a custom VerticalMixingConfig shoals
@@ -2426,7 +2461,7 @@ _FESOM_WIRED_DESTS = frozenset({
     # B4 — prognostic sea ice (legoESM ice, free-drift, 1 category):
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
-    "ice_ocean_heat_scheme",
+    "ice_ocean_heat_scheme", "ice_freeze_scheme",
     # B4 — SSS restoring, both channels: water_flux (NEMO nn_sssr=2) enters
     # via fw.restoring, tracer is the post-step edit through
     # with_surface_salinity:
@@ -2461,7 +2496,7 @@ _FESOM_FORCED_ONLY_DESTS = (
     "dm2dc", "sw_rgb_chl", "chl_file",
     "prognostic_sea_ice", "prognostic_ice_dynamics", "ice_init",
     "ice_ocean_heat_coeff", "ice_thermo_sw_trans", "ice_lead_freeze_source",
-    "ice_ocean_heat_scheme",
+    "ice_ocean_heat_scheme", "ice_freeze_scheme",
     "sss_restore", "sss_restore_channel", "sss_restore_tau_days",
     "sss_restore_bound_mmday", "sss_restore_file",
     "sss_restore_normalization", "sss_ice_gate_nemo", "sss_restore_regions",
@@ -2884,9 +2919,12 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
                   f"{args.ice_init.rsplit('/', 1)[-1]}: "
                   f"area={_a0 / 1.0e12:.3f}e6 km2 mean_conc={_c0:.3f} "
                   f"max_h={_h0:.3f} m")
+        ice_freeze_scheme = _resolve_ice_freezing(
+            args.ice_freeze_scheme, args.prognostic_sea_ice)
         print(f"[setup] PROGNOSTIC SEA ICE (fesom): step_sea_ice "
               f"dynamics={_ice_dyn!r} transport='none' brine=ON on node "
-              f"cloud {ice_shape}; salt->bc_S, ice_fw->water_flux, "
+              f"cloud {ice_shape}; freezing point {ice_freeze_scheme!r}; "
+              "salt->bc_S, ice_fw->water_flux, "
               "heat->q_net via blend_ice_ocean_forcing.")
 
     # --- B4: SSS restoring (both channels) --------------------------------
@@ -3082,6 +3120,11 @@ def run_fesom_forced_loop(args, grid, z_coord, model, state) -> None:
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=None,
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                    jnp.asarray(state.S.data)[..., 0], ice_freeze_scheme,
+                    # wet at the surface: land_mask counts ice-shelf cavities as sea
+                    model.mesh.node_layer_mask[..., 0]),
+                ocean_mask=model.mesh.node_layer_mask[..., 0],
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if getattr(ice_resp, "ice_concentration_thermo", None) is not None:
@@ -3226,7 +3269,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
                      gm_kappa_min=0.0, nemo_ldf_file=None,
                      lateral_side_bc=None, vertical_momentum_scheme=None,
-                     convection_cfg=None):
+                     convection_cfg=None, gm_implicit_k33=None):
     """Build an MPAS (icosahedral Voronoi) ocean for the faithful CORE-II NEMO
     comparison — the 4th grid.  Reuses ``run_omip._create_setup('mpas', ...)``
     (the wired MPASOceanModel: KPP + GM/Redi + smc03 PGF + implicit-CN
@@ -3387,6 +3430,9 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
               f"nn_aei_ijk_t=21, aei0={float(gm_aei0):g} m^2/s, "
               f"kappa_min={float(gm_kappa_min):g} m^2/s) — SHARED variant, "
               "NOT the nemo_native one the tripole card runs")
+    if gm_implicit_k33 is not None and not no_gm_redi:
+        config = config._replace(
+            gm_redi=config.gm_redi._replace(implicit_K33=gm_implicit_k33))
     if mle is not None:
         # Fox-Kemper MLE on the Voronoi mesh (NEMO nn_mle=1 bolus restratification).
         config = config._replace(mle=mle)
@@ -4955,31 +5001,33 @@ def _ice_state_spatial_shape(grid, app_grid_type):
 
 def _resolve_ice_freezing(scheme, prognostic_sea_ice):
     """Select the ocean-owned surface liquidus for prognostic ice only."""
-    from legoesm.ocean.eos import VALID_FREEZE_SCHEMES
-
     if scheme is not None and scheme not in VALID_FREEZE_SCHEMES | {"nemo_teos10"}:
         raise ValueError(f"Unknown prognostic ice freezing scheme: {scheme!r}")
     if scheme is not None and not prognostic_sea_ice:
         raise ValueError("--ice-freeze-scheme requires --prognostic-sea-ice")
-    return "constant" if scheme is None else scheme
+    if scheme is not None or not prognostic_sea_ice:
+        return scheme
+    return DRIVER_FREEZE_SCHEME
 
 
-def _ice_freezing_temperature_K(surface_salinity, scheme):
-    """Surface boundary [K]; None preserves SeaIceConfig's fixed value.
-
-    Reuse ocean EOS functions without introducing an ice -> ocean package
-    dependency. nemo_teos10 expects absolute salinity; no SP/SA conversion is
-    inferred here. This is a surface evaluation, with no pressure correction.
-    """
-    from legoesm import constants
-    from legoesm.ocean.eos import freezing_point
-    from legoesm.core.seawater_freezing import nemo_eos_fzp
-
-    if scheme == "constant":
-        return None
-    if scheme == "nemo_teos10":
-        return constants.T_freeze + nemo_eos_fzp(surface_salinity)
-    return freezing_point(surface_salinity, scheme=scheme)
+def _resolve_freeze_scheme(args):
+    """``--freeze-scheme`` of the ice surrogates: the drivers' default where one of them
+    reads it, else the parser's ``"constant"``.  Named where nothing reads it: refused,
+    whatever the scheme."""
+    cube_floor = args.freeze_floor and args.grid == "cubed_sphere"
+    read = args.ice_thermo or (args.freeze_floor and not cube_floor)
+    given = "freeze_scheme" in _cli_flags_given()
+    if given and not read:
+        raise ValueError(
+            "--freeze-scheme is not wired for --grid cubed_sphere: the cube has no freeze "
+            "floor. Use tripole/latlon_bathy/mpas." if cube_floor else
+            f"--freeze-scheme {args.freeze_scheme!r} has no consumer without --freeze-floor "
+            "(model freeze floor) and/or --ice-thermo (under-ice relaxation target). Add one "
+            "of those flags or drop it (the prognostic ice has --ice-freeze-scheme).")
+    if cube_floor:
+        print("[setup] WARNING: --freeze-floor does nothing on --grid cubed_sphere: the cube "
+              "has no freeze floor", flush=True)
+    return DRIVER_FREEZE_SCHEME if read and not given else args.freeze_scheme
 
 
 def _resolve_ice_shortwave(scheme, prognostic_sea_ice, *,
@@ -5364,7 +5412,7 @@ def _ice_apply_ew_overlap(ice_pytree):
     (same physical columns).
 
     The ocean model re-imposes this on ITS prognostic state at the end of
-    every step (``_apply_ew_cyclic_overlap``), but the ice state + response
+    every step (``cyclic_overlap.fill_copies``), but the ice state + response
     live in the HOST loop and were never projected (codex): the C-grid ice
     transport assumes regular period-``nx`` longitude wrap, off by one on an
     ORCA overlap grid, so the duplicated seam columns would drift apart step
@@ -7179,17 +7227,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(mirrors NEMO's RK3 / key_RK3) instead of forward-Euler -- the "
                         "NEMO-faithful fix for the cold-start adjustment blowup. 3x tendency cost.")
     p.add_argument("--freeze-floor", action="store_true",
-                   help="Floor ocean T at the seawater freezing point (~-1.8 C) each "
-                        "step -- a sea-ice thermodynamic surrogate. legoESM has no "
+                   help="Floor ocean T at the seawater freezing point (--freeze-scheme) "
+                        "each step. NOT heat-conserving: the heat it adds has no source, "
+                        "and freshening at the floor adds some too. "
+                        "A sea-ice thermodynamic surrogate. legoESM has no "
                         "prognostic ice, so high-lat (esp. Arctic) cells over-cool "
                         "3-5 C below NEMO (LIM ice caps SST). NEMO-faithful; removes "
                         "~half the Arctic SST RMSE. Off = bit-exact legacy.")
     p.add_argument("--freeze-scheme", type=str, default="constant",
                    choices=sorted(VALID_FREEZE_SCHEMES),
                    help="Seawater freezing-point (liquidus) scheme (MED-1) for the "
-                        "freeze surrogates: 'constant' (default, byte-exact -1.8 C), "
-                        "'linear_S' (MOM6 linear liquidus), 'unesco' (UNESCO/Millero, "
-                        "NEMO eos_fzp EOS-80: ~-1.92 C at S=35). Non-constant makes "
+                        "freeze surrogates: 'unesco' (default when one is on; "
+                        "UNESCO/Millero, NEMO eos_fzp EOS-80: ~-1.92 C at S=35), "
+                        "'linear_S' (MOM6 linear liquidus), 'constant' (fixed -1.8 C, "
+                        "the default until #3483). Non-constant makes "
                         "BOTH the --freeze-floor model clamp AND the --ice-thermo "
                         "under-ice relaxation track the LOCAL surface salinity "
                         "(Arctic-relevant: fresher shelf water freezes warmer). "
@@ -7197,9 +7248,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "consumer -> hard error).")
     p.add_argument("--ice-freeze-scheme", default=None,
                    choices=("constant", "linear_S", "unesco", "nemo_teos10"),
-                   help="Surface liquidus for --prognostic-sea-ice: omitted retains "
-                        "SeaIceConfig's constant; other choices use live ocean "
-                        "surface salinity. nemo_teos10 uses NEMO 5.0.1's CT/SA "
+                   help="Freezing point of the water for --prognostic-sea-ice. Default "
+                        "unesco: from the live surface salinity, as NEMO does "
+                        "(EOS-80). constant: fixed -1.8 C, the default until #3483, "
+                        "to reproduce older runs. nemo_teos10 uses NEMO 5.0.1's CT/SA "
                         "polynomial (input must be absolute salinity). Separate "
                         "from --freeze-scheme, which controls ice surrogates.")
     p.add_argument("--ice-lead-freeze-source", type=str, default="nemo_qlead",
@@ -7209,9 +7261,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "ice forms from the open-water cooling BEYOND the "
                         "freezing deficit and its latent heat returns to the "
                         "ocean, so the top cell never drops below T_freeze. "
-                        "ice_skin: legacy ice-skin-deficit lead freeze with the "
-                        "ocean debited L_f (double-counts the coupler's open-water "
-                        "cooling; polar SST reached -3 C by day 105 on every grid).")
+                        "ice_skin: legacy, lead ice from the heat loss at the ice "
+                        "skin; the latent heat returns to the ocean, too (since "
+                        "#3504), but nothing holds the top cell at T_freeze.")
     p.add_argument("--forcing-time-interp", choices=("hold", "linear"),
                    default="hold",
                    help="Time treatment of the MONTHLY forcing climatologies "
@@ -7424,10 +7476,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(lon ~72.5E on eORCA1). The eORCA1 mesh marks the 2 cyclic "
                         "halo columns LAND, and the C-grid roll is period-nx (off by "
                         "one for an ORCA period-(nx-2) grid) -> a spurious wall + a "
-                        "drifting ~1 C SST/SSS seam stripe. Slaves the halo columns to "
-                        "their overlap partners each step (col0<-col[nx-2], "
-                        "col[nx-1]<-col1) + overlap-fills the mask/bathy/IC. "
-                        "ORCA-overlap-specific; do NOT use on a regular lat-lon grid. "
+                        "drifting ~1 C SST/SSS seam stripe. Steps the nx-2 real columns "
+                        "with their own period and fills the two copies afterwards "
+                        "(col0<-col[nx-2], col[nx-1]<-col1) + overlap-fills the "
+                        "mask/bathy/IC. Refused on a mesh without such copies "
+                        "(regular lat-lon, eORCA025 with the copies stripped). "
                         "Off = bit-exact legacy.")
     p.add_argument("--polar-filter", action=argparse.BooleanOptionalAction,
                    default=None,
@@ -7437,9 +7490,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "OFF (for the #939 A/B or an emergency disable). "
                         "truncate the zonal modes exceeding the per-latitude CFL near the "
                         "converging-meridian poles, where a global lat-lon ocean otherwise "
-                        "blows up ~day 0.25. Mask-aware (land filled with ocean zonal mean "
-                        "before the FFT, restored after) so continents are not smeared into "
-                        "ocean; tracer-conservative (k=0 mode kept). NOTE: lat-lon stays "
+                        "blows up ~day 0.25. Filters the currents only, land filled with the "
+                        "zonal mean of the row; sea level is left alone; temperature and "
+                        "salinity mix implicitly along rows too narrow for the explicit "
+                        "lateral mixing. NOTE: lat-lon stays "
                         "imperfect in the land-locked Arctic -- ORCA tripole is the faithful "
                         "path; this is for lat-lon stability + a tropics/mid-lat/SH compare.")
     p.add_argument("--polar-filter-cutoff-lat", type=float, default=None,
@@ -7674,6 +7728,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "transport is parameterized tracer ADVECTION applied "
                         "outside the pinned mass-flux block, so the model "
                         "constructor rejects prescribed_flow+GM/Redi.")
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction,
+                   default=None,
+                   help="Vertical part of Redi mixing in the implicit vertical "
+                        "solve (default where the vertical mixing is implicit); "
+                        "--no-gm-implicit-k33 names the explicit form of runs "
+                        "before #3468, which is unstable in thin top layers.")
     p.add_argument("--scan-block", type=int, default=0,
                    help="Issue #354: wrap the time loop in jax.lax.scan, "
                         "fusing this many steps per block (CORE-II forcing "
@@ -7854,7 +7914,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    choices=["legacy", "cvmix"],
                    help="KPP boundary-layer structure (KPPConfig.bld_structure)"
                         " for --grid tripole --tripole-vmix kpp. Unset keeps "
-                        "the KPPConfig default.")
+                        "the KPPConfig default (legacy); cvmix is the "
+                        "CVMix/MOM6 form.")
     p.add_argument("--kpp-cv", type=float, default=None,
                    help="Override the KPP unresolved-shear coefficient Cv "
                         "(default 1.6). RAISING it increases V_t^2 -> deeper "
@@ -8155,16 +8216,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "own aeiu_2d maxes at exactly 900). Default 900.")
     p.add_argument("--freshwater-closure", type=str, default=None,
                    choices=["none", "virtual_salt_flux", "real_freshwater"],
-                   help="Ocean freshwater closure. 'virtual_salt_flux' "
-                        "(current default) applies a virtual salt flux "
-                        "-S_ref*F_fw/(rho0*dz0) ON TOP OF the z-star eta "
-                        "channel, which already conserves h*S while the "
-                        "column stretches -- a spurious salt source NEMO "
-                        "does not have under variable volume (measured at "
-                        "+10.109 psu.m of excess Arctic salt over 60 d). "
-                        "'real_freshwater' keeps the eta/volume channel and "
-                        "drops ONLY that virtual-salt term; the genuine "
-                        "sea-ice salt flux pathway is unaffected. See "
+                   help="Ocean freshwater closure. The grids of this driver "
+                        "have a free surface: the water changes the volume, "
+                        "which dilutes salt and heat, under 'real_freshwater' "
+                        "and 'virtual_salt_flux' (default) alike; a virtual "
+                        "salt flux needs a fixed volume. 'none' ignores the "
+                        "water. See "
                         "docs/dev-notes/ocean_real_freshwater_design.md.")
     p.add_argument("--freshwater-salinity", type=str, default="s_ref",
                    choices=["s_ref", "local"],
@@ -8544,21 +8601,7 @@ def main() -> int:
             raise ValueError("--ice-thermo-tau-days must be > 0 (freezing-relaxation "
                              f"timescale [days]); got {args.ice_thermo_tau_days}.")
 
-    if args.freeze_scheme != "constant":
-        # The liquidus scheme only feeds the freeze surrogates -- with neither
-        # enabled it would be a silent no-op (dispatch-hardening: fail loud).
-        if not (args.freeze_floor or args.ice_thermo):
-            raise ValueError(
-                f"--freeze-scheme {args.freeze_scheme!r} has no consumer without "
-                "--freeze-floor (salinity-dependent model freeze floor) and/or "
-                "--ice-thermo (salinity-dependent under-ice relaxation target). "
-                "Add one of those flags or drop --freeze-scheme.")
-        if args.grid == "cubed_sphere":
-            raise ValueError(
-                "--freeze-scheme is not wired for --grid cubed_sphere (the cube "
-                "builder does not thread the freeze-floor config; matching its "
-                "existing --freeze-floor gap). Use tripole/latlon_bathy/mpas.")
-
+    args.freeze_scheme = _resolve_freeze_scheme(args)
     if args.prognostic_sea_ice:
         # The REAL prognostic ice model REPLACES the surrogates — never combine
         # (double counting / inconsistent SST clamps).  Fail loud.
@@ -8602,6 +8645,10 @@ def main() -> int:
         ice_ridging_closing_scheme=args.ice_ridging_closing_scheme)
     _ice_freeze_scheme = _resolve_ice_freezing(
         args.ice_freeze_scheme, args.prognostic_sea_ice)
+    args.ice_freeze_scheme = _ice_freeze_scheme   # the restart fingerprint sees the choice
+    # What the restart archive names: the ice's choice, else the surrogates' (None: no ice).
+    _freezing_used = _ice_freeze_scheme or (
+        args.freeze_scheme if args.freeze_floor or args.ice_thermo else None)
     _ice_sw_scheme, _ice_sw_trans = _resolve_ice_shortwave(
         args.ice_shortwave, args.prognostic_sea_ice,
         sw_transmittance=args.ice_thermo_sw_trans,
@@ -8790,6 +8837,10 @@ def main() -> int:
         raise SystemExit(
             f"--eos is wired for --grid tripole only (the EOS override lives "
             f"in build_tripole); got --grid {args.grid!r}.")
+    if args.gm_implicit_k33 is not None and (
+            args.grid not in ("tripole", "latlon_bathy", "mpas") or args.no_gm_redi):
+        raise SystemExit("--gm-implicit-k33 needs GM/Redi on --grid tripole, "
+                         "latlon_bathy or mpas; it would be silently ignored.")
     if _gm_op_flags and args.grid != "tripole":
         raise SystemExit(
             f"{' and '.join(_gm_op_flags)} is wired for --grid tripole only "
@@ -8870,26 +8921,10 @@ def main() -> int:
             "nn_sssr=2 form (divided by the LIVE surface salinity), whereas "
             "the default 's_target' is the virtual-salt conversion and would "
             "move water at the wrong rate.")
-    # The default `virtual_salt_flux` closure builds its net INTERNALLY from
-    # the FreshwaterForcing (`virtual_salt_flux(freshwater, ...)`,
-    # ocean_model_latlon_cgrid.py:5044), and that net INCLUDES `restoring`.
-    # So under that closure a populated `fw.restoring` would reach the ocean
-    # TWICE: once as volume through eta / z-star, and again as the closure's
-    # virtual-salt tendency.  (codex 9387241 RED, verified.)
-    if (args.sss_restore_channel == "water_flux"
-            and args.freshwater_closure != "real_freshwater"
-            # FESOM exemption (B4): the fesom lane has NO virtual-salt
-            # closure at all — freshwater is REAL by construction (z-star
-            # ALE + the translator's water_flux channel), so the
-            # double-application this guard prevents cannot occur, and
-            # --freshwater-closure does not reach the fesom core.
-            and args.grid != "fesom"):
-        raise SystemExit(
-            "--sss-restore-channel water_flux requires --freshwater-closure "
-            "real_freshwater: the default virtual_salt_flux closure derives "
-            "its salt tendency from the NET freshwater, which already "
-            "includes fw.restoring, so routing restoring as water would apply "
-            "it twice (volume AND virtual salt).")
+    if (args.sss_restore_channel == "water_flux" and args.freshwater_closure == "none"
+            and args.grid != "fesom"):      # that core has its own water flux
+        raise SystemExit("--sss-restore-channel water_flux needs a freshwater "
+                         "closure; 'none' ignores all water.")
     if (args.gm_bolus_advection == "through_fct"
             and args.gm_slope_scheme != "nemo_iso_lap"):
         raise SystemExit(
@@ -9068,6 +9103,7 @@ def main() -> int:
             ddm=_ddm_cfg,
             prescribed_flow=args.prescribed_flow,
             no_gm_redi=args.no_gm_redi,
+            gm_implicit_k33=args.gm_implicit_k33,
             tripole_vmix=args.tripole_vmix,
             kpp_bld_structure=args.kpp_bld_structure,
             tke_eice=args.tke_eice,
@@ -9153,6 +9189,7 @@ def main() -> int:
             gm_treguier=args.gm_treguier, gm_aei0=args.gm_aei0,
             gm_kappa_min=args.gm_kappa_min,
             convection_cfg=build_enhanced_diffusion_config(args),
+            gm_implicit_k33=args.gm_implicit_k33,
             # Cross-grid parity (2026-07-18 manifest audit): these two flags
             # were silently IGNORED on MPAS — the call site never passed
             # them, so mpas8_corr ran tvd + adcroft while the tripole ran
@@ -9329,6 +9366,7 @@ def main() -> int:
             vertical_mixing=_kpp_vmix_override(args.kpp_ri_crit, args.kpp_cv, args.kpp_eice),
             prescribed_flow=args.prescribed_flow,
             no_gm_redi=args.no_gm_redi,
+            gm_implicit_k33=args.gm_implicit_k33,
             # #1442: same --gateway-transports override the tripole branch
             # passes.  "latlon" IS in SUPPORTED_APP_GRIDS, so leaving it out
             # made every supported latlon gateway run fall back to the h*u
@@ -9362,6 +9400,10 @@ def main() -> int:
             # (A_h/C_smag_lap/barotropic_solver/...) live in nested sub-configs,
             # so read via flat_get (getattr would AttributeError on them).
             _ovr = {k: _yaml_cfg.flat_get(k) for k in _explicit}
+            if "gm_redi" in _ovr:
+                _ovr["gm_redi"] = yaml_gm_redi_block(
+                    _explicit["gm_redi"] or {}, _ovr["gm_redi"], model.config.gm_redi,
+                    args.gm_implicit_k33)
             # The builders force implicit_vertical_mixing=True (the root-cause
             # fix; explicit KPP vertical viscosity is CFL-unstable at the NEMO
             # 75-level ~1 m top cell -> cold-start blowup). A YAML override must
@@ -9585,16 +9627,18 @@ def main() -> int:
                   f"/{int(bbl_geom.mgrh.shape[0])}")
         else:
             from legoesm.ocean.physics.bbl_adv import bbl_static_geometry
+            # the overlap columns make the pair (last, first) an ordinary one
+            _wrap = not args.ew_cyclic_overlap
             bbl_geom = bbl_static_geometry(
                 jnp.asarray(z_coord.h_partial),
-                jnp.asarray(state.land_mask.data))
+                jnp.asarray(state.land_mask.data), periodic=_wrap)
         if app_grid_type == "mpas":
             pass  # widths set above
         elif app_grid_type == "tripole":
             # tripole carries face metrics: dy_u (n_lat, n_lon+1 with wrap),
-            # dx_v (n_lat+1, n_lon). Interior faces: between cols i,i+1 ->
+            # dx_v (n_lat+1, n_lon). Faces between cols i,i+1 ->
             # u-face index i+1; between rows j,j+1 -> v-face index j+1.
-            _dyu = jnp.asarray(grid.dy_u)[:, 1:-1]
+            _dyu = jnp.asarray(grid.dy_u)[:, 1:None if _wrap else -1]
             _dxv = jnp.asarray(grid.dx_v)[1:-1, :]
         else:
             # regular lat-lon: dy const, dx = R cos(lat) dlon at the v-face
@@ -9606,7 +9650,7 @@ def main() -> int:
             from legoesm import constants as _const
             _R = float(getattr(grid, "radius", _const.R_earth))
             dy = _R * _dlat
-            _dyu = jnp.full((_nlat, _nlon - 1), dy)
+            _dyu = jnp.full(bbl_geom.mgrhu.shape, dy)
             _latv = 0.5 * (_lat[:-1] + _lat[1:])
             _dxv = jnp.asarray(
                 (_R * np.cos(_latv) * _dlon)[:, None]
@@ -10123,7 +10167,7 @@ def main() -> int:
         print(f"[setup] PROGNOSTIC SEA ICE: step_sea_ice dynamics={_ice_dyn!r} "
               f"transport={_transport!r} brine=ON (S_ice_new="
               f"{_brine.S_ice_new:.1f} PSU) on {app_grid_type} shape {ice_shape}"
-              f"{_cat_str}; "
+              f"{_cat_str}; freezing point {_ice_freeze_scheme!r}; "
               "salt_flux+ice_fw+heat -> existing surface/freshwater channels.")
 
     dt = float(args.dt)
@@ -10236,6 +10280,12 @@ def main() -> int:
             if _k in _RESTART_FP_EXCLUDE:
                 continue
             _v = getattr(args, _k)
+            if _k == "ice_freeze_scheme" and _v == "constant":
+                # Archives from before #3483 left the option out and froze at the
+                # fixed value: naming it continues them under the same digest.  (No
+                # script ever named 'constant' before; such an archive needs
+                # --restart-branch-from-different-config.)
+                _v = None
             if _k in _RESTART_FP_PATH_KEYS and _v:
                 if isinstance(_v, str):
                     _v = str(Path(_v).resolve())
@@ -10332,6 +10382,7 @@ def main() -> int:
             grid_type=app_grid_type, dt_seconds=dt,
             n_forcing_records=n_rec,
             carries_rk3_after_ssh=_restart_reads_rk3_after_ssh(model.config),
+            freezing_scheme=_freezing_used,
             config_fingerprint=(None if args.restart_branch_from_different_config
                                 else _restart_cfg_fp))
         if args.restart_branch_from_different_config:
@@ -10584,7 +10635,7 @@ def main() -> int:
                          n_forcing_records=n_rec,
                          config_fingerprint=_restart_cfg_fp,
                          parent=args.restart_from, sha=_restart_src_sha,
-                         ice_state=ice_st)
+                         ice_state=ice_st, freezing_scheme=_freezing_used)
         print(f"[restart] saved step {step_i} (day {day_f:.2f}) -> "
               f"{args.restart_save}", flush=True)
 
@@ -10939,15 +10990,15 @@ def main() -> int:
         # (a pure momentum/heat tripole perf run, issue #354).
         if (args.emp_freshwater or args.runoff or args.sss_restore
                 or args.ice_albedo or args.ice_thermo or args.geothermal
-                or args.dm2dc or args.isf):
+                or args.dm2dc or args.isf or args.bbl_adv):
             raise SystemExit(
                 "[scan] --scan-block applies no surface salinity/albedo/ice forcing "
                 "or geothermal BC or diurnal SW (P - E / runoff / SSS restoring / "
-                "ice-albedo / ice-thermo / geothermal / dm2dc are host-loop only), "
+                "ice-albedo / ice-thermo / geothermal / dm2dc / bbl-adv are host-loop only), "
                 "so it cannot run a faithful integration.  Use the host Python "
                 "loop (omit --scan-block), or drop "
                 "--runoff/--sss-restore/--ice-albedo/--ice-thermo/--geothermal/"
-                "--dm2dc and pass --no-emp for the momentum/heat-only scan path.")
+                "--dm2dc/--bbl-adv and pass --no-emp for the momentum/heat-only scan path.")
         if args.restart_save or args.restart_from:
             # UNCONDITIONAL refusal (codex r2 HIGH).  The scan body calls
             # model._step_impl DIRECTLY and never calls seed_scan_carry, so it
@@ -11485,11 +11536,14 @@ def main() -> int:
             # the OPEN-water non-solar flux the coupler will hand the ocean
             # over leads (sf is the unmasked raw_core2 bulk: q_net =
             # q_non_sw + sw_down) and the top-cell thickness for zqfr.
+            _ice_before = ice_state
             ice_state, ice_resp = step_sea_ice(
                 ice_state, atm_ice, sst_K, ocn_u, ocn_v,
                 ice_config, U_min=0.0, dt=dt, grid=grid,
-                ocean_freezing_temperature_K=_ice_freezing_temperature_K(
-                    jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme),
+                ocean_freezing_temperature_K=ice_freezing_temperature_K(
+                    jnp.asarray(state.S.data)[..., 0], _ice_freeze_scheme,
+                    state.land_mask.data),
+                ocean_mask=state.land_mask.data,
                 q_open_top=_q_open_top(sf, float(np.asarray(z_coord.dz_ref)[0])),
                 ocean_dz_top_m=float(np.asarray(z_coord.dz_ref)[0]))
             if args.ew_cyclic_overlap and app_grid_type == "tripole":
@@ -11497,7 +11551,7 @@ def main() -> int:
                 # (codex: the C-grid ice advection wraps with period nx, off
                 # by one on the 2-point-overlap grid — without this the
                 # duplicated seam columns drift apart; the ocean does the same
-                # on its own state in _apply_ew_cyclic_overlap).  The RESPONSE
+                # on its own state at the end of its step).  The RESPONSE
                 # is slaved too (codex r2 #4): its halo-column stresses/fluxes
                 # feed the blended forcing at the physical seam next to the
                 # halo, so unslaved duplicates would diverge there as well.
@@ -11569,6 +11623,9 @@ def main() -> int:
                     sf, fw, ice_resp, ice_state, _ice_conc_pre,
                     state.land_mask.data, ice_config,
                     _ice_const.alpha_ocean_broadband, atm_ice)
+                from legoesm.coupler.ocean_forcing import ice_mass_rate
+                fw = fw._replace(ice_mass_rate=ice_mass_rate(
+                    _ice_before, ice_state, ice_config, state.land_mask.data, dt))
             elif fw is not None:
                 # KPP freshwater-buoyancy contract (codex): sf.freshwater is
                 # consumed ONLY by the vertical-mixing surface-buoyancy
@@ -11980,12 +12037,16 @@ def main() -> int:
             # descends the slope. Host post-step exchange, exactly tracer-
             # conserving; transports recomputed from current bottom T/S.
             from legoesm.ocean.physics.bbl_adv_mpas import BBLGeometryMPAS
+            from legoesm.ocean.vertical import compute_layer_thickness
+            _h_bbl = compute_layer_thickness(
+                state.eta.data, jnp.asarray(H_bathy), z_coord,
+                min_water_column_m=model.config.min_water_column_m)
             if isinstance(bbl_geom, BBLGeometryMPAS):
                 from legoesm.ocean.physics.bbl_adv_mpas import (
                     apply_bbl_adv_step_mpas,
                 )
                 state = apply_bbl_adv_step_mpas(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area=jnp.asarray(grid.areaCell),
@@ -11994,13 +12055,20 @@ def main() -> int:
             else:
                 from legoesm.ocean.physics.bbl_adv import apply_bbl_adv_step
                 state = apply_bbl_adv_step(
-                    state, bbl_geom, dt,
+                    state, bbl_geom, dt, h_k=_h_bbl,
                     gamma_s=args.bbl_gamma_s,
                     rho_0=float(model.config.rho_0),
                     area_2d=jnp.asarray(grid.area),
                     dy_u_faces=bbl_face_widths[0],
                     dx_v_faces=bbl_face_widths[1],
                     nlev=int(args.nlev))
+                if args.ew_cyclic_overlap:
+                    # an outer copy has a neighbour on one side only
+                    from legoesm.ocean.dynamics.cyclic_overlap import (
+                        refresh_copies)
+                    _T, _S = refresh_copies(
+                        (state.T, state.S), *state.T.data.shape[:2])
+                    state = state._replace(T=_T, S=_S)
         if nudge_tau_s > 0 and (nudge_release_s <= 0 or step * dt < nudge_release_s):
             a = dt / nudge_tau_s
             if _host_resident_spmd:

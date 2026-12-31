@@ -653,15 +653,11 @@ _CERTIFIED_CARD_DIGESTS_GRADGATE = {        # gradient-gate tip d678430f3
 _CERTIFIED_CARD_DIGESTS = {
     # Main's NamedTuple field order: the config re-printed in e3fd562b8's order
     # gives that lane's pins (6e62ad9e2f13da2b, fe969dad638d27b6, 7a4559a730c1079d).
-    # GYRE re-pinned 2026-12-29, when KPPConfig.bld_structure moved to "cvmix"
-    # (2efa6ac0692b7ff4 was already red at e673598d6d).  Measured: the hash without the
-    # configuration text is unchanged since e673598d6d; main before the move gives
-    # ff2aebbeb659f9b7, and the only entry that differs from it is
-    # kpp.bld_structure, which GYRE (scheme "tke") never reads.
-    "GYRE-zco": "1e9b217d36668b62",
+    "GYRE-zco": "2efa6ac0692b7ff4",
     # LOCK/OVERFLOW re-pinned for the appended lateral_viscosity_file_coastal
     # field (default "four_cell"); with that field dropped from the repr they
     # reproduce the previous pins 3f8ec523690fbe51 / a1fd1ae1b93dab73 exactly.
+    # GYRE-zco is red on main too and is left as main has it.
     # Re-pinned for the five appended fields (store_tracer_budget from the
     # tracer-budget port; momentum_face_mask, coriolis_time_scheme,
     # coriolis_baroclinic_operator, open_boundary_smooth_width from the Pacific

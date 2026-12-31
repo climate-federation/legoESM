@@ -290,18 +290,6 @@ def test_codec_old_kpp_record_keeps_the_legacy_buoyancy_floor():
     assert ocean_config_from_dict(d).actual_buoyancy_flux is False
 
 
-def test_codec_old_kpp_record_keeps_the_legacy_boundary_layer_structure():
-    """A KPPConfig recorded before bld_structure existed ran "legacy"; the newer default "cvmix" would change
-    that run, and with the column V_t^2 scale it raises at the first call.  A recorded value round-trips."""
-    from legoesm.ocean.physics.vertical_mixing.config import KPPConfig
-
-    d = ocean_config_to_dict(KPPConfig())
-    assert ocean_config_from_dict(d).bld_structure == "cvmix"
-    d = ocean_config_to_dict(KPPConfig(bld_structure="legacy", vt2_velocity_scale="column"))
-    del d["bld_structure"]
-    assert ocean_config_from_dict(d) == KPPConfig(bld_structure="legacy", vt2_velocity_scale="column")
-
-
 @pytest.mark.parametrize("module, name, recorded", [
     ("legoesm.core.ocean_constants", "ConstantsConfig", "legoesm.ocean.constants_config"),
     ("legoesm.core.solar", "OrbitalParameters", "legoesm.atmosphere.physics.radiation.solar"),

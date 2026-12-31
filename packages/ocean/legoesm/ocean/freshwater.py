@@ -24,8 +24,9 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import smooth_max
+from legoesm.core.smooth import smooth_max, smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round as _sr
+from legoesm.ocean.vertical import VERTICAL_UPWIND_WIDTH_M_S
 from legoesm.thermo import latent_heat_fusion
 
 
@@ -52,12 +53,17 @@ class FreshwaterForcing(NamedTuple):
         :func:`legoesm.ocean.forcing.sss_restoring.compute_sss_restoring_flux`.
         Zero by default for backward compatibility with the
         legacy 4-component constructor.
+    ice_mass_rate : jax.Array or None
+        Change of the sea-ice, snow and pond mass [kg/m²/s], positive = growth
+        (NEMO ``snwice_fmass``).  No water of the ocean; only
+        :func:`remove_global_water_mean` reads it.
     """
     precip: jnp.ndarray
     evap: jnp.ndarray
     runoff: jnp.ndarray
     ice_fw: jnp.ndarray
     restoring: jnp.ndarray = None  # type: ignore[assignment]
+    ice_mass_rate: jnp.ndarray | None = None
 
 
 class NemoRunoffSurface(NamedTuple):
@@ -227,9 +233,53 @@ def surface_water_heat_flux(
     )
 
 
+def volume_is_fixed(config, z_coord=None) -> bool:
+    """True when water through the surface changes no layer thickness.
+
+    A rigid lid has no sea surface, a prescribed flow resets it and layers of a
+    linear free surface do not follow it, so only a virtual salt flux can
+    represent the water.  Everywhere else the z-star step
+    keeps ``h*S`` and ``h*T`` while the water stretches the column, and a
+    virtual flux on top would count the same water twice.
+    """
+    solver = getattr(getattr(config, "barotropic", config), "barotropic_solver")
+    return (solver == "rigid_lid" or getattr(config, "prescribed_flow", None) is not None
+            or bool(getattr(z_coord, "linear_free_surface", False)))
+
+
+def check_moving_volume_takes_the_water(config) -> None:
+    """Refuse a step with water whose layers would not get all of it.
+
+    The C-grid cores call it when water arrives on a moving volume: a model without water
+    may use these options."""
+    barotropic = config.barotropic
+    if (not config.fix_eta_drift and barotropic.barotropic_solver == "explicit_substep"
+            and barotropic.barotropic_continuity_evaluation != "nemo_literal"):
+        raise ValueError(
+            "water through the surface needs fix_eta_drift=True with the split-explicit "
+            "solver: the filter average of the substeps gives the layers only a part of it "
+            "(about 55 % at 20 substeps), while heat and salt are diluted by all of it "
+            "(#1484, #3434). Or use barotropic_solver='implicit_cn'.")
+
+
+def fixer_config(config, freshwater, z_coord=None):
+    """The conservation fixer's config for a step that receives ``freshwater``.
+
+    Its volume target is the OLD volume, so it would delete the water, and the
+    freshening with it (#1484).  On a moving volume it corrects heat and salt only.
+    """
+    if (freshwater is None or config.freshwater_closure == "none"
+            or volume_is_fixed(config, z_coord)):
+        return config
+    return config._replace(fix_volume=False)
+
+
 def virtual_closure_temperature_twin(fw, T_top, dz_0, rho_0: float, mask=None):
     """Top-cell temperature tendency [K/s] that the virtual-salt closure owes
     for the water whose HEAT CONTENT the surface heat flux already carries.
+
+    Only for a fixed volume (:func:`volume_is_fixed`): where the water stretches
+    the layers, this term makes heat, ``-(P - E) cp SST`` of the global mean.
 
     Our OMIP heat flux is NEMO ``blk_oce_2``: ``-evap*cp*SST + rain*cp*theta_air``
     (+ snow terms), and the SSS-restoring channel adds ``F*cp*SST``
@@ -264,6 +314,7 @@ def real_freshwater_dilution_tendencies(
     h_floor: float = 1e-10,
     F_entry: jnp.ndarray | None = None,
     entry_heat: jnp.ndarray | None = None,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Surface-dilution tracer tendencies of the real (volume) freshwater
     closure: the water enters the TOP cell, so the column stretch that the
@@ -323,6 +374,11 @@ def real_freshwater_dilution_tendencies(
         ``compute_omip2_surface_forcing``) must pass 0 for their share, or
         that heat is counted twice (codex review 2026-09-05).
 
+    upwind_width : float
+        Width [m/s] of the smooth change of the upwind side where ``W`` crosses
+        zero, as in the vertical advection (#2994); beyond half of it the upwind
+        cell is taken exactly.  0 gives the hard switch.
+
     Returns
     -------
     (dS_dt, dT_dt) : (..., nlev) tendencies [PSU/s, K/s], zero on land
@@ -351,8 +407,10 @@ def real_freshwater_dilution_tendencies(
     # ``entry_heat`` (see the parameter docs).
     S_below_cell = jnp.concatenate([S[..., 1:], S[..., -1:]], axis=-1)
     T_below_cell = jnp.concatenate([T[..., 1:], T[..., -1:]], axis=-1)
-    S_at_below = jnp.where(W_below >= 0.0, S, S_below_cell)
-    T_at_below = jnp.where(W_below >= 0.0, T, T_below_cell)
+    above = (jnp.where(W_below >= 0.0, 1.0, 0.0) if upwind_width == 0
+             else smoothstep_cubic(W_below / upwind_width + 0.5))
+    S_at_below = above * S + (1.0 - above) * S_below_cell
+    T_at_below = above * T + (1.0 - above) * T_below_cell
     flux_S_below = W_below * S_at_below
     flux_T_below = W_below * T_at_below
     # no transport crosses the surface: the entering water is a SOURCE in
@@ -448,6 +506,51 @@ def normalize_freshwater_net(
     return F_fw - F_mean * mask
 
 
+def remove_global_water_mean(F_eta, fw, rho_0: float, normalize):
+    """``normalize_freshwater``: ``F_eta`` [m/s] minus the area mean of the water
+    that ocean AND ice receive together.
+
+    For every closure on a moving volume; a fixed volume has only the salt flux
+    and its own mean (:func:`normalized_virtual_salt_flux`).
+
+    This is NEMO 5.0.1 with ``nn_fwb = 1`` and the shipped ``nn_fwb_voltype = 1``.
+    ``src/OCE/SBC/sbcmod.F90:513`` and ``:515``, in this order::
+
+        IF( ln_ssr         )   CALL sbc_ssr( kt )                        ! add SST/SSS damping term
+
+        IF( nn_fwb    /= 0 )   CALL sbc_fwb( kt, nn_fwb, nn_fsbc, Kmm )  ! control the freshwater budget
+
+    ``src/OCE/SBC/sbcfwb.F90:234-238``::
+
+                                   zemp(A2D(0)) =                emp(A2D(0))
+        IF( ln_rnf )               zemp(A2D(0)) = zemp(A2D(0)) - rnf(A2D(0))
+        IF( ln_isf )               zemp(A2D(0)) = zemp(A2D(0)) - fwfisf_cav(A2D(0)) - fwfisf_par(A2D(0))
+        IF(  nn_fwb_voltype == 1 ) zemp(A2D(0)) = zemp(A2D(0)) - snwice_fmass(A2D(0))
+        emp_corr = emp_ext - glob_2Dsum( 'sbcfwb', e1e2t(A2D(0)) * zemp(A2D(0)), cdelay = 'fwb1') / area
+
+    ICE OUT OF THE MEAN.  ``emp`` (positive out of the ocean) holds the exchange
+    with the ice (``iceupdate.F90:178``) and ``snwice_fmass`` the growth of ice,
+    snow and ponds (``:191-193``).  Water that freezes cancels, and the sea level falls by the
+    mass the ice gains.
+
+    RESTORING IN THE MEAN.  An earlier version (2821822937) kept it out, from
+    ``sbcssr.F90:137``, ``emp(ji,jj) = emp(ji,jj) + erp(ji,jj)``.  That line shows
+    only that the restoring enters ``emp``; ``sbc_fwb`` runs after it and takes the
+    mean of that same ``emp``.  The earlier version protected a restoring that also
+    acts on the global mean.  NEMO's ``nn_fwb = 1`` gives that up on purpose:
+    ocean plus ice keep their volume at each time step, so the restoring only
+    moves water from one place to another.
+
+    Without ``fw.ice_mass_rate`` the ocean alone is balanced.  ``normalize``
+    removes the area mean of its argument (the core's own reduction).
+    """
+    extra = getattr(fw, "ice_mass_rate", None)
+    if extra is None:
+        return normalize(F_eta)
+    extra = jnp.asarray(extra) / rho_0
+    return normalize(F_eta + extra) - extra
+
+
 _DEN_FLOOR = 1.0e-10   # empty-domain denominator floor [shared by both means]
 _THIN_CELL_M = 1.0e-3  # top-cell thickness below which the closure is inert [m]
 # Runoff water temperature floor max(SST, 0 degC) (NEMO sbcrnf.F90:148, ln_rnf_tem
@@ -464,8 +567,8 @@ def _global_weighted_sums(num_field, den_field, w, owned_mask=None):
     is exactly how the salt correction silently lost the lat-SPMD ``psum`` and
     would have applied a different lambda per latitude band.
 
-    ``owned_mask=None`` keeps the legacy serial/lat-SPMD arm (bit-identical);
-    passing it takes the MPI owned-cell arm via ``global_sum_if_distributed``
+    ``owned_mask=None`` means that every stored cell is this rank's own (serial,
+    latitude bands).  MPI ranks reduce via ``global_sum_if_distributed``
     (allreduce SUM, full VJP -> AD-safe).
     """
     from legoesm.parallel.reductions import (
@@ -483,10 +586,8 @@ def _global_weighted_sums(num_field, den_field, w, owned_mask=None):
         import jax
         num_g, den_g = jax.lax.psum(jnp.stack([num_local, den_local]), _ax)
         return num_g, den_g
-    if owned_mask is None:
-        return num_local, den_local
-    # MPI owned-cell arm: the MPAS-aware reduction (keyed on the armed
-    # partition layout via ``is_multi_process``), identity on one rank.
+    # MPI: the MPAS-aware reduction (keyed on the armed partition layout via
+    # ``is_multi_process``), identity on one rank.
     return global_sum_if_distributed(jnp.stack([num_local, den_local]))
 
 
@@ -769,7 +870,8 @@ def runoff_entry_profile(fw, h_k, mask, rho_0: float, runoff_spread_m):
 
 def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
                           runoff_spread_m=None,
-                          runoff_t_floor_sharpness=_RUNOFF_T_FLOOR_SHARPNESS):
+                          runoff_t_floor_sharpness=_RUNOFF_T_FLOOR_SHARPNESS,
+                          river_heat: bool = True):
     """Per-level water entry ``(F_entry, entry_heat)`` for
     :func:`real_freshwater_dilution_tendencies` on either core.
 
@@ -777,13 +879,18 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     enters over NEMO's ``h_rnf`` when a spread depth is configured, all else
     at the surface.  Heat: rain/evaporation/restoring water carries ZERO
     tracer temperature (their heat content is in the surface heat flux,
-    NEMO ``blk_oce_2`` / ``sbcssr``); runoff, ice melt water and the
+    NEMO ``blk_oce_2`` / ``sbcssr``).  So does the water of the sea ice: the ice
+    models hold ``-L_f`` per kg relative to liquid water at 0 degC and exchange
+    that heat in ``q_net``, so any other heat here would come from nowhere.  SI3 ice, when
+    a driver couples it, needs the same: ``hfx_thd`` in its flux is the heat of this water
+    (NEMO iceupdate.F90:138-143).  The lake water in the coupled ``ice_fw`` (rain minus
+    evaporation of a lake of fixed depth) took no heat from the lake.  Runoff and the
     normalisation residual enter at the local temperature, runoff at
     ``max(SST, 0)`` (NEMO ``rnf_tsc = MAX(sst_m, 0)*rnf*r1_rho0``,
     sbcrnf.F90:148: river water is fresh, so never below 0 degC) as a smooth
     max of width 1/``runoff_t_floor_sharpness`` [K] (``math.inf`` = NEMO's
-    hard MAX); no ice-melt heat-content term exists in our ice coupling
-    either -- PLAUSIBLE, review item.
+    hard MAX), or without heat if ``river_heat`` is False, because the step already
+    deposits it (``OceanSurfaceForcing.runoff_tracer_content``).
 
     KNOWN DIFFERENCE (RULE 5): NEMO uses the hard ``MAX(sst_m, 0)``; the
     default here is the smooth LogSumExp max at sharpness 100 /K (the config
@@ -802,13 +909,13 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     top_rest = F - jnp.sum(R_entry, axis=-1)
     F_entry = R_entry.at[..., 0].add(top_rest)
     # heat-in-flux channels (zero tracer temperature)
-    pe = (jnp.asarray(fw.precip) - jnp.asarray(fw.evap)) / rho_0 * mask
+    pe = (jnp.asarray(fw.precip) - jnp.asarray(fw.evap) + jnp.asarray(fw.ice_fw)) / rho_0 * mask
     rest = getattr(fw, "restoring", None)
     pe = pe if rest is None else pe + jnp.asarray(rest) / rho_0 * mask
     # runoff enters at max(SST, 0) over the whole h_rnf (NEMO rnf_tsc =
     # MAX(sst_m, 0)*rnf*r1_rho0, sbcrnf.F90:148)
     T_runoff = smooth_max(T[..., :1], 0.0, runoff_t_floor_sharpness)
-    entry_heat = (R_entry * T_runoff).at[..., 0].add((top_rest - pe) * T[..., 0])
+    entry_heat = (R_entry * T_runoff if river_heat else jnp.zeros_like(R_entry)).at[..., 0].add((top_rest - pe) * T[..., 0])
     return F_entry, entry_heat
 
 

@@ -58,7 +58,6 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     face_to_cell_winds, facewind_to_cgrid,
 )
 from legoesm.core.tracers import make_full_moisture_registry, option_tracer_units
-from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.atmosphere.physics.microphysics._warm_rain import (
     SEGMENT_SAT_ADJUST_RH_WIDTH,
     saturation_adjustment_increment,
@@ -1361,7 +1360,7 @@ class _SplitStepStatics:
     water_names: tuple = WATER_MASS_SPECIES
     # Global at the SPMD build, band-local inside the sharded physics step.
     icon_mtnmask: object = None
-    needs_host_omega: bool = False  # the microphysics reads the dycore's omega
+    needs_host_omega: bool = False  # a scheme reads the dycore's omega
 
 
 def build_operator_split_statics(
@@ -3219,8 +3218,7 @@ def build_segment_fn(
                          **(option_dyn or {})}
                 host_omega = None
                 if ((option_dyn is not None or getattr(pipeline, "needs_host_omega", False))
-                        and persistent_cgrid and isinstance(
-                        _dynamics_model.sigma_coord, HybridSigmaPressureCoordinate)):
+                        and persistent_cgrid):
                     physics_state = facewind_to_cgrid(dyn_state)._replace(
                         T=T_new, p_s=p_s_new,
                         tracers={k: v for k, v in moist.items() if v is not None})

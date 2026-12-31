@@ -316,7 +316,7 @@ def main() -> int:
     set_policy(PrecisionPolicy.fp64())
     try:
         _oi = args.outer_integrator or "recipe default (forward_euler)"
-        _bs = args.barotropic.barotropic_solver or "recipe default (free surface)"
+        _bs = args.barotropic_solver or "recipe default (free surface)"
         _dr = f"dt_mom={args.dt/args.dt_mom_ratio:.0f}s (ratio {args.dt_mom_ratio:g})" \
             if args.dt_mom_ratio else "dt_mom=dt_tracer (synchronous)"
         print(f"== legoESM ACC free run: {years*_DAYS_PER_YEAR:.0f} days, "
@@ -325,7 +325,7 @@ def main() -> int:
         lego_state, recipe = _run_legoesm(
             years, args.dt, outer_integrator=args.outer_integrator,
             bottom_drag_r=args.bottom_drag_r,
-            barotropic_solver=args.barotropic.barotropic_solver,
+            barotropic_solver=args.barotropic_solver,
             dt_mom_ratio=args.dt_mom_ratio,
             momentum_friction_additive=args.momentum_friction_additive)
         lego = _bulk_stats(lego_state, recipe.z_coord, recipe.grid)

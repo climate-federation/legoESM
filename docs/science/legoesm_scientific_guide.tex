@@ -3311,7 +3311,7 @@ crosses $\mathrm{Ri}_{\mathrm{crit}}=0.3$:
   \mathrm{Ri}_b(z) = \frac{g\,\Delta\rho\,z}
   {\rho_0\,(|\Delta\vect{V}|^2+V_t^2)},
 \end{equation}
-using a smooth selection of the first crossing for a differentiable
+using sigmoid-weighted averaging around the crossing for a differentiable
 diagnosis.  By default the unresolved shear $V_t^2$ takes the turbulent
 velocity scale $w_s$ at $\sigma=\varepsilon$ of each candidate depth
 ($\varepsilon=0.1$), as in CVMix and MOM6
@@ -3320,13 +3320,9 @@ the actual surface buoyancy flux $B_f$
 (\texttt{actual\_buoyancy\_flux=True}); and under stabilising forcing
 $h$ is limited by the Monin--Obukhov depth $u_*^3/(\kappa\,\max(-B_f,0))$
 through a smooth minimum (\texttt{monin\_obukhov\_limit=True}).
-The default boundary-layer structure is that of CVMix/MOM6
-(\texttt{bld\_structure="cvmix"}: surface-layer reference, a factor
-$1-\varepsilon/2$ on $\mathrm{Ri}_b$, interpolated first crossing,
-interface diffusivities).  \texttt{bld\_structure="legacy"}
-selects the original structure, a sigmoid-weighted average of cell-centre
-depths around the crossing, which gives deeper boundary layers; it was
-the default before.
+\texttt{bld\_structure="cvmix"} selects the CVMix/MOM6 boundary-layer
+structure (surface-layer reference, interpolated first crossing,
+interface diffusivities); the default is the original structure.
 
 \subsection{K-Profile Shape}
 
@@ -4127,9 +4123,10 @@ age in proportion to its mass, and the age resets when the pack has melted,
 $\alpha_{\mathrm{snow}}(t)=\alpha_{\min}+(\alpha_{\max}-\alpha_{\min})\,e^{-t/\tau_{\mathrm{age}}}$,
 optionally brightened at low sun following \citet{Dickinson1993}, and the
 land albedo blends the snow-free albedo and $\alpha_{\mathrm{snow}}$ by the
-snow-cover fraction.  Selectable alternatives, all off by default and in the
-production configuration: a layered snowpack solved implicitly with the soil
-column (phase change, percolation, rain on snow); a one-layer snow thermal
+snow-cover fraction.  In place of the single reservoir the production configuration
+has a layered snowpack: five layers as thick as CLM5's, solved implicitly with the soil
+column (phase change, percolation, rain on snow).  Further alternatives, off by default
+and in the production configuration: a one-layer snow thermal
 node that gives the bulk snowpack its own temperature and insulates the soil;
 and, on the two-leaf canopy, CLM5 masking of ground snow by the canopy and a
 CLM5 intercepted canopy-snow store.
@@ -4395,6 +4392,10 @@ ice.  The conductive term is treated backward-Euler, which is unconditionally
 stable for thin ice; $T_i$ is capped at the fresh-ice melting point
 (0\,$^\circ$C), and the energy the implicit update would put above that cap
 melts ice from the top, limited to the ice present.
+Over an ocean with salinity, $T_f$ is the UNESCO freezing point of the surface
+water's own salinity by default, in the forced ocean drivers and in the coupled
+driver; over a slab ocean it is fixed at $-1.8\,^\circ$C, which can also be
+selected by name.
 
 \subsection{Growth and Melt}
 \begin{equation}

@@ -21,6 +21,16 @@ from legoesm.ocean.vertical import (
 )
 
 
+def _reference_faces(h0):
+    """NEMO's e3u_0/e3v_0 and masks for full levels: every face is as thick as
+    its cells, and only the closed north row of V faces is dry."""
+    vmask = np.ones_like(h0)
+    vmask[-1] = 0.0
+    return SimpleNamespace(
+        e3u_0=jnp.asarray(h0), e3v_0=jnp.asarray(h0),
+        umask=jnp.ones(h0.shape), vmask=jnp.asarray(vmask))
+
+
 def test_qco_zad_pair_matches_source_ordered_oracle():
     nlat, nlon, nlev = 3, 4, 3
     base = create_levy_stretched_z_star(nlev, 30.0, 5.0, 2.0, 1.0)
@@ -35,6 +45,7 @@ def test_qco_zad_pair_matches_source_ordered_oracle():
             nemo_e1e2v=jnp.asarray(4.0 + np.arange(nlat * nlon).reshape(nlat, nlon) / 13),
             nemo_e2u=jnp.asarray(1.5 + np.arange(nlat * nlon).reshape(nlat, nlon) / 17),
             nemo_e1v=jnp.asarray(1.7 + np.arange(nlat * nlon).reshape(nlat, nlon) / 19),
+            nemo_een_barotropic=_reference_faces(h0),
         )
     rng = np.random.default_rng(1455)
     eta_now = rng.normal(scale=0.1, size=(nlat, nlon))
@@ -262,6 +273,7 @@ def _wzv_operand_fixture():
             nemo_e1e2v=jnp.asarray(4.0 + idx / 13),
             nemo_e2u=jnp.asarray(1.5 + idx / 17),
             nemo_e1v=jnp.asarray(1.7 + idx / 19),
+            nemo_een_barotropic=_reference_faces(h0),
         )
     rng = np.random.default_rng(1455)
     eta_now = rng.normal(scale=0.1, size=(nlat, nlon))

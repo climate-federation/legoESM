@@ -82,7 +82,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py \
   --dt 150 --nemo-vertical --partial-cell --adaptive-implicit-vertadv \
   --momentum-rk3 --geothermal --runoff --sss-restore \
   --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 --sss-ice-gate-nemo \
-  --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --years 0.0821918 --snapshot-every-days 10 --diag-every-days 5 \
   --tracer-advection superbee --runoff-depth-nemo-ini \
   --river-mouth-restoring-gate --bottom-drag-scheme nemo_quadratic \

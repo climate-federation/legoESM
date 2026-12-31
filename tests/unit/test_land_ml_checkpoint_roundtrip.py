@@ -239,6 +239,34 @@ def test_snow_node_initialised_when_checkpoint_lacks_it(tmp_path):
         ModelDriver._restore_land_ml_from_carry_aux(dst2)
 
 
+def test_growth_temperature_starts_at_the_soils_when_checkpoint_lacks_it():
+    """CLM5's plants restarting from a checkpoint without the growth temperature: it is that
+    of the restored soil 0.3 m deep; with other plants the restore refuses as before."""
+    from legoesm.land.config import MultiLayerLandConfig
+    from legoesm.land.soil_grid import SoilGridConfig, make_soil_grid
+    from legoesm.land.surface_scheme import TwoLeafCanopyConfig
+    other = MultiLayerLandConfig(soil_grid=SoilGridConfig(n_layers=6))
+    cfg = other._replace(surface_scheme=TwoLeafCanopyConfig(plant_constants="clm5"))
+    saved = _state(1.0)._replace(T_soil=280.0 + np.arange(24, dtype=np.float32).reshape(4, 6), TgC=None)
+    src = SimpleNamespace(state=SimpleNamespace(), _carry_aux={}, _land_ml_state=saved,
+                          _double_moment_step_inputs=lambda: {},
+                          _land_soil_dz=lambda: np.zeros(6, dtype=np.float64),
+                          config=SimpleNamespace(convection="none"))
+    aux = ModelDriver._checkpoint_carry_aux(src)
+    assert "land_ml_TgC" not in aux
+    new = lambda **k: SimpleNamespace(  # noqa: E731
+        config=DEEP_ICE, _check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux),
+        _land_ml_state=_state(99.0)._replace(TgC=np.zeros(4, np.float32)), **k)
+    dst = new(physics=SimpleNamespace(land_ml_cfg=cfg))
+    ModelDriver._restore_land_ml_from_carry_aux(dst)
+    layer = int(np.argmin(np.abs(np.asarray(make_soil_grid(cfg.soil_grid).z_node) - 0.3)))
+    np.testing.assert_allclose(np.asarray(dst._land_ml_state.TgC),
+                               saved.T_soil[:, layer] - constants.T_freeze, rtol=1e-5)
+    for refused in (new(), new(physics=SimpleNamespace(land_ml_cfg=other))):
+        with pytest.raises(ValueError, match="TgC"):
+            ModelDriver._restore_land_ml_from_carry_aux(refused)
+
+
 def test_canopy_snow_store_starts_empty_when_checkpoint_lacks_it(tmp_path):
     """Canopy snow on, restarting from a checkpoint written without the store:
     the restore keeps the template's empty store (no mass, vote 2026-11-22);
@@ -287,3 +315,26 @@ def test_restart_with_other_ice_sheets_is_announced(wrote, runs, warns, caplog):
         ModelDriver._restore_land_ml_from_carry_aux(dst)
     assert ("heat stored in the ice" in caplog.text) is warns
     assert "land_ice_sheet_firn" not in dst._carry_aux
+
+
+@pytest.mark.parametrize("wrote, runs, warns", [
+    ("calibrated", "calibrated", False), ("calibrated_organic", "calibrated_organic", False),
+    ("calibrated", "calibrated_organic", True), ("calibrated_organic", "calibrated", True),
+    ("calibrated_organic", "clm5", True), ("clm5", "clm5", False)])
+def test_restart_with_other_organic_matter_is_announced(wrote, runs, warns, caplog):
+    """The state stores temperatures; organic matter that comes or goes changes the stored heat at the restart.
+    A checkpoint without the entry is one without organic matter on the calibrated minerals (#3455)."""
+    src = SimpleNamespace(
+        state=SimpleNamespace(), _carry_aux={}, _land_ml_state=_state(1.0), _double_moment_step_inputs=lambda: {},
+        _land_soil_dz=lambda: np.zeros(6), config=SimpleNamespace(
+            convection="none", land_ice_sheet_firn_density_kg_m3=None, land_soil_heat_scheme=wrote))
+    aux = ModelDriver._checkpoint_carry_aux(src)
+    assert ("land_soil_organic_heat" in aux) is (wrote == "calibrated_organic")   # others keep their contents
+    dst = SimpleNamespace(
+        config=SimpleNamespace(land_ice_sheet_firn_density_kg_m3=None, land_soil_heat_scheme=runs),
+        _check_land_soil_dz=lambda dz: None, _carry_aux=dict(aux), _land_ml_state=_state(9.0))
+    with caplog.at_level("WARNING"):
+        ModelDriver._restore_land_ml_from_carry_aux(dst)
+    assert ("heat stored in the soil changes" in caplog.text) is warns
+    assert "land_soil_organic_heat" not in dst._carry_aux
+    np.testing.assert_array_equal(dst._land_ml_state.T_soil, src._land_ml_state.T_soil)

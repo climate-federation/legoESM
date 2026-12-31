@@ -35,11 +35,6 @@ Builders: ``latlon_ocean_pe_operators`` in
 KNOWN DIFFERENCES between the grids, kept as plug-ins (voted): continuity face
 thickness (lat-lon MIN of the two cells, MPAS MEAN on z*) and the depth-mean
 divisor floor (lat-lon ``1e-10``, MPAS ``max(H, min_water_column_m)``).
-
-KNOWN DIFFERENCE from both models (user decision, measured in the tests): the
-models' lateral tracer diffusion ``K mask_cell div(mask_face grad q)`` is not
-thickness weighted and leaks heat and salt where ``h`` varies; the core uses
-the thickness-weighted form ``L`` above.
 """
 
 from __future__ import annotations
@@ -49,6 +44,7 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.param_overrides import is_active
 from legoesm.ocean.dynamics.ocean_tendency_common import apply_sponge_tracer_relaxation
 from legoesm.ocean.physics.mixing import flux_divergence_zero_flux
 from legoesm.ocean.vertical import diagnose_w_from_flux_div
@@ -109,6 +105,9 @@ class OceanPEOperators(NamedTuple):
     sources: Callable[..., tuple] | None = None
     # Mid-operator halo refresh of the biharmonic's inner field (MPAS MPI).
     refresh_cells: Callable[[jax.Array], jax.Array] | None = None
+    # Lat-lon polar rows whose zonal tracer mixing is implicit: weight 0 of their zonal
+    # faces here, shape (n_lat,).
+    tracer_row_weight: jax.Array | None = None
 
 
 class OceanPETendencies(NamedTuple):
@@ -203,7 +202,7 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
     grad = ops.pgf_correction(grad, ctx)
     dvel = ops.momentum_terms(tuple(-g for g in grad), ctx)
     j_face = ops.cell_to_face(jacobian)
-    if c.bottom_drag_r > 0:
+    if is_active(c.bottom_drag_r):
         drag = bottom_drag(vel, j_face, ops.dz_ref[-1], c.bottom_drag_r, ops.face_masks_2d)
         dvel = tuple(d + b for d, b in zip(dvel, drag))
     dvel, extra = ops.finalize(dvel, ctx)
@@ -216,12 +215,14 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
     tr = jnp.stack([T, S], axis=-1)
     flat = tr.reshape(*tr.shape[:-2], -1)
     dflat = jnp.zeros_like(flat)
-    if tracers and (c.K_h > 0 or c.K_bih > 0):
+    if tracers and (is_active(c.K_h) or is_active(c.K_bih)):
         # Flat column index is 2 k + tracer; a level-broadcast mask (last dim 1) stays.
         def rep(a):
             return a if a.shape[-1] == 1 else jnp.repeat(a, 2, axis=-1)
 
         hf_rep = tuple(rep(a) for a in h_face)
+        if ops.tracer_row_weight is not None:
+            hf_rep = (hf_rep[0] * ops.tracer_row_weight[:, None, None], *hf_rep[1:])
         fm_rep = tuple(rep(m) for m in ops.face_masks)
         h_rep = rep(h_k)
 
@@ -229,9 +230,9 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
             return thickness_weighted_laplacian(q, gops, hf_rep, fm_rep, h_rep, cell_mask_3d)
 
         lap1 = lap(flat)
-        if c.K_h > 0:
+        if is_active(c.K_h):
             dflat = dflat + c.K_h * lap1
-        if c.K_bih > 0:
+        if is_active(c.K_bih):
             inner = lap1 if ops.refresh_cells is None else ops.refresh_cells(lap1)
             dflat = dflat - c.K_bih * lap(inner)
     dtr = dflat.reshape(tr.shape)

@@ -417,13 +417,16 @@ class GMRediConfig(NamedTuple):
     slope_face_thickness_evaluation: str = "static_face"
     # Horizontal face thickness used by traldf_iso's diagonal zA11/zA22
     # flux coefficients. ``tpoint_jacobian`` preserves the historical e3t
-    # substitution. ``nemo_qco_live`` consumes the raw-mesh e3u_0/e3v_0
+    # substitution on full layers; with partial bottom cells and the default
+    # divisor below, the face takes the thinner of its two live cells. ``nemo_qco_live`` consumes the raw-mesh e3u_0/e3v_0
     # dilated by NOW SSH, matching traldf_iso_scheme.h90:73/90. Only the two
     # DINO NEMO cards opt in.
     redi_flux_face_thickness_evaluation: str = "tpoint_jacobian"
     # T-point thickness used by traldf_iso's final flux-divergence divisor.
     # ``reference_jacobian`` preserves the historical reference/Jacobian
-    # thickness. ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
+    # thickness on full layers; with partial bottom cells and the default face
+    # option above it is the thickness the tracer update stores content with
+    # (else heat and salt leak). ``nemo_qco_live`` uses NEMO's live e3t(Kmm), independently
     # of the horizontal face-thickness choice above. NEMO-identity cards state
     # this field explicitly; the library default preserves pre-round-237 runs.
     redi_divisor_thickness_evaluation: str = "reference_jacobian"
@@ -483,8 +486,11 @@ class GMRediConfig(NamedTuple):
     # (backward-Euler), matching Veros (core/isoneutral/diffusion.py:
     # delta = dt/dzw·K_33). The explicit F_z then carries ONLY the off-diagonal
     # skew. Stiff-stable; required to reproduce Veros's dtemp_iso (which folds the
-    # implicit K_33 increment into the diagnosed isoneutral tendency). Supported
-    # only by slope_scheme="triads" on the lat-lon C-grid model.
+    # implicit K_33 increment into the diagnosed isoneutral tendency).  Lat-lon C-grid
+    # (needs implicit_vertical_mixing=True) and MPAS (its own solve right after the
+    # explicit part).  Works with every slope_scheme, each with its own slopes; "nemo_iso_lap" only with
+    # slope_positions="nemo_native".  That operator leaves K_33 to the implicit solve
+    # whatever this flag says (as NEMO does), so with False it has no K_33 at all.
     K_iso_steep: float = 0.0
     # ^ Steep-slope floor on the HORIZONTAL isoneutral diffusivity: the effective
     # along-isopycnal diffusivity becomes max(K_iso_steep, kappa·taper) (Veros

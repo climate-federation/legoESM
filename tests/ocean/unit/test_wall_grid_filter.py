@@ -64,8 +64,8 @@ def test_masking_zeros_filter_on_land():
 def test_mpi_static_gating_south_end_only(monkeypatch):
     """MPI: a rank whose slice holds only the SOUTH domain end must filter the
     south band ONLY — the north end of its array is a real interior cut."""
-    import legoesm.grids.operators_latlon_cgrid as ops
-    monkeypatch.setattr(ops, "lat_ends_are_poles", lambda: (True, False))
+    import legoesm.ocean.dynamics.ocean_pe_latlon_cgrid as pe
+    monkeypatch.setattr(pe, "lat_ends_are_poles", lambda: (True, False))
     du, dv, u, v, um, vm = _fields()
     _, dv2 = _bc_wall_grid_filter(du, dv, u, v, um, vm, 1e-3, "weno9")
     nrows = dv2.shape[0]
@@ -76,8 +76,8 @@ def test_mpi_static_gating_south_end_only(monkeypatch):
 def test_mpi_static_gating_interior_rank_no_filter(monkeypatch):
     """MPI: an interior rank (neither domain end) must apply NO wall filter —
     both its array ends are interior cuts."""
-    import legoesm.grids.operators_latlon_cgrid as ops
-    monkeypatch.setattr(ops, "lat_ends_are_poles", lambda: (False, False))
+    import legoesm.ocean.dynamics.ocean_pe_latlon_cgrid as pe
+    monkeypatch.setattr(pe, "lat_ends_are_poles", lambda: (False, False))
     du, dv, u, v, um, vm = _fields()
     du2, dv2 = _bc_wall_grid_filter(du, dv, u, v, um, vm, 1e-3, "weno9")
     assert jnp.all(dv2 == 0.0) and jnp.all(du2 == 0.0)

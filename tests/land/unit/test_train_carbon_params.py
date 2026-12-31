@@ -14,17 +14,38 @@ node.  ``JAX_ENABLE_X64=1``; forced CPU here.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("JAX_ENABLE_X64", "1")
 
+import equinox as eqx
 import numpy as np
 import numpy.testing as npt
 import pytest
 
 from scripts.run import train_carbon_params as tcp
+
+
+_PRECOMPUTED = {}
+
+
+@pytest.fixture
+def shared_precompute(monkeypatch):
+    """The --quick runs below build the same synthetic world, and its one-time
+    spin-up takes over 20 minutes: run it once and hand the result to the others
+    (keyed like the trainer's own disk cache, which --quick switches off)."""
+    real = tcp._load_or_precompute
+
+    def once(table, spin, **kw):
+        key = tcp._precompute_cache_key(table, spin)
+        if key not in _PRECOMPUTED:
+            _PRECOMPUTED[key] = real(table, spin, **kw)
+        return copy.deepcopy(_PRECOMPUTED[key])   # no run sees another's edits
+
+    monkeypatch.setattr(tcp, "_load_or_precompute", once)
 
 
 def test_cover_weighted_mse_matches_hand_value():
@@ -105,7 +126,7 @@ def test_som_only_filter_selects_exactly_seven_and_excludes_q10():
     assert "permafrost_frozen_fraction_threshold" in names
 
 
-def test_quick_dry_run_writes_wellformed_json(tmp_path):
+def test_quick_dry_run_writes_wellformed_json(tmp_path, shared_precompute):
     """One optimizer step on a 2-3-archetype synthetic world changes the loss
     finitely and writes a well-formed tuned_carbon_parameters.json + scorecard."""
     outdir = tmp_path / "carbon_calib"
@@ -180,13 +201,33 @@ def test_quick_slow_spinup_grad_path_still_runs(tmp_path):
     """The slow grad-through-spin-up forward remains available + monotone (one
     optimizer step on a tiny synthetic world)."""
     outdir = tmp_path / "carbon_calib_slow"
-    rc = tcp.main(["--quick", "--slow-spinup-grad", "--output", str(outdir)])
+    # One archetype (seed 1 picks a tree: on grass the wood-to-soil parameter has
+    # no gradient and the run stops), two spin-up years, a 6 h step (a daily one samples only
+    # midnight, so no sunlight): the cost that is left is
+    # XLA compiling the coupled spin-up, which no smaller problem reduces.
+    rc = tcp.main(["--quick", "--slow-spinup-grad", "--max-archetypes", "1",
+                   "--n-spinup", "2", "--dt", "21600", "--seed", "1",
+                   "--output", str(outdir)])
     assert rc == 0
     tuned = json.loads((outdir / "tuned_carbon_parameters.json").read_text())
     assert tuned["training"]["forward"] == "slow_spinup_grad"
     hist = tuned["loss_history"]
     assert len(hist) >= 1 and all(np.isfinite(x) for x in hist)
     assert hist[-1] <= hist[0] + 1e-9
+
+
+def test_all_carbon_params_slow_path_reaches_the_inert_gate(tmp_path):
+    """The full tier-2 set on the slow path: the first loss call works, and every
+    trained parameter has a gradient except the two soil-moisture limits, which the
+    mild synthetic climate never reaches -- so the run stops and names just those."""
+    with pytest.raises(ValueError) as e:
+        tcp.main(["--dry-run-synthetic", "--slow-spinup-grad", "--all-carbon-params",
+                  "--max-archetypes", "0", "--grad-chunk", "0", "--n-spinup", "2",
+                  "--n-verify", "2", "--dt", "21600", "--n-layers", "6", "--soil-depth", "2",
+                  "--steps", "1",
+                  "--output", str(tmp_path / "carbon_all")])
+    assert ("identically-zero gradient: ['land.carbon.moist_modifier_max', "
+            "'land.carbon.moist_modifier_min'];") in str(e.value)
 
 
 def test_chunk_bounds_partitions_exactly():
@@ -441,6 +482,55 @@ def test_precompute_cache_cli_flags_roundtrip(monkeypatch):
     assert q.precompute_cache_dir == ""
 
 
+@pytest.mark.parametrize("chunk", [2, 3])
+def test_chunk_accumulation_equals_single_batch_with_a_cheap_forward(monkeypatch, chunk):
+    """The split arithmetic alone (weights, masks, sums, one normalisation, uneven
+    last block) on the trainer's own chunked and single-batch builders, with the
+    spin-up replaced by a per-archetype formula; the slow test below holds the
+    real one."""
+    import jax
+    import jax.numpy as jnp
+    from legoesm.land.carbon import global_init
+    from legoesm.land.carbon.config import CarbonState
+
+    largest = [5]   # places one call may see; the reference takes all five
+
+    def cheap(table, overrides, **spin):
+        assert table.mat_k.shape[0] <= largest[0], "batch larger than the chunk"
+        x = jnp.asarray(table.mat_k) / 300.0
+        pools = {name: jnp.zeros(x.shape[0]) for name in CarbonState._fields}
+        for i, value in enumerate(overrides.values()):   # every parameter, per place
+            pools["C_som_active"] += 1000.0 * jnp.sin((i + 1) * x + value)
+        return CarbonState(**pools)
+
+    monkeypatch.setattr(global_init, "equilibrate_archetypes_traced", cheap)
+    args = tcp._finalize_args(tcp.build_arg_parser().parse_args(
+        ["--dry-run-synthetic", "--slow-spinup-grad", "--max-archetypes", "0"]))
+    full = tcp.build_target(args)
+    table = tcp._slice_table(full["table"], np.arange(5))
+    cover = jnp.asarray([0.1, 2.0, 0.5, 3.0, 1.5])
+    losses = {"soc": tcp.LossTerm(
+        target=jnp.asarray([3.0, 9.0, 1.0, 7.0, 5.0]), extractor=tcp._soc_extractor,
+        weight=0.7, mask=jnp.asarray([1.0, 1.0, 0.0, 1.0, 1.0]))}
+    bundle = {"table": table, "losses": losses, "cover_weight": cover}
+    params = tcp.build_carbon_trainables(som_only=True)
+    spin = dict(n_spinup=1, n_verify=1, dt=1.0, n_layers=1, soil_depth=1.0)  # unused
+
+    loss, grad = jax.value_and_grad(
+        lambda raw: tcp.make_loss_fn(table=table, losses=losses, cover_weight=cover,
+                                     **spin)(
+            eqx.tree_at(lambda p: p.raw_values, params, raw)))(params.raw_values)
+    largest[0] = chunk
+    value_and_grad, loss_only = tcp._make_chunked_slow(bundle, spin, chunk=chunk)
+    c_loss, c_grad = value_and_grad(params)
+    npt.assert_allclose(c_loss, loss, rtol=1e-12)
+    npt.assert_allclose(loss_only(params), loss, rtol=1e-12)
+    for name, g in grad.items():
+        assert float(jnp.abs(g)) > 0, name
+        npt.assert_allclose(c_grad.raw_values[name], g, rtol=1e-12, err_msg=name)
+
+
+@pytest.mark.slow   # about 90 min on processors, nearly all compiling
 def test_chunked_grad_equals_single_batch_slow():
     """EXACTness gate: on a tiny 4-archetype table where the SINGLE-batch
     slow-spinup-grad works, the CHUNKED value-and-grad (chunk in {2,3} -- an even
@@ -650,7 +740,7 @@ def test_with_sif_all_gap_sif_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_sif_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_sif_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-sif: the registry sums
     soc + sif, the 1-step line-search never increases the summed loss, and the tuned JSON
     + scorecard carry the trained SIF params + a SIF RMSE (fast-analytic default mode)."""
@@ -663,7 +753,7 @@ def test_quick_with_sif_sums_registry_and_writes_json(tmp_path):
     assert training["with_sif"] is True
     assert set(training["loss_terms"]) == {"soc", "sif"}
     assert training["sif_weight"] == tcp.DEFAULT_SIF_WEIGHT
-    # At least one SIF fluorescence param survived preflight + is finite/in-bounds.
+    # At least one SIF fluorescence param is in the tuned set + is finite/in-bounds.
     sif_rows = [r for r in tuned["parameters"] if r["scheme_key"] == tcp.SIF_SCHEME_KEY]
     assert sif_rows, "no SIF params in the tuned JSON"
     for r in sif_rows:
@@ -704,13 +794,15 @@ def test_total_loss_sums_soc_biomass_lai_from_bundle():
 
 
 def test_build_carbon_trainables_with_live_pool_streams_includes_fields():
-    """--with-biomass / --with-lai add the seven live-pool allocation/residence/LCMA fields
-    ALONGSIDE the SOM set; OFF (default) -> none of them."""
-    for kw in ({"with_biomass": True}, {"with_lai": True}):
+    """--with-biomass / --with-lai add the live-pool allocation/residence/LCMA fields
+    ALONGSIDE the SOM set, less those one stream alone cannot see (biomass has no
+    LCMA, leaf area depends on the leaf pool only); OFF (default) -> none of them."""
+    for kw, unseen in (({"with_biomass": True, "with_lai": True}, set()),
+                       ({"with_biomass": True}, {"LCMA"}),
+                       ({"with_lai": True}, {"f_root", "tor_root", "tor_wood"})):
         params = tcp.build_carbon_trainables(som_only=True, **kw)
         names = {c.field for c in params.constraints}
-        assert set(tcp.SOM_FIELDS) <= names
-        assert set(tcp.LIVE_POOL_FIELDS) <= names, (kw, names)
+        assert names == set(tcp.SOM_FIELDS) | (set(tcp.LIVE_POOL_FIELDS) - unseen), kw
     off = {c.field for c in tcp.build_carbon_trainables(som_only=True).constraints}
     assert not (set(tcp.LIVE_POOL_FIELDS) & off)   # no live-pool fields when both off
     assert set(off) == set(tcp.SOM_FIELDS)
@@ -776,7 +868,7 @@ def test_with_biomass_real_path_requires_biomass_obs():
     assert args.with_biomass is True
 
 
-def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-lai --with-biomass: the
     registry sums soc + biomass + lai, the line-search is monotone, and the tuned JSON +
     scorecard carry the trained live-pool params + biomass/LAI RMSEs (fast default mode)."""
@@ -788,7 +880,7 @@ def test_quick_with_lai_and_biomass_sums_registry_and_writes_json(tmp_path):
     training = tuned["training"]
     assert training["with_biomass"] is True and training["with_lai"] is True
     assert set(training["loss_terms"]) == {"soc", "biomass", "lai"}
-    # At least one live-pool allocation/residence/LCMA param survived preflight, finite,
+    # At least one live-pool allocation/residence/LCMA param is in the tuned set, finite,
     # in-bounds.
     live_fields = set(tcp.LIVE_POOL_FIELDS)
     live_rows = [r for r in tuned["parameters"] if r["field"] in live_fields]
@@ -930,7 +1022,7 @@ def test_with_d13c_all_gap_d13c_rejected(monkeypatch):
         tcp.build_target(args)
 
 
-def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path):
+def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path, shared_precompute):
     """One optimizer step on a tiny synthetic world with --with-d13c: the registry sums
     soc + d13c, the 1-step line-search never increases the summed loss, and the tuned JSON +
     scorecard carry the trained stomata WUE params + a delta13C RMSE (fast default mode)."""
@@ -943,7 +1035,7 @@ def test_quick_with_d13c_sums_registry_and_writes_json(tmp_path):
     assert training["with_d13c"] is True
     assert set(training["loss_terms"]) == {"soc", "d13c"}
     assert training["d13c_weight"] == tcp.DEFAULT_D13C_WEIGHT
-    # At least one stomata WUE param survived preflight + is finite/in-bounds.
+    # At least one stomata WUE param is in the tuned set + is finite/in-bounds.
     st_rows = [r for r in tuned["parameters"] if r["scheme_key"] == tcp.STOMATA_SCHEME_KEY]
     assert st_rows, "no stomata WUE params in the tuned JSON"
     assert {r["field"] for r in st_rows} <= set(tcp.STOMATA_WUE_FIELDS)

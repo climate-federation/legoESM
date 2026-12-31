@@ -145,7 +145,7 @@ def run(resolution: str, days: float, dt: float, out: str, no_sponge: bool = Fal
               f"{cfg.barotropic.barotropic_solver}/trac={cfg.tracer_advection}/mom={_mom}/"
               f"rk3+ab2/smc03 | U={cfg_e.U_surface} sponge={not no_sponge} | "
               f"Csmag={cfg.lateral_viscosity.C_smag} Cleith={cfg.lateral_viscosity.C_leith} cap={smag_cfl_safety} "
-              f"B_h={cfg.B_h} ==")
+              f"B_h={cfg.lateral_viscosity.B_h} ==")
         print(f"   sigma_Eady={sigma:.3e}/s, tau={1/sigma/_SPD:.2f}d, "
               f"EKE rate 2sigma={2*sigma:.3e}/s; Ld={cfg_e.Ld_km:.0f}km, "
               f"dx_lat~{(cfg_e.lat_north-cfg_e.lat_south)*111/n_lat:.0f}km", flush=True)
@@ -272,7 +272,7 @@ def main() -> int:
         smag_cfl_safety=args.smag_cfl_safety,
         momentum_advection=args.momentum_advection,
         ke_gradient_scheme=args.ke_gradient, tracer_advection=args.tracer_advection,
-        barotropic_solver=args.barotropic.barotropic_solver)
+        barotropic_solver=args.barotropic_solver)
     return 0
 
 

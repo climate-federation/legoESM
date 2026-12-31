@@ -12,15 +12,23 @@ Tests that PhysicsConfig + make_physics correctly:
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 import jax
 import jax.numpy as jnp
 
-from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+from legoesm.atmosphere.physics import combined
+from legoesm.atmosphere.physics.combined import PhysicsConfig
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.core.field import Field
+from legoesm.thermo import saturation_mixing_ratio
+
+# The columns here carry no surface temperature: ask for no surface exchange
+# (without a turbulence scheme the bulk one is on by default).
+make_physics = partial(combined.make_physics, surface_bulk_coeffs=None)
 
 
 def _make_hydrostatic_setup():
@@ -230,7 +238,17 @@ class TestCombinedHydrostatic:
 
     def test_scheme_selection_convection(self):
         """Switching convection scheme should change the result."""
+        # Both schemes leave the dry isothermal rest state alone: give them a
+        # warm saturated lower troposphere under a 215 K stratosphere.
         state, grid, sigma = _make_hydrostatic_setup()
+        T = jnp.broadcast_to(
+            jnp.maximum(300.0 * sigma.sigma_full ** 0.19, 215.0),
+            state.T.data.shape)
+        q_v = 1.05 * saturation_mixing_ratio(
+            T, state.p_s.data[..., None] * sigma.sigma_full)
+        state = state._replace(T=state.T.replace(data=T), tracers={"q_v": Field(
+            data=jnp.where(sigma.sigma_full > 0.7, q_v, 0.0),
+            name="q_v", dims=("face", "x", "y", "level"), units="kg/kg")})
 
         cfg_sbm = PhysicsConfig(
             radiation=RadiationConfig(scheme="none"),

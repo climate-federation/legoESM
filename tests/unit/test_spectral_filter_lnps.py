@@ -120,7 +120,21 @@ def test_decks_of_trained_emulators_keep_the_form_they_were_trained_with():
     assert len(aimip) == 4
     for p in aimip:
         assert yaml.safe_load(p.read_text())["sfno_filter_lnps"] is True, p
-    wb = sorted((root / "wb" / "campaign").glob("spectral_t63_sfno_full*.yaml"))
-    assert len(wb) == 2
-    for p in wb:
-        assert yaml.safe_load(p.read_text())["sfno_full"]["filter_lnps"] is True, p
+    wb = root / "wb" / "campaign"
+    for name in ("spectral_t63_sfno_full", "spectral_t63_sfno_full_flux"):
+        blk = yaml.safe_load((wb / f"{name}.yaml").read_text())["sfno_full"]
+        assert (blk["filter_lnps"], blk["predicts"]) == (True, "state"), name
+
+
+def test_change_deck_differs_from_the_campaign_deck_in_the_stated_rows():
+    from pathlib import Path
+
+    import yaml
+
+    wb = Path(__file__).parents[2] / "config" / "wb" / "campaign"
+    old, new = (yaml.safe_load((wb / f"{n}.yaml").read_text()) for n in (
+        "spectral_t63_sfno_full", "spectral_t63_sfno_full_change"))
+    assert new.pop("sfno_full") == {**old.pop("sfno_full"),
+                                    "filter_lnps": False, "predicts": "change"}
+    assert {k for k in old if new.get(k) != old[k]} == {"lr"}
+    assert new["lr"] == 3.0e-4 and set(new) == set(old)

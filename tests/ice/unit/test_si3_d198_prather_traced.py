@@ -22,6 +22,10 @@ import pytest
 
 from legoesm.ice.si3_orca2_state import SI3AllPratherMoments, SI3ORCA2AdvectionGrid, si3_dyn_adv_pra_orca2
 from scripts.validate.ocean_fidelity.testcases.nemo_si3_o17_ad_probe import DEFAULT_MASTER, _case
+from tests._nemo_si3_oracle import needs_oracle
+
+# These NEMO comparisons run NOWHERE automatically: a skip is not a pass.
+needs_master = needs_oracle(DEFAULT_MASTER)
 
 # sha256 over (variant, path, dtype, shape, bytes) of every si3_dyn_adv_pra_orca2
 # output leaf for both variants, measured at 743146b590 under jax.jit and under
@@ -81,6 +85,7 @@ def _digest(results) -> str:
     return sha.hexdigest()
 
 
+@needs_master
 def test_traced_prather_keeps_parent_forward_bits():
     eager, compiled = [], []
     for variant in VARIANTS:
@@ -92,6 +97,7 @@ def test_traced_prather_keeps_parent_forward_bits():
     assert (_digest(eager), _digest(compiled)) == (PARENT_DIGEST, PARENT_DIGEST)
 
 
+@needs_master
 def test_prather_accepts_zero_dimensional_integer_kt_and_rejects_zero():
     arrays, static = _fixture("icycle3_kt1")
     expected = _run(arrays, static)
@@ -120,6 +126,7 @@ FD_CASES = (
 )
 
 
+@needs_master
 def test_traced_prather_reverse_mode_matches_central_differences():
     arrays, static = _fixture("icycle3_kt1")
     names = sorted({name for name, _, _ in FD_CASES})

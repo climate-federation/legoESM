@@ -53,6 +53,12 @@ All notable changes to legoESM. Format roughly follows
 
 ### Changed
 
+- **Production land has five layers of snow.** `config/amip/amip_production.yaml`,
+  `config/cmip/cmip_ocean_slab.yaml` and the decks that include them, but for the two
+  without soil (`amip_prescribed_land`, `em2009_aquaplanet`), run
+  `land_snow_scheme: layered` with `land_snow_layers: clm5` instead of one store of
+  snow without a temperature of its own. New baseline for the runs of these decks;
+  an older checkpoint or start file gets its layers from its snow water.
 - **License: MIT.** legoESM is now released under the MIT License, replacing
   PolyForm Noncommercial 1.0.0; the separate commercial license is withdrawn.
   The root package metadata now matches the component packages, which already
@@ -91,6 +97,152 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Six ocean scripts start again.** `run_global_overturning_mpas_baseline.py`, `run_global_overturning_mpas_50yr_implicit.py`,
+  `run_mpas_etopo_spinup.py`, `run_acc_freerun.py`, `run_pgf_tier_ladder.py` and `profile_mpas_ocean.py` read options from
+  a config group that the command line and the MPAS config do not have (since June 2026). The overturning case on MPAS
+  also handed its constant mixing over twice, which MPAS refuses. No numerics change. A test now reads every script
+  for this mistake.
+
+
+- **`scripts/run/run_eady_rebuilt.py` starts again.** Its command line read `args.barotropic.barotropic_solver`,
+  which does not exist, since the solver options moved into their own group (June 2026).
+
+- **WENO: flow to the west, south or upward is treated like flow to the east, north or downward (#3528).** The
+  smoothness weights for flow from the right were those of a cell one further on, in all three orders (5, 7, 9). There
+  is now one table, read on the reversed stencil for flow from the right. Changes the results of the ocean cases that
+  follow Oceananigans and of large-eddy runs with `weno5`; no OMIP or AMIP card uses it. Flow from the left keeps its
+  values, and nothing is lost or created: one flux per face, before and after.
+
+- **Ocean tracers, lat-lon grid: the parabolic scheme takes the zonal face value from the right edge (#3527).**
+  `tracer_advection="ppm"` and `"ppm_fct"` (BENCH's recipe `legoesm_nemo_like_v1`) used the edge one cell further
+  east: flow to the east carried the value of the downstream cell, flow to the west plain upwind. The zonal value is
+  now built like the meridional one. Heat and salt were and are conserved. New tests hold the
+  tracer schemes (all but WENO, see #3528) to the same result in the mirrored ocean.
+
+- **Hard saturation adjustment on the GPU.** The 30 bisection passes are now a
+  `lax` loop. Written out, XLA merged them into one kernel that took 125 s per
+  call on synthetic data (1152 columns, 20 levels, A100); as a loop it takes
+  0.7 ms. Values are unchanged.
+
+- **Ocean tracers, lat-lon and tripole: the limiter treats flow to the west and south like flow to the east and
+  north (#3480).** `tracer_advection="tvd"` (default) and `"superbee"` (production tripole card) had the slope ratio
+  of westward and southward flow with the wrong sign: plain upwind on smooth slopes, and extremes that grew. Heat and
+  salt were and are conserved. Results of all lat-lon and tripole ocean runs with these schemes change; MPAS does not.
+
+- **Sea ice neither grows on land nor crosses the coast (#3512).** The ice transport had no land mask: ice drifted
+  onto dry cells, where no ocean gets its water back, and ice grown on dry cells drifted into the sea.
+  `step_sea_ice(ocean_mask=...)` closes the coast on the tripole, lat-lon, MPAS and cube grids and leaves dry
+  cells as they are; `run_omip_core2.py`, `run_omip.py` and the coupled model (with the water part of each
+  cell) pass it. Results of runs with moving ice change. In 23 January days on the 1 degree tripole grid about
+  a tenth of the ice had been lost onto land.
+
+- **Sea ice: the ocean melts the snow it gets from ice that retreats, melts away or ridges (#3503).** The
+  water arrived as liquid and nobody paid `L_f` per kg. Ridging now uses the density of the run's own snow
+  (`SnowConfig.rho_snow`), too. Results of runs with the snow model change.
+
+- **Sea ice: sea water that freezes in flooded snow (#3502) and pond water that refreezes give their latent
+  heat to the ocean.** The first gave it to nobody (`L_f` per kg lost), the second charged the ocean for it
+  (`2 L_f` per kg lost). Results of runs with the snow model and flooding, or with melt ponds, change.
+
+- **Sea ice: water that freezes in a lead gives its latent heat to the ocean (#3504).** With
+  `lead_freeze_source="ice_skin"` (the default of `SeaIceConfig`, `run_omip.py --jra55-sea-ice` and the
+  coupled model; the only form of the slab and the older dynamic path) the ocean was charged that heat
+  instead, so ocean plus ice lost `2 L_f` per kg of new ice more than the air took. Results of these runs
+  change; `run_omip_core2.py` runs `nemo_qlead` by default and does not.
+
+- **Sea ice in `run_omip_core2.py`: sea water freezes at the point of its own surface salinity by default
+  (#3483).** The fixed -1.8 C cooled water fresher than about 32.8 PSU below its freezing point. New
+  default `unesco` for `--prognostic-sea-ice` (both time loops) and for `--freeze-floor` / `--ice-thermo`
+  (the cube has no freeze floor and says so now). `--freeze-scheme` where nothing reads it is refused.
+  `--ice-freeze-scheme constant` / `--freeze-scheme constant` give the old value; the job scripts that
+  reproduce or extend an older run name it. Restarts record the scheme and warn when it changes.
+  **Results change.**
+
+- **The same freezing point in the coupled driver over a dynamic ocean and in the JRA55 lane of
+  `run_omip.py` (#3483).** `CoupledConfig.ice_freeze_scheme` / `--ice-freeze-scheme`, default `unesco`,
+  `constant` = the fixed value; a slab ocean keeps the fixed value. In `run_omip.py` it also sets the
+  temperature floor and `--frazil`, which now uses the pressure of the actual cell. **Results change.**
+
+- **Ocean drivers: the vertical part of Redi mixing goes into the implicit vertical solve by default
+  (#3468).** Explicit, `kappa S^2 dT/dz` is unstable in the metre-thin top layers of the 75-level grids.
+  Changes the tripole recipe of `run_omip_core2.py` and `run_omip.py`, the lat-lon ocean with sea floor
+  when the vertical mixing is implicit, the coupled tripole ocean, `run_tripole_20yr.py` and
+  `run_comparison_latlon.py`. `GMRediConfig.implicit_K33` itself stays `False`; MPAS keeps the explicit
+  form. `--no-gm-implicit-k33` (coupled: the same) names the explicit form and gives the old results
+  bit for bit. **Results change.**
+
+- **Aerosol droplet number on the spectral core.** `nc_from_aerosol` did
+  nothing there: the rain physics ran on `Nc_0`, the radiation on
+  `Nc_default`. Both now read one number from the aerosol, as on the
+  hydrostatic and MPAS lanes; lanes that cannot read it refuse the switch.
+  The classical WeatherBench decks now say `false`, which is what their runs did.
+
+- **Ocean GM/Redi with `implicit_K33=True`: the vertical part of Redi is applied once, from the slopes of
+  its own scheme (#3468).** With `slope_scheme="centered"` the operator kept `kappa S^2 dT/dz` in its
+  explicit flux and the vertical solve added it again, twice the vertical mixing. With `"triads"` and
+  `slope_positions="nemo_native"` the solve took NEMO's slopes for a triad operator. Explicit operator and
+  implicit solve now share one definition per scheme, and the solve no longer mixes too much above partial
+  bottom cells, where it divided by a shorter distance than the operator. MPAS refuses the flag, which it ignored. The default
+  stays `False`. **Results change** for the NEMO recipes `rest` and `eady` and for triads with the flag
+  over partial bottom cells; no committed run card combines the flag with `"centered"`.
+
+- **The lat-lon ocean keeps heat and salt over topography; results change.** Two
+  repairs of #3469. (1) `K_h` and `K_bih` act on temperature and salinity in flux
+  form with the layer thickness and the masks of each level, on the lat-lon and
+  the MPAS grid (#3470). (2) The polar filter acts on the currents only; it no
+  longer mixes water with the values stored in the rock. Polar rows too narrow for
+  the explicit lateral tracer mixing mix implicitly along the row instead; the
+  model prints which. Neither has a switch back.
+  Changed results: `run_omip.py --grid latlon`
+  (`fesom2_comparison/run_omip_jra55_fesom_match.sbatch`); the lat-lon cards of
+  `run_omip_core2.py` (`rerun_ll3_ri015`, `run_core2_llsmoke`,
+  `run_faithful_ll2_base_ab`, `run_faithful_ll2_noiwm_ab`, `run_faithful_ll2_p45`,
+  `run_ll8_kppeice`, `run_ll_ship1`, `run_ll_ship2`); MPAS runs over topography with
+  `K_h` or `K_bih` above 0 (`run_mpas_etopo_spinup.py`). Not changed: the tripole and
+  MPAS OMIP cards and the coupled model (`K_h` = `K_bih` = 0, no polar filter).
+  `use_polar_filter` now refuses, with an error that names it, what the implicit rows
+  cannot replace: prognostic eddy energy, the Veros triad weights,
+  `slope_scheme="nemo_iso_lap"`, a Redi coefficient that varies in space,
+  `prescribed_flow`, and leapfrog-type time steps.
+- **Land: the evaporation of dry ground no longer goes on and off every other half hour (#3349).** The
+  two-leaf canopy took the humidity of the soil's pores from the water at the start of the step. In a
+  top layer of 3 mm one half hour of evaporation empties the dry pores, the next evaporates nothing.
+  `solve_richards` now takes the ground's evaporation at the humidity of the end of the step, together
+  with the water (`evap_slope`, `T_top`, from the canopy's own `E_bare_slope`); the difference in latent
+  heat goes to the sensible heat like any demand the soil does not meet. Water and energy close as
+  before. **Results change** for every run of the two-leaf canopy over multilayer soil where the ground is
+  dry: about 20 times fewer reversals, mean latent heat 0.1 % lower. SimpleSEB and CLM-ML are unchanged.
+
+- **Turbulence schemes `louis`, `clubb_lite` and `smagorinsky` keep the energy of the column (#3384).** They
+  took kinetic energy from the wind and returned no heat, and mixed potential temperature, which makes or
+  loses energy in a column that is not neutral. They now return the heat where the wind loses it and mix dry
+  static energy, as `holtslag_boville` does. No switch. This changes runs with these schemes; production
+  (`clubb`) is not affected. Parameters trained with them were fitted without the heat.
+- **Five snow layers: the air pays the heat that snow, rain and sublimated ice bring.** The pack credited
+  itself with what its water brings relative to 0 degC, and nobody paid. The sensible heat now carries it
+  in the same step. The snow itself is unchanged; one store of snow never had the term.
+- **Non-hydrostatic FV3 cube core: no floor on the pressure (#2769).** FV3 keeps the full pressure of a
+  layer above 5 % of its hydrostatic pressure. Where that floor acts it changes the layer's thickness, and
+  the energy with it, and nothing returns the difference unless the global energy fixer is on. The model now
+  runs without it (`FV3DuoConfig.p_fac = 0`; `0.05` is FV3's value). Results are the same bits as long as no
+  layer falls that low. In 2,546 stored states of real-terrain runs (C192, 64 levels) the lowest value is 94 %.
+  A pressure of zero or less still stops the run.
+- **The moisture budget's residual counts all water in the air.** `moisture_residual` (evaporation minus
+  rain minus change of the store) took the vapour alone as the store, so a change of the cloud, rain, ice
+  and snow in the air read as a leak: up to 0.008 mm/day in the production deck on the coarse mesh, where
+  the water closes to 2e-11 mm/day. Only the report changes, not the model; `column_water` stays the vapour.
+- **Kain-Fritsch and Kuo on hybrid levels without the dycore's own pressure velocity are refused.** The
+  vertical wind that starts both schemes was then diagnosed by the continuity of a pure sigma coordinate,
+  which is wrong on hybrid levels. The other schemes already refused it. The lat-lon model passes its own
+  field and is not affected; no committed deck and no training run is stopped (they use sigma levels).
+- **Lat-lon grid: the schemes that need the resolved vertical wind read the core's own (#3366).** Thompson,
+  the ICON microphysics, WRF Tiedtke and MYNN-EDMF on sigma levels, and Kain-Fritsch and Kuo on any levels
+  diagnosed it from winds averaged to the cell centres, which changes the grid scale: on a real state the
+  correlation with the core's was 0.53 on sigma and 0.26 on hybrid levels. They now get the core's Dp/Dt at
+  the full levels, on the path that Thompson and ICON already had on hybrid levels (#3309). Tiedtke and
+  MYNN-EDMF therefore run on hybrid levels too. **Results change** for these schemes on the lat-lon grid; of
+  the committed decks that is `amip_icon_2mom_lwf`. Training runs that carry cell-centre winds still
+  diagnose it.
 - **Lat-lon grid: divergence and curl let no flux through the pole (#3331).** The side at the pole, which has
   no length, got a flux, and the error in the polar row was 6 to 24 times the field and grew with
   resolution. A side now has the mean wind of its two cells and its own length, as in the flux operators:

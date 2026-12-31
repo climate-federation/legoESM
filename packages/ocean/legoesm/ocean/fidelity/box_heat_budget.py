@@ -168,6 +168,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.ocean.dynamics.narrow_row_mixing import refuse_polar_filter
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     compute_face_masks_3d,
     divergence_cgrid,
@@ -185,6 +186,7 @@ from legoesm.ocean.experiments.dino import (
 )
 from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
     gm_redi_tracer_tendency_latlon,
 )
 from legoesm.ocean.physics.shortwave_penetration import (
@@ -201,6 +203,7 @@ from legoesm.ocean.physics.surface_forcing.restoring import (
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     compute_layer_thickness,
+    compute_ocean_jacobian,
     diagnose_w_from_flux_div,
 )
 
@@ -286,6 +289,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
     dict with keys "adv_h", "adv_v", "iso_redi", "forcing", "k33" ->
     (n_lat, n_lon, nlev)
     """
+    refuse_polar_filter(config, "compute_box_heat_dT_terms")
     mask = state.land_mask.data
     h_k = compute_layer_thickness(
         state.eta.data, state.H_bathy.data, z_coord,
@@ -326,6 +330,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             eos=config.eos, eos_linear=config.eos_linear,
             mask=mask, u_mask=state.u_mask.data, v_mask=state.v_mask.data,
             rho_0=config.constants.rho_0, g=config.constants.g,
+            omega=config.constants.Omega,
             kappa_redi_override=kappa_redi_ov,
             kappa_redi_v_override=kappa_redi_v_ov,
             return_bolus_transport=through_fct,
@@ -360,6 +365,7 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
                 grid, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, rho_0=config.constants.rho_0, g=config.constants.g,
+                omega=config.constants.Omega,
                 kappa_redi_override=kappa_redi_ov,
                 kappa_redi_v_override=kappa_redi_v_ov,
                 u_mask=state.u_mask.data, v_mask=state.v_mask.data,
@@ -386,6 +392,8 @@ def compute_box_heat_dT_terms(state, grid, z_coord, config, dino_cfg, forcing,
             # z_coord.dz_ref * J[..., None] amounts to; this function
             # already carries the true thickness in h_k).
             dz_half = build_dz_half(h_k)
+            K33 = redi_k33_for_solve(K33, dz_half, compute_ocean_jacobian(
+                state.eta.data, state.H_bathy.data, z_coord), z_coord, config.gm_redi)
             T_k33 = implicit_vertical_diffusion_ocean(
                 state.T.data, K33, h_k, dz_half, dt_model)
             dT_k33 = (T_k33 - state.T.data) / dt_model * mask[:, :, jnp.newaxis]

@@ -46,12 +46,9 @@ def test_issue484_new_omip_flags_flow_to_config():
 
 
 def test_kpp_bld_structure_flag_flows_to_config():
-    """--kpp-bld-structure selects KPPConfig.bld_structure (default cvmix)."""
+    """--kpp-bld-structure selects KPPConfig.bld_structure (default legacy)."""
     off = build_config_from_args(parse_args(["--grid", "latlon"]))
-    assert off.vertical_mixing.kpp.bld_structure == "cvmix"
-    on = build_config_from_args(parse_args(
-        ["--grid", "latlon", "--kpp-bld-structure", "legacy"]))
-    assert on.vertical_mixing.kpp.bld_structure == "legacy"
+    assert off.vertical_mixing.kpp.bld_structure == "legacy"
     on = build_config_from_args(parse_args(
         ["--grid", "latlon", "--kpp-bld-structure", "cvmix", "--kpp-vt2-velocity-scale", "candidate"]))
     assert (on.vertical_mixing.kpp.bld_structure, on.vertical_mixing.kpp.vt2_velocity_scale) == (
@@ -67,8 +64,7 @@ def test_kpp_bld_structure_flag_flows_to_config():
 
 def test_kpp_cvmix_option_flags_flow_to_config():
     """The KPP options reach KPPConfig; absent flags keep the defaults (candidate
-    V_t^2 scale and the Monin-Obukhov limit on); the old forms stay selectable
-    (the column scale together with the legacy structure only)."""
+    V_t^2 scale and the Monin-Obukhov limit on); the old forms stay selectable."""
     cfg = build_config_from_args(parse_args([
         "--grid", "latlon", "--kpp-vt2-velocity-scale", "candidate",
         "--kpp-actual-buoyancy-flux", "--kpp-gradient-surrogates"]))
@@ -79,7 +75,7 @@ def test_kpp_cvmix_option_flags_flow_to_config():
     assert (kpp.vt2_velocity_scale, kpp.actual_buoyancy_flux, kpp.gradient_surrogates,
             kpp.monin_obukhov_limit) == ("candidate", True, False, True)
     kpp = build_config_from_args(parse_args([
-        "--grid", "latlon", "--kpp-bld-structure", "legacy", "--kpp-vt2-velocity-scale", "column",
+        "--grid", "latlon", "--kpp-vt2-velocity-scale", "column",
         "--no-kpp-monin-obukhov-limit"])).vertical_mixing.kpp
     assert (kpp.vt2_velocity_scale, kpp.monin_obukhov_limit) == ("column", False)
     kpp = build_config_from_args(parse_args(
@@ -1566,6 +1562,11 @@ def test_read_shortwave_options_pass(argv):
 def _latlon_bathy(**kw):
     return _create_setup("latlon", "18x36", 12, 600.0, "none", kw.pop("water_type", "II"),
                          use_bathymetry=True, forcing_mode="jra55_do_tropical", **kw)
+
+
+def test_latlon_setup_puts_the_vertical_part_of_redi_into_the_implicit_solve():
+    for solve in (True, False):
+        assert _latlon_bathy(implicit_vertical_mixing=solve)[2].gm_redi.implicit_K33 is solve
 
 
 def test_latlon_setup_routes_shortwave_scheme_and_water_type():

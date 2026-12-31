@@ -43,7 +43,7 @@ unfused_radiation: false          # production value; run_coupled's own default 
 preset: aquaplanet                # coupler land tile off: the ATMOSPHERE owns land (user U1 2026-11-21)
 atm_owns_surface: true            # atmosphere multilayer land + two-leaf canopy on the geography grass
 couple_surface_fluxes: false      # the coupler's fluxes never replace the atmosphere's (U1)
-# couple_surface_radiation resolves false (forwarded only for ocean_ic woa)
+# couple_surface_radiation resolves false (the coupler steps no land here)
 # coupling_dt: CoupledConfig default 3600 s (no run_coupled key)
 ocean: dynamic                    # co-located MPAS ocean, wet where land fraction < 1
 ocean_nlev: 20
@@ -52,6 +52,8 @@ ocean_H_max: 5200.0               # = the geography's flat ocean depth (VOTED V6
 ocean_ic: qobs                    # stratified rest, the z=0 surface = APE Qobs SST profile (user 2026-11-22: a uniform start leaves no meridional SST contrast); the top layer the atmosphere sees starts slightly colder (profile decays with depth; VOTED b/b/a)
 ocean_vertical_mixing: tke        # OMIP MPAS production NEMO TKE card; the KPP default over-mixed the tropics to ~370 m in 30 d (VOTED c/c/c 2026-11-26)
 mpas_ice_skin_prognostic: false   # coupled: the sea-ice model owns the ice surface
+ice_freeze_scheme: constant       # sea water freezes at a fixed -1.8 C, as in the runs this family is compared
+                                  # with; the default since #3483 follows the surface salinity (unesco)
 sea_ice_flux_split: null          # auto -> off: the split charges the ice skin, off here (validator's remedy; VOTED a/b/a)
 sea_ice_albedo_scheme: constant   # what 'auto' resolves to without the skin (VOTED W6 a/a/a)
 dataset: analytical               # SST from the dynamic ocean, ice from the coupler
@@ -73,8 +75,9 @@ aerosol_ccn_file: /burg-archive/glab/users/pg2328/legoESM/data/cmip6_forcing/cli
 # minor halogens: HCFC-22 240 / CCl4 75 / CF4 85 / CFC-11 220 / CFC-12 500 pptv
 #   (hcfc22/ccl4/cf4/cfc11/cfc12_pptv defaults),
 #   independent of ghg_forcing (VOTED S2 a/a/a: keep them)
-# ocean freshwater normalization stays on (MPAS ocean recipe; VOTED S3 a/a/b).
-#   KNOWN GAP (pre-existing): the owned-surface exchange diagnostics compare
-#   fluxes before the global-mean subtraction, so they do not show it
+ocean_normalize_freshwater: false # the ocean keeps the water it receives: the coupled model's water is conserved.
+                                  # Owner's decision, 31 December 2026 (#3438); it replaces "true" of this family's
+                                  # vote S3 a/a/b, which dropped the global mean and so made or destroyed water.
+                                  # Runs from before are not directly comparable
 start_year: 1979                  # calendar only: every forcing above is constant or cyclic (VOTED V4)
 cmip_output: false                # process study (VOTED V5)

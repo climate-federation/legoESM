@@ -73,6 +73,18 @@ def test_layer_axis_and_coarsen_mean():
     assert np.all(np.isfinite(out))
 
 
+def test_every_layer_of_many_gets_its_own_mean():
+    """600 layers, more than are regridded at once, each with its own gaps, against the plain sums."""
+    from legoesm.grids.regridding import _latlon_overlap_weights
+    rng = np.random.default_rng(3)
+    slat, slon = _grid(6, 8)
+    tlat, tlon = _grid(4, 5, lon0=7.0)
+    f = np.where(rng.uniform(size=(6, 8, 600)) < 0.2, np.nan, rng.uniform(size=(6, 8, 600)))
+    w_lat, w_lon = _latlon_overlap_weights(slat, slon, tlat, tlon)
+    w = np.einsum("as,bj->absj", w_lat, w_lon)[..., None] * np.isfinite(f)
+    np.testing.assert_allclose(cr(f, slat, slon, tlat, tlon), (w * np.nan_to_num(f)).sum((2, 3)) / w.sum((2, 3)), rtol=1e-13)
+
+
 def test_regrid_scalar_nan_aware_vs_plain():
     import jax.numpy as jnp
     from legoesm.grids.regridding import (

@@ -1672,12 +1672,45 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "increment. Requires --land-canopy-snow-masking "
                              "and the refresh of the land parameters.")
     parser.add_argument("--land-soil-heat-scheme", dest="land_soil_heat_scheme",
-                        choices=("calibrated", "clm5"),
+                        choices=("calibrated", "calibrated_organic", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_soil_heat_scheme,
                         help="Heat conductivity and capacity of the soil: texture "
                              "times the factors fitted offline per plant type "
-                             "(default), or CLM5's formulas with organic matter "
+                             "(default), the same with the surface file's organic "
+                             "matter mixed in, or CLM5's formulas with organic matter "
                              "and ice; use the latter with --land-snow-insulation.")
+    parser.add_argument("--land-snow-ground-heat", dest="land_snow_ground_heat",
+                        choices=("shared", "own"),
+                        default=_EXPERIMENT_DEFAULTS.land_snow_ground_heat,
+                        help="Heat of ground that snow covers in part: the ground's mean per "
+                             "area for snow and bare soil (default), or each its own sunlight "
+                             "and surface flux, as CLM5.")
+    parser.add_argument("--land-rain-snow-split", dest="land_rain_snow_split",
+                        choices=("air", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_rain_snow_split,
+                        help="Rain or snow on the land: as the atmosphere delivers it "
+                             "(default), or sorted again by the air temperature as CLM5 "
+                             "does (snow at 0 degC, rain at 2 degC).")
+    parser.add_argument("--land-plant-water-stress", dest="land_plant_water_stress",
+                        choices=["soil", "hydraulics"],
+                        default=_EXPERIMENT_DEFAULTS.land_plant_water_stress,
+                        help="What holds leaves back in dry soil: 'soil' = the root zone's water "
+                        "between two limits; 'hydraulics' = CLM5's flow of water through roots, "
+                        "stem and leaves.")
+    parser.add_argument("--land-soil-water-scheme", dest="land_soil_water_scheme",
+                        choices=("reference", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_water_scheme,
+                        help="Retention and conductivity of soil water: the reference "
+                             "soil of each texture class (default), or CLM5's per "
+                             "layer with organic matter and supercooled water; the "
+                             "latter needs a soil start file made with it.")
+    parser.add_argument("--land-soil-column", dest="land_soil_column",
+                        choices=("calibrated", "clm5"),
+                        default=_EXPERIMENT_DEFAULTS.land_soil_column,
+                        help="Layers and lower end of the soil: those of the land set-up with "
+                             "free drainage (default), or CLM5's 25 layers with bedrock and a "
+                             "water table that drains sideways; the latter needs a soil start "
+                             "file made with it.")
     parser.add_argument("--land-ground-exchange", dest="land_ground_exchange",
                         choices=("sellers", "clm5"),
                         default=_EXPERIMENT_DEFAULTS.land_ground_exchange,
@@ -1767,6 +1800,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Two-leaf canopy: columns per batch of the Newton "
                              "solve, 0 = one batch per GPU. Default: the land "
                              "CanopyConfig value.")
+    parser.add_argument("--land-canopy-compact-initial-passes",
+                        dest="land_canopy_compact_initial_passes", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_compact_initial_passes,
+                        help="Two-leaf canopy: Newton iterations over all columns "
+                             "before --land-canopy-compact-batch-size takes over. "
+                             "Default: the land CanopyConfig value.")
+    parser.add_argument("--land-canopy-compact-batch-size",
+                        dest="land_canopy_compact_batch_size", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_compact_batch_size,
+                        help="Two-leaf canopy: the columns still unsolved go on in "
+                             "batches of this size, up to --land-canopy-max-iters; "
+                             "0 = all iterate to the slowest. Same answers. "
+                             "Default: the land CanopyConfig value.")
+    parser.add_argument("--land-canopy-retry-steps",
+                        dest="land_canopy_retry_steps", type=int,
+                        default=_EXPERIMENT_DEFAULTS.land_canopy_retry_steps,
+                        help="Two-leaf canopy: a column left without a solution tries "
+                             "again from the best of this many CLM5-like steps (CLM5's "
+                             "limit is 40; 0 = off; needs "
+                             "--land-canopy-compact-batch-size). "
+                             "Default: the land CanopyConfig value.")
     parser.add_argument("--land-canopy-implicit-ground-flux",
                         dest="land_canopy_implicit_ground_flux",
                         action=argparse.BooleanOptionalAction,
@@ -2160,6 +2214,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "lost it (local) or evenly per mass over the column "
                              "CLUBB mixes, as in CAM (column). Default: the "
                              "scheme's own (local).")
+    parser.add_argument("--clubb-surface-stress", type=str, default=None,
+                        choices=("vector", "implicit"),
+                        dest="clubb_surface_stress",
+                        help="CLUBBConfig.surface_stress: the coupled surface "
+                             "stress acts as an explicit source over the whole "
+                             "step (vector) or as a drag on the new wind, as in "
+                             "CAM (implicit). Default: the scheme's own (vector).")
     parser.add_argument("--clubb-levels", type=str, default=None,
                         choices=("release", "cesm"),
                         dest="clubb_levels",
@@ -4380,6 +4441,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_two_stream_albedo=args.land_canopy_two_stream_albedo,
         surface_albedo_by_band=args.surface_albedo_by_band,
         land_soil_heat_scheme=args.land_soil_heat_scheme,
+        land_soil_water_scheme=args.land_soil_water_scheme,
+        land_soil_column=args.land_soil_column,
+        land_plant_water_stress=args.land_plant_water_stress,
+        land_rain_snow_split=args.land_rain_snow_split,
+        land_snow_ground_heat=args.land_snow_ground_heat,
         land_ground_exchange=args.land_ground_exchange,
         land_canopy_plant_types=args.land_canopy_plant_types,
         land_canopy_plant_constants=args.land_canopy_plant_constants,
@@ -4426,6 +4492,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_hydrometeor_mixing=args.clubb_hydrometeor_mixing,
         clubb_levels=args.clubb_levels,
         clubb_friction_heating=args.clubb_friction_heating,
+        clubb_surface_stress=args.clubb_surface_stress,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
@@ -4537,6 +4604,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_canopy_zeta_cap_smoothing_width=args.land_canopy_zeta_cap_smoothing_width,
         land_canopy_most_n_iters=args.land_canopy_most_n_iters,
         land_canopy_solve_group=args.land_canopy_solve_group,
+        land_canopy_compact_initial_passes=args.land_canopy_compact_initial_passes,
+        land_canopy_compact_batch_size=args.land_canopy_compact_batch_size,
+        land_canopy_retry_steps=args.land_canopy_retry_steps,
         land_canopy_implicit_ground_flux=args.land_canopy_implicit_ground_flux,
         land_canopy_fallback_from_last_iterate=args.land_canopy_fallback_from_last_iterate,
         hines_total_rms_wind=(

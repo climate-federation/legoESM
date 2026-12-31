@@ -548,7 +548,8 @@ def merge_land_restart_into_template(loaded, template, config=None):
     no mass is invented and pytree structure is preserved.
 
     With the run's ``config`` a restart without snow layers starts a layered pack from
-    its snow water; the template's layers belong to the template's snow.
+    its snow water, and one without the growth temperature of CLM5's plants takes that of
+    its soil; what the template holds belongs to the template's snow and soil.
 
     Mirrors the land-ml CHECKPOINT restore in ``model_driver`` (``template.
     _replace(**fields)``), with a shape check per field so a resolution /
@@ -607,6 +608,12 @@ def merge_land_restart_into_template(loaded, template, config=None):
         # snow, user decision 2026-10-03), never the template's cold-start value.
         from legoesm.land.multilayer_land import init_snow_temperature
         merged = init_snow_temperature(merged)
+    if (config is not None and template.TgC is not None
+            and getattr(loaded, "TgC", None) is None):
+        from legoesm.land.multilayer_land import growth_temperature_of_soil, has_clm5_plants
+        if has_clm5_plants(config):
+            merged = merged._replace(TgC=jnp.asarray(
+                growth_temperature_of_soil(merged.T_soil, config), template.TgC.dtype))
     if (config is not None and config.snow_scheme == "layered"
             and getattr(loaded, "snow_T_layers", None) is None):
         from legoesm.land.multilayer_land import seed_snow_layers
@@ -723,7 +730,7 @@ def check_soil_hydraulics_stamp(meta, path) -> dict[str, Any]:
 _WET_CAP_SE_MARGIN = 1.0e-4
 
 
-def conform_soil_water(theta, dz, hydraulics, land_mask=None):
+def conform_soil_water(theta, dz, hydraulics, land_mask=None, rock=None):
     """Move a soil-water profile between the solver's dry floor and a wet cap.
 
     Host-side, float64.  Per column, conserving the column's water exactly:
@@ -731,7 +738,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
     1. WET: layers above the wet cap (effective saturation
        ``1 - _WET_CAP_SE_MARGIN``, just below ``theta_sat``) give their excess
        to the column's layers below it,
-       in proportion to each layer's room.  What the column
+       in proportion to each layer's room (none where ``rock``, a mask of
+       the layers below bedrock).  What the column
        cannot store is returned as ``pond_add`` [m] for the surface water, which
        the first Richards step keeps up to ``pond_max`` and routes the rest to
        surface runoff.  (The cap is policy: the solver's elastic branch could
@@ -765,7 +773,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
     a = act[:, None]
 
     over = np.where(a, np.maximum(theta - hi, 0.0), 0.0) * dz
-    room = np.where(a, np.maximum(hi - theta, 0.0), 0.0) * dz
+    room = np.where(a if rock is None else a & ~np.asarray(rock),
+                    np.maximum(hi - theta, 0.0), 0.0) * dz
     O, Rm = over.sum(1), room.sum(1)
     moved = np.minimum(O, Rm)
     fill = np.divide(moved, Rm, out=np.zeros(ncol), where=Rm > 0)
@@ -782,8 +791,8 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
     bad = D - E > roundoff
     if bad.any():
         raise ValueError(
-            f"{int(bad.sum())} land column(s) hold less water than the Richards "
-            "step's dry floor in every layer; lifting them would create water. "
+            f"{int(bad.sum())} land column(s) hold less water in all their layers "
+            "together than the Richards step's dry floor; lifting them would create water. "
             f"Largest shortfall {1e3 * float((D - E)[bad].max()):.3g} mm.")
     take = np.minimum(np.divide(D, E, out=np.zeros(ncol), where=E > 0), 1.0)
     theta = theta + need / dz - spare / dz * take[:, None]
@@ -800,7 +809,7 @@ def conform_soil_water(theta, dz, hydraulics, land_mask=None):
 
 def convert_ic_soil_water(state, meta, hydraulics, run_stamp, soil_dz, *,
                           land_mask=None, file_column_sig=None,
-                          path="<land IC>"):
+                          path="<land IC>", rock=None):
     """Make a loaded land state's soil water consistent with THIS run's hydraulics.
 
     Raises when the file carries no soil-hydraulics stamp.  Columns are
@@ -839,7 +848,7 @@ def convert_ic_soil_water(state, meta, hydraulics, run_stamp, soil_dz, *,
     land = (np.ones(ncol, dtype=bool) if land_mask is None
             else np.asarray(land_mask, dtype=bool).reshape(ncol))
     theta, pond_add, report = conform_soil_water(
-        state.theta_soil, soil_dz, hydraulics, land & cols)
+        state.theta_soil, soil_dz, hydraulics, land & cols, rock)
     if (pond_add > 0).any() and state.surface_water is None:
         raise ValueError(
             f"{path}: {report['pond_columns']} column(s) hold more water than "

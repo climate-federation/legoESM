@@ -59,8 +59,10 @@ advances.
 
 from __future__ import annotations
 
+import logging
 from typing import NamedTuple, Optional
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 
@@ -71,8 +73,10 @@ from legoesm.grids.regridding import (
     regrid_scalar,
     regrid_scalar_nan_aware,
 )
-from legoesm.grids.surfdata_schema import OC_PER_OM, with_organic_carbon_pct
+from legoesm.grids.surfdata_schema import with_organic_carbon_pct
 from legoesm.land.soil_grid import SoilGrid, SoilGridConfig, make_soil_grid
+
+logger = logging.getLogger(__name__)
 
 # Number of months in the monthly vegetation climatology.
 _N_MONTH = 12
@@ -250,7 +254,7 @@ def get_surfdata_preset(name: str) -> GlobalSurfaceDataConfig:
         # Clean 1-D lat/lon coords; cell_area already in m^2 (area_scale=1.0).
         return GlobalSurfaceDataConfig(
             dataset="legoesm_surfdata",
-            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic_carbon_pct",
+            sand_var="sand_pct", clay_var="clay_pct", organic_var="organic_matter_kg_m3",
             bulk_density_var="bulk_density", color_var="soil_color",
             soil_depth_var="soil_dz",
             land_frac_var="f_land", lake_var="f_lake", glacier_var="f_glacier",
@@ -384,11 +388,7 @@ def _remap_soil_layers(
     order = np.argsort(src_depth)
     src_sorted = jnp.asarray(src_depth[order], dtype=field.dtype)
     field_sorted = field[:, order]
-    # Interpolate each column independently along the depth axis.
-    return jnp.stack(
-        [jnp.interp(dst_depth, src_sorted, field_sorted[i]) for i in range(field.shape[0])],
-        axis=0,
-    )
+    return jax.vmap(lambda column: jnp.interp(dst_depth, src_sorted, column))(field_sorted)
 
 
 # ===========================================================================
@@ -638,12 +638,15 @@ def load_global_surface_data(
                  if config.year_var in lds else np.array([0.0]))
 
         sds = with_organic_carbon_pct(sds)
-        organic = sds[config.organic_var]
         if config.organic_var == "organic_carbon_pct":
-            # Our own map holds organic CARBON in percent.  Check this density before physics
-            # uses it: it puts 3060 Pg C into the top metre of land, CLM5's map 1150.  A part is
-            # the product of two cell means, light peat beside heavy mineral soil in one cell.
-            organic = organic * s * sds[config.bulk_density_var] / OC_PER_OM
+            raise ValueError("organic_var is organic matter in kg/m3; organic_carbon_pct is carbon in percent")
+        if config.organic_var == "organic_matter_kg_m3" and config.organic_var not in sds:
+            # Our maps before 2026-12-31 hold organic carbon in percent only.  Percent x bulk density
+            # of cell means is twice CLM5's map in the top 20 cm (#3455), so there is no density to give: NaN, not a guess.
+            logger.warning("the surface map holds no organic matter density: GlobalSurfaceData.organic is NaN")
+            organic = sds[config.bulk_density_var] * np.nan
+        else:
+            organic = sds[config.organic_var]
 
         raw = _RawSurfaceFields(
             src_lat=src_lat, src_lon=src_lon, src_soil_depth=src_soil_depth,
@@ -713,6 +716,19 @@ def interp_monthly(field: jnp.ndarray, day_of_year: jnp.ndarray) -> jnp.ndarray:
     hi = jnp.clip(lo + 1, 0, ext_days.shape[0] - 1)
     w = (frac - lo).astype(field.dtype)
     return field[idx[lo]] * (1.0 - w) + field[idx[hi]] * w
+
+
+def decaying_maximum_monthly(field: jnp.ndarray, day_of_year: jnp.ndarray, decay_days: float) -> jnp.ndarray:
+    """Running maximum that decays over ``decay_days``, ``acc = max(x, acc exp(-dt / decay_days))``,
+    of a 12-month climatology repeated year after year.
+
+    ``x`` is :func:`interp_monthly`, so its peaks are the mid-month values: the result is the largest of
+    the value of the day and of the past year's twelve, each decayed over the time since.  Where ``x`` falls
+    about as fast as the decay, the true maximum lies between two months: the result is then up to 0.33 % too
+    low for a decay of 180 days and 1.4 % for 90, but 13 % for 30, too short for this function."""
+    age = jnp.mod(day_of_year - jnp.asarray(_MONTH_CENTRES, dtype=field.dtype), 365.0)  # coeff-ok: days per calendar year (monthly-climatology wrap)
+    past = field * jnp.exp(-age / decay_days).reshape((-1,) + (1,) * (field.ndim - 1))
+    return jnp.maximum(interp_monthly(field, day_of_year), jnp.max(past, axis=0))
 
 
 # ===========================================================================

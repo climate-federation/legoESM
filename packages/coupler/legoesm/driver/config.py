@@ -883,12 +883,14 @@ CLUBB_HOST_CHOICES = {
     "clubb_hydrometeor_mixing": ("hydrometeor_mixing", ("off", "cam6")),
     "clubb_levels": ("levels", ("release", "cesm")),
     "clubb_friction_heating": ("friction_heating", ("local", "column")),
+    "clubb_surface_stress": ("surface_stress", ("vector", "implicit")),
 }
 # Of these, the ones that act only through the closure's cloud liquid and so need
 # clubb_liquid_partition.  The mixing diffuses the host's own tracers; the levels
 # also rule the fluxes of heat and water.
 CLUBB_LIQUID_CHOICES = frozenset(CLUBB_HOST_CHOICES) - {
-    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating"}
+    "clubb_hydrometeor_mixing", "clubb_levels", "clubb_friction_heating",
+    "clubb_surface_stress"}
 ZM_CHOICE_FIELDS = {
     "zm_parcel_heat_capacities": "parcel_heat_capacities",
 }
@@ -2966,6 +2968,10 @@ class ExperimentConfig(NamedTuple):
     # clm_surface_map.clm5_soil_thermal_config).  Use it together with
     # land_snow_insulation: without it the frozen ground of Alaska loses 42 W/m2 on
     # January nights, against 10 in CESM2.
+    # "calibrated_organic" = "calibrated" with the organic matter of the CLM surface file
+    # mixed into its minerals (clm_surface_map.calibrated_organic_soil_thermal_config).
+    # The owner decided on 27 December 2026 that production's soil gets its organic matter;
+    # which map it comes from is open, and the production deck follows with that (#3455).
     land_soil_heat_scheme: str = "calibrated"
     # Evaporation and heat exchange of the ground under the two-leaf canopy:
     # "sellers" (resistance of the top soil layer by Sellers 1992, a litter resistance,
@@ -3071,6 +3077,42 @@ class ExperimentConfig(NamedTuple):
     # set by the slope and freezes into the snow.  Reads saturated_area and topographic_slope
     # from the surface file; MultiLayerLandConfig.surface_water_scheme.
     land_surface_water_scheme: str = "pond"
+    # Schedule of the two-leaf canopy's Newton solve: this many iterations over all columns,
+    # then the unsolved ones in batches of this size up to land_canopy_max_iters.  Same
+    # answers; cheaper where few columns are slow, as one batch runs to its slowest column.
+    # None = the land CanopyConfig value (0 = one batch); needs land_canopy_solve_group 0.
+    land_canopy_compact_initial_passes: int | None = None
+    land_canopy_compact_batch_size: int | None = None
+    # A canopy left without a root gets a second attempt, started from the best of this
+    # many steps taken as CLM5's leaf iteration takes them (its own limit is 40).
+    # None = the land CanopyConfig value (0 = off); needs a batch size above.
+    land_canopy_retry_steps: int | None = None
+    # CLUBBConfig.surface_stress: "vector" | "implicit" (the coupled surface stress as an
+    # explicit source, or as CLUBB's own drag on the new wind).  None = the scheme default.
+    clubb_surface_stress: str | None = None
+    # Retention and conductivity of soil water: "reference" = van Genuchten of the reference
+    # soil of each texture class, one per column; "clm5" = CLM5's per layer, minerals mixed
+    # with organic matter (clm_surface_map.clm5_soil_hydraulics_config), supercooled water,
+    # frozen soil that conducts with its liquid water, the plants' wilting point and field
+    # capacity at the same suctions.  Needs a soil start file made with it.
+    land_soil_water_scheme: str = "reference"
+    # What holds the leaves back in dry soil (CanopyConfig.plant_water_stress): "soil" = the
+    # water of the root zone between two limits; "hydraulics" = CLM5's flow of water through
+    # roots, stem and leaves.  Needs CLM5's plant constants and more than one plant type.
+    land_plant_water_stress: str = "soil"
+    # Rain or snow on the land: "air" = as the atmosphere delivers it; "clm5" = sorted again
+    # by the temperature of the lowest air, all snow at 0 degC, all rain at 2 degC, the heat
+    # of fusion of the change goes to the air (MultiLayerLandConfig.rain_snow_split).
+    land_rain_snow_split: str = "air"
+    # Ground that snow covers in part: "shared" = snow and bare soil get the ground's mean heat
+    # per area; "own" = each its own sunlight and surface flux, as CLM5
+    # (MultiLayerLandConfig.snow_ground_heat).
+    land_snow_ground_heat: str = "shared"
+    # Layers and lower end of the land's soil: "calibrated" = the layers of the land set-up, water
+    # drains freely through the bottom; "clm5" = CLM5's 20 layers over 8.6 m and 5 of rock, the
+    # depth to bedrock of the CLM surface file (zbedrock), a water table on it that drains sideways
+    # (land.water_table).  Needs a soil start file made with it.
+    land_soil_column: str = "calibrated"
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -4028,12 +4070,46 @@ class ExperimentConfig(NamedTuple):
                 "surface_albedo_by_band requires radiation='rrtmg' (the solver that "
                 "takes it), land_canopy_two_stream_albedo and "
                 "sea_ice_albedo_scheme='snow_ponds' (the surfaces that give it).")
-        if self.land_soil_heat_scheme not in ("calibrated", "clm5"):
+        if self.land_soil_heat_scheme not in ("calibrated", "calibrated_organic", "clm5"):
             errors.append(f"Unknown land_soil_heat_scheme {self.land_soil_heat_scheme!r}; "
-                          "expected 'calibrated' or 'clm5'.")
-        if self.land_soil_heat_scheme == "clm5" and not self.use_multilayer_land:
-            errors.append("land_soil_heat_scheme='clm5' requires use_multilayer_land: "
+                          "expected 'calibrated', 'calibrated_organic' or 'clm5'.")
+        if self.land_soil_heat_scheme != "calibrated" and not self.use_multilayer_land:
+            errors.append(f"land_soil_heat_scheme={self.land_soil_heat_scheme!r} requires use_multilayer_land: "
                           "no other land has soil layers.")
+        if self.land_snow_ground_heat not in ("shared", "own"):
+            errors.append(f"Unknown land_snow_ground_heat {self.land_snow_ground_heat!r}; "
+                          "expected 'shared' or 'own'.")
+        if self.land_snow_ground_heat == "own" and not self.use_multilayer_land:
+            errors.append("land_snow_ground_heat='own' requires use_multilayer_land.")
+        if self.land_rain_snow_split not in ("air", "clm5"):
+            errors.append(f"Unknown land_rain_snow_split {self.land_rain_snow_split!r}; "
+                          "expected 'air' or 'clm5'.")
+        if self.land_rain_snow_split == "clm5" and not self.use_multilayer_land:
+            errors.append("land_rain_snow_split='clm5' requires use_multilayer_land.")
+        if self.land_plant_water_stress not in ("soil", "hydraulics"):
+            errors.append(f"Unknown land_plant_water_stress {self.land_plant_water_stress!r}; "
+                          "expected 'soil' or 'hydraulics'.")
+        if self.land_plant_water_stress == "hydraulics" and not (
+                self.use_multilayer_land and self.land_canopy_plant_constants == "clm5"
+                and self.land_canopy_plant_types > 1):
+            errors.append("land_plant_water_stress='hydraulics' requires use_multilayer_land, "
+                          "land_canopy_plant_constants='clm5' and land_canopy_plant_types > 1.")
+        if self.land_soil_water_scheme not in ("reference", "clm5"):
+            errors.append(f"Unknown land_soil_water_scheme {self.land_soil_water_scheme!r}; "
+                          "expected 'reference' or 'clm5'.")
+        if self.land_soil_water_scheme == "clm5" and not (
+                self.use_multilayer_land and self.land_soil_freeze_thaw):
+            errors.append("land_soil_water_scheme='clm5' requires use_multilayer_land (the land "
+                          "with soil layers) and land_soil_freeze_thaw (its supercooled water).")
+        if self.land_soil_column not in ("calibrated", "clm5"):
+            errors.append(f"Unknown land_soil_column {self.land_soil_column!r}; "
+                          "expected 'calibrated' or 'clm5'.")
+        if self.land_soil_column == "clm5" and not (
+                self.land_soil_water_scheme == "clm5" and self.land_soil_heat_scheme == "clm5"
+                and self.land_surface_water_scheme == "clm5"):
+            errors.append("land_soil_column='clm5' requires land_soil_water_scheme='clm5' (its water "
+                          "table drains liquid water), land_soil_heat_scheme='clm5' (it knows rock) "
+                          "and land_surface_water_scheme='clm5' (it brings the slope).")
         if self.land_ground_exchange not in ("sellers", "clm5"):
             errors.append(f"Unknown land_ground_exchange {self.land_ground_exchange!r}; "
                           "expected 'sellers' or 'clm5'.")
@@ -6506,12 +6582,16 @@ class ExperimentConfig(NamedTuple):
         _sg = self.land_canopy_solve_group
         _igf = self.land_canopy_implicit_ground_flux
         _fbl = self.land_canopy_fallback_from_last_iterate
+        _schedule = {k: v for k, v in (
+            ("compact_initial_passes", self.land_canopy_compact_initial_passes),
+            ("compact_batch_size", self.land_canopy_compact_batch_size),
+            ("retry_steps", self.land_canopy_retry_steps)) if v is not None}
         if (_rhw is not None or _zw is not None or _mi is not None
-                or _sg is not None or _igf is not None or _fbl is not None):
+                or _sg is not None or _igf is not None or _fbl is not None or _schedule):
             if self.land_surface_scheme != "two_leaf" or not self.use_multilayer_land:
                 errors.append(
                     "land_canopy_* (smoothing widths / most_n_iters / solve_group / "
-                    "implicit_ground_flux / fallback_from_last_iterate) set but "
+                    "implicit_ground_flux / fallback_from_last_iterate / compact_* / retry_steps) set but "
                     f"land_surface_scheme={self.land_surface_scheme!r}, use_multilayer_land="
                     f"{self.use_multilayer_land!r}: only the two-leaf canopy of the "
                     "multilayer land reads them, so the value would be inert")
@@ -6528,8 +6608,8 @@ class ExperimentConfig(NamedTuple):
                                  **({} if _igf is None
                                     else {"implicit_ground_flux": _igf}),
                                  **({} if _fbl is None
-                                    else {"fallback_from_last_iterate": _fbl})
-                                 ).validate()
+                                    else {"fallback_from_last_iterate": _fbl}),
+                                 **_schedule).validate()
                 except ValueError as exc:
                     errors.append(f"land_canopy_*: {exc}")
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",

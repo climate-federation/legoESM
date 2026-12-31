@@ -124,14 +124,17 @@ def _between_decays(fast, slow, tau):
             * decay_mean(jnp.where(ordered, fast - slow, slow - fast) * tau))
 
 
-def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
+def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear", *, layers=False):
     """Brightness of the snow [-], shape ``(ncol, 2 bands, 2)``: visible and near infrared,
     for direct and for diffuse light.
 
     ``water``: ice + liquid of each layer, top first, per area of the cell (as CESM2, not of
     its covered part) [kg/m2] (ncol, n); ``radius`` [um] (ncol, n); ``mu``: cosine of the sun's zenith angle (ncol);
     ``ground``: brightness of the ground beneath (ncol, 2 bands); ``soot``: mass of each of
-    :data:`SPECIES` per mass of snow [kg/kg] (ncol, n, 8), None = clean snow."""
+    :data:`SPECIES` per mass of snow [kg/kg] (ncol, n, 8), None = clean snow.
+
+    ``layers``: also the shares of the light that each layer and, last, the ground beneath
+    absorb, ``(ncol, 2, 2, n + 1)``; they and the brightness add up to one."""
     t = snow_tables()
     dtype = water.dtype
     i, w = _at(radius - t.radius_0, t.coalbedo.shape[-1], table)
@@ -209,8 +212,15 @@ def snow_layer_albedo(water, radius, mu, ground, soot=None, table="linear"):
     albedo = (y[..., 0] * (fade[..., 0] + ratio[..., 0])
               + y[..., 1] * (fade[..., 0] - ratio[..., 0]) + up_top[..., 0])   # (2, 5, ncol)
     weights = jnp.asarray(_NIR_WEIGHTS / _NIR_WEIGHTS.sum(1, keepdims=True), dtype)
-    nir = jnp.sum(weights[..., None] * albedo[:, 1:], axis=1)
-    return jnp.stack([albedo[:, 0], nir]).transpose(2, 0, 1)
+    def by_band(x):                                     # (2, 5, ncol, ...) -> (ncol, 2 bands, 2, ...)
+        w = weights.reshape(weights.shape + (1,) * (x.ndim - 2))
+        return jnp.moveaxis(jnp.stack([x[:, 0], jnp.sum(w * x[:, 1:], axis=1)]), 2, 0)
+    if not layers:
+        return by_band(albedo)
+    # net light upward at the snow's top and at the base of each layer
+    net = jnp.concatenate([(albedo - 1.0)[..., None], y[..., 0::2] * (e1 - e3) + y[..., 1::2] * (e2 - e4)
+                           + up_low - down_low - beam_low], axis=-1)
+    return by_band(albedo), by_band(jnp.concatenate([jnp.diff(net, axis=-1), -net[..., -1:]], axis=-1))
 
 
 def fresh_snow_radius(T_air):

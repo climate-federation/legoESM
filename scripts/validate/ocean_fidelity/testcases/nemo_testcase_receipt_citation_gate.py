@@ -19012,6 +19012,10 @@ for _citation in (
 # restart.py classifies main's tbudget slot: that span is pinned to the tree the
 # receipt describes; the two tests below it only moved.
 _pin_at('tests/ice/unit/test_si3_o12_pnd.py:3030-3200', 'e38225d6ce')
+# The two parent-commit comparisons were removed; the receipt's citations of
+# them stay, pinned to the last tree that had them at those lines.
+_pin_at('tests/ice/unit/test_si3_o12_pnd.py:2658-2905', '2d92a527b8')
+_pin_at('tests/ice/unit/test_si3_o12_pnd.py:2908-3072', '2d92a527b8')
 for _citation, _lines in (
     ('tests/ice/unit/test_si3_o12_pnd.py:3250-3380', '3250-3380'),
     ('tests/ice/unit/test_si3_o12_pnd.py:3383-3840', '3383-3840'),
@@ -19062,6 +19066,19 @@ for _span, _lines in (
     ('585-588', '594-597'),
 ):
     _merge_resolution_repin(f'{_R342_DRIVER}:{_span}', _lines)
+
+# Lines that moved when the frozen-commit comparisons were removed and the
+# record-absent skips added: pinned to the trees that had them there.
+for _citation in ('tests/ice/unit/test_si3_o12_pnd.py:3250-3380',
+                  'tests/ice/unit/test_si3_o12_pnd.py:3383-3840'):
+    _pin_at(_citation, '2d92a527b8')
+for _citation in ('tests/ice/unit/test_si3_o17.py:577-1075',
+                  'tests/ice/unit/test_si3_o17.py:587-655',
+                  'tests/ice/unit/test_si3_o17.py:587-771',
+                  'tests/ice/unit/test_si3_o17.py:669-739',
+                  'tests/ice/unit/test_si3_o17.py:967-1075'):
+    _pin_at(_citation, '9ec401a5fc')
+
 
 def audit_map() -> list[dict]:
     """EVERY entry in the map must resolve cleanly, cited this round or not.

@@ -682,7 +682,8 @@ def test_matrix_runner_selects_scheme_and_audits_mass(
 # Default-"upwind" (in-tendency) path outputs, DCMIP 1-2 winds WITH their
 # nonzero sigma_dot, 2 x 600 s steps: (sum q, sum q^2, sum w*q) with a fixed
 # positional weight w ~ U(0.5, 1.5) (rng seed 0, shape of q).  A NUMERICAL
-# REGRESSION check of the default path, rtol 1e-12, plus a bitwise check that
+# REGRESSION check of the default path, rtol 1e-8 (another CPU gives the same
+# code up to 1.04e-9 from these pins), plus a bitwise check that
 # the default equals an EXPLICIT tracer_vertical_scheme="sb" run (the default
 # operator is the one the config names).  The positional moment catches
 # permutations; no full-array binary fixture is committed (size, and bit
@@ -765,7 +766,7 @@ def test_default_intendency_path_pinned_and_explicit_sb(which):
     ref = _DEFAULT_INTENDENCY_REF[which]
     w = np.random.default_rng(0).uniform(0.5, 1.5, q.shape)
     np.testing.assert_allclose([q.sum(), (q * q).sum(), (w * q).sum()], ref,
-                               rtol=1e-12)
+                               rtol=1e-8)
     # non-vacuity: dropping the vertical advection moves the checksum
     q0 = np.asarray(run(False), np.float64)
     assert abs(q0.sum() - ref[0]) / ref[0] > 1e-6

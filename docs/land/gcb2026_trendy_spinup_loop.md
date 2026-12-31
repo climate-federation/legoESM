@@ -1,6 +1,6 @@
 # Spin-up of the land carbon for the TRENDY runs
 
-The hourly land model runs 20-year cycles (weather of 1901-1920, CO2 and plant cover of
+The hourly land model runs 20-year cycles (weather of 1901-1920, CO2, plant cover and harvest of
 1700, see `config/lmip/gcb2026_trendy_spinup.yaml`). After each cycle a controller job checks the
 cycle, resets wood and soil carbon to the balance of that cycle if they are still far
 from it, and submits the next one. It stops when the land carbon is steady.
@@ -18,7 +18,7 @@ from it, and submits the next one. It stops when the land carbon is steady.
 - **Reset** (`scripts/data/spinup_slow_pool_reset.py`) only while the mean net uptake is
   0.3 PgC a year or more. It sets wood and the three soil pools to the state at which the
   mean inputs and turnover rates of the cycle balance. Wood loses its litter, the
-  respiration it pays and what fire takes; killed wood enters the active soil. One land
+  respiration it pays, what fire takes and what people harvest; killed wood enters the active soil. One land
   column with a negative or non-finite pool, flux or result refuses the whole reset.
 - **Two resets in a row that do not bring the mean uptake down stop the loop.**
 - **`MAX_CYCLE` is required**; there is no default.
@@ -27,12 +27,28 @@ A reset is a new start state, not a flux. Its carbon (`analytic_reset_PgC`) is b
 pool in the restart and in the table below, never as uptake.
 
 ## Land use
-The runs use one map with the plant cover of every year from 1700 to 2024
-(`scripts/data/build_luh2_surfdata.py`: CLM5's map in 2000, moved by the LUH3 land-use history).
+The runs use one map with the plant cover of every year from 1700 to 2025
+(`scripts/data/build_luh2_surfdata.py`: CLM5's map in 2000, moved by the land-use history that all models of the
+budget get, LUH2-GCB2026 v1.1, <https://zenodo.org/records/21307170>).
 `surfdata.cover_year: 1700` holds the first one, here and in the runs without land-use change.
 Without that key every model year has its own cover; plants on land that changed its type leave
 the pools at New Year (`land_use_change.scheme: clearing`), and their carbon returns to the
 atmosphere from wood products (`f_luc`, part of `NBP`).
+
+What people take without changing the plant cover comes from `land_use_change.harvest_file`
+(`scripts/data/build_land_use_harvest.py`, the same data), in every hour of the year whose cover the model year has:
+
+| | PgC a year in 1700 / 1950 / 2020 | goes to |
+|---|---|---|
+| trees cut for fuel and timber | 0.10 / 0.75 / 1.43 | 23 % stays as litter; fuel is gone within about a year, timber within ten or a hundred |
+| forest cleared where as much grows back (shifting cultivation) | 0.19 / 0.44 / 0.44 | as cleared forest |
+| crops | 45 % of their growth | gone within about a year instead of becoming litter |
+
+The first two are wood above the ground; 0.3 of coarse roots for every unit of it becomes litter. `wood_harvest`
+is all of it, `wood_not_found` what the file asks for and the model's trees cannot give, `crop_harvest` what
+leaves the fields. The harvested share of crops is that of the world's production and residues in 2011 (39 and 10 % of
+all growth, roots included; Wolf et al. 2015); it is a share because the model's crops need not grow as much as the
+real ones. Not represented: grazing, and shifting cultivation on land without forest (0.1 PgC a year).
 
 ## Start and continue
 ```bash

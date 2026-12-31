@@ -125,6 +125,8 @@ class AtmToSurface(NamedTuple):
     # Sunlight the radiation solve let this surface absorb [W/m2 of the surface].
     # The surface then absorbs exactly that, whatever its own albedo has become
     # since the solve.  None: it absorbs (1 - its albedo) * sw_down.
+    # CoupledESMDriver fills it for its land tile alone; the other tiles of the
+    # cell get the same forcing and keep to sw_down.
     sw_net: jax.Array | None = None
 
 
@@ -169,10 +171,11 @@ class TileResponse(NamedTuple):
     freshwater_flux: jax.Array
     # Heat flux extracted from the ocean by this tile [W/m²,
     # positive = ocean LOSES energy to this tile].  Sea-ice draws
-    # heat from the warm ocean to melt at its base (F_ocean), and
-    # latent heat of fusion is removed from the ocean when open
-    # water freezes — both should be subtracted from the ocean
-    # column heat budget.  Land/lake tiles return zeros (no direct
+    # heat from the warm ocean to melt at its base (F_ocean, > 0),
+    # and open water that freezes GIVES the ocean its latent heat
+    # of fusion (< 0): the ocean gets the open water's heat loss to
+    # the air from the coupler.  Subtract it from the ocean column
+    # heat budget.  Land/lake tiles return zeros (no direct
     # ocean exchange).  Ocean tile reports zero (it is the source,
     # not a sink).  Audit F8.
     ocean_heat_extraction: jax.Array
@@ -335,3 +338,6 @@ class SurfaceToAtm(NamedTuple):
     # Part of ``surface_mass_flux`` that left snow or ice, charged L_s there
     # [kg/m²/s, positive up].  See ``TileResponse.frozen_mass_flux``.
     evap_frozen: jax.Array | float = 0.0
+    # The land tile's part of ``albedo``: a radiation solve given ``albedo`` lets
+    # the land absorb (1 - this) of the downward sunlight.
+    albedo_land: jax.Array | float = float("nan")

@@ -120,8 +120,8 @@ def test_full_pipeline_real_model_and_les():
     les_cfg = ColumnLESConfig(regime=_SMALL_REGIME, gate_les_realism=False)
     run_fn = partial(run_forced_les, dt_s=0.5, n_steps=2)
     diagnosis = process_column(
-        rec, T=atm.state.T.data, q_v=atm.q_v, u=atm.state.u.data,
-        v=atm.state.v.data, p_s=atm.state.p_s.data,
+        rec, T=model.T, q_v=atm.q_v, u=model.u,
+        v=model.v, p_s=model.p_s,
         grid=atm.grid, sigma=sigma, config=les_cfg, run_les_fn=run_fn,
     )
     assert diagnosis.K.shape == (_SMALL_RES.nlev - 1,)
@@ -156,9 +156,13 @@ def test_full_pipeline_real_model_and_les():
 
 def _run_clubb_coupled(clubb, *, resolution=4, nlev=5, days=1, grid_type="latlon"):
     """A real tiny coupled (CMIP) run whose clubb_lite turbulence uses the given
-    ``CLUBBLiteConfig`` (scalar OR per-column C_K).  ``grid_type`` (default latlon) also
-    accepts ``cubed_sphere`` — then ``ocean_grid=None`` so the coupled driver uses its OWN
-    atm grid (same-grid identity coupling, the iter-493 pattern)."""
+    ``CLUBBLiteConfig`` (scalar OR per-column C_K).
+
+    ``grid_type="cubed_sphere"`` runs fv3_duo's column lane (its closed lane
+    refuses this physics) at C8 on the CAM6 L32 levels, fp64 (the caller enables
+    x64).  Coarser level sets do not work here: the default convection (SBM, a
+    port of Isca) returns NaN for a parcel still buoyant at the top level, which
+    the 5- and 10-level sets reach (issue #3396)."""
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
     from legoesm.driver.config import (
         DycoreConfig,
@@ -170,15 +174,23 @@ def _run_clubb_coupled(clubb, *, resolution=4, nlev=5, days=1, grid_type="latlon
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.grids.latlon import create_latlon_grid
 
+    dycore = dict(energy_fixer=False, dt=600.0, model_type="hydrostatic")
+    extra = {}
+    if grid_type == "cubed_sphere":
+        resolution, nlev = 8, 32
+        dycore.update(discretization="fv3_duo", column_lane=True)
+        extra = {"precision": "fp64"}
+        ocean_grid = None  # same-grid coupling
+    else:
+        dycore.update(discretization="finite_volume")
+        ocean_grid = create_latlon_grid(n_lat=resolution, n_lon=2 * resolution)
     atm = ExperimentConfig(
         grid=GridConfig(grid_type=grid_type, resolution=resolution, nlev=nlev),
-        dycore=DycoreConfig(energy_fixer=False, dt=600.0, model_type="hydrostatic",
-                            discretization="finite_volume"),
+        dycore=DycoreConfig(**dycore),
         output=OutputConfig(diag_days=max(days, 1)), radiation="gray", days=days,
         turbulence="clubb_lite",
-        turbulence_override=TurbulenceConfig(scheme="clubb_lite", clubb_lite=clubb))
-    ocean_grid = (create_latlon_grid(n_lat=resolution, n_lon=2 * resolution)
-                  if grid_type == "latlon" else None)
+        turbulence_override=TurbulenceConfig(scheme="clubb_lite", clubb_lite=clubb),
+        **extra)
     driver = CoupledESMDriver(atm, PRESETS["aquaplanet"](), ocean_grid=ocean_grid)
     driver.setup()
     driver.run()
@@ -397,66 +409,63 @@ def test_full_loop_ocean_only_excludes_masked_columns():
 
 @pytest.mark.slow
 @pytest.mark.filterwarnings("error::FutureWarning")
-def test_full_loop_ocean_only_on_cubed_sphere():
-    """REGRESSION (iter 496): the ocean-only EXECUTION on a CUBED-SPHERE grid — the LAST
-    untested realistic combination. iter 487 tested ocean-only execution on LATLON; iter 495
-    locked the cubed-sphere model RUN alone; this runs the FULL loop (run → compare → RANK →
-    LES → re-run → gate) with a 3-D (6,n,n) grid-shaped ocean mask. The iter-484 mask-shape fix
-    reshapes to the grid shape, which for cubed-sphere is (6,n,n) — a DIFFERENT shape than
-    lat-lon's (nlat,nlon); the ranking flattens it (row-major) + the gate broadcasts it. The LES
-    spin-off uses the cubed-sphere extractor. Non-vacuous: the LARGEST bias is in a MASKED
-    column, so ocean-only must exclude it from the worst columns."""
-    from functools import partial as _partial
-
-    from legoesm.atmosphere.dynamics.les.column_les import ColumnLESConfig, run_forced_les
+def test_ocean_only_ranking_excludes_masked_column_on_cubed_sphere():
+    """Run -> compare -> rank with a (6, n, n) grid-shaped ocean mask.  The column lane
+    holds columns flat, ``(6*n*n, nlev)``, so the state is reshaped to (6, n, n) here.
+    The LARGEST bias is in a MASKED column, so ocean-only must exclude it.  Then the
+    real LES on the worst column, the re-run and the gate (issue #3403)."""
     from legoesm.training.compare_reanalysis import column_state_from_hydrostatic
-    from legoesm.training.correction_loop import make_compare_fn, run_correction_iteration
+    from legoesm.training.correction_loop import make_compare_fn
 
-    from scripts.run.run_correction_campaign import make_les_diagnose_fn
+    jax.config.update("jax_enable_x64", True)  # restored by the root conftest
+    horiz = (6, 8, 8)
+
+    def _on_cube(d):
+        a = d._atm
+        cs = column_state_from_hydrostatic(a.state, a.q_v, sst_K=d._ocean_state.T_sfc.data)
+        return jax.tree_util.tree_map(
+            lambda x: x.reshape(horiz + x.shape[1:]) if x.shape[:1] == (384,) else x, cs)
 
     driver = _run_clubb_coupled(CLUBBLiteConfig(C_K=0.4), grid_type="cubed_sphere")
-    a = driver._atm
-    model0 = column_state_from_hydrostatic(
-        a.state, a.q_v, sst_K=driver._ocean_state.T_sfc.data)
-    horiz = tuple(int(d) for d in model0.T.shape[:-1])    # (6, n, n)
-    assert len(horiz) == 3 and horiz[0] == 6              # genuinely a cubed-sphere column grid
-    sigma, grid = a.sigma, a.grid
+    sigma, grid = driver._atm.sigma, driver._atm.grid
+    model0 = _on_cube(driver)
+    assert model0.T.shape[:-1] == horiz
     rad2deg = 180.0 / float(jnp.pi)
 
-    # The LARGEST bias at a MASKED ('land') column; a smaller bias at an ocean column.
     masked_idx, ocean_idx = (0, 0, 0), (1, 0, 0)
     bias = np.zeros(horiz)
     bias[masked_idx] = 5.0
     bias[ocean_idx] = 3.0
     reference = model0._replace(T=model0.T - jnp.asarray(bias)[..., None])
-    ocean_mask = jnp.ones(horiz, bool).at[masked_idx].set(False)   # 3-D (6,n,n) grid-shaped
+    ocean_mask = jnp.ones(horiz, bool).at[masked_idx].set(False)
 
     def _run(clubb):
-        d = _run_clubb_coupled(clubb, grid_type="cubed_sphere")
-        aa = d._atm
-        return column_state_from_hydrostatic(
-            aa.state, aa.q_v, sst_K=d._ocean_state.T_sfc.data)
+        return _on_cube(_run_clubb_coupled(clubb, grid_type="cubed_sphere"))
 
     compare_fn = make_compare_fn(
         reference=reference, sigma_full=jnp.asarray(sigma.sigma_full),
         sigma_half=jnp.asarray(sigma.sigma_half),
-        lat_deg=jnp.asarray(grid.grid_lat) * rad2deg,
-        lon_deg=jnp.asarray(grid.grid_lon) * rad2deg,
+        lat_deg=jnp.asarray(grid.grid_lat).reshape(horiz) * rad2deg,
+        lon_deg=jnp.asarray(grid.grid_lon).reshape(horiz) * rad2deg,
         area_weights=jnp.ones(horiz), n_worst=2,
         valid_mask=ocean_mask, run_amip_fn=_run, coordinate=sigma)
 
-    # RANKING on (6,n,n): the masked land peak (LARGEST bias) is EXCLUDED; the ocean bias ranked.
     cr = compare_fn(CLUBBLiteConfig(C_K=0.4))
     worst_flat = {int(rec.flat_index) for rec in cr.manifest}
     assert int(np.ravel_multi_index(masked_idx, horiz)) not in worst_flat
     assert int(np.ravel_multi_index(ocean_idx, horiz)) in worst_flat
 
-    les_cfg = ColumnLESConfig(regime=_SMALL_REGIME, gate_les_realism=False)
-    diagnose_fn = make_les_diagnose_fn(
-        grid, sigma, les_config=les_cfg,
-        run_les_fn=_partial(run_forced_les, dt_s=0.5, n_steps=2))
+    from functools import partial as _partial
 
-    # FULL LOOP: the 3-D mask flows through compare → rank → LES → re-run → gate with no crash.
+    from legoesm.atmosphere.dynamics.les.column_les import ColumnLESConfig, run_forced_les
+    from legoesm.training.correction_loop import run_correction_iteration
+
+    from scripts.run.run_correction_campaign import make_les_diagnose_fn
+
+    diagnose_fn = make_les_diagnose_fn(
+        grid, sigma,
+        les_config=ColumnLESConfig(regime=_SMALL_REGIME, gate_les_realism=False),
+        run_les_fn=_partial(run_forced_les, dt_s=0.5, n_steps=2))
     res = run_correction_iteration(
         CLUBBLiteConfig(C_K=0.4), compare_fn=compare_fn, diagnose_fn=diagnose_fn,
         promotion_key="clubb_lite_C_K", grid_shape=horiz, background=0.4,
@@ -464,7 +473,6 @@ def test_full_loop_ocean_only_on_cubed_sphere():
     assert np.isfinite(float(res.bias.baseline_bias))
     assert np.isfinite(float(res.bias.updated_bias))
     assert res.n_corrected >= 1
-    # The masked land peak keeps the background coefficient (never corrected).
     assert float(np.asarray(res.feedback_field).reshape(horiz)[masked_idx]) == \
         pytest.approx(0.4)
 

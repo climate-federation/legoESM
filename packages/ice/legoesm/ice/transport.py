@@ -27,7 +27,6 @@ from typing import Any, cast
 import jax
 import jax.numpy as jnp
 from jax import lax
-from legoesm.core.operators_3d import fv_flux_divergence_3d
 from legoesm.core.operators_fv import fv_flux_divergence
 from legoesm.core.operators_fv_latlon import fv_flux_divergence_latlon
 from legoesm.core.smooth import max_c1, min_c1, positive_part_c1, smoothstep_cubic
@@ -201,11 +200,17 @@ def _cell_velocity_to_edge_normal(
     return u_e_x * cos_a + v_e_y * sin_a
 
 
+def _per_sea_area(div: jnp.ndarray, wet: jnp.ndarray) -> jnp.ndarray:
+    """A divergence per cell area as one per sea area; a dry cell has none."""
+    return div / jnp.where(wet > 0, wet, 1.0)
+
+
 def fv_flux_divergence_voronoi(
     q: jnp.ndarray,
     u: jnp.ndarray,
     v: jnp.ndarray,
     mesh: VoronoiMesh,
+    wet: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Cell-centered flux divergence on a Voronoi mesh.
 
@@ -227,6 +232,8 @@ def fv_flux_divergence_voronoi(
     u, v : array ``(nCells,)``
         Cell-centered east-north velocity components [m/s].
     mesh : VoronoiMesh
+    wet : array ``(nCells,)`` or None
+        Sea part of each cell, see :func:`advect_ice_tracers`.
 
     Returns
     -------
@@ -254,9 +261,11 @@ def fv_flux_divergence_voronoi(
     q_upwind = jnp.where(u_edge_normal >= 0.0, q[c1_safe], q[c2_safe])
     q_edge = jnp.where(interior_edge, q_upwind, q[c1_safe])
     flux_edge = q_edge * u_edge_normal
+    if wet is not None:
+        flux_edge = flux_edge * jnp.minimum(wet[c1_safe], wet[c2_safe])
 
     div = divergence_cell(flux_edge, mesh)
-    return -div
+    return -div if wet is None else -_per_sea_area(div, wet)
 
 
 def fv_flux_divergence_latlon_cgrid(
@@ -264,6 +273,7 @@ def fv_flux_divergence_latlon_cgrid(
     u: jnp.ndarray,
     v: jnp.ndarray,
     grid,
+    wet: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Donor-cell (first-order upwind) flux-divergence tendency on the
     curvilinear lat-lon C-grid (tripole eORCA geometry).
@@ -283,12 +293,9 @@ def fv_flux_divergence_latlon_cgrid(
 
     First-order upwind (monotone, diffusive) rather than PPM: the ice-edge
     is a moving front where monotonicity matters more than order, and the
-    donor-cell scheme needs no curvilinear PPM machinery.  LAND CAVEAT
-    (parity with the existing LatLonGrid branch, which also carries no
-    mask): free-drift can push ice onto land cells; the OMIP runner masks
-    every ice->ocean flux by the ocean mask, so land-ice never reaches the
-    ocean budget, but it does sit in the ice inventory — same disclosed
-    behavior as the A-grid lat-lon path.
+    donor-cell scheme needs no curvilinear PPM machinery.  ``wet``: the sea
+    part of each cell, see :func:`advect_ice_tracers`; without it ice drifts
+    onto land.
 
     Sign convention: returns ``dq/dt`` (``q_new = q + dt * tendency``).
     """
@@ -298,9 +305,11 @@ def fv_flux_divergence_latlon_cgrid(
         interp_cell_to_uface,
         interp_cell_to_vface,
         north_fold_mask,
+        pad_lon_cgrid,
         upwind_cell_to_uface,
         upwind_cell_to_vface,
     )
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
 
     u_face = interp_cell_to_uface(u) * grid.cos_alpha_u + interp_cell_to_uface(v) * grid.sin_alpha_u
     v_face = (
@@ -354,6 +363,18 @@ def fv_flux_divergence_latlon_cgrid(
         if nmask is not None and not fold_is_local(grid):
             seam_flux = jnp.where(nmask, seam_flux, flux_v[-1])
         flux_v = flux_v.at[-1].set(seam_flux)
+    if wet is not None:
+        # The seam row's other cell is the fold partner, not the pole ghost.
+        w = pad_lon_cgrid(wet, halo=1)
+        flux_u = flux_u * jnp.minimum(w[:, :-1], w[:, 1:])
+        w = pad_with_pole_bc_lat(wet, halo=1, south_value=0.0, north_value=0.0)
+        open_v = jnp.minimum(w[:-1], w[1:])
+        if fold_is_local(grid) or nmask is not None:
+            seam = jnp.minimum(wet[-1], wet[-1][fold.perm_T])
+            if nmask is not None and not fold_is_local(grid):
+                seam = jnp.where(nmask, seam, open_v[-1])
+            open_v = open_v.at[-1].set(seam)
+        return -_per_sea_area(divergence_cgrid(flux_u, flux_v * open_v, grid), wet)
     return -divergence_cgrid(flux_u, flux_v, grid)
 
 
@@ -363,6 +384,7 @@ def _ppm_tendency_2d(
     v: jnp.ndarray,
     grid,
     dt: float | None = None,
+    wet: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """PPM flux-divergence tendency for a single-category scalar.
 
@@ -378,53 +400,14 @@ def _ppm_tendency_2d(
     ``q_new >= 0``.
     """
     if _is_latlon_grid(grid):
-        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=dt)
+        return fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=dt, wet=wet)
     if _is_voronoi_mesh(grid):
-        return fv_flux_divergence_voronoi(q, u, v, grid)
+        return fv_flux_divergence_voronoi(q, u, v, grid, wet)
     if _is_latlon_cgrid(grid):
-        return fv_flux_divergence_latlon_cgrid(q, u, v, grid)
+        return fv_flux_divergence_latlon_cgrid(q, u, v, grid, wet)
     if isinstance(grid, CubedSphereGrid):
-        return fv_flux_divergence(q, u, v, grid, limiter=True, dt=dt)
+        return fv_flux_divergence(q, u, v, grid, limiter=True, dt=dt, wet=wet)
     raise TypeError(f"unsupported grid {type(grid).__name__} for _ppm_tendency_2d")
-
-
-def _ppm_tendency_per_category(
-    q_cat: jnp.ndarray,
-    u: jnp.ndarray,
-    v: jnp.ndarray,
-    grid,
-    dt: float | None = None,
-) -> jnp.ndarray:
-    """PPM tendency for a multi-category scalar (trailing category axis).
-
-    Cubed-sphere path reuses ``fv_flux_divergence_3d`` (vmaps over
-    trailing axis).  Lat-lon path vmaps ``fv_flux_divergence_latlon``
-    over the trailing category axis.  MPAS Voronoi path vmaps
-    ``fv_flux_divergence_voronoi`` similarly.
-    """
-    if _is_latlon_grid(grid):
-
-        def _kernel(qk):
-            return fv_flux_divergence_latlon(qk, u, v, grid, limiter=True, dt=dt)
-
-        return jax.vmap(_kernel, in_axes=-1, out_axes=-1)(q_cat)
-    if _is_voronoi_mesh(grid):
-
-        def _kernel_v(qk):
-            return fv_flux_divergence_voronoi(qk, u, v, grid)
-
-        return jax.vmap(_kernel_v, in_axes=-1, out_axes=-1)(q_cat)
-    if _is_latlon_cgrid(grid):
-
-        def _kernel_c(qk):
-            return fv_flux_divergence_latlon_cgrid(qk, u, v, grid)
-
-        return jax.vmap(_kernel_c, in_axes=-1, out_axes=-1)(q_cat)
-    if not isinstance(grid, CubedSphereGrid):
-        raise TypeError(f"unsupported grid {type(grid).__name__} for _ppm_tendency_per_category")
-    u_3d = jnp.broadcast_to(u[..., None], q_cat.shape)
-    v_3d = jnp.broadcast_to(v[..., None], q_cat.shape)
-    return fv_flux_divergence_3d(q_cat, u_3d, v_3d, grid, limiter=True, dt=dt)
 
 
 def _ppm_one_substep(
@@ -436,12 +419,18 @@ def _ppm_one_substep(
     grid,
     dt_sub: float,
     is_multicat: bool,
+    wet: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """One PPM substep of the conservation-form transport."""
-    tendency = _ppm_tendency_per_category if is_multicat else _ppm_tendency_2d
-    vol_new = vol + dt_sub * tendency(vol, u_ice, v_ice, grid, dt_sub)
-    conc_new = conc + dt_sub * tendency(conc, u_ice, v_ice, grid, dt_sub)
-    enth_new = enth + dt_sub * tendency(enth, u_ice, v_ice, grid, dt_sub)
+
+    def tendency(q):
+        return _ppm_tendency_2d(q, u_ice, v_ice, grid, dt_sub, wet)
+
+    if is_multicat:
+        tendency = jax.vmap(tendency, in_axes=-1, out_axes=-1)
+    vol_new = vol + dt_sub * tendency(vol)
+    conc_new = conc + dt_sub * tendency(conc)
+    enth_new = enth + dt_sub * tendency(enth)
     # The cut at zero is for round-off only.  Cover above one is ridging: the
     # cut keeps the volume, so the ice gets thicker.
     return (
@@ -463,6 +452,7 @@ def advect_ice_tracers(
     T_freeze_ocean: float = constants.T_freeze_ocean,
     T_max: float = constants.T_freeze,
     n_subcycles: int = 1,
+    wet: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Advect ice tracers by the ice velocity field.
 
@@ -500,6 +490,11 @@ def advect_ice_tracers(
         Number of PPM substeps inside the step.  Static (treated as a
         Python int, not a traced value), so changing it triggers a
         recompile.
+    wet : array ``(6, n, n)``, optional
+        Sea part of each cell (0 = land).  The ice fields are per sea area; a
+        face is as open as the smaller sea part of its two cells, so no ice
+        crosses the coast and ``sum(area * wet * h * a)`` is kept.  Without it
+        ice drifts onto land.
 
     Returns
     -------
@@ -536,6 +531,7 @@ def advect_ice_tracers(
             grid,
             dt_sub,
             is_multicat,
+            wet,
         )
     else:
 
@@ -550,6 +546,7 @@ def advect_ice_tracers(
                 grid,
                 dt_sub,
                 is_multicat,
+                wet,
             ), None
 
         (vol_new, conc_new, enth_new), _ = lax.scan(

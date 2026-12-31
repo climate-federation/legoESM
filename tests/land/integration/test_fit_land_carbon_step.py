@@ -16,6 +16,7 @@ from legoesm.land.boundary_data.gap_fill import bare_canopy_params
 from legoesm.land.canopy import solver
 from legoesm.land.canopy.interception import InterceptionConfig
 from legoesm.land.carbon import CarbonConfig, init_carbon_state
+from legoesm.land.carbon.fire import clm5_fire_params
 from legoesm.land.config import MultiLayerLandConfig
 from legoesm.land.surface_scheme import TwoLeafCanopyConfig
 
@@ -24,7 +25,7 @@ sys.path.insert(0, str(ROOT / 'scripts/run'))
 SPEC = importlib.util.spec_from_file_location('fit_land_carbon_step', ROOT / 'scripts/run/fit_land_carbon.py')
 T = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(T)
-STEPS = 2
+STEPS, BLOCK = 4, 2      # hours.  In blocks of one hour XLA unrolls the loops into one flat program, and its compile time grows with the square of that
 
 
 @pytest.fixture(autouse=True)
@@ -46,10 +47,11 @@ def tight_solver(monkeypatch):
 
 
 def world(T_air, C_fol):
-    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon.  Rain on the leaves
-    and CLM5's evaporation of the ground, as in the carbon project's set-ups."""
+    """One place per entry: a daytime forcing with its own air temperature, and its own leaf carbon.  Rain on the leaves,
+    CLM5's evaporation of the ground and fire, as in the carbon project's set-ups: half trees, half grass, a fifth burns in January."""
     n = len(T_air)
-    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland'), surface_scheme=TwoLeafCanopyConfig(
+    fire = clm5_fire_params(np.where(np.isin(np.arange(17), (4, 14)), .5, 0.) * np.ones((n, 1)), np.full(n, .4))
+    model = MultiLayerLandConfig(carbon=CarbonConfig(scheme='differland', leaf_allocation='by_leaf_area', fire=fire), surface_scheme=TwoLeafCanopyConfig(
         max_iters=50, use_prognostic_lai=True, compact_batch_size=1024, compact_initial_passes=3))
     model = model._replace(stomata=model.stomata._replace(enabled=True), interception=InterceptionConfig(), ground_exchange='clm5')
     start = (T.init_multilayer_land_state(n, model, T_init=290., TgC_init=20.),
@@ -59,7 +61,8 @@ def world(T_air, C_fol):
         q_lowest=full(.012), u_lowest=full(3.), v_lowest=full(.5), p_lowest=full(98000.), p_surface=full(constants.p_ref),
         rho_lowest=full(1.18), cos_zenith=full(.8), co2_ppmv=full(420.), has_radiation=full(1.), has_precipitation=full(1.))
     # Every hour stands for a month: storage is seen as a change from one to the next.
-    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), 1, STEPS // 2)
+    batch = T.Batch(forcing, None, None, model, jnp.zeros(n), 3600., jnp.arange(STEPS), jnp.ones(12, int), BLOCK, STEPS // BLOCK // 2, 1e-3 * jnp.asarray(T_air),
+                    jnp.where(jnp.arange(12)[:, None] == 0, .2, 0.) * jnp.ones(n))
     values = dict(parameters={k: jnp.full(n, getattr(CarbonConfig(), k)) for k in T.PARAMETERS}, initial={k: jnp.zeros(n) for k in T.INITIAL_POOLS})
     return values, batch, start
 
@@ -78,28 +81,41 @@ def test_years_side_by_side_equal_separate_runs():
         np.testing.assert_allclose(a, jnp.concatenate((b, c)), rtol=1e-11, atol=1e-11)
 
 
+def test_the_fires_of_the_month_take_leaves_and_wood_and_count_as_growth_that_is_missing():
+    values, batch, start = world([293., 300.], [150., 220.])
+    run = eqx.filter_jit(T.forward_year)
+    burnt, _, (_, after) = run(values, batch, start)
+    calm, _, (_, unburnt) = run(values, batch._replace(burned_area=batch.burned_area[::-1]), start)         # burns in December only
+    hours = STEPS / (31 * 24)
+    np.testing.assert_allclose(after.C_wood / unburnt.C_wood, (1 - .2 * .4) ** hours, rtol=1e-8)            # wood is the trees': where it burns four in ten die
+    np.testing.assert_allclose(after.C_fol / unburnt.C_fol, (1 - .2 * .5 * (.4 + .96)) ** hours, rtol=1e-6)
+    growth = lambda monthly: monthly['biomass'][0] * -np.log1p(-CarbonConfig().tor_wood)                    # after harvest [gC/m2/day]
+    np.testing.assert_allclose(growth(calm) - growth(burnt), (unburnt.C_wood - after.C_wood) / (STEPS / 24), rtol=1e-4)
+
+
 def test_gradient_matches_differences_and_a_failing_place_keeps_its_nan():
     values, batch, start = world([293., 300.], [150., 220.])
-    monthly, _, _ = eqx.filter_jit(T.forward_year)(values, batch, start)
     seen = jnp.arange(12)[:, None] < STEPS
     light = jnp.where(seen, .05 + .01 * jnp.arange(12)[:, None], 0.) * jnp.ones(2)                # fluorescence per photosynthesis
-    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in T.COMPARED if name != 'ET'}
+    loss = eqx.filter_jit(lambda v, observed, weight: T.misfit(v, batch, start, observed, weight, light))          # one program, compiling takes minutes
+    names = [name for name in T.COMPARED if name != 'ET']
+    monthly = loss(values, {name: jnp.zeros((1 if name == 'biomass' else 12, 2)) for name in names}, dict.fromkeys(names, jnp.zeros(2)))[1][1]
+    model = {name: T.predicted(name, monthly, seen & jnp.ones(2, bool), light) for name in names}
     wrong_by = dict(LAI=1.1, biomass=.9, TROPOMI=.8, gpp_fluxnet=.7, et_fluxnet=1.2, GRACE=.5)
     observed = {name: v * wrong_by[name] if name == 'biomass' else jnp.where(seen, v * wrong_by[name], jnp.nan) for name, v in model.items()}
-    # Each over its square: two bright hours stand for a huge wood, whose rounding would hide the others.
+    # Each over its square: a few bright hours stand for a huge wood, whose rounding would hide the others.
     weight = {name: jnp.array([1., 2.]) / jnp.max(jnp.abs(v[:STEPS]), axis=0) ** 2 for name, v in model.items()}
-    assert np.all(np.asarray(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
+    assert np.all(np.abs(monthly['biomass']) > 1000.) and float(jnp.min(jnp.abs(model['GRACE'][0]))) > 1e-3
     gradient = eqx.filter_jit(eqx.filter_value_and_grad(T.misfit, has_aux=True))
     (_, aux), g = gradient(values, batch, start, observed, weight, light)
     assert float(aux[2]['unsolved'].max()) == 0
-    loss = eqx.filter_jit(lambda v: T.misfit(v, batch, start, observed, weight, light))
     error = {}
     for group, name, scale in (('parameters', 'LCMA', 60.), ('parameters', 'leaf_lifespan', 1.), ('initial', 'C_fol', 1.), ('parameters', 'f_root', .25),
-                               ('initial', 'C_wood', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
+                               ('initial', 'C_root', 1.), ('parameters', 'leaf_capacity_scale', 1.), ('parameters', 'stomatal_slope_scale', 1.)):
         def moved(h):
             v = {k: dict(x) for k, x in values.items()}
             v[group][name] = v[group][name].at[1].add(h * scale)
-            total, (_, _, shares, _) = loss(v)
+            total, (_, _, shares, _) = loss(v, observed, weight)
             assert float(shares['unsolved'].max()) == 0, f'{name}, step {h * scale}: an unsolved hour makes the misfit jump'
             return float(total)
         ad = float(g[group][name][1]) * scale

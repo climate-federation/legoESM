@@ -34,6 +34,7 @@ import numpy as np
 
 from legoesm import constants
 from legoesm.grids.latlon import LatLonGrid
+from legoesm.ocean.dynamics.narrow_row_mixing import refuse_polar_filter
 from legoesm.ocean.dynamics.latlon_cgrid_operators import coriolis_cgrid
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
     static_kappa_redi_override,
@@ -45,6 +46,7 @@ from legoesm.ocean.eos import compute_ocean_rho, make_eos_fn
 from legoesm.ocean.physics.lateral_mixing.gm_redi_latlon_cgrid import (
     gm_redi_tracer_tendency_latlon,
     compute_isoneutral_K33_latlon,
+    redi_k33_for_solve,
 )
 from legoesm.ocean.state import LatLonCGridOceanConfig, LatLonCGridOceanState
 from legoesm.ocean.vertical import (
@@ -191,7 +193,10 @@ def probe_latlon_cgrid(
         u_mask=state.u_mask.data, v_mask=state.v_mask.data,
     )
 
+    refuse_polar_filter(config, "probe_latlon_cgrid")
     J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord)
+    # Thickness of the water, partial bottom cells included, as in the model's solve.
+    dz_cell = getattr(z_coord, "h_partial", z_coord.dz_ref) * J[:, :, jnp.newaxis]
     # Honor the recipe's EOS choice — ``compute_ocean_rho`` defaults to
     # Wright 1997 if no ``eos_fn`` is supplied; that's the wrong answer
     # when the recipe pins ``eos="veros_nonlin2"`` for ACC etc. Build
@@ -284,6 +289,7 @@ def probe_latlon_cgrid(
                 eos_linear=getattr(config, "eos_linear", None),
                 mask=state.land_mask.data,
                 rho_0=config.constants.rho_0, g=config.constants.g,
+                omega=config.constants.Omega,
                 kappa_redi_override=kappa_redi_override,
                 kappa_redi_v_override=kappa_redi_v_override,
                 # #1226: same wall masks as the tendency call above.
@@ -300,8 +306,8 @@ def probe_latlon_cgrid(
             from legoesm.ocean.vertical import OceanPartialCellCoordinate
             if isinstance(z_coord, OceanPartialCellCoordinate):
                 K33 = K33 * z_coord.is_active[..., 1:].astype(K33.dtype)
-            dz_cell = z_coord.dz_ref * J[:, :, jnp.newaxis]
             dz_half = build_dz_half(dz_cell)
+            K33 = redi_k33_for_solve(K33, dz_half, J, z_coord, config.gm_redi)
             mask3 = state.land_mask.data[:, :, jnp.newaxis]
             T_imp = implicit_vertical_diffusion_ocean(T_iso, K33, dz_cell, dz_half, dt_tr)
             S_imp = implicit_vertical_diffusion_ocean(S_iso, K33, dz_cell, dz_half, dt_tr)
@@ -363,13 +369,12 @@ def probe_latlon_cgrid(
             state, z_coord, surface_forcing, config.physics, dt_tke=_dt_tke,
             lat_deg=jnp.degrees(grid.lat2d if _lat_T is None else _lat_T),
         )
-        _dz_cell = z_coord.dz_ref * J[:, :, jnp.newaxis]
-        _dz_half = build_dz_half(_dz_cell)
+        _dz_half = build_dz_half(dz_cell)
         _mask3 = state.land_mask.data[:, :, jnp.newaxis]
         _T_zdf = implicit_vertical_diffusion_ocean(
-            state.T.data, _K_v, _dz_cell, _dz_half, _dt_tr)
+            state.T.data, _K_v, dz_cell, _dz_half, _dt_tr)
         _S_zdf = implicit_vertical_diffusion_ocean(
-            state.S.data, _K_v, _dz_cell, _dz_half, _dt_tr)
+            state.S.data, _K_v, dz_cell, _dz_half, _dt_tr)
         dT_zdf = (_T_zdf - state.T.data) / _dt_tr * _mask3
         dS_zdf = (_S_zdf - state.S.data) / _dt_tr * _mask3
     else:

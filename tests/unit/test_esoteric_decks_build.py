@@ -42,6 +42,7 @@ def test_deck_builds(deck, tmp_path):
     assert a.zm_land_fraction == ("none" if shape == "aquaplanet" else "required")
     assert a.ic == "standard" and a.T_init == 300.0
     assert c.ocean_vertical_mixing == "tke"
+    assert c.mpas_normalize_freshwater is False    # the ocean keeps its water (#3438)
     r = c.ocean_tracer_dt_level_ratio
     if shape == "ridge":
         r = np.asarray(r)
@@ -153,6 +154,7 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert (f.hcfc22_pptv, f.ccl4_pptv, f.cf4_pptv) == (0.0, 0.02500043, 34.04999924)
     assert (f.cfc11_pptv, f.cfc12_pptv) == (0.0, 0.0)
     assert c.ocean_ic == "deepmip_eocene"
+    assert c.mpas_normalize_freshwater is False    # from em2009_base (#3438)
     assert (a.geography_regrid, a.topo_smoothing) == ("binned_max", 0)
     assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")

@@ -25,7 +25,7 @@ PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 MI=$ROOT/data/fesom2_core2/mesh_ic/core2_mesh_ic
 NEMOIN=/burg-archive/glab/users/pg2328/nemo_orca1/nemo_5.0.1/cfgs/ORCA1/INPUTS
 EXTRA=()
-[ "$ICE" = 1 ] && EXTRA+=(--prognostic-sea-ice --prognostic-ice-dynamics free_drift
+[ "$ICE" = 1 ] && EXTRA+=(--prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift
   --ice-init $NEMOIN/Ice_initialization.nc --ice-ocean-heat-coeff 70)
 [ "$SSS" = 1 ] && EXTRA+=(--sss-restore --sss-restore-channel water_flux
   --sss-restore-normalization live_s --sss-restore-tau-days 45.5

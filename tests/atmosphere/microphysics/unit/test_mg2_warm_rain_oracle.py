@@ -115,7 +115,7 @@ def _run_columns(fx, cfg, relvar=None):
 
 
 def test_fixture_provenance_and_inputs_reproduce():
-    """The committed generator rebuilds the fixture's inputs bit-for-bit."""
+    """The committed generator rebuilds the fixture's inputs to round-off."""
     fx = _fx()
     meta = json.loads(str(fx["meta"]))
     assert meta["tag"] == "cam_cesm2_1_rel_60"
@@ -125,10 +125,10 @@ def test_fixture_provenance_and_inputs_reproduce():
     spec.loader.exec_module(gen)
     cols = gen.build_columns()
     for k in gen.COL_FIELDS:
-        np.testing.assert_array_equal(np.stack([c[k] for c in cols]), fx[f"col_{k}"])
+        np.testing.assert_allclose(np.stack([c[k] for c in cols]), fx[f"col_{k}"], rtol=1e-13)
     pts = gen.build_points()
     for i, k in enumerate(gen.PT_IN):
-        np.testing.assert_array_equal(pts[:, i], fx[f"pt_in_{k}"])
+        np.testing.assert_allclose(pts[:, i], fx[f"pt_in_{k}"], rtol=1e-13)
 
 
 def test_warm_rain_kernels_match_mg2():

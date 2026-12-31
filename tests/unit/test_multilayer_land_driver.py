@@ -581,9 +581,15 @@ def test_land_ic_path_overrides_cold_start(monkeypatch, tmp_path):
 
     # 2) A fresh driver with land_ic_path set must load THAT column, not the
     #    cold start.
+    from legoesm.land import restart
+    merge, given = restart.merge_land_restart_into_template, []
+    monkeypatch.setattr(restart, "merge_land_restart_into_template",
+                        lambda *args: given.append(args[2:]) or merge(*args))
     cfg = _small_cfg()._replace(land_ic_path=str(ic))
     dst = ModelDriver(cfg, output_dir=tmp_path / "dst")
     dst.setup()
+    # What the file lacks can only start from the file's own snow and soil with the settings.
+    assert len(given) == 1 and given[0][0].soil_grid == dst.physics.land_ml_cfg.soil_grid
 
     assert dst._land_ml_state.T_soil.shape == (ncol, n_layers)
     # Bit-identical to the saved spun-up column (modulo the storage-dtype cast),
@@ -1224,6 +1230,85 @@ def test_snow_layers_reach_the_land_tile(monkeypatch):
         assert (cfg.snow_scheme, cfg.snow_column) == ("layered", want)
 
 
+def test_clm5_soil_water_reaches_the_land_tile(monkeypatch):
+    """``land_soil_water_scheme="clm5"``: layered properties, supercooled water (none in an ice
+    sheet) and the plants' limits by suction, which the plant tables must not replace."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.multilayer_land import plant_water_limits
+    _patch_land_loaders(monkeypatch)
+    layers = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **layers})
+    cfg = _small_cfg()._replace(land_surface_scheme="two_leaf", land_soil_freeze_thaw=True)
+    tile = lambda c: build_multilayer_land_tile(c, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    off, on = tile(cfg), tile(cfg._replace(land_soil_water_scheme="clm5"))
+    assert (off["cfg"].hydraulics.retention_curve, off["cfg"].thermal.supercooled, off["cfg"].plant_water_limits) == (
+        "van_genuchten", None, "volumetric")
+    soil, film = on["cfg"].hydraulics, on["cfg"].thermal.supercooled
+    assert soil.retention_curve == "clapp_hornberger" and soil.theta_sat.shape[0] == 3 and soil.theta_sat[0, 0] > 0.8
+    np.testing.assert_allclose(film.theta_sat, soil.theta_sat * np.array([[1.0], [0.5], [0.0]]))
+    assert (on["cfg"].thermal.freeze_curve_width_K, off["cfg"].thermal.freeze_curve_width_K) == (0.05, 0.5)
+    wilting, enough = plant_water_limits(on["params"], on["cfg"])
+    assert wilting.shape == enough.shape == soil.theta_sat.shape and float(wilting[0, 0]) < float(wilting[0, -1])
+
+
+def test_soil_heat_scheme_reaches_the_land_tile(monkeypatch):
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    levels = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **levels})
+    off, on, clm5 = (build_multilayer_land_tile(_small_cfg()._replace(land_soil_heat_scheme=s), np.zeros(3), np.arange(3.0),
+                                                None)["cfg"].thermal for s in ("calibrated", "calibrated_organic", "clm5"))
+    assert (off.scheme, on.scheme, clm5.scheme) == ("calibrated", "calibrated", "clm5") and off.organic_frac == 0.0
+    assert on.organic_frac.shape == clm5.organic_frac.shape
+    np.testing.assert_allclose(on.organic_frac[:, 0], [1.0, 0.5, 0.0], atol=0.12)
+    np.testing.assert_allclose(on.k_solid[2], off.k_solid[2, 0], rtol=1e-6)              # ice sheet: as it was
+    assert float(on.k_solid[0, 0]) < 0.5 * float(off.k_solid[0, 0])
+
+
+def test_clm5_soil_column_reaches_the_land_tile(monkeypatch):
+    """``land_soil_column="clm5"``: CLM5's layers, rock below the depth of the surface file, none without it."""
+    import legoesm.land.clm_surface_map as clm
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    from legoesm.land.soil_grid import CLM5_GRID
+    _patch_land_loaders(monkeypatch)
+    layers = dict(pct_sand_levels=np.full((3, 10), 40.0), pct_clay_levels=np.full((3, 10), 20.0),
+                  organic=np.tile(np.linspace(130.0, 0.0, 10), (3, 1)), glacier_frac=jnp.array([0.0, 0.5, 1.0]))
+    cfg = _small_cfg()._replace(
+        land_surface_scheme="two_leaf", land_soil_freeze_thaw=True, land_soil_water_scheme="clm5",
+        land_soil_heat_scheme="clm5", land_soil_column="clm5", land_ice_sheet_firn_density_kg_m3=400.0)
+    tile = lambda: build_multilayer_land_tile(cfg, np.zeros(3), np.arange(3.0), SimpleNamespace(lat=np.zeros(3)))
+    monkeypatch.setattr(clm, "load_clm_surface", lambda *a, **k: {**_fake_surface_map(*a, **k), **layers})
+    with pytest.raises(ValueError, match="needs zbedrock"):
+        tile()
+    layers["bedrock_depth"] = np.array([1.0, 50.0, 0.0])
+    got = tile()["cfg"]
+    rock = np.asarray(got.thermal.bedrock)
+    assert got.soil_grid == CLM5_GRID and (~rock).sum(1).tolist() == [9, 20, 20]
+    for soil in (got.hydraulics, got.thermal.supercooled):
+        assert (np.asarray(soil.theta_sat)[rock] < 0.03).all()
+    assert (np.asarray(got.hydraulics.theta_sat)[~rock] > 0.3).all()
+
+
+def test_rain_snow_split_reaches_the_land_tile(monkeypatch):
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    for split in ("air", "clm5"):
+        tile = build_multilayer_land_tile(_small_cfg()._replace(land_rain_snow_split=split), np.zeros(3), np.arange(3.0), None)
+        assert tile["cfg"].rain_snow_split == split
+
+
+def test_snow_ground_heat_reaches_the_land_tile(monkeypatch):
+    from legoesm.driver.model_driver import build_multilayer_land_tile
+    _patch_land_loaders(monkeypatch)
+    for heat in ("shared", "own"):
+        tile = build_multilayer_land_tile(_small_cfg()._replace(land_snow_ground_heat=heat), np.zeros(3), np.arange(3.0), None)
+        assert tile["cfg"].snow_ground_heat == heat
+
+
 def test_snow_brightness_refuses_a_surface_file_without_soot_and_dust(monkeypatch):
     """``land_snow_albedo_scheme="snicar"`` reads what falls on the snow from the surface file;
     without it the snow would silently stay clean."""
@@ -1369,7 +1454,9 @@ def test_two_leaf_land_stress_reaches_clubb_winds(monkeypatch, tmp_path):
     np.testing.assert_array_equal(runs["auto"], runs["on"])
 
 
-def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
+@pytest.mark.parametrize("schedule", [
+    dict(solve_group=64), dict(compact_initial_passes=5, compact_batch_size=512, retry_steps=7)])
+def test_canopy_smoothing_widths_survive_the_calibration(schedule, monkeypatch, tmp_path):
     """The calibration replaces surface_scheme with a fresh two-leaf config, so
     deck widths set before it would be discarded; they must reach the solve."""
     from legoesm.driver.config import DycoreConfig, GridConfig
@@ -1391,17 +1478,17 @@ def test_canopy_smoothing_widths_survive_the_calibration(monkeypatch, tmp_path):
         land_canopy_rh_cap_smoothing_width=0.02,
         land_canopy_zeta_cap_smoothing_width=0.03,
         land_canopy_most_n_iters=7,
-        land_canopy_solve_group=64,
+        **{f"land_canopy_{k}": v for k, v in schedule.items()},
     )
     d = CanopyConfig()
-    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters,
-            d.solve_group) != (0.02, 0.03, 7, 64)
+    assert (d.rh_cap_smoothing_width, d.zeta_cap_smoothing_width, d.most_n_iters) != (0.02, 0.03, 7)
+    assert all(getattr(d, k) != v for k, v in schedule.items())
     base.validate_strict()
     drv = ModelDriver(base, output_dir=tmp_path / "w")
     drv.setup()
     ss = drv.physics.land_ml_cfg.surface_scheme
-    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters,
-            ss.solve_group) == (0.02, 0.03, 7, 64)
+    assert (ss.rh_cap_smoothing_width, ss.zeta_cap_smoothing_width, ss.most_n_iters) == (0.02, 0.03, 7)
+    assert {k: getattr(ss, k) for k in schedule} == schedule
 
 
 def test_pipeline_land_tile_gets_moist_lowest_level_density(monkeypatch, tmp_path):

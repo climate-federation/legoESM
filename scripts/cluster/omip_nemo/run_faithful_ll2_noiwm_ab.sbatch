@@ -30,7 +30,7 @@ GA="--grid latlon_bathy --latlon-res 180x360 --mesh $ROOT/data/grids/eORCA1.2_me
 COMMON="--nemo-vertical --partial-cell --pgf-scheme smc03 \
   --adaptive-implicit-vertadv --momentum-rk3 --geothermal \
   --runoff --sss-restore --sss-restore-tau-days 45.5 --sss-restore-bound-mmday 4 \
-  --sss-ice-gate-nemo --prognostic-sea-ice --prognostic-ice-dynamics free_drift \
+  --sss-ice-gate-nemo --prognostic-sea-ice --ice-freeze-scheme constant --prognostic-ice-dynamics free_drift \
   --years 0.0822 --snapshot-every-days 30 --diag-every-days 5"
 LEVERS="--tracer-advection superbee --runoff-depth-spread-m 150 --river-mouth-restoring-gate"
 P45="--bottom-drag-scheme nemo_quadratic \

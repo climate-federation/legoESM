@@ -63,7 +63,7 @@ def test_dense_shelf_transport_matches_closed_form():
     # cold + salty shelf bottom -> denser than the deep neighbour
     T = T.at[0, 0, 1].set(4.0)
     S = S.at[0, 0, 1].set(36.0)
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     dy_u = jnp.full((1, 1), 5.0e4)   # 50 km face
     dx_v = jnp.zeros((0, 2))
     utr, vtr = bbl_transports(T, S, geom, dy_u, dx_v,
@@ -97,7 +97,7 @@ def test_thermobaric_gating_uses_own_pressure_rab():
     S = jnp.asarray(np.full((1, 2, nlev), 34.7))
     T = T.at[0, 0, 0].set(1.0)            # slightly colder shelf
     S = S.at[0, 0, 0].set(34.75)          # slightly saltier shelf
-    geom = bbl_static_geometry(jnp.asarray(h), mask)
+    geom = bbl_static_geometry(jnp.asarray(h), mask, periodic=False)
     utr, _ = bbl_transports(T, S, geom, jnp.full((1, 1), 5.0e4),
                             jnp.zeros((0, 2)), gamma_s=GAMMA, rho_0=RHO0)
     # NEMO-form expectation
@@ -122,7 +122,7 @@ def test_thermobaric_gating_uses_own_pressure_rab():
 def test_light_shelf_gives_zero_transport():
     h, mask, T, S = _two_column_setup()
     T = T.at[0, 0, 1].set(20.0)                 # WARM shelf bottom -> lighter
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     utr, _ = bbl_transports(T, S, geom, jnp.full((1, 1), 5.0e4),
                             jnp.zeros((0, 2)), gamma_s=GAMMA, rho_0=RHO0)
     assert float(utr[0, 0]) == 0.0
@@ -132,7 +132,7 @@ def test_flat_bottom_inactive():
     nlev = 5
     h = jnp.asarray(np.full((2, 3, nlev), 80.0))
     mask = jnp.ones((2, 3))
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     assert float(jnp.sum(geom.u_active)) == 0.0
     assert float(jnp.sum(geom.v_active)) == 0.0
 
@@ -140,7 +140,7 @@ def test_flat_bottom_inactive():
 def test_land_adjacent_faces_inactive():
     h, mask, T, S = _two_column_setup()
     mask = mask.at[0, 0].set(0.0)
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     assert float(jnp.sum(geom.u_active)) == 0.0
 
 
@@ -160,7 +160,7 @@ def test_nemo_reference_slope_mask_ignores_partial_centroid_with_same_bottom_lev
     e3u = np.full((1, 1, 4), 20.0)
     e3v = np.empty((0, 2, 4))
 
-    legacy = bbl_static_geometry(jnp.asarray(h), jnp.asarray(mask))
+    legacy = bbl_static_geometry(jnp.asarray(h), jnp.asarray(mask), periodic=False)
     nemo = nemo_bbl_static_geometry(
         jnp.asarray(h), jnp.asarray(mask), jnp.asarray(gdept),
         jnp.asarray(e3u), jnp.asarray(e3v))
@@ -288,7 +288,7 @@ def test_exact_tracer_conservation_and_direction():
     S = 35.0 + 0.3 * rng.standard_normal((ny, nx, nlev))
     h_j, m_j = jnp.asarray(h), jnp.asarray(mask)
     T_j, S_j = jnp.asarray(T), jnp.asarray(S)
-    geom = bbl_static_geometry(h_j, m_j)
+    geom = bbl_static_geometry(h_j, m_j, periodic=False)
     dy_u = jnp.full((ny, nx - 1), 4.0e4)
     dx_v = jnp.full((ny - 1, nx), 4.0e4)
     utr, vtr = bbl_transports(T_j, S_j, geom, dy_u, dx_v,
@@ -314,7 +314,7 @@ def test_deep_bottom_moves_toward_shelf_water():
     h, mask, T, S = _two_column_setup()
     T = T.at[0, 0, 1].set(2.0)                   # very cold dense shelf
     S = S.at[0, 0, 1].set(36.5)
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     dy_u = jnp.full((1, 1), 5.0e4)
     dx_v = jnp.zeros((0, 2))
     utr, vtr = bbl_transports(T, S, geom, dy_u, dx_v,
@@ -342,10 +342,10 @@ def test_host_wrapper_step_and_gating():
 
     h, mask, T, S = _two_column_setup()
     T = T.at[0, 0, 1].set(4.0)
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     st = _S(T=Field(T, name="T"), S=Field(S, name="S"))
     out = apply_bbl_adv_step(
-        st, geom, dt=600.0, gamma_s=GAMMA, rho_0=RHO0,
+        st, geom, dt=600.0, h_k=h, gamma_s=GAMMA, rho_0=RHO0,
         area_2d=jnp.full((1, 2), 1.0e9),
         dy_u_faces=jnp.full((1, 1), 5.0e4),
         dx_v_faces=jnp.zeros((0, 2)), nlev=6)
@@ -364,7 +364,7 @@ def _host_step_pieces(area_value):
     """Active-slope fixture + the pieces the host wrapper is built from."""
     h, mask, T, S = _two_column_setup()
     T = T.at[0, 0, 1].set(4.0)                  # cold dense shelf bottom
-    geom = bbl_static_geometry(h, mask)
+    geom = bbl_static_geometry(h, mask, periodic=False)
     dy_u = jnp.full((1, 1), 5.0e4)
     dx_v = jnp.zeros((0, 2))
     area = jnp.full((1, 2), area_value)
@@ -373,7 +373,7 @@ def _host_step_pieces(area_value):
     return h, mask, T, S, geom, dy_u, dx_v, area, utr, vtr
 
 
-def _run_host_step(T, S, geom, dy_u, dx_v, area, dt):
+def _run_host_step(T, S, geom, dy_u, dx_v, area, dt, h_k=None, nlev=6):
     from typing import NamedTuple
 
     from legoesm.core.field import Field
@@ -385,8 +385,9 @@ def _run_host_step(T, S, geom, dy_u, dx_v, area, dt):
 
     st = _S(T=Field(T, name="T"), S=Field(S, name="S"))
     out = apply_bbl_adv_step(
-        st, geom, dt=dt, gamma_s=GAMMA, rho_0=RHO0,
-        area_2d=area, dy_u_faces=dy_u, dx_v_faces=dx_v, nlev=6)
+        st, geom, dt=dt, h_k=geom.h_ref if h_k is None else h_k,
+        gamma_s=GAMMA, rho_0=RHO0,
+        area_2d=area, dy_u_faces=dy_u, dx_v_faces=dx_v, nlev=nlev)
     return np.asarray(out.T.data), np.asarray(out.S.data)
 
 
@@ -419,9 +420,9 @@ def test_host_step_adds_no_arithmetic_of_its_own():
 
     What this does NOT show, stated so the name cannot be over-read: the
     in-stage site is not bit-identical to the host step in a RUN, because it
-    feeds the operator LIVE stage thickness and LIVE bottom depth
+    feeds the operator the LIVE bottom depth
     (``ocean_model_latlon_cgrid.py:1290-1298``) where the host wrapper feeds
-    the REFERENCE ladder ``geom.h_ref`` and ``geom.dep_bot``.  That is the
+    the depth at rest ``geom.dep_bot``.  That is the
     placement difference S-42 still carries; it is not a second
     transcription, and it is not what this test is about.
     """
@@ -453,6 +454,32 @@ def test_host_step_adds_no_arithmetic_of_its_own():
     T2_host, S2_host = _run_host_step(T2, S2, geom2, dy_u2, dx_v2, area2, dt)
     assert np.array_equal(T2_host, np.asarray(T2) + dt * np.asarray(dT2))
     assert np.array_equal(S2_host, np.asarray(S2) + dt * np.asarray(dS2))
+
+
+def test_host_step_keeps_heat_and_salt_under_a_moving_sea_surface():
+    """The volumes are the live ones: with the thickness at rest an exchange
+    between columns of different stretch makes heat and salt."""
+    rng = np.random.default_rng(3)
+    ny, nx, nlev = 5, 7, 6
+    h_ref = np.where(np.arange(nlev) < rng.integers(2, nlev + 1, (ny, nx, 1)),
+                     rng.uniform(5.0, 20.0, (ny, nx, nlev)), 0.0)
+    H = h_ref.sum(-1, keepdims=True)
+    live = h_ref * (H + rng.uniform(-1.0, 1.0, (ny, nx, 1))) / H
+    T = jnp.asarray(8.0 + rng.standard_normal(h_ref.shape))
+    S = jnp.asarray(35.0 + 0.3 * rng.standard_normal(h_ref.shape))
+    area = rng.uniform(1.0e9, 2.0e9, (ny, nx))
+    geom = bbl_static_geometry(jnp.asarray(h_ref), jnp.ones((ny, nx)), periodic=False)
+    dy_u, dx_v = jnp.full((ny, nx - 1), 4.0e4), jnp.full((ny - 1, nx), 4.0e4)
+
+    def drift(h):
+        out = _run_host_step(T, S, geom, dy_u, dx_v, jnp.asarray(area), 900.0,
+                             h_k=jnp.asarray(h), nlev=nlev)
+        w = area[..., None] * live
+        return [abs((w * (a - np.asarray(b))).sum() / (w * np.asarray(b)).sum())
+                for a, b in zip(out, (T, S))]
+
+    assert max(drift(live)) < 1e-15
+    assert min(drift(h_ref)) > 1e-10            # what the step did before
 
 
 def test_survivor_matches_trabbl_three_leg_formula():
@@ -489,7 +516,7 @@ def test_survivor_matches_trabbl_three_leg_formula():
     h_m = jnp.asarray(np.flip(np.asarray(geom.h_ref), axis=1))
     T_m = jnp.asarray(np.flip(np.asarray(T), axis=1))
     S_m = jnp.asarray(np.flip(np.asarray(S), axis=1))
-    geom_m = bbl_static_geometry(h_m, jnp.ones((1, 2)))
+    geom_m = bbl_static_geometry(h_m, jnp.ones((1, 2)), periodic=False)
     assert float(geom_m.mgrhu[0, 0]) == -float(geom.mgrhu[0, 0]) != 0.0
     utr_m, vtr_m = bbl_transports(T_m, S_m, geom_m, dy_u, dx_v,
                                   gamma_s=GAMMA, rho_0=RHO0)
@@ -535,3 +562,54 @@ def test_transport_cap_is_gone_and_moved_nothing_at_ocean_scales():
     T2_host, _ = _run_host_step(T2, S2, geom2, dy_u2, dx_v2, area2, dt)
     assert not np.array_equal(
         T2_host, np.asarray(T2) + dt * np.asarray(dT2_c))
+
+
+def test_a_split_longitude_is_refused():
+    """Each rank would leave out, or close onto itself, the pair at its cut."""
+    from legoesm.grids.halo import set_halo_backend
+    from legoesm.parallel.latlon_mpi import make_latlon_2d_layout
+    set_halo_backend("mpi", make_latlon_2d_layout(0, 1, 2, 4, 8))
+    try:
+        for build, args in ((bbl_static_geometry, 2), (nemo_bbl_static_geometry, 5)):
+            kw = {"periodic": True} if build is bbl_static_geometry else {}
+            with pytest.raises(NotImplementedError, match="whole latitude circles"):
+                build(*[None] * args, **kw)
+    finally:
+        set_halo_backend("local")
+
+
+@pytest.mark.parametrize("roll", [0, 3])
+def test_periodic_pair_is_the_stored_overlap(roll):
+    """The pair of the last and the first column exchanges like every other one: the same
+    result as on the grid that stores copies of both edge columns, wherever the seam lies,
+    and heat and salt stay."""
+    ny, nx, nlev = 4, 7, 6
+    rng = np.random.default_rng(5)
+    levels = rng.integers(1, nlev + 1, (ny, nx))
+    ladder = np.linspace(50.0, 150.0, nlev)                 # one ladder, partial bottom cells
+    h = np.where(np.arange(nlev) < levels[..., None], ladder, 0.0)
+    h = np.where(np.arange(nlev) == levels[..., None] - 1, h * rng.uniform(0.3, 1.0, (ny, nx, 1)), h)
+    T, S = rng.uniform(-1.0, 8.0, h.shape), rng.uniform(33.0, 36.0, h.shape)
+    area, dy, dx = rng.uniform(1e9, 2e9, (ny, nx)), rng.uniform(4e4, 6e4, (ny, nx)), rng.uniform(4e4, 6e4, (ny, nx))
+    h, T, S, area, dy, dx = (jnp.asarray(np.roll(x, roll, axis=1)) for x in (h, T, S, area, dy, dx))
+
+    def exchange(h, T, S, area, dy_u, dx_v, periodic):
+        geom = bbl_static_geometry(h, jnp.ones(area.shape), periodic=periodic)
+        utr, vtr = bbl_transports(T, S, geom, dy_u, dx_v, gamma_s=GAMMA, rho_0=RHO0)
+        zero = jnp.zeros_like(T)
+        return apply_bbl_adv_tendency(zero, zero, T, S, h, area, geom, utr, vtr, nlev=nlev)
+
+    def stored(x):
+        return jnp.concatenate([x[:, -1:], x, x[:, :1]], axis=1)
+    # dy[:, i]: the face east of column i
+    got = exchange(h, T, S, area, dy, dx[:-1], periodic=True)
+    want = exchange(*map(stored, (h, T, S, area)), stored(dy)[:, :-1], stored(dx)[:-1], periodic=False)
+    walls = exchange(h, T, S, area, dy[:, :-1], dx[:-1], periodic=False)
+    differs = 0.0
+    for a, b, c in zip(got, want, walls):
+        scale = np.abs(np.asarray(a)).max()
+        np.testing.assert_allclose(a, b[:, 1:-1], rtol=0, atol=1e-13 * scale)
+        content = np.asarray(area)[..., None] * np.asarray(h) * np.asarray(a)
+        assert abs(content.sum()) < 1e-13 * np.abs(content).sum()
+        differs = max(differs, np.abs(np.asarray(a - c)).max() / scale)
+    assert differs > 1e-3                                   # the pair does something here

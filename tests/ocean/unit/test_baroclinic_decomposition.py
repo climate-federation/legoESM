@@ -36,6 +36,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.latlon import create_latlon_grid
 # Pins the pre-core body, which the public dispatcher still runs for configs
 # the shared ocean core refuses; the routed path is pinned in
@@ -62,6 +63,16 @@ _ATOL = 1.0e-25
 
 _N_LAT, _N_LON, _NLEV = 8, 16, 4
 _H_MAX = 1500.0
+
+
+@pytest.fixture(autouse=True)
+def _fp64():
+    """The golden is a float64 one: with a float32 grid the pressure gradient moves
+    by 2.3e-9 m/s2, whatever precision the session runs at."""
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(previous)
 
 
 def _base_state(grid, z_coord):
@@ -206,6 +217,7 @@ def _outputs_for_case(call_kwargs) -> dict[str, np.ndarray]:
 
 def regenerate_golden() -> None:
     """Write the golden .npz from the CURRENT function. Run as a script."""
+    set_policy(PrecisionPolicy.fp64())
     GOLDEN_PATH.parent.mkdir(parents=True, exist_ok=True)
     blob: dict[str, np.ndarray] = {}
     for name, kw in _cases():
@@ -219,6 +231,20 @@ def regenerate_golden() -> None:
 def test_baroclinic_decomposition_bit_identical():
     """The (decomposed) function must reproduce the committed golden to within
     float round-off on every case — the pure-extraction gate.
+
+    RE-BASELINED 2026-12-29 for two deliberate changes of defaults and for the
+    precision of the grid.  With all three set back, every array of the prior
+    golden is reproduced bit for bit.  Largest absolute change, next to the
+    size of the term it sits in:
+
+        15c87dcfe4, vertical momentum advection as -w du/dz next to the
+        vector-invariant form (not in flux_form_momentum):
+            diag__vertadv_u  3.3e-08 / 2.4e-08    du_dt  3.3e-08 / 4.8e-06
+            diag__vertadv_v  1.5e-08 / 1.5e-08    dv_dt  1.5e-08 / 7.5e-07
+        002ed4ac61, smooth upwind side where |w| < 5e-9 m/s:
+            diag__vertadv_u  5.2e-13 / 2.4e-08    diag__vertadv_v  1.5e-12 / 1.5e-08
+        dd024e5af0, float64 grids in x64 test sessions (float32 before):
+            du_dt  2.3e-09 / 4.3e-06    dv_dt  4.4e-10 / 7.5e-07
 
     RE-BASELINED 2026-09-18 after a first-bad bisection from the prior golden:
     9caa61f3e, the deliberate NEMO-fidelity/state-and-constants integration,

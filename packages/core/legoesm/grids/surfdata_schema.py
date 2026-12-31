@@ -18,8 +18,7 @@ Dim conventions (matching the loader's transpose logic):
   - cover fractions: ``(year, lat, lon)``; PFT cover ``(year, npft, lat, lon)``.
   - monthly vegetation: ``(month, npft, lat, lon)``.
   - percent fields (sand/clay, organic carbon, cover, PFT) are stored in
-    **percent [0-100]**; the loader's ``pct_scale=0.01`` converts to fraction
-    (organic carbon further to organic matter in kg m-3).
+    **percent [0-100]**; the loader's ``pct_scale=0.01`` converts to fraction.
 
 Every data group is optional in :func:`write_surfdata` so a source can contribute
 just its fields (e.g. HWSD writes soil only); a *complete* file ready for the
@@ -39,6 +38,9 @@ SURFDATA_VARS: dict[str, tuple[str, str]] = {
     "sand_pct": ("percent", "sand mass fraction per soil layer"),
     "clay_pct": ("percent", "clay mass fraction per soil layer"),
     "organic_carbon_pct": ("percent", "soil organic carbon mass fraction per soil layer"),
+    # Formed per soil, before any average: peat is rich in carbon AND light, so the product of
+    # two cell means (organic_carbon_pct x bulk_density) is far too high (#3455).
+    "organic_matter_kg_m3": ("kg m-3", "organic matter per volume of ground; stones and layers below the soil hold none"),
     "bulk_density": ("kg m-3", "soil bulk density per layer"),
     "soil_color": ("1", "soil colour class (integer)"),
     "soil_dz": ("m", "soil layer thickness"),
@@ -96,6 +98,7 @@ def surfdata_dataset(
     sand_pct: np.ndarray | None = None,        # (soil_layer, lat, lon)
     clay_pct: np.ndarray | None = None,
     organic_carbon_pct: np.ndarray | None = None,
+    organic_matter_kg_m3: np.ndarray | None = None,
     bulk_density: np.ndarray | None = None,
     soil_color: np.ndarray | None = None,      # (lat, lon)
     cell_area: np.ndarray | None = None,       # (lat, lon)
@@ -126,7 +129,8 @@ def surfdata_dataset(
 
     SY = ("soil_layer", "lat", "lon")
     for nm, arr in (("sand_pct", sand_pct), ("clay_pct", clay_pct),
-                    ("organic_carbon_pct", organic_carbon_pct), ("bulk_density", bulk_density)):
+                    ("organic_carbon_pct", organic_carbon_pct),
+                    ("organic_matter_kg_m3", organic_matter_kg_m3), ("bulk_density", bulk_density)):
         if arr is not None:
             data_vars[nm] = _da(SY, arr, nm)
     if soil_color is not None:

@@ -43,10 +43,12 @@ from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
 from legoesm.ocean.freshwater import (
     FreshwaterForcing,
+    fixer_config,
     freshwater_eta_tendency,
     real_freshwater_dilution_tendencies,
     real_freshwater_entry,
     refuse_multiprocess_eta_normalization,
+    remove_global_water_mean,
     resolve_runoff_spread_arg,
 )
 from legoesm.ocean.mpas_config import (
@@ -362,6 +364,9 @@ class MPASOceanModel(IntegrationMixin):
                 f"{self.config.freshwater_closure!r} (the MPAS path implements "
                 "virtual_salt_flux and real_freshwater)"
             )
+        if self.config.freshwater_salinity not in ("s_ref", "local"):
+            raise ValueError("freshwater_salinity must be 's_ref' or 'local', "
+                             f"got {self.config.freshwater_salinity!r}")
         # NEMO ln_rnf_depth_ini per-cell runoff spread-depth map [m]: fail fast
         # on a bad map (mirrors LatLonCGridOceanConfig validation).  A zero/
         # negative or non-finite cell would silently drop the runoff dilution
@@ -1003,17 +1008,35 @@ class MPASOceanModel(IntegrationMixin):
         # at docs/ocean/experiments/gm_redi_mpas_plan.md); the triad
         # branch raises NotImplementedError.
         if config.gm_redi is not None:
-            dT_gm, dS_gm = gm_redi_tracer_tendency_mpas(
+            dT_gm, dS_gm, *_k33 = gm_redi_tracer_tendency_mpas(
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask, min_water_column_m=config.min_water_column_m,
+                return_K33=config.gm_redi.implicit_K33,
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
+            if _k33:
+                # The vertical diagonal of Redi, backward Euler, with the slopes of the
+                # explicit part.  NEMO (trazdf.F90) solves it together with the vertical
+                # diffusion; here that solve (2a) comes first: splitting error O(dt).
+                _dz = jnp.maximum(compute_layer_thickness(
+                    state.eta.data, state.H_bathy.data, z_coord,
+                    min_water_column_m=config.min_water_column_m), 1e-10)
+                _wet = active_3d > 0.5
+                _T0, _S0 = T_new * active_3d, S_new * active_3d
+                _T1, _S1 = implicit_vertical_diffusion_ocean_pair(
+                    _T0, _S0, _k33[0], _dz if r_tr is None else _dz / r_tr,
+                    build_dz_half(_dz), dt)
+                if r_tr is not None:
+                    acc_T = acc_T + _extra(_T1 - _T0, _dz)
+                    acc_S = acc_S + _extra(_S1 - _S0, _dz)
+                T_new = jnp.where(_wet, _T1, T_new)
+                S_new = jnp.where(_wet, _S1, S_new)
 
         # 2c. Fox-Kemper MLE submesoscale restratification (forward-Euler
         # bolus tracer tendency, same additive pattern as GM/Redi above).
@@ -1064,23 +1087,16 @@ class MPASOceanModel(IntegrationMixin):
         # Freshwater mass flux for barotropic continuity equation
         F_slow_eta = None
         if freshwater is not None and config.freshwater_closure != "none":
+            if getattr(z_coord, "linear_free_surface", False):
+                raise NotImplementedError(
+                    "MPASOceanModel takes fresh water through the layer "
+                    "thickness, which a linear_free_surface coordinate holds fixed.")
             F_slow_eta = freshwater_eta_tendency(freshwater, config.rho_0) * mask
 
             # Global freshwater normalization: subtract the area-weighted
             # mean so the global integral of F_slow_eta is exactly zero.
             # This prevents global volume drift from unbalanced P-E+R
-            # (standard OMIP practice for runs without sea ice).  Local
-            # ``jnp.sum`` (exact single-rank, matching the salt virtual-salt
-            # normalization which removes the same area-mean).
-            #
-            # MPI: this eta mean is rank-local (no owned-cell mask), as is the
-            # sibling top-layer-salt mean in ``mpas_ocean_baroclinic_tendencies``
-            # (ocean_pe_mpas).  A multi-rank MPAS run with normalize_freshwater is
-            # refused by the SINGLE fail-fast guard at that tendency reduction
-            # SOURCE (codex round-3) — which ``self.tendencies(...)`` above (step
-            # 1) hits FIRST, so this eta block is never reached under MPI.  Keep
-            # this local sum (single-rank-correct) until owned-mask plumbing
-            # (``owned_mask`` + ``global_sum_if_distributed``) lands on both paths.
+            # (standard OMIP practice for runs without sea ice).
             if config.normalize_freshwater:
                 # Distributed context from the refresh object (MPI layout or
                 # SPMD lane): owned-masked partial sums + its cross-rank SUM.
@@ -1088,34 +1104,21 @@ class MPASOceanModel(IntegrationMixin):
                 # the multi-rank refusal.
                 _hr_owned_eta = getattr(halo_refresh, "owned_mask_cells", None)
                 _hr_gsum_eta = getattr(halo_refresh, "global_sum", None)
-                if (config.freshwater_closure == "real_freshwater"
-                        and _hr_owned_eta is None):
-                    # codex RED: the multi-rank refusal for freshwater
-                    # normalization lives inside the virtual-salt block,
-                    # which real_freshwater skips -- but this eta mean is
-                    # still RANK-LOCAL, so guard it here too.
+                if _hr_owned_eta is None:      # the mean below is rank-local
                     refuse_multiprocess_eta_normalization("MPASOceanModel")
                 area = mesh.areaCell
                 _w_eta = area * mask
                 if _hr_owned_eta is not None:
                     _w_eta = _w_eta * _hr_owned_eta.astype(_w_eta.dtype)
-                # RESTORING IS EXCLUDED (codex round 2 RED; same fix as the
-                # lat-lon path).  The flag removes the CORE-II P-E+R imbalance,
-                # a forcing-dataset artifact; SSS restoring is not part of it,
-                # and NEMO never normalizes its `erp`.  Normalizing the full
-                # net would subtract the restoring's own global mean from every
-                # cell -- a spurious uniform water flux AND a globally weakened
-                # restoring, both silent.
-                _fw_rest = getattr(freshwater, "restoring", None)
-                _F_rest = (0.0 if _fw_rest is None
-                           else (jnp.asarray(_fw_rest) / config.rho_0) * mask)
-                _F_phys = F_slow_eta - _F_rest
-                _num_l = jnp.sum(_F_phys * _w_eta)
-                _den_l = jnp.sum(_w_eta)
-                if _hr_gsum_eta is not None:
-                    _num_l, _den_l = _hr_gsum_eta([_num_l, _den_l])
-                F_mean = _num_l / jnp.maximum(_den_l, 1e-10)
-                F_slow_eta = (_F_phys - F_mean * mask) + _F_rest
+
+                def _minus_mean(F):
+                    _num_l, _den_l = jnp.sum(F * _w_eta), jnp.sum(_w_eta)
+                    if _hr_gsum_eta is not None:
+                        _num_l, _den_l = _hr_gsum_eta([_num_l, _den_l])
+                    return F - _num_l / jnp.maximum(_den_l, 1e-10) * mask
+
+                F_slow_eta = remove_global_water_mean(
+                    F_slow_eta, freshwater, config.rho_0, _minus_mean)
 
         F_slow_u_data = tend.F_slow_u.data if tend.F_slow_u is not None else None
 
@@ -1343,8 +1346,8 @@ class MPASOceanModel(IntegrationMixin):
             else:
                 S_corrected = tr_new
 
-        if (freshwater is not None and F_slow_eta is not None
-                and config.freshwater_closure == "real_freshwater"):
+        _fw_gain = (0.0, 0.0)
+        if freshwater is not None and F_slow_eta is not None:
             # Surface dilution of the volume closure (2026-09-05): the eta
             # channel above spread the surface water uniformly over the
             # column; add the downward transport of the resident water so the
@@ -1360,17 +1363,14 @@ class MPASOceanModel(IntegrationMixin):
                 F_entry=_F_entry, entry_heat=_entry_heat)
             S_corrected = S_corrected + (dt * _dS_dil).astype(S_corrected.dtype)
             T_corrected = T_corrected + (dt * _dT_dil).astype(T_corrected.dtype)
+            # what the water brought, for the conservation fixer's target
+            _fw_gain = (_dT_dil * h_k_new, _dS_dil * h_k_new)
 
         # Final state construction with explicit land masking
         T_final = T_corrected
         # Keep salinity >= 0 without adding salt: the column's other cells pay
-        # for the clip (a column with net negative salt is still zeroed).  Two
-        # things undershoot: the smooth upwind side (#2994), and the
-        # virtual_salt_flux closure, which uses a constant S_ref (not local S)
-        # and can overshoot to negative values in shallow cells with large
-        # freshwater input (e.g. Hudson Bay).  The real_freshwater closure
-        # would avoid the latter, but virtual_salt_flux is the standard
-        # Boussinesq approach.
+        # for the clip (a column with net negative salt is still zeroed); the
+        # smooth upwind side (#2994) undershoots.
         S_final, _ = conservative_positive_clip(S_corrected, h_k_new)
 
         # Padding edges (dvEdge = 0) see wind stress and vertical mixing but
@@ -1434,10 +1434,12 @@ class MPASOceanModel(IntegrationMixin):
                 eff_mask = mask * owned_mask.astype(mask.dtype)
             wa = eff_mask.astype(_f64)[:, jnp.newaxis] * mesh.areaCell.astype(_f64)[:, jnp.newaxis]
             expected_dHeat_local = jnp.sum(
-                tend.dT_dt.data.astype(_f64) * h_k_old.astype(_f64) * wa
+                (tend.dT_dt.data.astype(_f64) * h_k_old.astype(_f64)
+                 + _fw_gain[0]) * wa
             ) * dt
             expected_dSalt_local = jnp.sum(
-                tend.dS_dt.data.astype(_f64) * h_k_old.astype(_f64) * wa
+                (tend.dS_dt.data.astype(_f64) * h_k_old.astype(_f64)
+                 + _fw_gain[1]) * wa
             ) * dt
             # Globally sum the locally-masked expected forcing so the
             # comparison against the globally-summed ``heat_old`` /
@@ -1460,7 +1462,7 @@ class MPASOceanModel(IntegrationMixin):
                 expected_dHeat = expected_dHeat_local
                 expected_dSalt = expected_dSalt_local
             state_new = mpas_ocean_conservation_fixer(
-                state_new, state, mesh, z_coord, config,
+                state_new, state, mesh, z_coord, fixer_config(config, freshwater),
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
                 owned_mask=owned_mask,

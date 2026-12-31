@@ -23,7 +23,7 @@ def _yml(flux=False, **extra):
                       "spectral_filter_order": 8},
          "loss": {}, "learned_position_embedding": True,
          "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
-                       "filter_lnps": False}}
+                       "filter_lnps": False, "predicts": "state"}}
     if flux:
         y.update(era5_surface_fluxes=True, era5_flux_climatology=True)
     y.update(extra)
@@ -163,6 +163,12 @@ def test_flux_channels_average_the_six_frames_of_the_step():
                      "step_hours": 12.0}), "step_hours"),
     (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
                      "step_hours": True}), "step_hours"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 6}), "predicts"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 6, "predicts": "delta"}), "predicts"),
+    (dict(sfno_full={"clip_q_width_kg_kg": 1.0e-7, "filter_lnps": False,
+                     "step_hours": 6, "predicts": "change"}), "residual_normalize"),
     (dict(spectral_t_damping_pressure_surfaces=True), "silently inert"),
 ])
 def test_deck_refusals(bad, match):
@@ -172,19 +178,159 @@ def test_deck_refusals(bad, match):
 
 def test_no_filter_needs_no_lnps_choice():
     _build(_yml(spectral={"n_max": 10, "spectral_filter_strength": 0.0},
-                sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}))
+                sfno_full={"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6,
+                           "predicts": "state"}))
 
 
 def test_old_decks_and_their_pinned_form_are_the_same_run():
-    """A run started before ``filter_lnps`` existed resumes with its deck
-    completed by ``true``, and not with ``false``."""
+    """A run started before ``filter_lnps`` and ``predicts`` existed resumes with
+    its deck completed by what it did, and not with the other choice."""
     from legoesm.training.scale_build import deck_digest
 
     y = _yml()
     old = {**y, "sfno_full": {"clip_q_width_kg_kg": 1.0e-7, "step_hours": 6}}
-    pinned = {**y, "sfno_full": {**old["sfno_full"], "filter_lnps": True}}
-    assert deck_digest(pinned) == deck_digest(old) != deck_digest(y)
+    pinned = {**y, "sfno_full": {**old["sfno_full"], "filter_lnps": True,
+                                 "predicts": "state"}}
+    change = {**y, "sfno_full": {**pinned["sfno_full"], "predicts": "change"}}
+    assert deck_digest(pinned) == deck_digest(old)
+    assert len({deck_digest(d) for d in (old, y, change)}) == 3
     assert pinned["sfno_full"]["filter_lnps"] is True   # input not changed
+
+
+def _change_yml(**spectral):
+    """The deck of a network that predicts the change; sizes differ by layer
+    and variable, the uppermost humidity below its floor."""
+    lev = 1.0 + 0.1 * np.arange(NLEV)
+    y = _yml(loss={"residual_normalize": True, "ps_resid_scale": 250.0,
+                   "u_resid_scale_lev": (3.0 * lev).tolist(),
+                   "v_resid_scale_lev": (2.0 * lev).tolist(),
+                   "T_resid_scale_lev": lev.tolist(),
+                   "q_resid_scale_lev": [1.0e-8] + (5.0e-4 * lev[1:]).tolist(),
+                   "q_resid_scale_lev_floor": 1.0e-6})
+    y["sfno_full"]["predicts"] = "change"
+    y["spectral"].update(spectral)
+    return y
+
+
+def test_a_network_without_output_keeps_the_state():
+    _, grid, sigma, params, mk, _, _ = _build(
+        _change_yml(spectral_filter_strength=0.0))
+    mk.set_norm_stats(_stats(grid, sigma))
+    zero = eqx.tree_at(lambda p: (p.decoder.weight, p.decoder.bias), params,
+                       replace_fn=jnp.zeros_like)
+    first = mk(params).raw(_ic(grid, 0), 1, {})
+    one, three = (mk(zero).raw(_ic(grid, 0), n, {}) for n in (1, 3))
+    for k, tol in (("u", 1e-9), ("v", 1e-9), ("T", 1e-9), ("q_v", 1e-14),
+                   ("p_s", 1e-6)):
+        a, b, c = (np.asarray(getattr(s, k)) for s in (one, three, first))
+        np.testing.assert_allclose(b, a, atol=tol, rtol=0)
+        assert np.abs(c - a).max() > 1e3 * tol     # the random output does move it
+
+
+def test_change_form_is_the_network_plus_its_input_with_a_rescaled_last_layer():
+    """The form of the offline fits (output + input, both z-scored) and the
+    deck's (output in units of the change) are one model."""
+    from legoesm.atmosphere.dynamics.neural.sfno_pe import (
+        SFNOPrimitiveEquationConfig, SFNOPrimitiveEquationModel)
+    from legoesm.ml.sfno import SFNO
+    from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
+    from legoesm.training.scale_build import _sfno_full_change_scale
+
+    y = _change_yml()
+    _, grid, sigma, params, _, _, dt = _build(y)
+    st, scale = _stats(grid, sigma), _sfno_full_change_scale(y, NLEV)
+    assert len(scale) == 4 * NLEV + 1 and scale[3 * NLEV] == 1.0e-6
+    assert (scale[0], scale[NLEV], scale[2 * NLEV]) == (3.0, 2.0, 1.0)
+    assert scale[-1] == pytest.approx(0.0025)
+    unit = jnp.asarray(scale) / st.std[:len(scale)]
+
+    def step(cfg, net, **kw):
+        m = SFNOPrimitiveEquationModel(
+            grid, sigma, SFNOPrimitiveEquationConfig(
+                sfno_config=cfg, dt_sfno=dt, correct_mass=False,
+                use_normalization=True, **kw), sfno_model=net, norm_stats=st)
+        return m.step(carry_to_spectral_state(_ic(grid, 0), grid), dt)
+
+    a = step(params.config, params, change_scale=scale)
+    skip = params.config._replace(residual_prediction=True)
+    net = eqx.tree_at(lambda p: (p.decoder.weight, p.decoder.bias),
+                      SFNO(skip, grid, key=jax.random.PRNGKey(0)),
+                      (params.decoder.weight * unit[:, None],
+                       params.decoder.bias * unit))
+    net = eqx.tree_at(lambda p: (p.encoder, p.blocks, p.pos_embed), net,
+                      (params.encoder, params.blocks, params.pos_embed))
+    b = step(skip, net)
+    for p, q in ((a.T_hat, b.T_hat), (a.vor_hat, b.vor_hat),
+                 (a.lnps_hat, b.lnps_hat)):
+        p, q = (np.asarray(getattr(x, "data", x)) for x in (p, q))
+        assert np.abs(p - q).max() <= 1e-5 * np.abs(q).max()
+    with pytest.raises(ValueError, match="residual_prediction=False"):
+        step(skip, net, change_scale=scale)
+    for bad in (scale[:-1], (0.0,) + scale[1:], (float("nan"),) + scale[1:]):
+        with pytest.raises(ValueError, match="positive finite"):
+            step(params.config, params, change_scale=bad)
+
+
+def test_weights_of_the_other_output_form_are_refused(tmp_path):
+    """Both forms have the same arrays, so only the record beside the weights
+    can tell them apart: in a resume, a start from other weights, the evaluation."""
+    import importlib.util
+    import pathlib
+
+    from legoesm.training.scale_build import wb_sfno_full_norm_stats
+    p = pathlib.Path(__file__).resolve().parents[2] / "scripts/validate/run_weatherbench_eval.py"
+    spec = importlib.util.spec_from_file_location("_wbeval3", p)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    y = _change_yml()
+    other = {**y, "loss": {**y["loss"], "ps_resid_scale": 251.0}}
+    _, grid, sigma, _, change, _, _ = _build(y)
+    state, resized = _build(_yml())[4], _build(other)[4]
+    samples = [(_ic(grid, k), None, None) for k in range(3)]
+
+    def stats(mk, folder, **kw):
+        return wb_sfno_full_norm_stats(
+            samples, grid, sigma, tmp_path / folder, rank=0, nproc=1,
+            change_scale=mk.change_scale, **{"checkpoint": None, **kw})
+    a, b = (tmp_path / d / "epoch_0000.eqx" for d in ("change", "state"))
+    stats(change, "change"), stats(state, "state")
+    stats(change, "change", checkpoint=a), stats(state, "state", checkpoint=b)
+    stats(change, "next", init_from=str(a))
+    stats(change, "next", checkpoint=tmp_path / "next" / "epoch_0000.eqx")
+    assert ev.set_saved_norm_stats(change, grid, sigma, str(a))
+    for mk, folder, ckpt, match in (
+            (state, "change", a, "output the change"),
+            (change, "state", b, "output the whole next state"),
+            (resized, "change", a, "in other units")):
+        for call in (lambda: stats(mk, folder, checkpoint=ckpt),
+                     lambda: stats(mk, "third", init_from=str(ckpt)),
+                     lambda: ev.set_saved_norm_stats(mk, grid, sigma, str(ckpt))):
+            with pytest.raises(RuntimeError, match=match):
+                call()
+    assert not (tmp_path / "third").exists()
+
+
+def test_change_form_gives_every_part_of_the_network_a_gradient():
+    _, grid, sigma, params, mk, _, _ = _build(_change_yml())
+    mk.set_norm_stats(_stats(grid, sigma))
+    ic, tgt = _ic(grid, 0), _ic(grid, 1)
+
+    def loss(p):
+        out = mk(p).raw(ic, 2, {})
+        return (jnp.mean((out.T - tgt.T) ** 2) + jnp.mean((out.u - tgt.u) ** 2)
+                + jnp.mean((out.v - tgt.v) ** 2)
+                + 1e6 * jnp.mean((out.q_v - tgt.q_v) ** 2)
+                + 1e-6 * jnp.mean((out.p_s - tgt.p_s) ** 2))
+
+    g = eqx.filter_grad(loss)(params)
+    assert (np.abs(np.asarray(g.decoder.weight)).max(1) > 0).all()
+    step = 1e-3 * g.decoder.weight / jnp.linalg.norm(g.decoder.weight)
+
+    def at(s):
+        return float(loss(eqx.tree_at(lambda p: p.decoder.weight, params,
+                                      params.decoder.weight + s * step)))
+    assert (at(1.0) - at(-1.0)) / 2 == pytest.approx(
+        float(jnp.sum(g.decoder.weight * step)), rel=2e-2)
 
 
 def test_learned_position_embedding_must_be_stated():
@@ -271,6 +417,30 @@ def test_norm_stats_saved_and_reused(tmp_path):
         wb_sfno_full_norm_stats(samples, grid, sigma, tmp_path / "x",
                                 checkpoint=tmp_path / "x/epoch_0000.eqx",
                                 rank=0, nproc=1)
+
+
+def test_a_run_from_other_weights_takes_their_norm_stats(tmp_path):
+    from legoesm.training.scale_build import (
+        norm_stats_crc32, wb_sfno_full_norm_stats)
+    _, grid, sigma, _, _, _, _ = _build(_yml())
+    samples = [(_ic(grid, k), None, None) for k in range(3)]
+    old, new = tmp_path / "old", tmp_path / "new"
+    a = wb_sfno_full_norm_stats(samples, grid, sigma, old, checkpoint=None,
+                                rank=0, nproc=1)
+
+    def start(ckpt, rank=0):
+        return wb_sfno_full_norm_stats(samples[:1], grid, sigma, new, nproc=1,
+                                       checkpoint=None, rank=rank, init_from=ckpt)
+    start(str(old / "epoch_0003.eqx"), rank=1)
+    assert not new.exists()
+    b = start(str(old / "epoch_0003.eqx"))
+    np.testing.assert_array_equal(np.asarray(a.std), np.asarray(b.std))
+    assert norm_stats_crc32(new) == norm_stats_crc32(old)
+    with pytest.raises(RuntimeError, match="missing"):
+        start(str(tmp_path / "elsewhere" / "epoch_0003.eqx"))
+    (old / "epoch_0003.frozen.json").write_text('{"norm_stats_crc32": -1}')
+    with pytest.raises(RuntimeError, match="not the one these"):
+        start(str(old / "epoch_0003.eqx"))
 
 
 @pytest.mark.parametrize("manifest,weights", [

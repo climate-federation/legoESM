@@ -67,7 +67,8 @@ def test_conserving_form_closes_column_water(dt):
 def test_oracle_form_keeps_the_recorded_per_column_excess(dt):
     res, rain = _excess(dt, conserving_sedimentation=False, **HARD)
     rel = np.where(rain > 0, res / np.where(rain > 0, rain, 1.0), 0.0)
-    np.testing.assert_allclose(rel, ORACLE_EXCESS[dt], rtol=1e-12, atol=1e-15)
+    # rtol: the same code gives these to 3.7e-12 on a CPU other than the recording one.
+    np.testing.assert_allclose(rel, ORACLE_EXCESS[dt], rtol=1e-11, atol=1e-15)
 
 
 def test_traced_switch_raises():

@@ -53,8 +53,7 @@ from legoesm.atmosphere.physics.microphysics._warm_rain import (
     mg2_number_floor,
 )
 from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E501
-    ActivationConfig,
-    activated_nc_field,
+    forced_droplet_number,
 )
 from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
     Cam6AerosolActivation,
@@ -440,6 +439,13 @@ def make_microphysics_physics(
     if getattr(cloud_config, "cam6_carried_cover", False) and model_type != "mpas":
         raise ValueError("CloudConfig.cam6_carried_cover runs on the MPAS lane only; "
                          f"got model_type={model_type!r}.")
+    leaf = getattr(microphysics_config, microphysics_config.scheme, None)
+    if (model_type not in ("hydrostatic", "mpas", "spectral_pe")
+            and getattr(leaf, "nc_from_aerosol", False)
+            and not getattr(leaf, "predict_Nc", False)):
+        raise ValueError(
+            "nc_from_aerosol=True: the microphysics of model_type="
+            f"{model_type!r} does not read the aerosol droplet number.")
     if model_type not in ("hydrostatic", "mpas"):
         require_default_gradient(gradient, f"the {model_type!r} microphysics lane")
     elif gradient is not None:
@@ -1032,37 +1038,9 @@ def _make_hydrostatic_microphysics(
         # aerosol field was threaded — silently feeding zero N_c (-> Nc_0
         # fallback) is exactly the silent no-op the cube path guards against.
         if _nc_from_aerosol:
-            # Route through the activation DISPATCH: "proxy" (default) is
-            # byte-identical to the Andreae (2009) ``specified_nc_field``;
-            # "arg" switches to Abdul-Razzak & Ghan (2000) modal activation
-            # driven by the local (T, p) and a characteristic updraft.
-            _activation_cfg = getattr(
-                scheme_config, "activation", ActivationConfig())
-            _aer_od = forcing.get("aerosol_od") if forcing is not None else None
-            # Optional PROGNOSTIC aerosol number [1/m^3]: when a driver stepping
-            # the prognostic-aerosol tracer places it in ``forcing`` it drives
-            # ARG activation instead of the prescribed config modes (Part-2 ->
-            # Part-1 feed). Ignored by the "proxy" scheme (=> byte-identical).
-            _aer_num = (
-                forcing.get("aerosol_number") if forcing is not None else None)
-            if _activation_cfg.scheme == "proxy" and _aer_od is None:
-                raise ValueError(
-                    "nc_from_aerosol=True but no 'aerosol_od' was passed to "
-                    "the microphysics physics_fn via forcing — enable "
-                    "external aerosol forcing (--aerosol-forcing external) "
-                    "or disable --aerosol-ccn."
-                )
-            hydrometeors = hydrometeors._replace(
-                N_c=activated_nc_field(
-                    _activation_cfg, (ncol, nlev),
-                    aerosol_od=None if _aer_od is None else jnp.asarray(_aer_od),
-                    T=T_col, p=p_full_col,
-                    aerosol_number=(
-                        None if _aer_num is None else jnp.asarray(_aer_num)),
-                    ccn_aod=(forcing.get("aerosol_ccn_aod")
-                             if forcing is not None else None),
-                ),
-            )
+            hydrometeors = hydrometeors._replace(N_c=forced_droplet_number(
+                getattr(scheme_config, "activation", None), forcing,
+                T_col, p_full_col, "microphysics"))
 
         if is_ml:
             if _ml_model_cache[0] is None:
@@ -2080,6 +2058,10 @@ def _make_spectral_pe_microphysics(
     _sundqvist = scheme_name == "sundqvist"
     is_ml = scheme_name == "ml_emulator"
     _ml_model_cache = [None]
+    # The aerosol droplet number, as in _make_hydrostatic_microphysics.
+    _nc_from_aerosol = bool(
+        getattr(scheme_config, "nc_from_aerosol", False)
+        and not getattr(scheme_config, "predict_Nc", False))
     _incloud = _check_incloud_cloud_config(scheme_config, cloud_config,
                                            clubb_config, scheme_name)
 
@@ -2106,7 +2088,7 @@ def _make_spectral_pe_microphysics(
         for t in options})
 
     def physics_fn(state, grid, sigma_coord, grid_fields=None,
-                   phys_state=None, return_sfc_precip=False):
+                   phys_state=None, return_sfc_precip=False, forcing=None):
         # Transform spectral state to grid space
         fields = grid_fields
         if fields is None:
@@ -2201,6 +2183,10 @@ def _make_spectral_pe_microphysics(
             N_s=(_get_tracer("N_s") if state.tracers is not None
                  and "N_s" in state.tracers else None),
         )
+        if _nc_from_aerosol:
+            hydrometeors = hydrometeors._replace(N_c=forced_droplet_number(
+                getattr(scheme_config, "activation", None), forcing,
+                T_col, p_full_col, "microphysics"))
 
         if is_ml:
             if _ml_model_cache[0] is None:
@@ -2317,6 +2303,8 @@ def _make_spectral_pe_microphysics(
         _ml_model_cache[0] = None
 
     physics_fn.reset_state = reset_state
+    if _nc_from_aerosol:
+        physics_fn._wants_forcing = True
     if _incloud:
         physics_fn._wants_phys_state_ro = True
     # #2277: accepts ``return_sfc_precip=True`` (last return: surface precip).

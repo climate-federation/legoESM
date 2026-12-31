@@ -43,6 +43,8 @@ carried here.
 
 from __future__ import annotations
 
+import hashlib
+import tempfile
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
@@ -54,6 +56,7 @@ from legoesm import constants
 from legoesm.thermo import (
     moist_air_density, saturation_specific_humidity, saturation_specific_humidity_ice)
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.grids import regridding
 from legoesm.grids.regridding import (
     RegridWeights,
     compute_latlon_to_voronoi_weights,
@@ -256,6 +259,8 @@ def read_crujra_year(
 
 # --- TRENDY CRU-JRA v4.10 raw files (GCB2026 bucket layout) ---
 CRUJRA_V4_SOURCE = "crujra_v4_trendy"
+# --- Weather prepared for the run's columns, six-hourly, one file a year ---
+PREPARED_SOURCE = "prepared_columns"
 _V4_MET_PATTERN = "crujra3/crujra.v4.10.5d.{var}.{year}.365d.noc.nc.gz"
 _V4_SW_PATTERN = "Radiation/Processed/tswrf_v15_{year}.nc.gz"
 # variable -> required ``units`` attribute (exact string as distributed)
@@ -299,6 +304,13 @@ def _v4_time_s(ds, year: int) -> np.ndarray:
             - (year - epoch_year) * _DAYS_PER_YEAR_NOLEAP * _SEC_PER_DAY)
 
 
+def _v4_files(data_dir, year: int) -> dict[str, Path]:
+    """Variable -> file of one year."""
+    return {**{v: Path(data_dir) / _V4_MET_PATTERN.format(var=v, year=year)
+               for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")},
+            "tswrf": Path(data_dir) / _V4_SW_PATTERN.format(year=year)}
+
+
 def read_crujra_v4_year(
     data_dir,
     year: int,
@@ -323,9 +335,7 @@ def read_crujra_v4_year(
 
     data_dir, cache_dir = Path(data_dir), Path(cache_dir)
     sel = None if time_indices is None else np.asarray(time_indices, dtype=int)
-    paths = {v: data_dir / _V4_MET_PATTERN.format(var=v, year=year)
-             for v in ("tmp", "spfh", "pres", "pre", "dlwrf", "ugrd", "vgrd")}
-    paths["tswrf"] = data_dir / _V4_SW_PATTERN.format(year=year)
+    paths = _v4_files(data_dir, year)
     missing = [str(p) for p in paths.values() if not p.exists()]
     if missing:
         raise FileNotFoundError(f"CRU-JRA v4.10 files missing for {year}: {missing}")
@@ -517,11 +527,12 @@ def build_forcing_weights(
     # ~1e-7 sliver overlaps give 21x21 source cells per column instead of 4x4
     # (vote 2026-12-12, codex/GLM/author A/A/A).
     exact_lat = -90.0 + (np.arange(lat_c.size) + 0.5) * 180.0 / lat_c.size  # coeff-ok: latitude span of a global grid, degrees
-    exact_lon = np.arange(lon_c.size) * 360.0 / lon_c.size
+    start = np.round(lon_c[0] / _CENTRE_SNAP_DEG) * _CENTRE_SNAP_DEG       # grid.lon_start of the run
+    exact_lon = start + np.arange(lon_c.size) * 360.0 / lon_c.size
     if not (np.allclose(lat_c, exact_lat, rtol=0.0, atol=_CENTRE_SNAP_DEG)
             and np.allclose(lon_c, exact_lon, rtol=0.0, atol=_CENTRE_SNAP_DEG)):
         raise ValueError("conservative forcing regrid: model columns are not the "
-                         "regular grid -90+(i+1/2)*180/nlat, j*360/nlon")
+                         "regular grid -90+(i+1/2)*180/nlat, start+j*360/nlon")
     lat_c, lon_c = exact_lat, exact_lon
     cons = conservative_latlon_regrid_weights(
         np.asarray(forcing.lat, dtype=np.float64), np.asarray(forcing.lon, dtype=np.float64),
@@ -775,11 +786,11 @@ def disaggregate_forcing(
         if np.abs(tiles - np.round(tiles)).max() > 1e-6:
             raise ValueError(f"model steps of {dt:g} s from {tq[0]:g} s do not tile the "
                              f"{freq_hours}-hour means of this forcing")
-    # precip -> constant hold over the containing 6-h interval: round to the
-    # nearest midpoint stamp (CLM), or floor to the interval-start stamp (v4.10)
+    # precip -> constant hold over the containing 6-h interval, whose stamp is its
+    # midpoint (CLM) or its start (v4.10).  A step that starts an interval belongs to it.
     _k = (tq - cols.time_s[0]) / step_s
     k_pr = np.clip(
-        (np.floor(_k) if cols.interval_start_means else np.round(_k)).astype(int),
+        np.floor(_k if cols.interval_start_means else _k + 0.5).astype(int),
         0, cols.prectmms.shape[0] - 1,
     )
     precip = np.asarray(cols.prectmms)[k_pr]                  # (n_steps, ncol)
@@ -822,6 +833,46 @@ def disaggregate_forcing(
     )
 
 
+def _kept_columns_file(lat_rad, lon_rad, *, year, data_dir, cache_dir, k_neighbors) -> Path:
+    """Name of the file of :func:`keep_forcing_columns`: it changes with the grid, the precision, the source files and this code."""
+    key = hashlib.sha256(b"".join(np.asarray(a, np.float64).tobytes() for a in (lat_rad, lon_rad)))
+    key.update(f"{k_neighbors} {jax.config.jax_enable_x64}".encode())
+    for f in _v4_files(data_dir, year).values():
+        key.update(f"{f} {f.stat().st_size} {f.stat().st_mtime_ns}".encode())
+    for module in (__file__, regridding.__file__):
+        key.update(Path(module).read_bytes())
+    return Path(cache_dir) / f"columns_{year}_{key.hexdigest()[:16]}.npz"
+
+
+def keep_forcing_columns(lat_rad, lon_rad, *, year: int, data_dir, cache_dir, k_neighbors: int = 4) -> Path:
+    """Write the year's CRU-JRA v4.10 weather on all columns of the grid, 6-hourly, unless it is there already.
+
+    :func:`stage_forcing` then reads this file: 1.3 GB instead of regridding the globe with 25 GB
+    of memory, which the many processes of a run on processors cannot do at the same time.
+    The unpacked source files, 12 GB, are removed again.
+    """
+    kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
+    if not kept.exists():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=kept.parent, prefix="unpacked_") as work:
+            forcing = read_crujra_v4_year(data_dir, year, cache_dir=work)
+            known = np.isfinite(forcing.tbot)
+            if not np.array_equal(known.any(axis=0), known.all(axis=0)):
+                raise ValueError(f"CRU-JRA {year}: cells with a temperature in a part of the year only; "
+                                 "a shorter window would be regridded with other weights")
+            cols = regrid_forcing(forcing, build_forcing_weights(forcing, lat_rad, lon_rad, k_neighbors=k_neighbors, conservative=True))
+            part = Path(work) / "part.npz"
+            np.savez(part, **cols._asdict())
+            part.replace(kept)
+    return kept
+
+
+def prepared_columns_file(data_dir, year) -> Path:
+    """The weather of a year for ``source="prepared_columns"``: the fields of :class:`LandForcingColumns` with the
+    clocks of CRU-JRA for some columns of the run, their numbers ``column`` (ascending), ``lat_deg`` and ``lon_deg``."""
+    return Path(data_dir) / f"columns_{year}.npz"
+
+
 def stage_forcing(
     lat_rad,
     lon_rad,
@@ -860,6 +911,27 @@ def stage_forcing(
     i_lo = max(0, int(np.floor(tq.min() / step_s)) - 1)
     i_hi = min(_CRUJRA_STEPS_PER_YEAR - 1, int(np.floor(tq.max() / step_s)) + 2)
     idx = np.arange(i_lo, i_hi + 1)
+    kept = None
+    if source == PREPARED_SOURCE:
+        kept = prepared_columns_file(data_dir, year)
+    elif source == CRUJRA_V4_SOURCE and data_dir is not None and cache_dir is not None:
+        kept = _kept_columns_file(lat_rad, lon_rad, year=year, data_dir=data_dir, cache_dir=cache_dir, k_neighbors=k_neighbors)
+    if kept is not None and (source == PREPARED_SOURCE or kept.exists()):
+        where = at = np.arange(np.size(lat_rad)) if columns is None else np.asarray(columns)
+        with np.load(kept) as f:
+            if source == PREPARED_SOURCE:
+                if int(f["year"]) != year:
+                    raise ValueError(f"{kept}: holds the year {int(f['year'])}")
+                at = np.minimum(np.searchsorted(f["column"], where), f["column"].size - 1)
+                if (absent := f["column"][at] != where).any():
+                    raise ValueError(f"{kept}: no weather for {absent.sum()} of {where.size} columns")
+                for name, own in (("lat_deg", lat_rad), ("lon_deg", lon_rad)):
+                    if np.abs(f[name][at] - np.rad2deg(np.asarray(own, np.float64)[where])).max() > _CENTRE_SNAP_DEG:
+                        raise ValueError(f"{kept}: {name} is not that of the run's columns")
+            cols = LandForcingColumns(**{k: a[np.ix_(idx, at)] if a.ndim == 2 else a[idx] if a.ndim else a.item()
+                                         for k in LandForcingColumns._fields for a in [f[k]]})
+        return disaggregate_forcing(cols, np.asarray(lat_rad)[where], np.asarray(lon_rad)[where], tq, co2_ppmv=co2_ppmv,
+                                    snow_ramp_k=snow_ramp_k, freq_hours=freq_hours, dtype=dtype)
     forcing = load_cru_jra(
         year, data_dir=data_dir, prefix=prefix, suffix=suffix,
         time_indices=idx, allow_synthetic=allow_synthetic,
@@ -980,6 +1052,8 @@ __all__ = [
     "CRUJRA_FREQ_HOURS",
     "CRUJRA_FILE_PREFIX",
     "CRUJRA_V4_SOURCE",
+    "PREPARED_SOURCE",
+    "prepared_columns_file",
     "read_crujra_v4_year",
     "LandForcing",
     "LandForcingColumns",
@@ -990,6 +1064,7 @@ __all__ = [
     "regrid_forcing",
     "forcing_to_atm_surface",
     "disaggregate_forcing",
+    "keep_forcing_columns",
     "stage_forcing",
     "stage_forcing_years",
     "load_annual_co2",

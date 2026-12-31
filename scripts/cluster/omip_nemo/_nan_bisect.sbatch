@@ -17,8 +17,11 @@
 #
 # DROP names which group to REMOVE from the card:
 #   ocean  - the whole GM/Redi + operator set
-#   msck33 - only --gm-msc-stabilize (and with it the implicit_K33 pairing),
-#            the newest change and one that was NEVER RUNNABLE before today
+#   msck33 - only --gm-msc-stabilize, the newest change and one that was NEVER
+#            RUNNABLE before today.  When this card was run (August 2026) that also
+#            removed implicit_K33, and with it the vertical part of Redi.  Since
+#            #3468 the driver keeps that part implicit without the option, so a run
+#            today tests the stabilisation alone.
 #   ice    - the SI3 exchange set and bulk snow
 #   fchl   - linear forcing time interpolation and the SCRIP chlorophyll
 #
@@ -44,7 +47,7 @@ FCHL="--forcing-time-interp linear --chl-remap nemo_scrip"
 # card, which makes it exactly the kind of choice to test rather than trust.
 FIXEDICE="--prognostic-sea-ice --ice-freeze-scheme unesco"
 case "$DROP" in
-  freeze) FIXEDICE="--prognostic-sea-ice" ;;
+  freeze) FIXEDICE="--prognostic-sea-ice --ice-freeze-scheme constant" ;;
   noice)  FIXEDICE="" ;;
   ocean)  OCEAN="" ;;
   msck33) OCEAN="--gm-treguier --gm-kappa-min 0 --gm-slope-scheme nemo_iso_lap --gm-slope-positions nemo_native --gm-bolus-advection through_fct --redi-coefficient nemo21 --redi-aht0 900" ;;

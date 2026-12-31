@@ -656,6 +656,24 @@ def sequential_allocation(
     return A_fol, A_lab, A_root_base, A_wood_raw
 
 
+def allocation_by_leaf_area(npp_pos, lai, half_share_lai, reserve_share, f_root):
+    """As :func:`sequential_allocation`, but foliage and labile reserve get less the more leaves there are::
+
+        A_green     = npp_pos / (1 + lai / half_share_lai)       # all of it without leaves, half at half_share_lai
+        A_lab       = A_green * reserve_share
+        A_fol       = A_green - A_lab
+        A_root_base = (npp_pos - A_green) * f_root
+        A_wood_raw  = npp_pos - A_fol - A_lab - A_root_base
+
+    ``lai``: leaf area of the plant-covered part.  The four fluxes sum to ``npp_pos``.
+    """
+    green = npp_pos / (1.0 + lai / half_share_lai)
+    A_lab = green * reserve_share
+    A_fol = green - A_lab
+    A_root_base = (npp_pos - green) * f_root
+    return A_fol, A_lab, A_root_base, npp_pos - A_fol - A_lab - A_root_base
+
+
 # ===================================================================
 # DifferLand prognostic step
 # ===================================================================
@@ -806,8 +824,14 @@ def step_carbon_differland(
     # allocation) -- the telescoping A_wood_raw = NPP_pos - A_fol - A_lab -
     # A_root_base is the same expression as before, so the pool update is
     # byte-identical; only a defensive non-negativity clip is applied here.
-    A_fol, A_lab, A_root_base, A_wood_raw = sequential_allocation(
-        NPP_pos, config.f_fol, config.f_lab, config.f_root)
+    if config.leaf_allocation == "fixed":
+        A_fol, A_lab, A_root_base, A_wood_raw = sequential_allocation(
+            NPP_pos, config.f_fol, config.f_lab, config.f_root)
+    elif config.leaf_allocation == "by_leaf_area":
+        A_fol, A_lab, A_root_base, A_wood_raw = allocation_by_leaf_area(
+            NPP_pos, state.C_fol / config.LCMA, config.half_share_lai, config.reserve_share, config.f_root)
+    else:
+        raise ValueError(f"leaf_allocation={config.leaf_allocation!r} not in ('fixed', 'by_leaf_area')")
     A_wood_raw = jnp.maximum(A_wood_raw, 0.0)
     # Herbaceous PFTs (grass, crop, tundra) have no wood: the structural
     # fraction that would form wood is invested belowground (roots) instead, so

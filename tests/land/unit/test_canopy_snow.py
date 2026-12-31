@@ -118,7 +118,7 @@ def test_masking_passes_the_canopy_snow_fraction_to_the_two_stream():
     with fcansno in test_canopy_snow_albedo."""
     from legoesm.land.canopy import radiative_transfer as rt
     a = dict(band=0, LAI=np.array([2.0]), SAI=np.array([0.6]), htop=np.array([17.0]),
-             hbot=np.array([8.5]), pft_index=np.array([2.0]), f_snow=np.array([1.0]),
+             hbot=np.array([8.5]), pft_index=np.array([2.0]),
              snow_depth=np.array([0.2]), cosz=np.array([0.4]), f_diffuse=np.array([0.3]))
     m0 = rt.canopy_masked_snow_albedo(np.array([0.05]), np.array([0.8]), **a)
     m1 = rt.canopy_masked_snow_albedo(np.array([0.05]), np.array([0.8]), **a, fcansno=0.7)

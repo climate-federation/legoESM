@@ -1,22 +1,16 @@
-"""East-west ORCA cyclic-overlap projection (``config.ew_cyclic_overlap``).
+"""The two duplicated columns of an ORCA mesh (``config.ew_cyclic_overlap``).
 
-The ORCA tripole grid is periodic east-west with a 2-point overlap: column 0
-duplicates column ``nx-2`` and column ``nx-1`` duplicates column 1 (same
-geographic longitude).  The C-grid operators apply regular-grid roll-periodicity
-(period ``nx``), which is off-by-one for an ORCA grid (true period ``nx-2``),
-and the eORCA1 mesh marks the halo columns LAND -> the east-west seam carries a
-spurious wall and the two physical seam columns drift apart (the lon-72.5E SST/
-SSS stripe).  ``_apply_ew_cyclic_overlap`` re-imposes the overlap on the
-cell-centred prognostic fields each step.
+A stored ORCA grid of ``n`` columns holds ``n - 2`` real ones; column 0 is a copy
+of column ``n-2`` and column ``n-1`` a copy of column 1.  The step must be the
+step of the real columns with their own east-west period:
 
-Tests:
-  * the leaf projection slaves col0<-col[nx-2] and col[nx-1]<-col1 for T, S,
-    eta and leaves the interior + shapes untouched;
-  * gating: default off -> step is bit-identical to no projection; on -> the
-    halo columns mirror their partners after a step;
-  * the NumPy setup helper ``_ew_overlap_fill`` matches the model projection
-    (so static geometry/IC start consistent with the per-step slaving);
-  * the runner rejects --ew-cyclic-overlap on a non-tripole grid.
+* the step of the same grid stored without copies: bit for bit on the regular
+  lat-lon grid, to the last bits on the tripole with its north fold (full and
+  partial cells, forced);
+* water, heat and salt kept to round-off over the real columns;
+* the copies filled at the end, and their content at entry without effect (old
+  restart files hold whatever the former scheme left there);
+* a grid without such copies is refused.
 """
 
 from __future__ import annotations
@@ -33,158 +27,320 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+N_LAT, N_LON, NLEV, DT = 12, 20, 5, 600.0      # real columns
+PROGNOSTIC = ("T", "S", "eta", "u", "v")
 
-def _model(ew_cyclic_overlap=False, n_lat=8, n_lon=16, **cfg_kw):
-    from legoesm.grids.latlon import create_latlon_grid
-    from legoesm.ocean.vertical import create_ocean_z_star
-    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
-    from legoesm.ocean.state import LatLonCGridOceanConfig
+
+@pytest.fixture(autouse=True)
+def _fp64():
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    prev = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(prev)
+
+
+def _stored(tree):
+    """Real columns -> stored columns, written out here on its own."""
+    def leaf(a):
+        if getattr(a, "ndim", 0) >= 2 and a.shape[1] == N_LON:
+            return jnp.concatenate([a[:, -1:], a, a[:, :1]], axis=1)
+        if getattr(a, "ndim", 0) >= 2 and a.shape[1] == N_LON + 1:
+            return jnp.concatenate([a[:, -2:-1], a, a[:, 1:2]], axis=1)
+        return a
+    return jax.tree.map(leaf, tree)
+
+
+def _stored_grid(geom):
+    fold = geom.fold
+    perm = {k: None if (p := getattr(fold, k)) is None else jnp.concatenate(
+        [p[-1:] + 1, p + 1, p[:1] + 1])
+        for k in ("perm_T", "perm_v", "perm_u", "perm_f")}
+    lon = jnp.concatenate([geom.lon[-1:], geom.lon, geom.lon[:1]])
+    return _stored(geom._replace(fold=None))._replace(
+        n_lon=N_LON + 2, lon=lon, fold=fold._replace(**perm))
+
+
+def _case(kind="regular", partial=False, island=False, **cfg_kw):
+    """(real model, stored model, state on the real columns, forcing)."""
+    from legoesm.grids.latlon import create_latlon_grid, ensure_geometry
+    from legoesm.grids.tripole import create_synthetic_tripole
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
-        LatLonCGridOceanModel,
-    )
-    grid = create_latlon_grid(n_lat, n_lon)
-    z_coord = create_ocean_z_star(n_levels=4, H_max=4000.0)
+        LatLonCGridOceanModel)
+    from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+    from legoesm.ocean.state import LatLonCGridOceanConfig, OceanSurfaceForcing
+    from legoesm.ocean.vertical import create_ocean_z_star
+    from scripts.run.run_omip_core2 import make_partial_cell
+
+    grid = (create_synthetic_tripole(N_LAT, N_LON) if kind == "tripole"
+            else ensure_geometry(create_latlon_grid(N_LAT, N_LON)))
+    z = create_ocean_z_star(n_levels=NLEV, H_max=4000.0)
+    rng = np.random.default_rng(5)
+    land = np.ones((N_LAT, N_LON))
+    land[0] = 0.0
+    land[-1] = float(kind == "tripole")
+    land[4:6, 7:9] = 0.0
+    if island:                        # stored twice: last real column + its copy
+        land[7, -1] = 0.0
+    H = np.full((N_LAT, N_LON), 4000.0)
+    if partial:
+        H = rng.uniform(1500.0, 3900.0, H.shape)
+        if kind == "tripole":                 # rows either side of the fold agree
+            H[-1] = H[-1, ::-1]
+        z, H, land = make_partial_cell(z, H, land)
     state = rest_state_latlon_cgrid_ocean(
-        grid, z_coord, H_max=4000.0, land_lat_threshold=80.0)
+        grid, z, H_max=4000.0, land_lat_threshold=90.0,
+        H_bathy_override=jnp.asarray(H),
+        land_mask_override=jnp.asarray(land))
+    wet = np.asarray(state.land_mask.data)[..., None]
+    noise = lambda f, a: f.replace(data=f.data + a * jnp.asarray(
+        rng.standard_normal(f.data.shape)))
+    u = 0.05 * rng.standard_normal(state.u.data.shape)
+    u[:, -1] = u[:, 0]
+    state = state._replace(
+        T=noise(state.T, 0.3 * wet), S=noise(state.S, 0.05 * wet),
+        eta=noise(state.eta, 0.01 * wet[..., 0]),
+        u=state.u.replace(data=u * np.asarray(state.u_mask.data)[..., None]),
+        v=state.v.replace(data=jnp.asarray(
+            0.05 * rng.standard_normal(state.v.data.shape))
+            * state.v_mask.data[..., None]))
+    forcing = OceanSurfaceForcing(
+        tau_x=jnp.asarray(0.1 * wet[..., 0]),
+        tau_y=jnp.asarray(0.02 * rng.standard_normal(H.shape) * wet[..., 0]),
+        q_net=jnp.asarray(50.0 * rng.standard_normal(H.shape) * wet[..., 0]))
     cfg = LatLonCGridOceanConfig.from_flat(
-        A_h=2.0e4, bottom_drag_r=1.0e-3, n_barotropic_substeps=8,
-        enable_runtime_checks=False, ew_cyclic_overlap=ew_cyclic_overlap,
+        A_h=2.0e4, n_barotropic_substeps=8, enable_runtime_checks=False,
         **cfg_kw)
-    return state, LatLonCGridOceanModel(grid, z_coord, cfg)
+    return (LatLonCGridOceanModel(grid, z, cfg),
+            LatLonCGridOceanModel(_stored_grid(grid), _stored(z),
+                                  cfg._replace(ew_cyclic_overlap=True)),
+            state, forcing)
 
 
-def _perturb_cols(a, nx):
-    """Make halo columns differ from their overlap partners + add interior
-    noise, so the projection has something to slave (rest state is uniform)."""
-    rng = np.random.default_rng(0)
-    a = np.array(a, dtype=np.float64)
-    a[:, 0] += 3.0
-    a[:, nx - 1] += -2.5
-    a[:, 5] += rng.standard_normal(a[:, 5].shape) * 0.1
-    return a
+def _same(stored, real, atol=0.0):
+    for n in PROGNOSTIC:
+        np.testing.assert_allclose(
+            np.asarray(getattr(stored, n).data),
+            np.asarray(_stored(getattr(real, n)).data),
+            rtol=0, atol=atol, err_msg=n)
 
 
-def _distinct_seam_state(state):
-    """State whose halo columns DIFFER from their overlap partners for ALL
-    prognostic fields (cell-centred T/S/eta + staggered u/v faces)."""
-    from legoesm.core.field import Field
-    nx = state.T.data.shape[1]
-
-    def F(field, arr):
-        return Field(jnp.asarray(arr), name=field.name, dims=field.dims,
-                     units=field.units)
-
-    return state._replace(
-        T=F(state.T, _perturb_cols(state.T.data, nx)),
-        S=F(state.S, _perturb_cols(state.S.data, nx)),
-        eta=F(state.eta, _perturb_cols(state.eta.data, nx)),
-        # u-faces have nx+1 columns; perturb its own halo seam faces.
-        u=F(state.u, _perturb_cols(state.u.data, state.u.data.shape[1])),
-        v=F(state.v, _perturb_cols(state.v.data, nx)),
-    )
+@pytest.mark.parametrize("kind", ["regular", "tripole"])
+@pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
+@pytest.mark.parametrize("cfg", [
+    {}, {"tracer_advection": "superbee", "barotropic_solver": "implicit_cn"},
+], ids=["default", "superbee_cn"])
+def test_step_is_the_step_of_the_real_columns(kind, partial, cfg):
+    real, stored, s, sf = _case(kind, partial, **cfg)
+    a, b = s, _stored(s)
+    for _ in range(3):
+        a = real.step(a, DT, surface_forcing=sf)
+        b = stored.step(b, DT, surface_forcing=_stored(sf))
+    assert np.abs(np.asarray(a.u.data - s.u.data)).max() > 1e-4
+    # tripole: the compiler contracts products in the fold row differently
+    # (last bits; the inputs of the two programs are the same)
+    _same(b, a, atol=1e-13 if kind == "tripole" else 0.0)
 
 
-def test_leaf_projection_slaves_cell_halo_columns():
-    """Cell-centred fields + v-faces: col0<-col[nx-2], col[nx-1]<-col1."""
-    state, model = _model(ew_cyclic_overlap=True)
-    s = _distinct_seam_state(state)
-    out = model._apply_ew_cyclic_overlap(s)
-    for name in ("T", "S", "eta", "v"):
-        a = np.asarray(getattr(out, name).data)
-        b = np.asarray(getattr(s, name).data)
-        nx = a.shape[1]
-        assert np.array_equal(a[:, 0], b[:, nx - 2]), f"{name} col0"
-        assert np.array_equal(a[:, nx - 1], b[:, 1]), f"{name} col nx-1"
-        assert np.array_equal(a[:, 1:nx - 1], b[:, 1:nx - 1]), f"{name} interior"
-        assert a.shape == b.shape
+def test_water_heat_and_salt_are_kept_over_the_real_columns():
+    from legoesm.ocean.vertical import compute_layer_thickness
+    _, model, s, _ = _case()
+    s = _stored(s)
+
+    def content(x):
+        h = np.asarray(compute_layer_thickness(
+            x.eta.data, x.H_bathy.data, model.z_coord))
+        w = (np.asarray(model.grid.area_T) * np.asarray(x.land_mask.data))
+        w = (w[..., None] * h)[:, 1:-1]
+        return np.array([w.sum(), (w * np.asarray(x.T.data)[:, 1:-1]).sum(),
+                         (w * np.asarray(x.S.data)[:, 1:-1]).sum()])
+
+    start = content(s)
+    for _ in range(5):
+        s = model.step(s, DT)
+    np.testing.assert_allclose(content(s), start, rtol=5e-14, atol=0)
 
 
-def test_leaf_projection_slaves_u_face_halos():
-    """u-faces (nx+1 cols): u[:,0]<-u[:,nx-2] (=n_lon-2), u[:,nx-1]<-u[:,1];
-    the trailing wrap face u[:,nx] is left to the model's internal wrap."""
-    state, model = _model(ew_cyclic_overlap=True)
-    s = _distinct_seam_state(state)
-    out = model._apply_ew_cyclic_overlap(s)
-    u_out = np.asarray(out.u.data); u_in = np.asarray(s.u.data)
-    nx = np.asarray(out.T.data).shape[1]      # n_lon (cell count)
-    assert np.array_equal(u_out[:, 0], u_in[:, nx - 2])       # west face of cell0
-    assert np.array_equal(u_out[:, nx - 1], u_in[:, 1])       # seam face
-    # interior u-faces 1..nx-2 and the trailing wrap face nx untouched
-    assert np.array_equal(u_out[:, 1:nx - 1], u_in[:, 1:nx - 1])
-    assert np.array_equal(u_out[:, nx], u_in[:, nx])
-    assert u_out.shape == u_in.shape
+def test_copies_at_entry_have_no_effect():
+    _, model, s, sf = _case()
+    s, sf = _stored(s), _stored(sf)
+    spoil = lambda f: f.replace(data=f.data.at[:, 0].add(1.0).at[:, -1].add(-2.0))
+    bad = s._replace(**{n: spoil(getattr(s, n)) for n in PROGNOSTIC})
+    a, b = (model.step(x, DT, surface_forcing=sf) for x in (s, bad))
+    for n in PROGNOSTIC:
+        np.testing.assert_array_equal(np.asarray(getattr(a, n).data),
+                                      np.asarray(getattr(b, n).data))
 
 
-
-@pytest.mark.parametrize("prescribed", [False, True])
-def test_leaf_projection_slaves_carried_tke_halos(prescribed):
-    """All five TKE carry fields (en, avm_k, avt_k, dissl: 3-D; surface avm:
-    2-D) are slaved like every other prognostic field, also under
-    prescribed_flow, where u/v/eta must stay untouched."""
-    from legoesm.core.field import Field
-    state, model = _model(ew_cyclic_overlap=True,
-                          **({"prescribed_flow": "frozen"} if prescribed else {}))
-    s = _distinct_seam_state(state)
-    nlev = np.asarray(s.T.data).shape[-1]
-    shape3 = np.asarray(s.T.data).shape[:-1] + (nlev - 1,)
-    nx = shape3[1]
-    rng = np.random.default_rng(7)
-    mk = lambda n, shp: Field(jnp.asarray(_perturb_cols(rng.random(shp), nx)),
-                              name=n, dims=("lat", "lon", "level")[:len(shp)],
-                              units="")
-    names3 = ("tke", "tke_avm", "tke_avt", "tke_dissl")
-    s = s._replace(**{n: mk(n, shape3) for n in names3},
-                   tke_avm_surface=mk("tke_avm_surface", shape3[:2]))
-    out = model._apply_ew_cyclic_overlap(s)
-    for name in names3 + ("tke_avm_surface",):
-        a = np.asarray(getattr(out, name).data); b = np.asarray(getattr(s, name).data)
-        assert np.array_equal(a[:, 0], b[:, nx - 2]), name
-        assert np.array_equal(a[:, nx - 1], b[:, 1]), name
-        assert np.array_equal(a[:, 1:nx - 1], b[:, 1:nx - 1]), name
-    if prescribed:
-        for name in ("u", "v", "eta"):
-            assert np.array_equal(np.asarray(getattr(out, name).data),
-                                  np.asarray(getattr(s, name).data)), name
-
-def test_gating_default_off_is_bit_identical():
-    """config.ew_cyclic_overlap=False -> step bit-identical to no projection."""
-    s0, m_off = _model(ew_cyclic_overlap=False)
-    _, m_on = _model(ew_cyclic_overlap=True)
-    s = _distinct_seam_state(s0)
-    so = m_off.step(s, dt=600.0)
-    sn = m_on.step(s, dt=600.0)
-    # OFF: halo columns evolve freely (NOT slaved) -> generally differ from
-    # the partner columns; ON: they are slaved exactly.
-    nx = np.asarray(so.T.data).shape[1]
-    To = np.asarray(so.T.data); Tn = np.asarray(sn.T.data)
-    assert not np.allclose(To[:, 0], To[:, nx - 2])      # off: not slaved
-    assert np.allclose(Tn[:, 0], Tn[:, nx - 2])          # on: slaved
-    assert np.allclose(Tn[:, nx - 1], Tn[:, 1])
-    # the two runs differ ONLY in the 2 halo columns (interior identical):
-    assert np.allclose(To[:, 1:nx - 1], Tn[:, 1:nx - 1])
+def test_direct_step_body_and_geometry_override():
+    """The scan and the sharded lanes call the step body, the latter with its
+    own geometry and vertex mask."""
+    from legoesm.ocean.dynamics.sharded_ocean_step import _step_body
+    real, model, s, sf = _case("tripole")
+    a = real._step_impl(s, DT, surface_forcing=sf)
+    _same(model._step_impl(_stored(s), DT, surface_forcing=_stored(sf)), a, 1e-13)
+    model.prime_step_caches(_stored(s))
+    _same(_step_body(model, _stored(s), DT, grid=model.grid,
+                     vertex_mask=model._vertex_mask,
+                     surface_forcing=_stored(sf)), a, 1e-13)
 
 
-def test_numpy_setup_helper_matches_model_projection():
+def test_gradient_is_that_of_the_real_columns():
+    real, model, s, sf = _case()
+
+    def loss(m, st, forcing, cols):
+        def f(T):
+            out = m._step_impl(st._replace(T=st.T.replace(data=T)), DT,
+                               surface_forcing=forcing)
+            return jnp.sum(out.T.data[:, cols] ** 2) + jnp.sum(
+                out.eta.data[:, cols] ** 2)
+        return jax.grad(f)(st.T.data)
+
+    g = np.asarray(loss(real, s, sf, slice(None)))
+    q = np.asarray(loss(model, _stored(s), _stored(sf), slice(1, -1)))
+    assert np.isfinite(g).all() and np.abs(g[:, [0, -1]]).max() > 0
+    np.testing.assert_allclose(q[:, 1:-1], g, rtol=1e-11, atol=1e-14)
+    assert np.all(q[:, [0, -1]] == 0)          # the copies are not independent
+
+
+def test_scan_with_rigid_lid_and_an_island_that_is_stored_twice():
+    # the carry of the island modes must have the islands of the real columns
+    real, model, s, _ = _case(
+        island=True, barotropic_solver="rigid_lid", outer_integrator="ab2")
+    a, b = (m.integrate_scan(x, 3, DT)[0]
+            for m, x in ((real, s), (model, _stored(s))))
+    assert np.abs(np.asarray(a.u.data - s.u.data)).max() > 1e-4
+    _same(b, a, 1e-12)
+
+
+def test_polar_filter_sees_the_real_columns():
+    real, model, s, _ = _case(
+        use_polar_filter=True, polar_filter_cutoff_lat_deg=30.0,
+        polar_filter_safety_factor=0.05)
+    a, b = real.step(s, DT), model.step(_stored(s), DT)
+    plain = _case()[0].step(s, DT)
+    assert np.abs(np.asarray(a.T.data - plain.T.data)).max() > 1e-6
+    _same(b, a, 1e-13)
+
+
+def test_estimated_parameters_reach_the_step():
+    # 4D-Var clones the model and replaces its config with traced values
+    from legoesm.da.control_vector import ParamModel, augment_state
+    real, model, s, _ = _case(implicit_vertical_mixing=True)
+
+    def loss(m, x, cols):
+        return jax.grad(lambda k: jnp.sum(ParamModel(m).step(
+            augment_state(x, {"K_v": k}), DT).T.data[:, cols] ** 2))(1e-3)
+
+    want = float(loss(real, s, slice(None)))
+    assert abs(want) > 1e-6
+    np.testing.assert_allclose(
+        float(loss(model, _stored(s), slice(1, -1))), want, rtol=1e-9)
+
+
+def test_runtime_checks_accept_land_at_the_seam():
+    # last real column land, both its neighbours wet: the face masks of the
+    # stored grid with the stored period would differ from the filled ones
+    _, model, s, _ = _case(island=True)
+    out = model.step_checked(_stored(s), DT)
+    model._assert_runtime_invariants(out)
+    shut = out._replace(u_mask=out.u_mask.replace(
+        data=jnp.zeros_like(out.u_mask.data)))
+    with pytest.raises(ValueError, match="inconsistent with land_mask"):
+        model._assert_runtime_invariants(shut)
+
+
+def test_host_accumulators_get_the_stored_columns():
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        _hook_with_copies)
+    got = []
+    x = np.random.default_rng(0).random((N_LAT, N_LON, NLEV))
+    _hook_with_copies(lambda *a: got.append(a), N_LAT, N_LON + 2, x, x[..., 1:])
+    np.testing.assert_array_equal(got[0][0], np.asarray(_stored(jnp.asarray(x))))
+    assert got[0][1].shape == (N_LAT, N_LON + 2, NLEV - 1)
+
+
+def test_grid_without_copies_is_refused():
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        LatLonCGridOceanModel)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.vertical import create_ocean_z_star
+    with pytest.raises(ValueError, match="not copies"):
+        LatLonCGridOceanModel(
+            create_latlon_grid(8, 16), create_ocean_z_star(4, 4000.0),
+            LatLonCGridOceanConfig.from_flat(ew_cyclic_overlap=True))
+
+
+def test_mpi_halo_is_refused(monkeypatch):
+    from legoesm.ocean.dynamics import cyclic_overlap
+    real, model, s, _ = _case()
+    monkeypatch.setattr(cyclic_overlap, "get_halo_backend", lambda: "mpi")
+    for call in (model.step, model._step_impl):
+        with pytest.raises(NotImplementedError, match="MPI halo"):
+            call(_stored(s), DT)
+
+
+def test_in_step_boundary_layer_advection_is_refused():
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        LatLonCGridOceanModel)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    with pytest.raises(ValueError, match="no exchange across"):
+        LatLonCGridOceanModel._validate_config(
+            LatLonCGridOceanConfig.from_flat(
+                ew_cyclic_overlap=True, bbl_adv_option=2, bbl_gamma_s=10.0))
+
+
+def test_shallow_water_integrator_is_refused():
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import (
+        LatLonCGridOceanModel)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    with pytest.raises(ValueError, match="steps every stored column"):
+        LatLonCGridOceanModel._validate_config(LatLonCGridOceanConfig.from_flat(
+            ew_cyclic_overlap=True, outer_integrator="swe_rk3"))
+
+
+def test_boundary_layer_after_the_step_keeps_heat_over_the_real_columns():
+    """The driver exchanges between neighbouring stored columns after a step.
+    The seam pair is stored twice, once for each of its two real columns."""
+    from legoesm.ocean.physics.bbl_adv import (
+        apply_bbl_adv_step, bbl_static_geometry, bbl_transports)
+    from legoesm.ocean.dynamics.cyclic_overlap import refresh_copies
+    from legoesm.ocean.vertical import compute_layer_thickness
+    _, model, s, sf = _case(partial=True)
+    s = model.step(_stored(s), DT, surface_forcing=_stored(sf))
+    g = model.grid
+    geom = bbl_static_geometry(model.z_coord.h_partial, s.land_mask.data, periodic=False)
+    h = compute_layer_thickness(s.eta.data, s.H_bathy.data, model.z_coord)
+    dy, dx = g.dy_u[:, 1:-1], g.dx_v[1:-1]
+    utr, _ = bbl_transports(s.T.data, s.S.data, geom, dy, dx,
+                            gamma_s=10.0, rho_0=1025.0)
+    assert np.abs(np.asarray(utr[:, 0])).max() > 0      # flow through the seam
+    np.testing.assert_array_equal(np.asarray(utr[:, 0]), np.asarray(utr[:, -1]))
+    out = apply_bbl_adv_step(s, geom, DT, h_k=h, gamma_s=10.0, rho_0=1025.0,
+                             area_2d=g.area_T, dy_u_faces=dy, dx_v_faces=dx,
+                             nlev=NLEV)
+    bare, out = out, refresh_copies(out, N_LAT, N_LON + 2)
+    assert np.abs(np.asarray(out.T.data - bare.T.data)[:, [0, -1]]).max() > 0
+    np.testing.assert_array_equal(np.asarray(out.T.data)[:, 1:-1],
+                                  np.asarray(bare.T.data)[:, 1:-1])
+    np.testing.assert_array_equal(np.asarray(out.T.data)[:, [0, -1]],
+                                  np.asarray(out.T.data)[:, [-2, 1]])
+    w = (np.asarray(g.area_T) * np.asarray(s.land_mask.data))[..., None] * h
+    for n in ("T", "S"):
+        a, b = (np.asarray(getattr(x, n).data) for x in (s, out))
+        assert np.abs(b - a).max() > 1e-6
+        np.testing.assert_allclose((w * b)[:, 1:-1].sum(), (w * a)[:, 1:-1].sum(),
+                                   rtol=1e-13)
+
+
+def test_setup_helper_fills_as_the_step_does():
     from scripts.run.run_omip_core2 import _ew_overlap_fill
-    state, model = _model(ew_cyclic_overlap=True)
-    s = _distinct_seam_state(state)
-    out = model._apply_ew_cyclic_overlap(s)
-    for name in ("T", "S", "eta"):
-        np_filled = _ew_overlap_fill(np.asarray(getattr(s, name).data))
-        assert np.array_equal(np_filled, np.asarray(getattr(out, name).data)), name
-
-
-def test_setup_helper_2d_and_3d_shapes():
-    from scripts.run.run_omip_core2 import _ew_overlap_fill
-    a2 = np.arange(8 * 10, dtype=np.float64).reshape(8, 10)
-    a3 = np.arange(8 * 10 * 4, dtype=np.float64).reshape(8, 10, 4)
-    for a in (a2, a3):
-        f = _ew_overlap_fill(a)
-        nx = a.shape[1]
-        assert np.array_equal(f[:, 0], a[:, nx - 2])
-        assert np.array_equal(f[:, nx - 1], a[:, 1])
-        assert np.array_equal(f[:, 1:nx - 1], a[:, 1:nx - 1])
-        assert f.shape == a.shape
+    a = np.random.default_rng(1).random((N_LAT, N_LON, NLEV))
+    for x in (a, a[..., 0]):
+        raw = np.pad(x, [(0, 0), (1, 1)] + [(0, 0)] * (x.ndim - 2))
+        np.testing.assert_array_equal(_ew_overlap_fill(raw),
+                                      np.asarray(_stored(jnp.asarray(x))))
 
 
 def test_partial_cell_preserves_seam_identity():

@@ -6095,9 +6095,9 @@ def test_import_hook_hands_the_federation_decision_to_early_init(monkeypatch):
 
 def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
     """--land-snow-scheme / --land-snow-emissivity reach ExperimentConfig, and each
-    deck states its snowpack explicitly: both bulk (moving production to the
-    layered pack is an open user decision)."""
-    from legoesm.driver.run_config_yaml import load_yaml_config
+    deck states its snowpack explicitly: production (and what includes it) the five
+    layers of CLM5, bulk where there is no soil and in the older decks of their own."""
+    from legoesm.driver.run_config_yaml import load_yaml_config, read_yaml_with_includes
     parser = build_arg_parser()
     base = ["--dataset", "analytical", "--use-multilayer-land"]
     cfg0 = build_config_from_args(_postprocess_args(parser.parse_args(base), parser))
@@ -6107,15 +6107,17 @@ def test_land_snow_scheme_and_emissivity_round_trip_and_decks():
         parser))
     assert cfg1.land_snow_scheme == "layered"
     assert cfg1.land_snow_emissivity == 0.975
-    for deck, want in (("amip_production.yaml", "bulk"),
-                       ("amip_sundqvist_l36.yaml", "bulk")):
+    five, bulk = ("layered", "clm5"), ("bulk", "equal_mass")
+    for deck, want in (("amip/amip_production", five), ("cmip/cmip_ocean_slab", five),
+                       ("amip/amip_prescribed_land", bulk), ("esoteric/em2009_aquaplanet", bulk),
+                       ("amip/amip_sundqvist_l36", ("bulk", None))):
+        rows = read_yaml_with_includes(_repo_root() / "config" / f"{deck}.yaml")
+        assert (rows["land_snow_scheme"], rows.get("land_snow_layers")) == want, deck
+    for deck, want in (("amip_production", five), ("amip_sundqvist_l36", bulk)):
         p = build_arg_parser()
-        rows = load_yaml_config(str(_repo_root() / "config" / "amip" / deck), p)
-        assert rows.get("land_snow_scheme") == want, deck
-        p.set_defaults(**rows)
-        cfg = build_config_from_args(_postprocess_args(
-            p.parse_args(_AMIP_DUMMY_PATHS), p))
-        assert cfg.land_snow_scheme == want, deck
+        p.set_defaults(**load_yaml_config(str(_repo_root() / f"config/amip/{deck}.yaml"), p))
+        cfg = build_config_from_args(_postprocess_args(p.parse_args(_AMIP_DUMMY_PATHS), p))
+        assert (cfg.land_snow_scheme, cfg.land_snow_layers) == want, deck
 
 
 def test_land_snow_layers_round_trip_and_refusal():
@@ -6390,10 +6392,103 @@ def test_land_soil_heat_scheme_round_trip_and_refusal():
     assert on.land_soil_heat_scheme == "clm5"
     assert (on.land_snow_scheme, on.land_snow_layers, on.land_snow_insulation) == ("layered", "clm5", False)
     assert on.land_canopy_snow and on.land_canopy_implicit_ground_flux
-    assert build("--land-soil-heat-scheme", "calibrated").land_soil_heat_scheme == "calibrated"
+    for scheme in ("calibrated", "calibrated_organic"):
+        assert build("--land-soil-heat-scheme", scheme).land_soil_heat_scheme == scheme
+    assert "land_soil_heat_scheme='calibrated_organic' requires" in _errors_of(
+        on._replace(use_multilayer_land=False, land_soil_heat_scheme="calibrated_organic"))
     assert not any(k in _errors_of(on) for k in ("land_soil_heat_scheme", "land_canopy_snow ", "land_snow_"))
     assert "land_soil_heat_scheme" in _errors_of(on._replace(land_soil_heat_scheme="clm4"))
     assert "land_soil_heat_scheme='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
+def test_land_plant_water_stress_round_trip_and_refusal():
+    """The soil's water by default; hydraulics needs CLM5's plants, several per cell."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_plant_water_stress == "soil"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-plant-water-stress", "hydraulics")
+    assert on.land_plant_water_stress == "hydraulics" and "land_plant_water_stress" not in _errors_of(on)
+    assert build("--land-plant-water-stress", "soil").land_plant_water_stress == "soil"
+    assert "Unknown land_plant_water_stress" in _errors_of(on._replace(land_plant_water_stress="roots"))
+    for off in (dict(land_canopy_plant_types=1), dict(land_canopy_plant_constants="calibrated"),
+                dict(use_multilayer_land=False)):
+        assert "land_plant_water_stress='hydraulics' requires" in _errors_of(on._replace(**off))
+
+
+def test_land_snow_ground_heat_round_trip_and_refusal():
+    """Shared by default; in the CAM6-like deck snow and bare soil take their own heat."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_snow_ground_heat == "shared"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_snow_ground_heat == "own" and "land_snow_ground_heat" not in _errors_of(on)
+    assert build("--land-snow-ground-heat", "shared").land_snow_ground_heat == "shared"
+    assert "Unknown land_snow_ground_heat" in _errors_of(on._replace(land_snow_ground_heat="x"))
+    assert "land_snow_ground_heat='own' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
+def test_land_rain_snow_split_round_trip_and_refusal():
+    """Rain and snow as the atmosphere delivers them by default; CLM5's split in the deck."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_rain_snow_split == "air"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build()
+    assert on.land_rain_snow_split == "clm5" and "land_rain_snow_split" not in _errors_of(on)
+    assert build("--land-rain-snow-split", "air").land_rain_snow_split == "air"
+    assert "Unknown land_rain_snow_split" in _errors_of(on._replace(land_rain_snow_split="x"))
+    assert "land_rain_snow_split='clm5' requires" in _errors_of(on._replace(use_multilayer_land=False))
+
+
+def test_land_soil_water_scheme_round_trip_and_refusal():
+    """The reference soils by default; CLM5's soil water needs soil layers that freeze."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_water_scheme == "reference"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-water-scheme", "clm5")
+    assert on.land_soil_water_scheme == "clm5" and "land_soil_water_scheme" not in _errors_of(on)
+    assert build("--land-soil-water-scheme", "reference").land_soil_water_scheme == "reference"
+    assert "Unknown land_soil_water_scheme" in _errors_of(on._replace(land_soil_water_scheme="clm4"))
+    for off in ("use_multilayer_land", "land_soil_freeze_thaw"):
+        assert "land_soil_water_scheme='clm5' requires" in _errors_of(on._replace(**{off: False}))
+
+
+def test_land_soil_column_round_trip_and_refusal():
+    """The land set-up's layers by default; CLM5's column needs its soil water, soil heat and ground water."""
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.run_config_yaml import load_yaml_config
+    p = build_arg_parser()
+    deck = _repo_root() / "config" / "amip" / "amip_production_cam6_faithful.yaml"
+    assert ExperimentConfig().land_soil_column == "calibrated"
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    build = lambda *flags: build_config_from_args(_postprocess_args(
+        p.parse_args(_AMIP_DUMMY_PATHS + list(flags)), p))
+    on = build("--land-soil-column", "clm5")
+    assert on.land_soil_column == "clm5" and "land_soil_column" not in _errors_of(on)
+    assert build("--land-soil-column", "calibrated").land_soil_column == "calibrated"
+    assert "Unknown land_soil_column" in _errors_of(on._replace(land_soil_column="clm4"))
+    for off in (dict(land_soil_water_scheme="reference"), dict(land_soil_heat_scheme="calibrated"),
+                dict(land_surface_water_scheme="pond")):
+        assert "land_soil_column='clm5' requires" in _errors_of(on._replace(**off))
 
 
 def test_land_ground_exchange_and_plant_types_round_trip_and_refusal():
@@ -6577,6 +6672,24 @@ def test_land_canopy_solve_group_round_trip_and_validate():
         "--land-surface-scheme", "two_leaf", "--land-canopy-solve-group", "64"]), parser))
     assert cfg.land_canopy_solve_group == 64
     for bad, match in ((cfg._replace(land_canopy_solve_group=-1), "solve_group"),
+                       (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
+        with pytest.raises(ValueError, match=match):
+            bad.validate_strict()
+
+
+def test_land_canopy_schedule_round_trip_and_validate():
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--use-multilayer-land", "--land-surface-scheme", "two_leaf",
+        "--land-canopy-compact-initial-passes", "5", "--land-canopy-compact-batch-size", "1024",
+        "--land-canopy-retry-steps", "40"]), parser))
+    assert (cfg.land_canopy_compact_initial_passes, cfg.land_canopy_compact_batch_size,
+            cfg.land_canopy_retry_steps) == (5, 1024, 40)
+    for bad, match in ((cfg._replace(land_canopy_compact_initial_passes=-1), "compact_initial_passes"),
+                       (cfg._replace(land_canopy_compact_batch_size=2.5), "compact_batch_size"),
+                       (cfg._replace(land_canopy_compact_batch_size=None), "retry_steps needs"),
+                       (cfg._replace(land_canopy_retry_steps=-1), "retry_steps"),
+                       (cfg._replace(land_canopy_solve_group=64), "solve_group=0"),
                        (cfg._replace(land_surface_scheme="simple_seb"), "inert")):
         with pytest.raises(ValueError, match=match):
             bad.validate_strict()

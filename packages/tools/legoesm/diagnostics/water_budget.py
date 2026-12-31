@@ -171,11 +171,13 @@ def runoff_conservation_residual(river_atm, area_atm,
 
 
 def ice_water_content(h_ice, concentration, cell_water_fraction, *,
-                      h_snow=None):
+                      h_snow=None, h_pond=None, rho_ice=constants.rho_ice,
+                      rho_snow=constants.rho_snow):
     """Whole-cell frozen-water inventory [kg/m^2] (tripwire-C store term).
 
     W_ice = rho_ice * <sum_cat h_ice*conc> * f_water
             [+ rho_snow * <sum_cat h_snow*conc> * f_water]
+            [+ rho_water * <sum_cat h_pond*conc> * f_water]
 
     ``concentration`` is the sea-ice-tile state variable: the ice fraction of
     the WATER (ocean) area, NOT of the whole grid cell -- so the whole-cell ice
@@ -184,8 +186,7 @@ def ice_water_content(h_ice, concentration, cell_water_fraction, *,
     ``f_water = 1 - f_land - f_lake``).  A trailing ITD category axis
     (``concentration.ndim > cell_water_fraction.ndim``) is summed so multi-
     category ice collapses to the per-cell volume.  ``h_ice``/``h_snow`` are
-    per-ice-area thicknesses [m]; densities are ``constants.rho_ice`` /
-    ``constants.rho_snow``.  Slab ``SeaIceState`` carries no snow reservoir ->
+    per-ice-area thicknesses [m], ``h_pond`` the melt-pond water with its lid.  Slab ``SeaIceState`` carries no snow reservoir ->
     pass ``h_snow=None``.  Pure; rank-local by construction (the caller
     area-integrates on the atm grid).
     """
@@ -197,9 +198,11 @@ def ice_water_content(h_ice, concentration, cell_water_fraction, *,
             prod = jnp.sum(prod, axis=tuple(range(-_extra, 0)))
         return prod
 
-    w = constants.rho_ice * _cell_volume(h_ice)
+    w = rho_ice * _cell_volume(h_ice)
     if h_snow is not None:
-        w = w + constants.rho_snow * _cell_volume(h_snow)
+        w = w + rho_snow * _cell_volume(h_snow)
+    if h_pond is not None:
+        w = w + constants.rho_water * _cell_volume(h_pond)
     return w * cell_water_fraction
 
 
@@ -248,10 +251,9 @@ def water_inventory_residual(store_integral_now, store_integral_prev,
     ``store_integral_now``/``_prev`` are the area-INTEGRATED atm-grid water
     inventory [kg] (vapour[+condensate] + whole-cell land + whole-cell ice;
     lake=0) at consecutive diagnostic segment boundaries.
-    ``f_ocean_applied_integral`` [kg/s] is the ocean-grid integral of the
-    freshwater the OCEAN MODEL actually applied POST wet-mask,
-    ``INT(precip) - INT(evap) + INT(runoff_applied) + INT(ice_fw)``, with
-    +into ocean = water LEAVING the tracked inventory.
+    ``f_ocean_applied_integral`` [kg/s] is the water the OCEAN MODEL actually
+    received, ``rho_0 * d/dt INT[eta]`` over its wet cells, with +into ocean =
+    water LEAVING the tracked inventory.
 
     Because storage tendencies are IN the budget, a land/ice cell with a
     legitimate ``P - E - outflow != 0`` CANCELS (no false land/ice-storage

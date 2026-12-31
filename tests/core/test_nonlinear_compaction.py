@@ -206,3 +206,35 @@ def test_a_checkpoint_that_keeps_the_solutions_does_not_solve_again(batched):
     np.testing.assert_allclose(kept, again, rtol=1e-14)
     assert np.all(np.asarray(kept) != 0)
     assert loops_again - loops_kept == 2 * compiled(solve, p, p)[1], "one of the three solves must be left"
+
+
+def _hump():
+    # x^3 - 2 x + p has one root left of -1.4 for p > 1.09, and a smallest |f| > 0 at
+    # x = 0.816 that a solver which only goes downhill cannot leave from x0 = 1.
+    return make_implicit_newton_solver(lambda x, p: x**3 - 2. * x + p, x_scale=[1.],
+                                       f_scale=[1.], max_iters=50, rtol=0., atol=1e-24)
+
+
+@pytest.mark.parametrize("batch", [1, 2, 8])
+def test_second_attempt_takes_over_only_where_it_finds_the_root(batch):
+    p = jnp.array([0.5, 2., 0., 3., 2.5, 1.5, 0.8])[:, None]
+    x = jnp.ones_like(p)
+    stuck = np.asarray(p[:, 0]) > 1.09
+    run = lambda pp, restart: _hump().batched(x, pp, batch_size=batch, initial_passes=3,
+                                              restart=restart)
+    first = jax.jit(run, static_argnums=1)(p, None)
+    np.testing.assert_array_equal(np.asarray(first[2]), ~stuck)
+    # The start may depend on the column: all but p = 3 are led to their root.
+    away = lambda x0, pp: jnp.where(pp < 2.8, x0 - 3., x0)
+    second = jax.jit(run, static_argnums=1)(p, away)
+    found = np.asarray(p[:, 0]) < 2.8
+    np.testing.assert_array_equal(np.asarray(second[2]), found)
+    f = np.asarray(second[0]**3 - 2. * second[0] + p)[:, 0]
+    np.testing.assert_allclose(f[found], 0., atol=1e-10)
+    # Solved by the first attempt, or by neither: the first attempt's answer, bit by bit.
+    for a, b in zip(second, first, strict=True):
+        np.testing.assert_array_equal(np.asarray(a)[~(stuck & found)], np.asarray(b)[~(stuck & found)])
+    # The gradient is the implicit one at the root; zero where there is none.
+    g = jax.grad(lambda pp: run(pp, away)[0].sum())(p)
+    want = jnp.where(found[:, None], -1. / (3. * second[0]**2 - 2.), 0.)
+    np.testing.assert_allclose(g, want, rtol=1e-10, atol=1e-12)
