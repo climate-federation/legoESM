@@ -169,8 +169,9 @@ def test_run_omip_lead_heat_counts_the_snow_but_not_the_water_at_sst(
     fusion = -constants.L_f * snow
     np.testing.assert_allclose(per_open, fusion if ice_holds_snow else zero, rtol=1e-9)
     np.testing.assert_allclose(per_cell, zero if ice_holds_snow else fusion, rtol=1e-9)
-    per_open, per_cell = heat(zero, snow, jnp.full(3, constants.T_freeze - 1.8))
-    np.testing.assert_allclose(per_open + per_cell, 0.0, atol=1e-9)
+    for evap in (zero, 3.0 * snow):
+        per_open, per_cell = heat(zero, evap, jnp.full(3, constants.T_freeze - 1.8))
+        np.testing.assert_allclose(per_open + per_cell, 0.0, atol=1e-9)
 
 
 def test_heat_given_to_the_whole_cell_freezes_ice_under_full_cover():
