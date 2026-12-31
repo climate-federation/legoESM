@@ -354,8 +354,13 @@ def step_sea_ice(
     ocean_dz_top_m=None,
     ocean_freezing_temperature_K=None,
     rn_amax_2d=None,
+    ocean_mask=None,
 ):
     """Step the sea ice model forward by dt seconds.
+
+    ``ocean_mask``: sea part of each cell (0 = land), SST shape.  No ice crosses
+    the coast, and a dry cell keeps the ice it had and exchanges nothing with an
+    ocean.  None (a grid without land): every cell is sea.
 
     ``q_open_top`` [W/m2 per OPEN-water area, + into ocean] and
     ``ocean_dz_top_m`` [m] feed ``SeaIceConfig.lead_freeze_source ==
@@ -397,6 +402,15 @@ def step_sea_ice(
     new_state : SeaIceState or DynamicSeaIceState
     response : TileResponse
     """
+    wet, given = None, state
+    if ocean_mask is not None:
+        if config.thermo_scheme != "zero_layer":
+            raise ValueError("ocean_mask is implemented for thermo_scheme='zero_layer' only, "
+                             f"got {config.thermo_scheme!r}")
+        wet = jnp.asarray(ocean_mask)
+        if wet.shape != jnp.shape(ocean_sst):
+            raise ValueError("ocean_mask must have the ocean SST shape")
+        wet = wet.astype(state.h_ice.data.dtype)
     if ocean_freezing_temperature_K is not None:
         # Refused rather than silently ignored on the layered branch: the
         # override lands on config.T_freeze_ocean, which the zero-layer
@@ -611,8 +625,8 @@ def step_sea_ice(
         # Original slab path — fully backward compatible
         if isinstance(state, DynamicSeaIceState):
             state = dynamic_to_slab(state)
-        return _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
-                          config, U_min, dt)
+        out = _step_slab(state, forcing, ocean_sst, ocean_u, ocean_v,
+                         config, U_min, dt)
     elif uses_new_physics(config):
         # Extended physics path: snow / brine / ridging / ponds /
         # delta-Eddington / Lipscomb 2001 remap.  Requires
@@ -635,11 +649,11 @@ def step_sea_ice(
         # categories (grid-aware) so a stale state cannot silently run a
         # multi-category config (skipping ITD remap / ridging) or vice versa.
         _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
-        return _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
-                                config, U_min, dt, grid,
-                                q_open_top=q_open_top,
-                                ocean_dz_top_m=ocean_dz_top_m,
-                                rn_amax_2d=rn_amax_2d)
+        out = _step_dynamic_v2(state, forcing, ocean_sst, ocean_u, ocean_v,
+                               config, U_min, dt, grid,
+                               q_open_top=q_open_top,
+                               ocean_dz_top_m=ocean_dz_top_m,
+                               rn_amax_2d=rn_amax_2d, wet=wet)
     else:
         if config.lead_freeze_source != "ice_skin":
             raise ValueError(
@@ -652,8 +666,23 @@ def step_sea_ice(
         # grid.
         if isinstance(state, DynamicSeaIceState):
             _validate_dynamic_state_shape(state.h_ice.data.shape, config, grid)
-        return _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
-                             config, U_min, dt, grid)
+        out = _step_dynamic(state, forcing, ocean_sst, ocean_u, ocean_v,
+                            config, U_min, dt, grid, wet=wet)
+    return out if wet is None else _leave_dry_cells(given, *out, wet)
+
+
+def _leave_dry_cells(old, new, response, wet):
+    """``(new, response)`` with the ice of the dry cells as it was and without exchange there."""
+    def keep(name):
+        a, b = getattr(old, name, None), getattr(new, name)
+        if a is None or b is None or a.data.shape != b.data.shape:
+            return b
+        sea = wet.reshape(wet.shape + (1,) * (b.data.ndim - wet.ndim)) > 0
+        return b.replace(data=jnp.where(sea, b.data, a.data))
+
+    names = ("freshwater_flux", "ocean_heat_extraction", "salt_flux")
+    return (type(new)(**{n: keep(n) for n in new._fields}),
+            response._replace(**{n: jnp.where(wet > 0, getattr(response, n), 0.0) for n in names}))
 
 
 def _si3_step_with_trace(state: SI3ColumnState,
@@ -1683,6 +1712,7 @@ def _step_dynamic(
     U_min: float,
     dt: float,
     grid=None,
+    wet=None,
 ):
     """Dynamic sea ice step: dynamics → transport → thermodynamics → ITD remap.
 
@@ -1785,7 +1815,7 @@ def _step_dynamic(
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
             T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
 
     # Snapshot of aggregated ice thickness AFTER transport but BEFORE
@@ -3640,6 +3670,7 @@ def _step_dynamic_v2(
     q_open_top=None,
     ocean_dz_top_m=None,
     rn_amax_2d=None,
+    wet=None,
 ) -> tuple[DynamicSeaIceState, TileResponse]:
     """Extended dynamic sea-ice step with Tier-1 + Tier-2 physics.
 
@@ -3793,13 +3824,13 @@ def _step_dynamic_v2(
         h, conc, T_ice = advect_ice_tracers(
             h, conc, T_ice, u_ice, v_ice, grid, dt,
             T_freeze_ocean=_ice_free_skin(config, T_ice), T_max=config.T_melt_surface,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         # Snow volume (h_snow is already a per-ice-area thickness): the h-slot
         # conserves h_snow*conc0 = V_snow.
         h_snow, _, _ = advect_ice_tracers(
             h_snow, conc0, T_ice, u_ice, v_ice, grid, dt,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         # Salinity is an intensive ice tracer like temperature: advect it
         # through the ENTHALPY (T) channel, which conserves the extensive
@@ -3821,14 +3852,14 @@ def _step_dynamic_v2(
             T_ice_min=_S_TRANSPORT_LO,
             T_freeze_ocean=config.brine.S_ice_min,
             T_max=_S_TRANSPORT_HI,
-            n_subcycles=config.transport_subcycles,
+            n_subcycles=config.transport_subcycles, wet=wet,
         )
         if config.ponds.enabled:
             # Pond water: advect the pond-water thickness (area*depth), recover
             # (area, depth) from the conserved per-cell volume.
             pond_thick, _, _ = advect_ice_tracers(
                 pond_area * pond_depth, conc0, T_ice, u_ice, v_ice, grid, dt,
-                n_subcycles=config.transport_subcycles,
+                n_subcycles=config.transport_subcycles, wet=wet,
             )
             pond_area, pond_depth = _pond_area_depth_from_volume(
                 jnp.maximum(pond_thick, 0.0) * conc, conc, config)

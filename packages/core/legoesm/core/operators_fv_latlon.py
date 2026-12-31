@@ -152,7 +152,7 @@ def _ppm_reconstruct_lat(q_pad_h3, limiter=True, between_cells=False):
 # Unsplit 2D flux-form transport
 # ==============================================================================
 
-def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None):
+def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None, wet=None):
     """Conservative flux-form 2D transport using PPM on the lat-lon grid.
 
     Both lon and lat fluxes are computed on the SAME unmodified field q
@@ -170,6 +170,10 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None):
     dt : float or None
         Step of a non-negative forward update, as in
         :func:`legoesm.core.operators_fv.fv_flux_divergence`.
+    wet : jax.Array or None
+        Part of each cell that is open to ``q`` (same shape, 0..1).  ``q`` is then per
+        open area: a face carries the smaller part of its two cells, so nothing enters or
+        leaves a closed cell, and ``sum(area * wet * tendency)`` is zero.
 
     Returns
     -------
@@ -218,10 +222,17 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None):
 
     Phi_lat = v_iface * hx_iface * q_face_lat  # (n_lat+1, n_lon)
 
+    area = grid.area
+    if wet is not None:
+        w = pad_halo_latlon(wet, halo=1)
+        Phi_lon = Phi_lon * jnp.minimum(w[1:-1, :-1], w[1:-1, 1:])
+        Phi_lat = Phi_lat * jnp.minimum(w[:-1, 1:-1], w[1:, 1:-1])
+        area = area * wet
+
     if positive:
         # A cell gives no more than it holds; each face carries the factor of
         # the cell it takes from, so both sides see the same flux.
-        content = jnp.maximum(q, 0.0) * grid.area
+        content = jnp.maximum(q, 0.0) * area
         loss = dt * (jnp.maximum(Phi_lon[:, 1:], 0.0) + jnp.maximum(-Phi_lon[:, :-1], 0.0)
                      + jnp.maximum(Phi_lat[1:], 0.0) + jnp.maximum(-Phi_lat[:-1], 0.0))
         keep = pad_halo_latlon(
@@ -233,7 +244,10 @@ def fv_flux_divergence_latlon(q, u, v, grid, limiter=True, dt=None):
     net_lon = Phi_lon[:, 1:] - Phi_lon[:, :-1]   # (n_lat, n_lon)
     net_lat = Phi_lat[1:, :] - Phi_lat[:-1, :]   # (n_lat, n_lon)
 
-    return -(net_lon + net_lat) / grid.area
+    net = net_lon + net_lat
+    if wet is not None:     # a closed cell has no flux at all
+        return -net / jnp.where(wet > 0, area, 1.0)
+    return -net / area
 
 
 def fv_scalar_advection_latlon(q, u, v, grid, limiter=True):
