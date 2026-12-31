@@ -1161,7 +1161,7 @@ class CoupledESMDriver:
         from legoesm.grids.voronoi import VoronoiMesh
         from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
         from legoesm.ocean.fidelity.nemo_match_recipe import (
-            nemo_match_mpas_model_config,
+            NEMOMatchMPASRecipeConfig, nemo_match_mpas_model_config,
         )
         from legoesm.core.field import Field
         from legoesm.ocean.init_mpas import (
@@ -1190,7 +1190,8 @@ class CoupledESMDriver:
         #   * normalize_freshwater=True (the CORE-II net ~+0.65 Sv P-E+R input
         #     would otherwise accumulate as a global fresh drift) — matching the
         #     lat-lon/tripole from_flat(normalize_freshwater=True) path.
-        base = nemo_match_mpas_model_config()
+        base = nemo_match_mpas_model_config(
+            NEMOMatchMPASRecipeConfig(gm_implicit_K33=cfg.mpas_gm_implicit_k33))
         config = base._replace(
             physics=base.physics._replace(
                 surface_forcing=base.physics.surface_forcing._replace(
