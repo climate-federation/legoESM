@@ -256,9 +256,9 @@ def test_runoff_entry_profile_dilutes_each_level_by_its_own_share():
 
 
 def test_entry_builder_channel_heat_conventions():
-    """Rain/evaporation/restoring water carries zero tracer temperature (heat
-    already in the surface heat flux); runoff and ice melt water enter at the
-    local temperature; the normalisation residual too."""
+    """Rain/evaporation/restoring/ice water carries zero tracer temperature (heat
+    already in the surface heat flux); runoff enters at the local temperature;
+    the normalisation residual too."""
     from legoesm.ocean.freshwater import FreshwaterForcing, real_freshwater_entry
     h = np.array([[1.0, 3.0, 9.0]]); T = np.array([[20.0, 15.0, 10.0]]); mask = np.ones(1)
     rho0 = 1025.0
@@ -273,9 +273,9 @@ def test_entry_builder_channel_heat_conventions():
     # evaporation only: negative entry at the top, zero heat
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(evap=2e-4), -F, h, mask, rho0, T))
     assert np.allclose(Fe, [[-F, 0, 0]]) and np.allclose(He, 0.0)
-    # ice melt: enters at the top at T_1
+    # ice melt: enters at the top, zero heat (the ice holds -L_f from 0 degC water)
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(ice_fw=2e-4), F, h, mask, rho0, T))
-    assert np.allclose(He, [[F * 20.0, 0, 0]])
+    assert np.allclose(Fe, [[F, 0, 0]]) and np.allclose(He, 0.0)
     # runoff spread over 4 m (1 m + 3 m): enters both levels at SST (NEMO rnf_tsc)
     Fe, He = (np.asarray(v) for v in real_freshwater_entry(fw(runoff=2e-4), F, h, mask, rho0, T, runoff_spread_m=4.0))
     assert np.allclose(Fe, [[F / 4, 3 * F / 4, 0]]) and np.allclose(He, [[F / 4 * 20.0, 3 * F / 4 * 20.0, 0]])

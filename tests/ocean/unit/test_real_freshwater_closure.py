@@ -287,6 +287,30 @@ class TestSaltMassConservation:
         assert abs(old[6] - old[7]) > got[7]
 
 
+    @pytest.mark.parametrize("closure", ["virtual_salt_flux", "real_freshwater"])
+    def test_ocean_and_ice_keep_their_heat_when_water_freezes_and_melts(self, closure):
+        """The ice holds ``-L_f`` per kg from liquid water at 0 degC, exchanged in ``q_net``:
+        its water must change the thickness and no heat, at any surface temperature."""
+        import jax.numpy as jnp
+        from legoesm.ocean.freshwater import FreshwaterForcing
+        from legoesm.ocean.vertical import compute_layer_thickness
+        g, z, st, model, cfg = self._setup(closure)
+        w = g.area_T * st.land_mask.data
+
+        def heat(x):
+            h = compute_layer_thickness(x.eta.data, x.H_bathy.data, z,
+                                        min_water_column_m=cfg.min_water_column_m)
+            return float(jnp.sum(w[..., None] * x.T.data * h)), float(jnp.sum(w * h.sum(-1)))
+
+        o = jnp.zeros(st.eta.data.shape)
+        for melt in (1e-3, -1e-3):
+            new = model.step(st, 300.0, freshwater=FreshwaterForcing(o, o, o, o + melt))
+            (h0, v0), (h1, v1) = heat(st), heat(new)
+            water = 300.0 * melt / cfg.rho_0 * float(jnp.sum(w))
+            assert v1 - v0 == pytest.approx(water, rel=1e-6)
+            sst = float(st.T.data[..., 0].mean())
+            assert abs(h1 - h0) < 1e-13 * h0 < 1e-3 * abs(water * sst)
+
     @pytest.mark.parametrize("fix_eta_drift", [True, False])
     def test_the_volume_fixer_leaves_the_water(self, monkeypatch, fix_eta_drift):
         """It holds the OLD volume: left on, it deletes the rain and the freshening."""

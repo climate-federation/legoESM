@@ -879,14 +879,18 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     enters over NEMO's ``h_rnf`` when a spread depth is configured, all else
     at the surface.  Heat: rain/evaporation/restoring water carries ZERO
     tracer temperature (their heat content is in the surface heat flux,
-    NEMO ``blk_oce_2`` / ``sbcssr``); runoff, ice melt water and the
+    NEMO ``blk_oce_2`` / ``sbcssr``).  So does the water of the sea ice: the ice
+    models hold ``-L_f`` per kg relative to liquid water at 0 degC and exchange
+    that heat in ``q_net``, so any other heat here would come from nowhere.  SI3 ice, when
+    a driver couples it, needs the same: ``hfx_thd`` in its flux is the heat of this water
+    (NEMO iceupdate.F90:138-143).  The lake water in the coupled ``ice_fw`` (rain minus
+    evaporation of a lake of fixed depth) took no heat from the lake.  Runoff and the
     normalisation residual enter at the local temperature, runoff at
     ``max(SST, 0)`` (NEMO ``rnf_tsc = MAX(sst_m, 0)*rnf*r1_rho0``,
     sbcrnf.F90:148: river water is fresh, so never below 0 degC) as a smooth
     max of width 1/``runoff_t_floor_sharpness`` [K] (``math.inf`` = NEMO's
     hard MAX), or without heat if ``river_heat`` is False, because the step already
-    deposits it (``OceanSurfaceForcing.runoff_tracer_content``); no ice-melt heat-content term exists in our ice coupling
-    either -- PLAUSIBLE, review item.
+    deposits it (``OceanSurfaceForcing.runoff_tracer_content``).
 
     KNOWN DIFFERENCE (RULE 5): NEMO uses the hard ``MAX(sst_m, 0)``; the
     default here is the smooth LogSumExp max at sharpness 100 /K (the config
@@ -905,7 +909,7 @@ def real_freshwater_entry(fw, F_rate, h_k, mask, rho_0: float, T,
     top_rest = F - jnp.sum(R_entry, axis=-1)
     F_entry = R_entry.at[..., 0].add(top_rest)
     # heat-in-flux channels (zero tracer temperature)
-    pe = (jnp.asarray(fw.precip) - jnp.asarray(fw.evap)) / rho_0 * mask
+    pe = (jnp.asarray(fw.precip) - jnp.asarray(fw.evap) + jnp.asarray(fw.ice_fw)) / rho_0 * mask
     rest = getattr(fw, "restoring", None)
     pe = pe if rest is None else pe + jnp.asarray(rest) / rho_0 * mask
     # runoff enters at max(SST, 0) over the whole h_rnf (NEMO rnf_tsc =
