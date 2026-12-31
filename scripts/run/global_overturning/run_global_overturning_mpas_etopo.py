@@ -198,6 +198,9 @@ def main():
     p.add_argument("--years", type=float, default=10.0)
     p.add_argument("--restart", default=None)
     p.add_argument("--checkpoint-years", type=float, default=1.0)
+    p.add_argument("--gm-implicit-k33", action=argparse.BooleanOptionalAction, default=True,
+                   help="Vertical part of Redi mixing in an implicit vertical solve (default); "
+                        "--no-gm-implicit-k33 = explicit, as before #3487.")
     p.add_argument("--etopo", default=os.environ.get("LEGOESM_ETOPO_PATH", "data/bathymetry/etopo_1deg.nc"))
     args = p.parse_args()
 
@@ -281,7 +284,7 @@ def main():
             kappa_Redi=600.0,
             S_max=0.005,
             visbeck=VisbeckConfig(enabled=False),
-            slope_scheme="centered", implicit_K33=True,
+            slope_scheme="centered", implicit_K33=args.gm_implicit_k33,
         ),
         physics=physics,
     )

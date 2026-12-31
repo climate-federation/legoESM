@@ -274,16 +274,75 @@ def test_the_overturning_scripts_keep_the_explicit_form_when_it_is_named(
     _same_but_the_flag(built("--no-gm-implicit-k33"), built())
 
 
-@pytest.mark.parametrize("solve", [True, False])
-def test_the_mpas_ocean_still_steps_with_the_drivers_defaults(solve):
-    """It refuses the flag in the step, not at set-up."""
+@pytest.mark.parametrize("solve, flag", [(True, None), (False, None), (True, False)])
+def test_the_mpas_ocean_steps_with_the_drivers_defaults(solve, flag):
     from scripts.run import run_omip as R
     grid, z, config, model, _ = R._create_setup(
         "mpas", "ico2", 3, 4000.0, "none", "II", forcing_mode="jra55_do_tropical",
-        implicit_vertical_mixing=solve)
-    assert config.gm_redi is not None and not config.gm_redi.implicit_K33
+        implicit_vertical_mixing=solve, gm_implicit_k33=flag)
+    assert config.gm_redi.implicit_K33 is (flag is not False)
     state = model.step(R._init_rest_state("mpas", grid, z, H_max=4000.0), 300.0)
     assert np.isfinite(np.asarray(state.T.data)).all()
+
+
+@pytest.mark.parametrize("flags, want", [([], True), (["--no-gm-implicit-k33"], False)])
+def test_the_coupled_mpas_ocean_keeps_the_explicit_form_when_it_is_named(flags, want, monkeypatch):
+    """From the command line to the block the coupled driver builds its ocean with."""
+    import ast
+    import inspect
+    from types import SimpleNamespace
+    from legoesm.driver.coupled_config import CoupledConfig
+    from legoesm.driver.coupled_esm_driver import CoupledESMDriver as D
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    from legoesm.ocean.dynamics import ocean_model_mpas
+    from scripts.run import run_coupled
+    args = run_coupled.build_parser().parse_args(["--grid", "voronoi", "--ocean", "dynamic", *flags])
+    block = [n for n in ast.walk(ast.parse(inspect.getsource(run_coupled)))
+             if isinstance(n, ast.If) and "mpas_gm_implicit_k33" in ast.unparse(n)
+             and ast.unparse(n.test).startswith("args.gm_implicit_k33 is not None")]
+    overrides = {}
+    exec(compile(ast.Module(body=block, type_ignores=[]), "<run_coupled>", "exec"),
+         {"args": args, "overrides": overrides})
+
+    class Built(Exception):
+        pass
+
+    def stop(self, mesh, z_coord, config=None, **k):
+        raise Built(config)
+    monkeypatch.setattr(ocean_model_mpas.MPASOceanModel, "__init__", stop)
+    with pytest.raises(Built) as e:
+        D._init_mpas_dynamic_ocean(SimpleNamespace(
+            coupled_cfg=CoupledConfig(ocean_dt_s=300.0, **overrides),
+            _ocean_grid=create_voronoi_mesh(subdivision_level=1)), 288.0)
+    assert e.value.args[0].gm_redi.implicit_K33 is want
+
+
+@pytest.mark.parametrize("saved, flags, want", [
+    (None, [], True), (None, ["--no-gm-implicit-k33"], False),
+    ({}, [], False), ({"gm_implicit_k33": True}, [], True), ({}, ["--gm-implicit-k33"], True)])
+def test_the_mpas_comparison_keeps_the_form_of_its_config_file(saved, flags, want, monkeypatch, tmp_path):
+    """A file written before the option existed is a run with the explicit form."""
+    import json
+    from scripts.run.global_overturning import run_comparison_mpas as M
+
+    class Built(Exception):
+        pass
+
+    def stop(mesh, z, config, *a, **k):
+        raise Built(config)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(M, "MPASOceanModel", stop)
+    monkeypatch.setattr(M, "OUTPUT_DIR", tmp_path / "out")
+    monkeypatch.setattr(M, "SUBDIVISION", 1)
+    monkeypatch.setattr(M, "load_bathymetry_mpas",
+                        lambda mesh, cfg: (np.full(mesh.nCells, 4000.0), np.ones(mesh.nCells)))
+    if saved is not None:
+        (tmp_path / "c.json").write_text(json.dumps(saved))
+        flags = [*flags, "--from-config", "c.json"]
+    monkeypatch.setattr("sys.argv", ["x", *flags])
+    with pytest.raises(Built) as e:
+        M.main()
+    assert e.value.args[0].gm_redi.implicit_K33 is want
 
 
 def test_mpas_create_setup_routes_flags():
