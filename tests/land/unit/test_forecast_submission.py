@@ -113,7 +113,7 @@ def test_days_of_another_run_are_refused(runs):
 
 @pytest.mark.parametrize("file, change", [
     ("S2_m07/lmip_biophys.monthly.2026.nc", lambda ds: ds.assign_attrs(year_label="2027")),
-    ("S2_m07/lmip_biophys.monthly.2026.nc", lambda ds: ds.assign(land_fraction=ds.land_fraction[::-1])),
+    ("S2_m07/lmip_biophys.monthly.2026.nc", lambda ds: ds.assign(land_fraction=(("lat", "lon"), ds.land_fraction.values[::-1]))),
     ("S2_m07/lmip_biophys.daily.2027.nc", lambda ds: ds.assign_coords(lon=ds.lon + 45.0))])          # the only part of a later year
 def test_a_file_of_another_year_or_other_places_is_refused(runs, file, change):
     with xr.open_dataset(runs / file, decode_times=False) as ds:
