@@ -112,6 +112,7 @@ _SLOT_KIND = {
     "tke_avm_surface": "field",
     "T_incr_prev": "field", "S_incr_prev": "field",
     "u_incr_prev": "field", "v_incr_prev": "field",
+    "u_friction_incr_prev": "field", "v_friction_incr_prev": "field",
     "u_before": "field", "v_before": "field", "T_before": "field",
     "S_before": "field", "eta_before": "field",
     # NEMO's RK3 after-SSH slot ('ssha'), written at the end of every step

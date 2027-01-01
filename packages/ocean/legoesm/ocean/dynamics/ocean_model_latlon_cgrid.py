@@ -176,6 +176,7 @@ from legoesm.ocean.eos import make_eos_fn as _mk_eos
 from legoesm.ocean.eos import make_eos_fn as _mk_eos_ddm
 from legoesm.ocean.frictional_heat import (
     add_heat_to_column,
+    check_friction_history,
     face_friction_loss,
     free_surface_loss,
     potential_energy_of_mixing,
@@ -6981,6 +6982,7 @@ class LatLonCGridOceanModel:
                    _diss_thickness=None,
                    _return_raw_kaa_qco: bool = False,
                    _return_fixer_columns: bool = False,
+                   _return_friction_incr: bool = False,
                    _tracer_row_weight=None,
                    z_coord=None, config=None, iwm_fields=None):
         """Core step logic — no JIT wrapper.
@@ -8087,7 +8089,7 @@ class LatLonCGridOceanModel:
         # Friction's velocity change in the explicit stage; the implicit stages
         # (7b, 8b) follow in sequence and each takes its own work, so the sum is
         # the step's exact loss.  It returns as heat (8c).
-        _heats = resolve_frictional_heating(_cfg_b)
+        _heats = _apply_implicit_vmix and resolve_frictional_heating(_cfg_b)
         _stage_friction = []
         _implicit_loss = []
         # Potential energy that vertical mixing raises, taken from the heat (8c)
@@ -8104,7 +8106,7 @@ class LatLonCGridOceanModel:
                 dt * _h_mix * tend.dS_mixing, _h_mix,
                 layer_depth(_h_mix, state.eta.data), _eos_mix, _cfg_b.rho_0, _cfg_b.g)
         _vel_after_explicit = None
-        if _heats:
+        if _heats or _return_friction_incr:
             _fric0_u = tend.du_friction.data + _bt_friction[0][..., None]
             _fric0_v = tend.dv_friction.data + _bt_friction[1][..., None]
             _du_friction, _dv_friction = dt_mom * _fric0_u, dt_mom * _fric0_v
@@ -10651,6 +10653,14 @@ class LatLonCGridOceanModel:
                 (u_corrected, v_corrected), (h_u_pre, h_v_pre), (F_slow_u, F_slow_v),
                 (Hu_avg, Hv_avg), dt_mom, _grid, _zc, _cfg_b,
                 getattr(sponge, "open_boundary", None) is not None))
+        if _return_friction_incr:
+            # What the surface-wave solver damps, its weighting of the depth-mean
+            # friction included.  No pressure: AB2 extrapolates its exchange.
+            _surface_loss = _exchange_and_surface_loss(
+                state, state_new, (jnp.zeros_like(u_corrected), jnp.zeros_like(v_corrected)),
+                (u_corrected, v_corrected), (h_u_pre, h_v_pre), (F_slow_u, F_slow_v),
+                (Hu_avg, Hv_avg), dt_mom, _grid, _zc, _cfg_b,
+                getattr(sponge, "open_boundary", None) is not None)
 
         # Per-layer mass fluxes with full 3D velocity structure.
         # Unlike the previous barotropic-only distribution (which gave
@@ -13049,6 +13059,8 @@ class LatLonCGridOceanModel:
                     _eta_after_spg_literal, Hu_avg, Hv_avg)
             if _return_fixer_columns:
                 _aux = _aux + (_fixer_columns,)
+            if _return_friction_incr:
+                _aux = _aux + ((_du_friction, _dv_friction, *_surface_loss),)
             return state_new, _aux
         if _tb is not None:
             _tb["T_pre_polar"] = state_new.T.data
@@ -17104,6 +17116,14 @@ class LatLonCGridOceanModel:
         (the barotropic gravity wave is CFL-stiff and must not be extrapolated).
         Every op is linear in the increments ⇒ differentiable.
 
+        With frictional_heating=True, friction's work is taken at the mean
+        velocity of each stage (explicit, implicit). Only its explicit baroclinic
+        increment is extrapolated. Its depth mean and the single implicit
+        vertical-friction increment enter at weight one. The energy AB2 gains or
+        loses by extrapolating the other forces is its own time error, not heat:
+        most from rotation; without it 7e-6 of the drag's work at dt = 600 s,
+        first order in dt, and as forward Euler (9e-8) at weights (1, 0).
+
         CONSERVATION (#3489): the extrapolated tracer quantity is the CONTENT ``h·T``
         (Oceananigans' ``σ·c`` under z*)::
 
@@ -17144,15 +17164,21 @@ class LatLonCGridOceanModel:
         # conservation fixer) + the implicit-mixing diffusivity profiles from the
         # tendencies (pre-step state u^n where the vmix scheme surfaces them; else
         # None ⇒ recomputed in _apply_implicit_vertical_mixing, as the FE path).
-        state_expl, (K_v_phys, A_v_phys, k33_implicit,
-                     surface_tracer_forcing, tke_source,
-                     diss_incr, tracer_source, fixer_columns) = self._step_impl(
+        _heats = resolve_frictional_heating(_cfg_b)
+        state_expl, _aux = self._step_impl(
             state, dt, freshwater=freshwater,
             surface_forcing=surface_forcing, sponge=sponge,
             _apply_implicit_vmix=False, grid=_grid, vertex_mask=vertex_mask,
             _return_fixer_columns=True, _tracer_row_weight=_row_weight,
+            _return_friction_incr=_heats,
             _diss_thickness=h_k,
             t_seconds=t_seconds, z_coord=z_coord, config=config, iwm_fields=iwm_fields)
+        check_friction_history(state, _heats)
+        if _heats:
+            _du_friction, _dv_friction, _surface_u, _surface_v = _aux[-1]
+            _aux = _aux[:-1]
+        (K_v_phys, A_v_phys, k33_implicit, surface_tracer_forcing,
+         tke_source, diss_incr, tracer_source, fixer_columns) = _aux
         _tke_prog = self._tke_prognostic_active()
         _tke_old = (state.tke.data if (_tke_prog and state.tke is not None)
                     else None)
@@ -17465,6 +17491,56 @@ class LatLonCGridOceanModel:
             v_incr_prev=Field(data=dv_n * v_mask3, name="v_incr_prev",
                               dims=state.v.dims, units=state.v.units),
         )
+        if not _heats:      # a history the next heating run must not resume
+            state_ab2 = state_ab2._replace(
+                u_friction_incr_prev=None, v_friction_incr_prev=None)
+        else:
+            def _friction(f, prev, h, mask, old, explicit, new):
+                bc, bt = _split(f, h)
+                previous = 0.0 if prev is None else prev.data
+                # Match the momentum carry: retain the previous split at
+                # its own thickness, including when the surface moves.
+                delta = (bt + a_n * bc - a_p * previous) * mask
+                # Stage by stage, as the surface solver's loss is taken: the
+                # explicit update, then the one backward-Euler solve.
+                loss = face_friction_loss(old, explicit, delta, h)
+                if _cfg_b.implicit_vertical_mixing:
+                    loss = loss + face_friction_loss(explicit, new, new - explicit, h)
+                return bc * mask, loss
+
+            fu, loss_u = _friction(
+                _du_friction, state.u_friction_incr_prev, h_u, u_mask3,
+                state.u.data, u_ab2, state_ab2.u.data)
+            fv, loss_v = _friction(
+                _dv_friction, state.v_friction_incr_prev, h_v, v_mask3,
+                state.v.data, v_ab2, state_ab2.v.data)
+            state_ab2 = state_ab2._replace(
+                u_friction_incr_prev=Field(
+                    data=fu, name="u_friction_incr_prev",
+                    dims=state.u.dims, units=state.u.units),
+                v_friction_incr_prev=Field(
+                    data=fv, name="v_friction_incr_prev",
+                    dims=state.v.dims, units=state.v.units),
+            )
+            # The fixer has finished. Deposit heat outside the explicit
+            # tracer carry so the next AB2 step cannot extrapolate it.
+            h_end = compute_layer_thickness(
+                state_ab2.eta.data, state_ab2.H_bathy.data, _zc,
+                min_water_column_m=_cfg_b.min_water_column_m)
+            eos = _make_eos_fn(
+                eos=_cfg_b.eos, eos_linear=_cfg_b.eos_linear,
+                eos_nemo_seos=_cfg_b.eos_nemo_seos, rho0=_cfg_b.rho_0)
+            capacity = column_heat_capacity(
+                state_ab2.T.data, state_ab2.S.data, h_end,
+                layer_depth(h_end, state_ab2.eta.data),
+                eos, _cfg_b.rho_0, _cfg_b.g, _cfg_b.constants.c_sw)
+            heat = friction_heat_on_cells(
+                lambda u, v: face_kinetic_energy_on_cells(u, v, _grid),
+                (loss_u + _surface_u) * state.u_mask.data,
+                (loss_v + _surface_v) * state.v_mask.data,
+                c_sw=capacity) * state.land_mask.data
+            state_ab2 = add_heat_to_column(
+                state_ab2, heat, _zc, _cfg_b, resolve_dtype(None, "storage"))
         return self._mix_tracers_in_narrow_rows(
             state_ab2, dt, _row_weight, grid=grid, z_coord=z_coord, config=_cfg_b)
 
@@ -17743,9 +17819,8 @@ class LatLonCGridOceanModel:
              ``Naa = Nbb + 2dt·adv(Nnn) + 2dt·diss(Nbb)``.  The GM/Redi
              destabiliser is thus at Nbb; the leap-frog-centred diffusion
              instability is removed.  MOMENTUM diss is added as its baroclinic
-             deviation only (F_slow under advective scope carries no diss
-             depth-mean; the barotropic lateral friction is handled by the mode's
-             solve + the A2 biharmonic — the ``_ab2_step`` routing).
+             deviation only: the NOW pass puts the depth mean of its own
+             dissipation into F_slow, so the surface solve applies it, once.
           5. **BAROTROPIC SUBSTEP CFL (fixed this iteration).** The barotropic
              mode integrates over rDt=2dt; the config ``n_barotropic_substeps`` is
              calibrated for the dt-window forward-Euler path, so without rescaling
@@ -17993,11 +18068,8 @@ class LatLonCGridOceanModel:
         vbc_exp, btv_exp = _split(state_expl.v.data, h_v)
         # Nbb dissipative increment (2dt·diss(Nbb)) — advective-scope diss_incr:
         #   (dT_diss, dS_diss, du_diss, dv_diss).  MOMENTUM: BAROCLINIC deviation
-        #   ONLY — the diss depth-mean is intentionally NOT injected into the
-        #   split-explicit barotropic mode (F_slow under advective scope carries no
-        #   diss; the mode's own solve + the A2 biharmonic handle the barotropic
-        #   lateral friction; adding the raw depth-mean double-counts and is
-        #   discarded by the rigid lid next step — the _ab2_step routing).  h_u/h_v
+        #   ONLY — F_slow already carries the depth mean (of the Nnn pass), so
+        #   adding it here would count it twice — the _ab2_step routing.  h_u/h_v
         #   from Nnn.eta (O(dη) vs NEMO's Nbb geometry, residual #1). TRACERS take
         #   the full increment.
         if diss_incr_bb is not None:
@@ -19069,6 +19141,9 @@ class LatLonCGridOceanModel:
         # keeps a constant pytree (None -> Field would crash lax.scan). The first
         # step then uses ΔX^{n-1}=0 (a 1.6× forward-Euler seed).
         _ab2_cold = state.T_incr_prev is None
+        _ab2_heats = (self.config.outer_integrator == "ab2"
+                      and resolve_frictional_heating(self.config))
+        check_friction_history(state, _ab2_heats)
         if (getattr(self.config, "outer_integrator", "forward_euler") == "ab2"
                 and state.T_incr_prev is None):
             _z3 = jnp.zeros_like(state.T.data)
@@ -19085,6 +19160,14 @@ class LatLonCGridOceanModel:
                 v_incr_prev=Field(data=_zv, name="v_incr_prev",
                                   dims=state.v.dims, units=state.v.units),
             )
+        if not _ab2_heats:
+            state = state._replace(u_friction_incr_prev=None, v_friction_incr_prev=None)
+        elif _ab2_cold:
+            state = state._replace(
+                u_friction_incr_prev=state.u.replace(
+                    data=jnp.zeros_like(state.u.data), name="u_friction_incr_prev"),
+                v_friction_incr_prev=state.v.replace(
+                    data=jnp.zeros_like(state.v.data), name="v_friction_incr_prev"))
         if (getattr(self.config, "outer_integrator", "forward_euler") == "ab2"
                 and self.config.use_conservation_fixer
                 and (self.config.fix_heat or self.config.fix_salt)

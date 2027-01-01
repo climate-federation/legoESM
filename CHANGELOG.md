@@ -7,6 +7,14 @@ All notable changes to legoESM. Format roughly follows
 
 ### Added
 
+- **Lat-lon ocean: friction returned as heat with the outer AB2 (opt-in).**
+  `outer_integrator="ab2"` with `frictional_heating=True` now warms the water by
+  what friction and the surface-wave solver take, the extrapolated part included.
+  Off by default, bit for bit. Not returned: what AB2 gains or loses by
+  extrapolating rotation (2 % of the energy of a weak sheared flow in 20 steps of
+  600 s, with no friction), the energy mixing raises and the pressure exchange.
+  Leapfrog still refuses the option and says why.
+
 - **ePBL vertical mixing (`VerticalMixingConfig(scheme="epbl")`).** A JAX
   port of MOM6's `MOM_energetic_PBL` (created by B. G. Reichl and R. Hallberg;
   machine-learned diffusivity options by A. Sane), swappable with KPP and
