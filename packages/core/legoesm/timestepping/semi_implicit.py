@@ -43,7 +43,6 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from jax.numpy.linalg import solve
 
 from legoesm.grids.gaussian import GaussianGrid
 from legoesm.grids.vertical import SigmaCoordinate, HybridSigmaPressureCoordinate
@@ -89,6 +88,47 @@ class SemiImplicitData(NamedTuple):
     dt: float
     dsigma: jax.Array
     sigma_range: jax.Array
+    si_matrices_inv: jax.Array | None = None
+
+
+def _real_matmul_right(x: jax.Array, mat_T: jax.Array) -> jax.Array:
+    """Compute ``x @ mat_T`` keeping real ``mat_T`` real for complex ``x``."""
+    if jnp.iscomplexobj(x):
+        return jax.lax.complex(
+            jnp.matmul(x.real, mat_T, precision="highest"),
+            jnp.matmul(x.imag, mat_T, precision="highest"),
+        )
+    return jnp.matmul(x, mat_T, precision="highest")
+
+
+def _solve_si_grouped(
+    si_inv: jax.Array,
+    rhs: jax.Array,
+    ls: jax.Array,
+    ms: jax.Array,
+) -> jax.Array:
+    """Apply precomputed per-degree ``si_inv[n]`` via a grouped batched GEMM.
+
+    Avoids gathering ``si_inv`` to ``(n_sh, nlev, nlev)`` and avoids per-step
+    LU factorisation: scatters ``rhs`` into ``(n_max+1, n_max+1, ..., nlev)``,
+    contracts over levels once per total wavenumber ``n``, and gathers back.
+    """
+    n_deg = si_inv.shape[0]
+    nlev = rhs.shape[-1]
+    if jnp.iscomplexobj(rhs):
+        rdt = jnp.result_type(rhs.real.dtype, si_inv.dtype)
+        inv = si_inv.astype(rdt)
+        buf = jnp.zeros((n_deg, n_deg, 2, nlev), dtype=rdt)
+        buf = buf.at[ls, ms, 0, :].set(rhs.real.astype(rdt))
+        buf = buf.at[ls, ms, 1, :].set(rhs.imag.astype(rdt))
+        out = jnp.einsum("nij,nmrj->nmri", inv, buf, precision="highest")
+        return jax.lax.complex(out[ls, ms, 0, :], out[ls, ms, 1, :])
+    rdt = jnp.result_type(rhs.dtype, si_inv.dtype)
+    inv = si_inv.astype(rdt)
+    buf = jnp.zeros((n_deg, n_deg, nlev), dtype=rdt)
+    buf = buf.at[ls, ms, :].set(rhs.astype(rdt))
+    out = jnp.einsum("nij,nmj->nmi", inv, buf, precision="highest")
+    return out[ls, ms, :]
 
 
 def _si_dtype(ref=None):
@@ -347,8 +387,9 @@ def precompute_si_matrices(
     I = jnp.eye(nlev, dtype=_dt)
     coeff = alpha**2 * dt**2
 
-    # Vectorized construction
+    # Vectorized construction and one-time inversion per total wavenumber n
     si_matrices = I[None, :, :] + coeff * eigenvalues[:, None, None] * Gamma[None, :, :]
+    si_matrices_inv = jnp.linalg.inv(si_matrices).astype(_dt)
 
     # Store dsigma and sigma_range for lnps correction
     if _hybrid:
@@ -369,6 +410,7 @@ def precompute_si_matrices(
         dt=dt,
         dsigma=dsigma,
         sigma_range=sigma_range,
+        si_matrices_inv=si_matrices_inv,
     )
 
 
@@ -453,17 +495,25 @@ def si_correction(
     div_hat_explicit = state_explicit.div_hat.data  # (n_sh, nlev)
     div_hat_old = state_old.div_hat.data            # (n_sh, nlev)
 
-    # Map each SH coefficient to its total wavenumber n
+    # Map each SH coefficient to its total wavenumber n and zonal wavenumber m
     ns = grid.ls  # (n_sh,) -- total wavenumber for each coefficient
-
-    # Gather si_matrices for each coefficient's n value
-    # si_matrices: (n_max+1, nlev, nlev), ns: (n_sh,)
-    matrices = si_data.si_matrices[ns]  # (n_sh, nlev, nlev)
+    ms = grid.ms  # (n_sh,) -- zonal wavenumber for each coefficient
 
     # M * D_old = (matrices - I) * D_old  (M = alpha^2*dt^2*eigenvalue*Gamma)
-    I_nlev = jnp.eye(matrices.shape[-1], dtype=matrices.dtype)
-    M_times_D_old = jnp.einsum('...ij,...j->...i', matrices - I_nlev, div_hat_old,
-                               precision="highest")      # no TF32 on GPUs
+    if si_data.si_matrices_inv is not None:
+        scale_M = (alpha * alpha * si_data.dt * si_data.dt) * si_data.eigenvalues[ns]
+        M_times_D_old = scale_M[:, None] * _real_matmul_right(
+            div_hat_old, si_data.Gamma.T,
+        )
+        si_inv = si_data.si_matrices_inv
+    else:
+        matrices = si_data.si_matrices[ns]  # (n_sh, nlev, nlev)
+        I_nlev = jnp.eye(matrices.shape[-1], dtype=matrices.dtype)
+        M_times_D_old = jnp.einsum(
+            '...ij,...j->...i', matrices - I_nlev, div_hat_old,
+            precision="highest",
+        )
+        si_inv = jnp.linalg.inv(si_data.si_matrices)
 
     # Build RHS with the centering that matches the predictor (see docstring).
     # ``predictor`` is a static Python str (feature gate) -> a plain ``if`` is
@@ -473,8 +523,8 @@ def si_correction(
     else:  # "leapfrog": centered 2*dt increment off the explicit predictor
         rhs = div_hat_explicit + M_times_D_old
 
-    # Solve: matrices @ div_corrected = rhs (per coefficient)
-    div_hat_corrected = solve(matrices, rhs[..., None]).squeeze(-1)
+    # Solve: matrices @ div_corrected = rhs via precomputed per-degree inverse
+    div_hat_corrected = _solve_si_grouped(si_inv, rhs, ns, ms)
 
     # Divergence correction. Forward: full implicit increment off the OLD stage
     # state (D_new - D_old); measuring off D_explicit would double-count the
@@ -492,7 +542,7 @@ def si_correction(
     # delta_div is (n_sh, nlev); (tau @ delta_div)[n,k] = sum_j tau[k,j]*delta_div[n,j]
     # = (delta_div @ tau^T)[n,k].  Reduces to the old -alpha*dt*T_ref*delta_div
     # only when tau = T_ref*I (the previous diagonal approximation, #960).
-    tau_delta_div = jnp.matmul(delta_div, tau.T, precision="highest")  # (n_sh, nlev)
+    tau_delta_div = _real_matmul_right(delta_div, tau.T)  # (n_sh, nlev)
     T_hat_corrected = state_explicit.T_hat.data - alpha * dt * tau_delta_div
 
     # Surface pressure (lnps) correction:
