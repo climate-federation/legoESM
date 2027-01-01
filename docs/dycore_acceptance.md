@@ -1025,11 +1025,16 @@ diagnostics; see "Known debt"):
     2.0e-9 rms at step 20, 5.6e-9 at step 160), and 3 % of them exceed 4.5e-9.
     Only a remainder field in the state, as the oceans have for T and S, would
     remove it; at 2e-9 of the air mass it is not carried.
+    Measured again 2027-01-01 over 300 steps: largest 7.2e-9, 1.1e-10 at the end;
+    the mean change per step (3.6e-13) is zero within its error (3.6e-11).
   - SPEEDY, angular momentum: 2.1e-8 and 7.0e-8 m/s in 20 steps (two compilations of
     one program) against 4.4e-8, and 2.3e-11 against 1.6e-11 from rest; 9.6e-8 after
-    160 steps, no trend.  Before 2026-12-29, when each level rounded its rotation on
+    160 steps, no trend.  From rest over 300 steps (2027-01-01) the largest stays
+    2.3e-11 and the last is 4.5e-12.  Before 2026-12-29, when each level rounded its rotation on
     its own, 1.5e-6 in 20 steps and up to 5.2e-6 in 160.
   The same runs in fp64 drift by at most 2e-16 and 1e-12 m/s: it is fp32 rounding.
+  Accepted as rounding noise (2027-01-01): no code change, and these fp32 runs
+  still fail their limits on this GPU.
 - Total water in fp32 on a GPU (RTX 5090 laptop, 2026-12-28; moist deck of each
   atmosphere core, no microphysics, no fixer).  The gate steps moist decks in fp64
   only; these runs found a leak the CPU does not have.  A GPU's fp32 division is
