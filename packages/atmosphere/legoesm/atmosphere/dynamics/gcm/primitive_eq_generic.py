@@ -235,6 +235,7 @@ def moist_density_temperature(T: jax.Array, tracers: Any, condensate=None) -> ja
 def primitive_equation_tendencies(
     T: jax.Array, vel: Edge, p_s: jax.Array, phis: jax.Array,
     sigma_coord: Any, ops: PEOperators, tracers: Any = None, condensate=None,
+    *, minimal_ctx: bool = False,
 ) -> tuple[Edge, jax.Array, jax.Array, Any, Ctx]:
     """``(dvel, dT, dp_s, tracer_tends, ctx)`` for any grid; ``vel`` is a tuple of
     face families with the level axis last.
@@ -272,8 +273,8 @@ def primitive_equation_tendencies(
     Tv = moist_density_temperature(T, tracers, condensate)
     moist = Tv is not T
     if hybrid:
-        p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)
+        p_full = None if (as83 and minimal_ctx) else pressure_from_hybrid(sigma_coord, p_s)
         if as83:   # Arakawa-Suarez (1983): Exner pi replaces ln p, c_p theta replaces R T
             P_half, pi, dpi_dps = as83_layer_exner(sigma_coord, p_s)
             theta = T / pi
@@ -295,29 +296,71 @@ def primitive_equation_tendencies(
         L = jnp.log(p_s)[..., None]                           # (..., 1)
     nlev = T.shape[-1]
 
-    # Pressure gradient: grad(Phi + KE) + R_d T_face grad(L), one batched gradient.
+    # Pressure gradient: grad(Phi + KE) + R_d T_face grad(L).
+    # On distributed halo backends, batch [B, L] and cell->face fields to
+    # minimize MPI/SPMD exchanges; on the local backend, keep 32-level tensors
+    # separate so intermediates stay in cache (faster on both GPU and CPU).
+    from legoesm.grids.halo import get_halo_backend
+    _local_halo = get_halo_backend() == "local"
     B = Phi + ops.kinetic_energy(vel)
-    grads = _as_tuple(gops.gradient(jnp.concatenate([B, L], axis=-1)))
-    dB = tuple(g[..., :nlev] for g in grads)
-    dL = tuple(g[..., nlev:] for g in grads)
-    T_face = ops.to_face(T)
+    if _local_halo:
+        _bl_dt = jnp.result_type(B, L)
+        dB = _as_tuple(gops.gradient(B.astype(_bl_dt)))
+        dL = _as_tuple(gops.gradient(L.astype(_bl_dt)))
+    else:
+        grads = _as_tuple(gops.gradient(jnp.concatenate([B, L], axis=-1)))
+        dB = tuple(g[..., :nlev] for g in grads)
+        dL = tuple(g[..., nlev:] for g in grads)
     if as83:
-        def _face_theta(th):
-            if ops.vertical_form == "as83_logmean":
+        T_face = None if minimal_ctx else ops.to_face(T)
+        pi_f = None
+        if ops.vertical_form == "as83":
+            _can_pack_faces = (
+                (not _local_halo)
+                and len({
+                    x.dtype
+                    for x in (dp, theta, *((theta_v, pi) if moist else ()), p_s)
+                }) == 1
+            )
+            if not _can_pack_faces:
+                dp_face = ops.to_face(dp)
+                theta_f = ops.to_face(theta)
+                theta_v_f = ops.to_face(theta_v) if moist else theta_f
+                pi_f = ops.to_face(pi) if moist else None
+                ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
+            else:
+                face_parts = [dp, theta]
+                if moist:
+                    face_parts.extend([theta_v, pi])
+                face_parts.append(p_s[..., None])
+                packed_f = ops.to_face(jnp.concatenate(face_parts, axis=-1))
+                dp_face = tuple(f[..., :nlev] for f in packed_f)
+                theta_f = tuple(f[..., nlev:2 * nlev] for f in packed_f)
+                if moist:
+                    theta_v_f = tuple(f[..., 2 * nlev:3 * nlev] for f in packed_f)
+                    pi_f = tuple(f[..., 3 * nlev:4 * nlev] for f in packed_f)
+                    ps_face = tuple(f[..., 4 * nlev] for f in packed_f)
+                else:
+                    theta_v_f = theta_f
+                    ps_face = tuple(f[..., 2 * nlev] for f in packed_f)
+        else:
+            def _face_theta(th):
                 return tuple(
                     as83_logmean_face_weight(p1, p2) * (t1 - t2) + t2
                     for (t1, t2), (p1, p2) in zip(ops.face_pairs(th), ops.face_pairs(pi)))
-            return ops.to_face(th)
-        theta_f = _face_theta(theta)
-        theta_v_f = _face_theta(theta_v) if moist else theta_f
-    # PGF coefficient on faces: R_d T_v,f (ln p form) or c_p theta_v,f (Exner
-    # form); T_v = T and theta_v = theta on the dry path (same arrays).
-    Tv_face = ops.to_face(Tv) if moist else T_face
-    pgf_coef = (tuple(constants.c_pd * f for f in theta_v_f) if as83
-                else tuple(R_d * f for f in Tv_face))
+            theta_f = _face_theta(theta)
+            theta_v_f = _face_theta(theta_v) if moist else theta_f
+            dp_face = ops.to_face(dp)
+            ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
+        pgf_coef = tuple(constants.c_pd * f for f in theta_v_f)
+    else:
+        T_face = ops.to_face(T)
+        Tv_face = ops.to_face(Tv) if moist else T_face
+        pgf_coef = tuple(R_d * f for f in Tv_face)
+        dp_face = ops.to_face(dp)
+        ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
     dvel = tuple(-(db + c * dl) for db, c, dl in zip(dB, pgf_coef, dL))
 
-    dp_face = ops.to_face(dp)
     ctx: Ctx = dict(T=T, vel=vel, p_s=p_s, p_full=p_full, dp=dp, dp_face=dp_face,
                     L=L, dL=dL, T_face=T_face, pgf_coef=pgf_coef, hybrid=hybrid, sigma_coord=sigma_coord,
                     Phi=Phi, phis=phis)
@@ -328,7 +371,8 @@ def primitive_equation_tendencies(
     terms["coriolis"] = tuple(a - b for a, b in zip(dvel, dvel_in))
 
     # Raw continuity (no global correction here).
-    div_dp = gops.divergence(*(df * v for df, v in zip(dp_face, vel)))
+    mass_flux_horiz = tuple(df * v for df, v in zip(dp_face, vel))
+    div_dp = gops.divergence(*mass_flux_horiz)
     cumsum = jnp.cumsum(div_dp, axis=-1)
     D = cumsum[..., -1:]
     if hybrid:
@@ -342,9 +386,9 @@ def primitive_equation_tendencies(
         vv = compute_sigma_dot_from_cumsum(cumsum, D, p_s, sigma_coord)
         vert_T = vertical_advection_theta(T, vv, p_s, sigma_coord, scheme=vert_scheme)
         omega_ps = sigma_coord.sigma_full * dps[..., None]
-    ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps, cumsum_dp=cumsum)
+    ctx.update(div_dp=div_dp, vert_vel=vv, dps_raw=dps, cumsum_dp=cumsum,
+               mass_flux_horiz=mass_flux_horiz)
 
-    ps_face = tuple(f[..., 0] for f in ops.to_face(p_s[..., None]))
     mom_coord, mom_hybrid = sigma_coord, hybrid
     if not hybrid and vert_scheme == "sb":
         # sigma + 'sb' (MPAS; sigma IS hybrid with A = 0): the hybrid lane's
@@ -363,13 +407,17 @@ def primitive_equation_tendencies(
         for v, vf, pf in zip(vel, vv_face, ps_face))
     dvel = tuple(d + a for d, a in zip(dvel, terms["vert_mom"]))
 
-    div_u = gops.divergence(*vel)
-    ctx["div_u"] = div_u
-    ctx["v_grad_ps"] = (gops.divergence(*(f[..., None] * v for f, v in zip(ps_face, vel)))
-                        - p_s[..., None] * div_u)   # for the full Dp/Dt; read by its callers only
+    if (not as83) or (not minimal_ctx):
+        div_u = gops.divergence(*vel)
+        ctx["div_u"] = div_u
+        if not minimal_ctx:
+            ctx["v_grad_ps"] = (
+                gops.divergence(*(f[..., None] * v for f, v in zip(ps_face, vel)))
+                - p_s[..., None] * div_u
+            )
     if as83:   # mass-weighted theta transport, same face theta as the PGF (unless ops.transport_theta / vertical_theta)
         theta_x = theta_f if ops.transport_theta is None else ops.transport_theta(theta, vel)
-        flux = gops.divergence(*(v * d * t for v, d, t in zip(vel, dp_face, theta_x)))
+        flux = gops.divergence(*(mf * t for mf, t in zip(mass_flux_horiz, theta_x)))
         horiz_T = pi * (-flux + theta * div_dp) / dp
         if ops.vertical_theta is None:
             vert_T = pi * as83_vertical_theta_flux(theta, theta_half, vv) / dp
@@ -381,11 +429,20 @@ def primitive_equation_tendencies(
             # The delta = theta_v - theta part of each AS83 energy pair (the
             # PGF and Phi above carry theta_v): c_p sum dp * (these) equals
             # the extra PGF / geopotential work exactly.
-            X = tuple(v * d * (tv - t) for v, d, tv, t in
-                      zip(vel, dp_face, theta_v_f, theta_f))
-            pi_f = ops.to_face(pi)
-            conv_vgl = (gops.divergence(*(x * pf for x, pf in zip(X, pi_f)))
-                        - pi * gops.divergence(*X)) / dp
+            X = tuple(mf * (tv - t) for mf, tv, t in
+                      zip(mass_flux_horiz, theta_v_f, theta_f))
+            if pi_f is None:
+                pi_f = ops.to_face(pi)
+            if _local_halo:
+                conv_vgl = (
+                    gops.divergence(*(x * pf for x, pf in zip(X, pi_f)))
+                    - pi * gops.divergence(*X)
+                ) / dp
+            else:
+                div_X_both = gops.divergence(*(
+                    jnp.concatenate([x * pf, x], axis=-1) for x, pf in zip(X, pi_f)
+                ))
+                conv_vgl = (div_X_both[..., :nlev] - pi * div_X_both[..., nlev:]) / dp
             # interface work F delta_{k+1/2} (pi_{k+1} - pi_k), split at the
             # interface Exner P_{k+1/2} (the AS83 interface-theta weights):
             # layer k takes (P_{k+1/2} - pi_k), layer k+1 (pi_{k+1} - P_{k+1/2})
@@ -540,8 +597,8 @@ def latlon_energy_vorticity_flux(grid: Any, gops: Any = None) -> Callable:
         U = l_u.astype(dt_)[col] * h_u * u
         V = l_v.astype(dt_)[col] * h_v * v
         zeta = gops.vorticity(u, v)                               # (n_lat+1, n_lon+1, ...)
-        hx = interp_cell_to_uface(h)                              # (n_lat, n_lon+1, ...)
-        hv = interp_cell_to_vface_halo(hx)                        # (n_lat+1, n_lon+1, ...)
+        # ``h_u`` is already ``interp_cell_to_uface(h)``; reuse it directly.
+        hv = interp_cell_to_vface_halo(h_u)                       # (n_lat+1, n_lon+1, ...)
         Q = (zeta + f_vert.astype(dt_)[(Ellipsis,) + ex]) / hv
         Vp = pad_lon_cgrid(V, halo=1)                             # west / east v cells
         sV = Vp[:, :-1] + Vp[:, 1:]                               # (n_lat+1, n_lon+1, ...)
@@ -556,7 +613,8 @@ def latlon_energy_vorticity_flux(grid: Any, gops: Any = None) -> Callable:
 
 def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = None, *,
                         vertical_form: str | None = None,
-                        sigma_lane: Any = None) -> PEOperators:
+                        sigma_lane: Any = None,
+                        return_damping: bool = False) -> PEOperators:
     """Lat-lon C-grid plug-ins (fields ``(n_lat, n_lon(+1), nlev)``).  The
     Arakawa-Suarez forms use the TRiSK-form kinetic energy and the
     energy-neutral Coriolis term; ``"sb81_theta"`` keeps the current ones.
@@ -674,17 +732,30 @@ def latlon_pe_operators(grid: Any, config: Any, tracers: Any = None, dt: Any = N
 
     def dissipation(ctx, dvel, dT):
         coord, hybrid, _ = lane(ctx)
+        if return_damping:
+            du, dv, dT, D_u, D_v = latlon_dissipation(
+                dvel[0], dvel[1], dT, *ctx["vel"], ctx["T"], ctx["p_s"], grid,
+                coord, config, dt, hybrid, return_damping=True)
+            ctx["damping_vel"] = (D_u, latlon_pole_bc(D_v, config))
+            return (du, dv), dT
         du, dv, dT = latlon_dissipation(
             dvel[0], dvel[1], dT, *ctx["vel"], ctx["T"], ctx["p_s"], grid,
             coord, config, dt, hybrid)
         return (du, dv), dT
 
     def tracer_fn(ctx):
+        if not tracers:
+            if config.tracer_vertical_scheme not in ("sb", "van_leer"):
+                raise ValueError(
+                    f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}"
+                )
+            return {}
         u_c, v_c = cell_winds_cgrid(*ctx["vel"])
         coord, hybrid, vv = lane(ctx)
         return latlon_tracer_tendencies(
             tracers, *ctx["vel"], u_c, v_c, *ctx["dp_face"], ctx["div_dp"], ctx["dp"],
-            vv, ctx["p_s"], grid, coord, config, hybrid)
+            vv, ctx["p_s"], grid, coord, config, hybrid,
+            mass_flux_horiz=ctx.get("mass_flux_horiz"))
 
     def ps_post(ctx, dps):
         if config.zero_mean_ps_tendency and not config.fix_mass:
@@ -748,7 +819,8 @@ def resolve_latlon_vert_scheme(scheme: str, vertical_form: str,
 def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                                config: Any = None, *, vertical_form: str | None = None,
                                geom_pads: Any = None, dt: Any = None,
-                               include_host_omega: bool = False):
+                               include_host_omega: bool = False,
+                               return_damping: bool = False):
     """Lat-lon C-grid PE tendencies ``(du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends)``.
 
     With ``include_host_omega``, append the native pressure velocity Dp/Dt in Pa/s.
@@ -799,7 +871,8 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
     if vertical_form == "legacy":
         return latlon_legacy_pe_tendencies(state, grid, sigma_coord, config,
                                            geom_pads=geom_pads, dt=dt,
-                                           include_host_omega=include_host_omega)
+                                           include_host_omega=include_host_omega,
+                                           return_damping=return_damping)
     from legoesm.parallel.latlon_spmd import packed_exchange_mesh
     if packed_exchange_mesh() is not None:
         raise ValueError(f"vertical_form={vertical_form!r} does not run the packed "
@@ -807,21 +880,24 @@ def cgrid_latlon_pe_tendencies(state: Any, grid: Any, sigma_coord: Any,
                          "legacy-body optimisation): set vertical_form='legacy' "
                          "(DycoreConfig / --vertical-form) or unset the variable")
     ops = latlon_pe_operators(grid, config, state.tracers, dt, vertical_form=vertical_form,
-                              sigma_lane=sigma_lane)
+                              sigma_lane=sigma_lane, return_damping=return_damping)
     (du, dv), dT, dps, tt, ctx = primitive_equation_tendencies(
         state.T, (state.u, state.v), state.p_s, state.phis, sigma_coord, ops,
-        tracers=state.tracers, condensate=config.condensate_species)
+        tracers=state.tracers, condensate=config.condensate_species,
+        minimal_ctx=not include_host_omega)
     result = du, dv, dT, dps, tt
-    if not include_host_omega:
-        return result
-    # Dp/Dt at the full-level pressure A p0 + B p_s, one form for every vertical_form:
-    # the continuity part, then v . grad p = B v . grad p_s
-    if ctx["hybrid"]:
-        omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
-    else:
-        omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
-    b = sigma_coord.B_full if ctx["hybrid"] else sigma_coord.sigma_full
-    return (*result, omega + b * ctx["v_grad_ps"])
+    if include_host_omega:
+        # Dp/Dt at the full-level pressure A p0 + B p_s, one form for every vertical_form:
+        # the continuity part, then v . grad p = B v . grad p_s
+        if ctx["hybrid"]:
+            omega = compute_omega_hybrid(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+        else:
+            omega = compute_pressure_velocity(ctx["vert_vel"], state.p_s, ctx["dps_raw"], sigma_coord)
+        b = sigma_coord.B_full if ctx["hybrid"] else sigma_coord.sigma_full
+        result = (*result, omega + b * ctx["v_grad_ps"])
+    if return_damping:
+        return (*result, ctx["damping_vel"])
+    return result
 
 
 # ============================================================================

@@ -39,7 +39,7 @@
   },
   "sw_latlon.fp32": {
    "deck": {
-    "variant": "72x144 cfg=d0e0f39f39",
+    "variant": "72x144 cfg=efbec1d4b9",
     "mass0": 1.2053275017411072e+18,
     "energy0": [
      1.5435095008847036e+22
@@ -249,7 +249,7 @@
   },
   "pe_latlon.fp64.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=91736502ca",
+    "variant": "36x72L8 cfg=5c1afd8f2b",
     "mass0": 5.201843945109937e+18,
     "energy0": [
      1.2943004563039083e+24
@@ -283,7 +283,7 @@
   },
   "pe_latlon.fp32.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=6ab2fd877c",
+    "variant": "36x72L8 cfg=3898a5f177",
     "mass0": 5.201843920902616e+18,
     "energy0": [
      1.2943004417210206e+24
@@ -488,7 +488,7 @@
   },
   "ocean_latlon.fp32": {
    "deck": {
-    "variant": "36x72L8 cfg=f09b9f2f7b",
+    "variant": "36x72L8 cfg=f81a90a426",
     "mass0": 2.0094073360149714e+18,
     "energy0": [
      -3.4938868417318835e+23,

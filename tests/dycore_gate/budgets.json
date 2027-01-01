@@ -39,7 +39,7 @@
     "mass_rel_max": 1.0194739387027836e-14,
     "energy_rel_max": 2.400504764206547e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
-    "variant": "72x144 cfg=d931086142"
+    "variant": "72x144 cfg=6e739dc004"
    },
    "note": "limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -144,7 +144,7 @@
     "mass_rel_max": 2.3622392616278883e-15,
     "energy_rel_max": 1.9063829586445816e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-    "variant": "36x72L8 cfg=91736502ca",
+    "variant": "36x72L8 cfg=5c1afd8f2b",
     "energy_raw_rel_max": 1.362514777435263e-10
    },
    "note": "the work on the moving top (sigma_top > 0) is subtracted; energy_raw_rel_max bounds the energy without that; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
@@ -246,7 +246,7 @@
     "mass_rel_max": 1.5288089774272975e-15,
     "energy_rel_max": 4.4301831100295395e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-    "variant": "36x72L8 cfg=4f76bba64d",
+    "variant": "36x72L8 cfg=424cf66a59",
     "energy_component_rel_max": [
      2.172650706051793e-12,
      4.4301831100295395e-08,
