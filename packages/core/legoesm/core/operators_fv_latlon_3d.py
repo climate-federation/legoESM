@@ -17,6 +17,7 @@ import jax.numpy as jnp
 from legoesm.core.operators_fv import (ppm_edge_values,
                                        ppm_edge_values_axis0,
                                        ppm_limit)
+from legoesm.grids.halo import get_halo_backend
 from legoesm.grids.halo_latlon import (
     pad_halo_latlon_3d,
     pad_halo_vector_latlon_3d,
@@ -261,6 +262,74 @@ def cgrid_fv_flux_divergence_latlon_3d(
     net_lat = Phi_lat[1:, :, :] - Phi_lat[:-1, :, :]
 
     return -(net_lon + net_lat) / grid.area[:, :, None]
+
+
+def cgrid_fv_flux_divergence_latlon_multi_3d(
+    q_list: tuple[jax.Array, ...] | list[jax.Array],
+    u_face_3d: jax.Array,
+    v_face_3d: jax.Array,
+    grid: LatLonGrid,
+    limiter: bool = True,
+) -> tuple[jax.Array, ...]:
+    """Conservative PPM flux divergence for multiple 3D scalars sharing ``(u, v)``.
+
+    Precomputes face wind signs and metric-weighted fluxes once across all
+    scalars (eliminating ``jnp.repeat`` copies of ``u_face_3d`` / ``v_face_3d``).
+    On the local halo backend, processes each scalar separately to keep 3D
+    stencil intermediates inside CPU cache; on distributed halo backends (MPI /
+    SPMD), batches all scalars through a single ``pad_halo_latlon_3d`` exchange
+    while still broadcasting the shared face fluxes without ``jnp.repeat``.
+    """
+    q_list = tuple(q_list)
+    n_tr = len(q_list)
+    if n_tr == 0:
+        return ()
+    if q_list[0].shape[0] < 3:
+        raise ValueError(
+            f"lat-lon PPM needs n_lat >= 3 (halo=3); got {q_list[0].shape[0]}."
+        )
+    common_q_dtype = jnp.result_type(*q_list)
+    q_list = tuple(q.astype(common_q_dtype) for q in q_list)
+
+    u_pos = u_face_3d >= 0
+    v_pos = v_face_3d >= 0
+    u_hy = u_face_3d * (grid.dy * 0.5)[:, None, None]
+    v_hx = v_face_3d * (grid.radius * grid.dlon * grid.cos_lat_v[:, None, None])
+    area = grid.area[:, :, None]
+
+    if n_tr == 1 or get_halo_backend() == "local":
+        out = []
+        for q_3d in q_list:
+            q_pad = pad_halo_latlon_3d(q_3d, halo=3)
+            q_L_lon, q_R_lon = _ppm_reconstruct_lon_3d(q_pad, limiter)
+            Phi_lon = u_hy * jnp.where(u_pos, q_L_lon, q_R_lon)
+            q_L_lat, q_R_lat = _ppm_reconstruct_lat_3d(q_pad, limiter)
+            Phi_lat = v_hx * jnp.where(v_pos, q_L_lat, q_R_lat)
+            net_lon = Phi_lon[:, 1:, :] - Phi_lon[:, :-1, :]
+            net_lat = Phi_lat[1:, :, :] - Phi_lat[:-1, :, :]
+            out.append(-(net_lon + net_lat) / area)
+        return tuple(out)
+
+    # Distributed halo backend: ONE grouped halo exchange across all scalars
+    # (preserving exact 1-message MPI/SPMD count), 4D broadcast for shared u/v.
+    q_stack = jnp.stack(q_list, axis=-1)  # (n_lat, n_lon, nlev, n_tr)
+    n_lat, n_lon, nlev, _ = q_stack.shape
+    q_pad = pad_halo_latlon_3d(q_stack.reshape(n_lat, n_lon, nlev * n_tr), halo=3)
+
+    q_L_lon, q_R_lon = _ppm_reconstruct_lon_3d(q_pad, limiter)
+    q_L_lon = q_L_lon.reshape(n_lat, n_lon + 1, nlev, n_tr)
+    q_R_lon = q_R_lon.reshape(n_lat, n_lon + 1, nlev, n_tr)
+    Phi_lon = u_hy[..., None] * jnp.where(u_pos[..., None], q_L_lon, q_R_lon)
+
+    q_L_lat, q_R_lat = _ppm_reconstruct_lat_3d(q_pad, limiter)
+    q_L_lat = q_L_lat.reshape(n_lat + 1, n_lon, nlev, n_tr)
+    q_R_lat = q_R_lat.reshape(n_lat + 1, n_lon, nlev, n_tr)
+    Phi_lat = v_hx[..., None] * jnp.where(v_pos[..., None], q_L_lat, q_R_lat)
+
+    net_lon = Phi_lon[:, 1:, :, :] - Phi_lon[:, :-1, :, :]
+    net_lat = Phi_lat[1:, :, :, :] - Phi_lat[:-1, :, :, :]
+    flux_stack = -(net_lon + net_lat) / area[..., None]
+    return tuple(flux_stack[..., i] for i in range(n_tr))
 
 
 def cgrid_velocity_divergence_3d(

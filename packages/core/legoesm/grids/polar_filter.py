@@ -16,7 +16,9 @@ CFL_limit is the RK3 stability limit (sqrt(3) ~ 1.73).
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.grids.latlon import LatLonGrid
 
@@ -208,6 +210,69 @@ def _ctx_filter(
     return _filt(field, mask)
 
 
+def polar_filter_untouched_band(mask: jnp.ndarray) -> tuple[int, int] | None:
+    """Return ``(lo, hi)`` of a contiguous interior latitude band where
+    ``mask[lo:hi, :] == 1.0`` everywhere (identity transform), or ``None`` if
+    ``mask`` is traced, complex, or has no interior identity band.
+
+    Safe under ``jax.grad`` w.r.t. ``mask``: a differentiated ``mask`` is a
+    ``jax.core.Tracer`` so this returns ``None`` and the full-grid FFT path
+    runs unchanged.
+    """
+    if (
+        isinstance(mask, jax.core.Tracer)
+        or jnp.iscomplexobj(mask)
+        or not getattr(mask, "is_fully_addressable", True)
+    ):
+        return None
+    m_np = np.asarray(mask)
+    if m_np.ndim != 2 or m_np.shape[0] == 0:
+        return None
+    active = ~np.all(m_np == 1.0, axis=1)
+    n_lat = int(m_np.shape[0])
+    if not np.any(active):
+        return (0, n_lat)
+    lo = int(np.argmax(~active)) if bool(active[0]) else 0
+    hi = n_lat - int(np.argmax(~active[::-1])) if bool(active[-1]) else n_lat
+    if lo < hi and not np.any(active[lo:hi]):
+        return (lo, hi)
+    return None
+
+
+def _rfft_filter_pole_2d(
+    field: jnp.ndarray,
+    mask: jnp.ndarray,
+    n_lon: int,
+    band: tuple[int, int] | None,
+) -> jnp.ndarray:
+    """Apply 2-D longitude rFFT/irFFT polar filter, skipping untouched rows."""
+    out_dtype = jnp.result_type(field.dtype, mask.dtype)
+    if band is None:
+        return jnp.fft.irfft(jnp.fft.rfft(field, axis=-1) * mask, n=n_lon, axis=-1)
+    lo, hi = band
+    n_lat = field.shape[0]
+    if lo == 0 and hi == n_lat:
+        return field.astype(out_dtype)
+    mid = field[lo:hi].astype(out_dtype)
+    if lo > 0 and hi < n_lat:
+        pole = jnp.concatenate([field[:lo], field[hi:]], axis=0)
+        m_pole = jnp.concatenate([mask[:lo], mask[hi:]], axis=0)
+        filt = jnp.fft.irfft(jnp.fft.rfft(pole, axis=-1) * m_pole, n=n_lon, axis=-1)
+        return jnp.concatenate([filt[:lo], mid, filt[lo:]], axis=0)
+    if lo > 0:
+        filt = jnp.fft.irfft(jnp.fft.rfft(field[:lo], axis=-1) * mask[:lo], n=n_lon, axis=-1)
+        return jnp.concatenate([filt, mid], axis=0)
+    filt = jnp.fft.irfft(jnp.fft.rfft(field[hi:], axis=-1) * mask[hi:], n=n_lon, axis=-1)
+    return jnp.concatenate([mid, filt], axis=0)
+
+
+def _rfft_filter_contiguous_3d(x: jnp.ndarray, mask: jnp.ndarray, n_lon: int) -> jnp.ndarray:
+    """3-D longitude rFFT/irFFT with longitude moved to the contiguous last axis."""
+    xt = jnp.moveaxis(x, 1, -1)
+    ft = jnp.fft.irfft(jnp.fft.rfft(xt, axis=-1) * mask[:, None, :], n=n_lon, axis=-1)
+    return jnp.moveaxis(ft, -1, 1)
+
+
 def fourier_filter(
     field: jnp.ndarray,
     grid: LatLonGrid,
@@ -235,8 +300,8 @@ def fourier_filter(
             field, mask, gather_full, scatter_block,
             is_3d=False, self_adjoint_vjp=self_adj,
         )
-    field_hat = jnp.fft.rfft(field, axis=-1)
-    return jnp.fft.irfft(field_hat * mask, n=grid.n_lon, axis=-1)
+    band = polar_filter_untouched_band(mask)
+    return _rfft_filter_pole_2d(field, mask, grid.n_lon, band)
 
 
 def fourier_filter_3d(
@@ -266,5 +331,22 @@ def fourier_filter_3d(
             field_3d, mask, gather_full, scatter_block,
             is_3d=True, self_adjoint_vjp=self_adj,
         )
-    field_hat = jnp.fft.rfft(field_3d, axis=1)
-    return jnp.fft.irfft(field_hat * mask[:, :, None], n=grid.n_lon, axis=1)
+    band = polar_filter_untouched_band(mask)
+    out_dtype = jnp.result_type(field_3d.dtype, mask.dtype)
+    if band is None:
+        return _rfft_filter_contiguous_3d(field_3d, mask, grid.n_lon)
+    lo, hi = band
+    n_lat = field_3d.shape[0]
+    if lo == 0 and hi == n_lat:
+        return field_3d.astype(out_dtype)
+    mid = field_3d[lo:hi].astype(out_dtype)
+    if lo > 0 and hi < n_lat:
+        pole = jnp.concatenate([field_3d[:lo], field_3d[hi:]], axis=0)
+        m_pole = jnp.concatenate([mask[:lo], mask[hi:]], axis=0)
+        filt = _rfft_filter_contiguous_3d(pole, m_pole, grid.n_lon)
+        return jnp.concatenate([filt[:lo], mid, filt[lo:]], axis=0)
+    if lo > 0:
+        filt = _rfft_filter_contiguous_3d(field_3d[:lo], mask[:lo], grid.n_lon)
+        return jnp.concatenate([filt, mid], axis=0)
+    filt = _rfft_filter_contiguous_3d(field_3d[hi:], mask[hi:], grid.n_lon)
+    return jnp.concatenate([mid, filt], axis=0)
