@@ -107,6 +107,13 @@ All notable changes to legoESM. Format roughly follows
 
 ### Fixed
 
+- **Ocean, `pgf_scheme="smc03"`: land of zero depth no longer makes the pressure force NaN.**
+- **Ocean: side diffusion of heat and salt divides by the layer's own thickness.** It used at least 1e-10 m, so
+  a thinner layer gained or lost heat. Dry layers get no tendency. Lat-lon, MPAS and cube oceans; layers above
+  1e-10 m do not change.
+- **Coupled restart files written before the ocean kept its water's heat.** Ice whose vapour fluxes cancel keeps
+  its heat of fusion, and a newer file without `water_heat` is refused instead of read as zero.
+
 - **FESOM2 comparison card:** default to implicit vertical mixing for tracers and momentum at 2400 s; `VMIX=explicit` remains available. Older runs with the explicit default are not comparable (#3570).
 
 - **`run_omip.py` runs with several sea-ice thickness categories (#3521).** `--ice-categories 5
