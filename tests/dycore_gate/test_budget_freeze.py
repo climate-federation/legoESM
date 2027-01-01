@@ -26,7 +26,7 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_PENDING_TARGET: dict[str, tuple] = {
     "ocean_cubed_sphere": (1e-12, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=4c96cad159",
+        "C12L8 cfg=df611e9bdb",
         (3e-12, 5.6e-08, 1e-13)),
 }
 
