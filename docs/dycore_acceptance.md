@@ -1045,7 +1045,9 @@ diagnostics; see "Known debt"):
     -1.5e-11 and the temperature the face carries moves by 1.0e-3.
   - The NumPy reference (`fv3_native_d_sw.xppm`, tp_core.F90:513) makes the same
     jump, bit for bit.  Order 8 has no such test and no jump on the same states.
-  - It conserves: the flux leaves one cell and enters the next.  No change made.
+  - It conserves: the flux leaves one cell and enters the next.
+  - Kept (owner's decision, 2027-01-01): the core follows FV3 duo, so order 6 and its
+    test stay as they are.
 - Total water in fp32 on a GPU (RTX 5090 laptop, 2026-12-28; moist deck of each
   atmosphere core, no microphysics, no fixer).  The gate steps moist decks in fp64
   only; these runs found a leak the CPU does not have.  A GPU's fp32 division is
