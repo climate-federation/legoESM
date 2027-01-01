@@ -170,6 +170,27 @@ class TestZStarUnaffected:
             np.asarray(tend_a.dv_dt.data), np.asarray(tend_s.dv_dt.data),
         )
 
+    def test_land_of_zero_depth_stays_finite(self, grid, z_coord):
+        """On main the slopes of a column without depth were 0/0."""
+        H = np.full((grid.n_lat, grid.n_lon), float(z_coord.H_max))
+        H[:, 10:14] = 0.0
+        state = rest_state_latlon_cgrid_ocean(
+            grid, z_coord, T_water_init_C=20.0, T_deep=2.0, S_uniform=35.0,
+            H_bathy_override=jnp.asarray(H))
+        state = state._replace(land_mask=state.land_mask.replace(data=jnp.asarray((H > 0) * 1.0)))
+        cfg = LatLonCGridOceanConfig.from_flat(pgf_scheme="smc03")
+
+        def speed(T):
+            t = latlon_cgrid_ocean_baroclinic_tendencies(
+                state._replace(T=state.T.replace(data=T)), grid, z_coord, cfg)
+            return jnp.sum(t.du_dt.data ** 2) + jnp.sum(t.dv_dt.data ** 2), t
+
+        (_, t), grad = jax.value_and_grad(speed, has_aux=True)(
+            state.T.data + 0.1 * jnp.sin(grid.lon2d)[..., None])
+        assert np.isfinite(np.asarray(t.du_dt.data)).all()
+        assert np.isfinite(np.asarray(t.dv_dt.data)).all()
+        assert np.isfinite(np.asarray(grad)).all()
+
 
 # ---------------------------------------------------------------------------
 # 3. SMC03 produces different PGF on partial cells
