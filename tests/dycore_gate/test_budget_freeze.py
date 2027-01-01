@@ -47,7 +47,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "ico4 cfg=f4b20bf254"),
     "pe_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-        "T21L8 cfg=2a2a0afcb0"),
+        "T21L8 cfg=f1bbaa9789"),
     "pe_cubed_sphere": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
         "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=ff399b8cfc"),

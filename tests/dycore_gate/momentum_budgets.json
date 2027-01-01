@@ -133,7 +133,7 @@
   },
   "pe_spectral.fp64.flow": {
    "deck": {
-    "variant": "T21L8 cfg=2a2a0afcb0",
+    "variant": "T21L8 cfg=f1bbaa9789",
     "mass0": 5.201843945109886e+18,
     "energy0": [
      1.2943364682264581e+24
@@ -167,7 +167,7 @@
   },
   "pe_spectral.fp32.flow": {
    "deck": {
-    "variant": "T21L8 cfg=3f8085ec60",
+    "variant": "T21L8 cfg=c9ce763744",
     "mass0": 5.201849375653785e+18,
     "energy0": [
      1.2943378557798505e+24
@@ -953,7 +953,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=286e923794",
+    "variant": "T30L8 cfg=84d1c77621",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -987,7 +987,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=19a0a86fe4",
+    "variant": "T30L8 cfg=7fbe4d30c3",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -1022,7 +1022,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=ffa8a42d65",
+    "variant": "T30L8 cfg=e856ae371f",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24

@@ -2046,7 +2046,7 @@ def _sums_batch(states, grid, sigma_coord, c_p=constants.c_pd):
     return tuple(results)
 
 
-def _with_integrals_batch(states, targets, grid, sigma_coord, c_p=constants.c_pd):
+def with_integrals_batch(states, targets, grid, sigma_coord, c_p=constants.c_pd):
     """Batched :func:`with_integrals` over ``K`` states in ONE batched synthesis."""
     states = tuple(states)
     targets = tuple(targets)
@@ -3830,11 +3830,11 @@ class SpectralPrimitiveEquationModel:
                 ra_states = tuple(
                     _mask_state(st, self._dealias_state) for st in ra_states
                 )
-                state_n_filtered, state_np1_filtered = _with_integrals_batch(
+                state_n_filtered, state_np1_filtered = with_integrals_batch(
                     ra_states, ra_tots, self.grid, self.sigma_coord,
                 )
             else:
-                state_n_filtered, state_np1_filtered = _with_integrals_batch(
+                state_n_filtered, state_np1_filtered = with_integrals_batch(
                     ra_states, ra_tots, self.grid, self.sigma_coord,
                 )
                 state_n_filtered = self._apply_state_truncation(state_n_filtered)
