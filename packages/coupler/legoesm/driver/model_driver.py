@@ -2068,7 +2068,7 @@ def surface_handback_from_payload(payload):
     ``evap_frozen`` the ice's part is recovered from the latent heat."""
     from legoesm.coupler.coupler import SurfaceHandback
     old = "cpl_win_hb_evap_frozen" not in payload
-    if "cpl_win_hb_shflx" in payload:
+    if old and "cpl_win_hb_shflx" in payload:
         zero = np.zeros_like(payload["cpl_win_hb_shflx"])
         payload = {"cpl_win_hb_water_heat": zero,
                    "cpl_win_hb_evap_frozen": zero, **payload}
