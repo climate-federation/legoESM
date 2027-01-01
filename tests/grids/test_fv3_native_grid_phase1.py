@@ -27,7 +27,6 @@ Phase 1 does NOT claim full FV3 fidelity: metrics (phase 2), duogrid halos
 from __future__ import annotations
 
 import pathlib
-import warnings
 
 import numpy as np
 import pytest
@@ -278,46 +277,3 @@ class TestLegacyDistinct:
         g_eq = create_cubed_sphere(8, dtype=np.float64)
         g_ed = create_cubed_sphere(8, dtype=np.float64, gnomonic="ed")
         assert not np.allclose(np.asarray(g_eq.lat), np.asarray(g_ed.lat), atol=1e-6)
-
-
-# ---------------------------------------------------------------------------
-# 6. FV3-named models: compatibility migration warning on legacy grids
-# ---------------------------------------------------------------------------
-class TestFV3NamedModelMigration:
-    def test_fv3_edge_sw_model_warns_on_equiangular(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            FV3EdgeShallowWaterModel,
-        )
-
-        g_eq = create_cubed_sphere(4, dtype=np.float64)
-        with pytest.warns(FutureWarning, match="equiangular"):
-            FV3EdgeShallowWaterModel(g_eq)
-
-    def test_fv3_edge_sw_model_silent_on_ed(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            FV3EdgeShallowWaterModel,
-        )
-
-        g_ed = create_cubed_sphere(4, dtype=np.float64, gnomonic="ed")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FutureWarning)
-            FV3EdgeShallowWaterModel(g_ed)
-
-    def test_fv3_fb_sw_model_warns_on_equiangular(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            FV3FBShallowWaterModel,
-        )
-
-        g_eq = create_cubed_sphere(4, dtype=np.float64)
-        with pytest.warns(FutureWarning, match="equiangular"):
-            FV3FBShallowWaterModel(g_eq)
-
-    def test_fv3_fb_sw_model_silent_on_ed(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            FV3FBShallowWaterModel,
-        )
-
-        g_ed = create_cubed_sphere(4, dtype=np.float64, gnomonic="ed")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FutureWarning)
-            FV3FBShallowWaterModel(g_ed)

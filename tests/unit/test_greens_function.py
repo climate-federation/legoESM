@@ -303,60 +303,6 @@ class TestHyperdiffusionSpectralDecay:
 # 2g) Gravity wave on cubed-sphere C-D grid
 # ======================================================================
 
-class TestGravityWaveCDGrid:
-    """Gaussian bump on cubed-sphere C-D grid shallow water.
-    Verify perturbation disperses and the model stays stable."""
-
-    def test_gravity_wave_cdgrid(self, cs_grid):
-        """A height perturbation should disperse on the C-D grid SW model."""
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterModel,
-            CDGridShallowWaterConfig,
-            CDGridShallowWaterState,
-        )
-
-        grid = cs_grid
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        n = grid.n
-        H0 = 1e4
-        g = constants.g
-
-        # Gaussian bump at (0, pi)
-        lat0, lon0 = 0.0, jnp.pi
-        sigma_rad = 15.0 * jnp.pi / 180.0
-        dist_sq = (grid.lat - lat0)**2 + (grid.lon - lon0)**2
-        bump = 100.0 * jnp.exp(-dist_sq / (2.0 * sigma_rad**2))
-        h_init = H0 + bump
-
-        state = CDGridShallowWaterState(
-            h=h_init,
-            u_d=jnp.zeros((6, n + 1, n + 1)),
-            v_d=jnp.zeros((6, n + 1, n + 1)),
-            h_s=jnp.zeros_like(h_init),
-        )
-
-        config = CDGridShallowWaterConfig(
-            hyperdiff_coeff=0.0,
-            use_conservation_fixer=True,
-            fix_mass=True,
-        )
-        model = CDGridShallowWaterModel(grid, config)
-
-        h_init_pert = float(jnp.max(jnp.abs(bump)))
-
-        dt = 60.0
-        for _ in range(50):
-            state = model.step(state, dt)
-
-        h_pert = state.h - H0
-        max_pert_final = float(jnp.max(jnp.abs(h_pert)))
-        assert max_pert_final < h_init_pert, (
-            f"Perturbation did not disperse: {max_pert_final:.1f} >= {h_init_pert:.1f}"
-        )
-        assert jnp.all(jnp.isfinite(state.h)), "Non-finite h"
-
-
 # ======================================================================
 # 2h) Gravity wave on spectral shallow water
 # ======================================================================

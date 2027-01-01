@@ -122,24 +122,8 @@ Dependence proofs (the four non-trivial vectorised loops)
 Why ``a2b_ord4`` is mirrored PRIVATELY here
 ---------------------------------------------------------------------
 ``one_grad_p`` (:2399/:2409/:2456) and ``nh_p_grad`` (:2182/:2183/:2185/
-:2191) call ``a2b_ord4``.  A JAX cell->corner interpolator already exists
-as ``operators_cdgrid.interp_center_to_corner_a2b_ord4`` -- it is NOT
-reused, deliberately:
-
-* it is a cdgrid-signature REIMPLEMENTATION (``(face, i, j)`` layout,
-  its own halo/edge conventions), not a loop-faithful mirror of the
-  NumPy lane's ``fv3_native_d_sw.a2b_ord4``;
-* under R1 (literal translation) the NumPy lane is THE specification for
-  this lane, and "obviously equivalent" substitutions are exactly the
-  class of change the Koldunov literal-translation rule forbids -- a
-  divergence introduced by swapping in a differently-derived operator is
-  no longer a port bug by definition, and the debugging search space
-  stops collapsing;
-* the two disagree structurally on the duo arm: the NumPy lane's
-  ``a2b_ord4`` widens its three ``bounded_domain`` gates to
-  ``bounded .or. dg%is_initialized`` (a2b_edge.F90 gates 98/185/241), so
-  duo takes the interior 4th-order arm EVERYWHERE and reads none of
-  ``dxa``/``dya``/``grid``/``agrid``/``edge_*``.
+:2191) call ``a2b_ord4``.
+Under R1 (literal translation) the NumPy lane is THE specification.
 
 ``a2b_ord4`` below therefore mirrors ``fv3_native_d_sw.a2b_ord4``
 statement for statement -- ALL arms: duo/bounded, the plain

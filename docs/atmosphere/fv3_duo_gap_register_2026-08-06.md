@@ -152,7 +152,7 @@ Held-Suarez measurement (13.0 → 38.6 m/s). Two independent readings agree.
 
 Its blast radius is exactly one read site inside `run_held_suarez`, so
 `--test held_suarez --grid cubed_sphere` covers everything it can change; the
-"needs the full matrix" caveat in `cube_structural_gaps_vs_fv3.md` was
+"needs the full matrix" caveat of the August survey was
 overstated. Note it is between-macro-steps only — the physics adapter still
 round-trips per RK stage (`primitive_eq_cdgrid.py:1613`/`:1045`), so the
 measured gain is a lower bound.

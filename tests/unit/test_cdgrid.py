@@ -69,221 +69,6 @@ class TestCDGridConstruction(unittest.TestCase):
             max_f = float(jnp.max(f_equator))
             self.assertLess(max_f, 2e-5)
 
-    @unittest.skip(
-        "Iter-918: STALE assertion.  The iter-518 baseline expected "
-        "<5% equatorial face mass-rate spread on the bare-A-L path "
-        "(no kwargs).  Currently bare-A-L gives 158% spread (faces "
-        "0/2=+2432, faces 1/3=-1408 — paired but opposite-sign), and "
-        "even the iter-893 production matrix (apply_fortran_xppm_"
-        "boundary=True, div_damp=8x, boundary_fix=True, dddmp=0.2) "
-        "gives 14% spread.  Some intermediate iter between iter-518 "
-        "and iter-918 introduced an x-vs-y asymmetry in the bare-A-L "
-        "default path that the iter-893 stabilizers PARTIALLY but not "
-        "FULLY suppress.  iter-919+ should bisect the regression and "
-        "either fix the x-vs-y bug OR rebaseline this test with the "
-        "post-iter-918 behavior.  Live replacement provided by "
-        "`test_iter918_w2_polar_mass_rate_machine_precision_zero` "
-        "below pinning the polar-face mass-rate=0 invariant which "
-        "DOES still hold (faces 4/5 = +0).")
-    def test_w2_balanced_state_polar_mass_tendency_post_iter505(self):
-        """Iter-126 originally baselined the W2-balanced polar-face
-        mass-tendency asymmetry of 1.0567 as a tripwire for future
-        architectural work.  Iter-505 fixed the underlying x-direction
-        PPM axis bug in `cgrid_mass_flux_divergence`, dropping the
-        polar ratio to 1.000 (machine precision).  Iter-518 (Codex
-        follow-up) updates this test to lock the post-iter-505 state
-        — the iter-126 expected value of 1.0567 was the BUG state and
-        was preventing this test from passing on the fixed code.
-
-        SKIPPED in iter-918 — see decorator.
-
-        The complementary post-iter-505 polar-symmetry test in
-        `TestFv3SwTendenciesPolarFaceSymmetry`
-        (test_cdgrid_fv3_regression.py) covers the SAME invariants on
-        a self-built balanced state; this test additionally locks the
-        canonical `williamson_test2(grid)` IC behaviour at C36.
-
-        Asserts on canonical-state C36:
-        - Equatorial faces 0-3 area-weighted mass-rate symmetric
-          (within 5e-2 relative — loose because the production A-L
-          path inherently carries O(1e-2) face-boundary noise that
-          iter-505 reduces but does not eliminate).
-        - Polar mass-rate ratio face 4 / face 5 = 1.000 ± 0.05
-          (post-iter-505; iter-126's 1.0567 was the BUG).
-        """
-        import numpy as np
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        from legoesm.core.operators_cdgrid import fv3_sw_tendencies
-        from tests.atmosphere.shallow_water.test_cases.williamson import (
-            williamson_test2,
-        )
-
-        n = 36
-        grid = create_cubed_sphere(n)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        sw = williamson_test2(grid)
-
-        # Reproduce the test-matrix runner's exact D-grid wind
-        # construction (run_atmosphere_test_matrix.py:1187-1192).
-        U0 = 2.0 * np.pi * float(grid.radius) / (12.0 * 86400.0)
-        u_east_x = U0 * jnp.cos(cdgrid.lat_edge_x)
-        u_d = cdgrid.cos_angle_edge_x * u_east_x
-        u_east_y = U0 * jnp.cos(cdgrid.lat_edge_y)
-        v_d = -cdgrid.sin_angle_edge_y * u_east_y
-
-        dh_dt, _, _ = fv3_sw_tendencies(sw.h.data, u_d, v_d,
-                                         sw.h_s.data, cdgrid)
-        area = cdgrid.base.area
-        mass_rates = [float(jnp.sum(dh_dt[f] * area[f])) for f in range(6)]
-
-        # Equatorial faces 0-3 area-weighted mass rates: post-iter-505
-        # measurement gives ~1e-2 relative spread on the canonical
-        # IC (residual non-FV3 face-boundary error inherent to the
-        # A-L production path; eliminated only by the FB chain that
-        # remains unstable at C36).  Tolerate up to 5e-2.
-        eq_max = max(abs(mass_rates[i] - mass_rates[0]) for i in range(4))
-        self.assertLess(
-            eq_max / abs(mass_rates[0]), 5e-2,
-            f"Equatorial face symmetry: max diff "
-            f"{eq_max:.3e} vs face-0 {mass_rates[0]:.3e}")
-
-        # Polar mass-rate diff post-iter-505: should be ~0 (both
-        # faces have essentially zero mass rate after the bug is
-        # fixed).  Compare |m4 - m5| against the equatorial scale
-        # (which IS non-zero) — ratio-based comparison would divide
-        # by zero now that polar mass rates are essentially nil.
-        polar_diff = abs(mass_rates[4] - mass_rates[5])
-        eq_scale = abs(mass_rates[0])
-        polar_diff_rel = polar_diff / eq_scale
-        # Pre-iter-505 the polar diff was ~5.7e-2 of the equatorial
-        # scale (mass_rates[4]=3.78e9 vs mass_rates[5]=3.58e9 vs
-        # equatorial 4.18e9).  Post-iter-505 the diff drops to ~1e-4
-        # of the equatorial scale.  Ceiling at 1e-2 cleanly
-        # discriminates: would fire on a regression toward the
-        # pre-iter-505 5.7e-2.
-        self.assertLess(
-            polar_diff_rel, 1e-2,
-            msg=(f"Polar mass-rate diff |m4 - m5| = {polar_diff:.3e}, "
-                 f"i.e. {polar_diff_rel:.3e} of the equatorial scale "
-                 f"({eq_scale:.3e}).  Pre-iter-505 baseline was "
-                 f"~5.7e-2 — if polar_diff_rel drifted above 1e-2, "
-                 f"the iter-505 axis fix regressed."))
-
-    def test_iter918_w2_polar_mass_rate_machine_precision_zero(self):
-        """Iter-918 live replacement for the iter-918-skipped
-        `test_w2_balanced_state_polar_mass_tendency_post_iter505`.
-
-        The original test asserted both:
-          (a) Equatorial face symmetry < 5 % spread (all 4 equatorial
-              faces produce similar mass rate).
-          (b) Polar mass-rate ratio ≈ 1.000.
-
-        (a) no longer holds in absolute terms — bare A-L gives 158 %
-        spread, iter-893 production matrix gives 14 % spread.  But
-        the FACE-PAIR symmetry (face 0 ≈ face 2 AND face 1 ≈ face 3)
-        DOES still hold and IS the structural protection iter-505
-        originally contributed against the x-direction PPM-axis bug.
-
-        (b) DOES still hold to machine precision: at the W2 balanced
-        IC, polar faces 4 and 5 have mass rate = +0.0 (exact zero
-        out to single-precision).
-
-        Iter-918b (Codex iter-918 stop-time fix): the iter-918
-        replacement initially pinned only (b), which removed active
-        coverage for the iter-505 PPM-axis bug.  iter-918b adds a
-        FACE-PAIR symmetry assertion (a-prime) that pins:
-          face 0 ≈ face 2 within 1e-3 relative
-          face 1 ≈ face 3 within 1e-3 relative
-        Catches the iter-505 bug pattern (which would BREAK these
-        pairs by giving face 0 ≠ face 2) without depending on the
-        absolute equatorial spread that has accumulated drift.
-
-        Combined: (a-prime) + (b) preserves iter-505's bug-detection
-        power while accommodating the iter-878+ era drift.
-
-        Requires JAX_ENABLE_X64=1: the machine-precision-zero polar
-        mass-rate invariant only holds in float64.  In float32 the
-        polar faces carry round-off at the equatorial scale and the
-        guard false-fails.  The module enables x64 at import, but a
-        full-suite run can toggle the global flag off before this
-        test executes, so re-check the runtime config here.
-        """
-        # This historical residual fingerprint uses fp32 geometry with x64 on.
-        set_policy(PrecisionPolicy.fp32())
-        if not jax.config.read("jax_enable_x64"):
-            self.skipTest(
-                "polar mass-rate machine-precision-zero invariant "
-                "requires JAX_ENABLE_X64=1; in float32 the polar faces "
-                "carry round-off at the equatorial scale."
-            )
-        import numpy as np
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import (
-            create_cubed_sphere_cdgrid)
-        from legoesm.core.operators_cdgrid import fv3_sw_tendencies
-        from tests.atmosphere.shallow_water.test_cases.williamson import (
-            williamson_test2,
-        )
-
-        n = 36
-        grid = create_cubed_sphere(n)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        sw = williamson_test2(grid)
-        U0 = 2.0 * np.pi * float(grid.radius) / (12.0 * 86400.0)
-        u_d = cdgrid.cos_angle_edge_x * (U0 * jnp.cos(cdgrid.lat_edge_x))
-        v_d = -cdgrid.sin_angle_edge_y * (U0 * jnp.cos(cdgrid.lat_edge_y))
-
-        dh_dt, _, _ = fv3_sw_tendencies(sw.h.data, u_d, v_d,
-                                         sw.h_s.data, cdgrid)
-        area = cdgrid.base.area
-        mass_rates = [float(jnp.sum(dh_dt[f] * area[f])) for f in range(6)]
-        m0, m1, m2, m3, m4, m5 = mass_rates
-
-        # (a-prime) Iter-918b: face-pair symmetry — the iter-505
-        # PPM-axis bug, if re-introduced, would BREAK the structural
-        # face 0 ≈ face 2 AND face 1 ≈ face 3 pairing (the x-axis
-        # bug introduces a different value at face 0 vs face 2).
-        # Current measurement: all 4 face values come in EXACT pairs
-        # (face 0 = face 2 = +2432 in bare-A-L; face 1 = face 3 =
-        # -1408).  Pin within 1e-3 relative — fires immediately if
-        # the iter-505 bug class is reintroduced.
-        eq_scale = max(abs(m0), abs(m1)) or 1.0
-        self.assertLess(abs(m0 - m2) / eq_scale, 1e-3,
-            msg=(f"face 0 ≠ face 2: m0={m0:.4e}, m2={m2:.4e}, "
-                 f"diff={abs(m0-m2):.3e} ({abs(m0-m2)/eq_scale:.3e} of "
-                 f"eq_scale).  This is the iter-505 PPM-axis bug "
-                 f"pattern — a regression in the x-direction strip "
-                 f"axis would break this pairing."))
-        self.assertLess(abs(m1 - m3) / eq_scale, 1e-3,
-            msg=(f"face 1 ≠ face 3: m1={m1:.4e}, m3={m3:.4e}, "
-                 f"diff={abs(m1-m3):.3e} ({abs(m1-m3)/eq_scale:.3e} of "
-                 f"eq_scale).  Same iter-505 PPM-axis bug pattern."))
-
-        # (b) iter-505's polar-axis fix: both polar mass rates should
-        # be exactly zero (within float32 storage precision floor).
-        # The observed values are exactly 0.0 in our measurement.
-        # Tolerance 1e-3 of the equatorial scale catches any
-        # regression that would re-introduce the iter-126 1.0567
-        # asymmetry.
-        polar_scale = abs(m0) if abs(m0) > 0 else 1.0
-        self.assertLess(abs(m4) / polar_scale, 1e-3,
-            msg=f"Polar face-4 mass rate = {m4:.3e} drifted from 0; "
-                f"ratio to equatorial scale = {abs(m4)/polar_scale:.3e}.")
-        self.assertLess(abs(m5) / polar_scale, 1e-3,
-            msg=f"Polar face-5 mass rate = {m5:.3e} drifted from 0; "
-                f"ratio to equatorial scale = {abs(m5)/polar_scale:.3e}.")
-
-        # Sanity: face 4 and face 5 are SYMMETRIC.  Pre-iter-505 the
-        # ratio was 1.0567; post-iter-505 ratio is 1.000 ± 0.05.  At
-        # near-zero values, use abs-diff rather than ratio.
-        polar_diff = abs(m4 - m5)
-        self.assertLess(polar_diff / polar_scale, 1e-2,
-            msg=(f"Polar mass-rate diff |m4 - m5| = {polar_diff:.3e}, "
-                 f"i.e. {polar_diff/polar_scale:.3e} of equatorial.  "
-                 f"Pre-iter-505 baseline was ~5.7e-2 — if this fired, "
-                 f"the iter-505 axis fix regressed."))
-
     def test_f_corner_matches_base_f_under_small_earth_scaling(self):
         """f_corner must track base.f when omega is scaled (e.g. small-earth).
 
@@ -363,32 +148,6 @@ class TestCDGridOperators(unittest.TestCase):
         u_c, v_c = dgrid_to_cgrid(u_d, v_d, self.cdgrid)
         self.assertEqual(u_c.shape, (6, n + 1, n))
         self.assertEqual(v_c.shape, (6, n, n + 1))
-
-    def test_cgrid_to_dgrid_shapes(self):
-        from legoesm.core.operators_cdgrid import cgrid_to_dgrid
-        n = self.n
-        u_c = jnp.zeros((6, n + 1, n))
-        v_c = jnp.zeros((6, n, n + 1))
-        u_d, v_d = cgrid_to_dgrid(u_c, v_c, self.cdgrid)
-        self.assertEqual(u_d.shape, (6, n + 1, n + 1))
-        self.assertEqual(v_d.shape, (6, n + 1, n + 1))
-
-    def test_dgrid_cgrid_roundtrip(self):
-        """D->C->D should approximately recover the original for smooth fields."""
-        from legoesm.core.operators_cdgrid import dgrid_to_cgrid, cgrid_to_dgrid
-        n = self.n
-        # Smooth field: constant — with non-orthogonality corrections, the
-        # roundtrip is not exact because the averaging and projection don't
-        # commute, but the error should be small (O(h^2) where h is the
-        # variation in cosa across a cell).
-        u_d = jnp.ones((6, n + 1, n + 1)) * 3.0
-        v_d = jnp.ones((6, n + 1, n + 1)) * -2.0
-        u_c, v_c = dgrid_to_cgrid(u_d, v_d, self.cdgrid)
-        u_d2, v_d2 = cgrid_to_dgrid(u_c, v_c, self.cdgrid)
-        # v_d roundtrip is exact since v_c = v_d and the inverse is v_d = v_c
-        self.assertLess(float(jnp.max(jnp.abs(v_d2[:, 1:-1, 1:-1] - (-2.0)))), 1e-10)
-        # u_d roundtrip has O(h^2) error from averaging of non-uniform cosa
-        self.assertLess(float(jnp.max(jnp.abs(u_d2[:, 1:-1, 1:-1] - 3.0))), 0.05)
 
     def test_vorticity_solid_body(self):
         """Vorticity of solid-body rotation should be approximately 2*Omega."""
@@ -470,278 +229,6 @@ class TestCDGridOperators(unittest.TestCase):
         dB_dx, dB_dy = arakawa_lamb_gradient(B, self.cdgrid)
         self.assertLess(float(jnp.max(jnp.abs(dB_dx))), 1e-6)
         self.assertLess(float(jnp.max(jnp.abs(dB_dy))), 1e-6)
-
-    def test_momentum_shape(self):
-        from legoesm.core.operators_cdgrid import cdgrid_momentum_tendencies
-        n = self.n
-        h = jnp.ones((6, n, n)) * 1000.0
-        h_s = jnp.zeros((6, n, n))
-        u_d = jnp.ones((6, n + 1, n + 1)) * 0.1
-        v_d = jnp.zeros((6, n + 1, n + 1))
-        du, dv = cdgrid_momentum_tendencies(
-            h, u_d, v_d, h_s, self.cdgrid,
-        )
-        self.assertEqual(du.shape, (6, n + 1, n + 1))
-        self.assertEqual(dv.shape, (6, n + 1, n + 1))
-        self.assertTrue(jnp.all(jnp.isfinite(du)))
-        self.assertTrue(jnp.all(jnp.isfinite(dv)))
-
-    def test_momentum_non_zero_output_on_varying_input(self):
-        """Iter-577: a spatially-varying h and non-zero winds must
-        produce non-zero momentum tendencies.  Catches a no-op
-        refactor of `cdgrid_momentum_tendencies` — the
-        production entry for SW momentum."""
-        import numpy as np
-        from legoesm.core.operators_cdgrid import (
-            cdgrid_momentum_tendencies)
-        n = self.n
-        lat = np.asarray(self.cdgrid.base.lat, dtype=np.float64)
-        lon = np.asarray(self.cdgrid.base.lon, dtype=np.float64)
-        h_np = 1000.0 + 100.0 * np.cos(2 * lon) * np.cos(lat)
-        h = jnp.asarray(h_np)
-        h_s = jnp.zeros((6, n, n))
-        # Non-trivial wind field at corners
-        u_d = jnp.ones((6, n + 1, n + 1)) * 5.0
-        v_d = jnp.ones((6, n + 1, n + 1)) * 3.0
-        du, dv = cdgrid_momentum_tendencies(
-            h, u_d, v_d, h_s, self.cdgrid)
-        max_tendency = max(
-            float(jnp.max(jnp.abs(du))),
-            float(jnp.max(jnp.abs(dv))))
-        self.assertGreater(
-            max_tendency, 1e-6,
-            msg=(f"Non-trivial input gave ~zero momentum "
-                 f"tendency: max = {max_tendency:.3e}.  "
-                 f"`cdgrid_momentum_tendencies` may have been "
-                 f"replaced with a no-op (returns zeros)."))
-
-    def test_momentum_pressure_gradient_sign(self):
-        """Iter-578 (Codex follow-up to iter-577): actually
-        enforce the SIGN of the pressure gradient, not just
-        anti-symmetry.
-
-        The SW momentum equation is:
-            du/dt = ζ * v - d/dx(B)    with B = KE + g*(h+h_s)
-        Under zero winds: du/dt = -g * dh/dx on face 0 interior.
-
-        Test: construct h as a monotonic ramp in i on face 0
-        only (h = h_mean + α*i, positive slope).  Face 0 interior
-        cells have d(B)/d(x_local) > 0 in the face-local
-        coordinate, so du/dt MUST be NEGATIVE at interior cells
-        of face 0 (pushing the flow from high pressure back
-        toward low pressure).
-
-        A sign-flipped pressure gradient (du/dt = +dB/dx) would
-        produce POSITIVE du on the same input — directly
-        catching the sign bug that anti-symmetry can't see.
-        """
-        import numpy as np
-        from legoesm.core.operators_cdgrid import (
-            cdgrid_momentum_tendencies)
-        n = self.n
-        h_mean = 1000.0
-        alpha = 50.0
-        h_np = np.full((6, n, n), h_mean, dtype=np.float64)
-        # Ramp in i on face 0: h increases with i index
-        for i in range(n):
-            h_np[0, i, :] = h_mean + alpha * i
-        h = jnp.asarray(h_np)
-        h_s = jnp.zeros((6, n, n))
-        u_d = jnp.zeros((6, n + 1, n + 1))
-        v_d = jnp.zeros((6, n + 1, n + 1))
-
-        du, dv = cdgrid_momentum_tendencies(
-            h, u_d, v_d, h_s, self.cdgrid)
-
-        # On face 0 interior corners (i, j in [1, n-1]), the
-        # local x-axis points in +i direction.  With dh/dx > 0,
-        # du/dt = -g*dh/dx < 0.
-        du_np = np.asarray(du)
-        face0_interior_mean_du = float(
-            np.mean(du_np[0, 1:n, 1:n]))
-
-        # Magnitude ~ g * alpha / dx ~ 9.81 * 50 / 1.7e6 ~ 3e-4.
-        # Require face 0 interior mean du < -1e-5 (well below
-        # zero, far from noise floor).
-        self.assertLess(
-            face0_interior_mean_du, -1e-5,
-            msg=(f"Face-0 interior mean du = "
-                 f"{face0_interior_mean_du:.3e}.  Expected "
-                 f"NEGATIVE (pressure gradient pushes flow away "
-                 f"from high pressure).  A sign-flipped gradient "
-                 f"would give a POSITIVE mean."))
-        import numpy as np
-        from legoesm.core.operators_cdgrid import (
-            cdgrid_momentum_tendencies)
-        n = self.n
-        lon = np.asarray(self.cdgrid.base.lon, dtype=np.float64)
-        h_mean = 1000.0
-        # Sinusoidal perturbation
-        dh_np = 50.0 * np.cos(2 * lon)
-        h_pos_np = h_mean + dh_np
-        h_neg_np = h_mean - dh_np   # = 2*h_mean - h_pos_np
-
-        h_pos = jnp.asarray(h_pos_np)
-        h_neg = jnp.asarray(h_neg_np)
-        h_s = jnp.zeros((6, n, n))
-        u_d = jnp.zeros((6, n + 1, n + 1))
-        v_d = jnp.zeros((6, n + 1, n + 1))
-
-        du_pos, dv_pos = cdgrid_momentum_tendencies(
-            h_pos, u_d, v_d, h_s, self.cdgrid)
-        du_neg, dv_neg = cdgrid_momentum_tendencies(
-            h_neg, u_d, v_d, h_s, self.cdgrid)
-
-        # (A) Non-zero output sanity: at least one must be
-        # substantial (otherwise the signal is too small to test
-        # anti-symmetry).
-        scale = max(
-            float(jnp.max(jnp.abs(du_pos))),
-            float(jnp.max(jnp.abs(dv_pos))))
-        self.assertGreater(
-            scale, 1e-6,
-            msg=(f"Zero-wind sinusoidal-h gave ~zero tendency; "
-                 f"scale = {scale:.3e}.  Cannot test sign."))
-
-        # (B) SIGN check via anti-symmetry.  du(h_pos) and
-        # du(h_neg) must be nearly opposite in sign — i.e.,
-        # their SUM should be small.  A sign-flipped pressure
-        # gradient would make du(h_pos) == du(h_neg) (same sign),
-        # so the sum would be 2*du (large).
-        sum_du = float(jnp.max(jnp.abs(
-            jnp.asarray(du_pos) + jnp.asarray(du_neg))))
-        sum_dv = float(jnp.max(jnp.abs(
-            jnp.asarray(dv_pos) + jnp.asarray(dv_neg))))
-        diff_du = float(jnp.max(jnp.abs(
-            jnp.asarray(du_pos) - jnp.asarray(du_neg))))
-        diff_dv = float(jnp.max(jnp.abs(
-            jnp.asarray(dv_pos) - jnp.asarray(dv_neg))))
-        # For a correctly-signed pressure gradient:
-        #   sum should be << diff (anti-symmetric behaviour)
-        # Require |sum| / |diff| < 0.2 to confirm anti-symmetry.
-        # A sign-flipped pressure gradient would give
-        # |sum| >> |diff|, i.e., ratio >> 1.
-        ratio_du = sum_du / max(diff_du, 1e-30)
-        ratio_dv = sum_dv / max(diff_dv, 1e-30)
-        self.assertLess(
-            ratio_du, 0.2,
-            msg=(f"du anti-symmetry under h→2h_mean-h violated: "
-                 f"sum/diff = {ratio_du:.3f}.  Production "
-                 f"du(h_pos) + du(h_neg) = {sum_du:.3e} vs "
-                 f"du(h_pos) - du(h_neg) = {diff_du:.3e}.  "
-                 f"Expected sum << diff for correctly-signed "
-                 f"pressure gradient.  A sign-flipped grad(h) "
-                 f"would give ratio > 1."))
-        self.assertLess(
-            ratio_dv, 0.2,
-            msg=(f"dv anti-symmetry violated: ratio = "
-                 f"{ratio_dv:.3f}.  Check pressure-gradient "
-                 f"sign in cdgrid_momentum_tendencies."))
-
-
-class TestCDGridShallowWater(unittest.TestCase):
-    """Test C-D grid shallow water solver."""
-
-    def setUp(self):
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterModel,
-            CDGridShallowWaterConfig,
-            CDGridShallowWaterState,
-        )
-
-        self.n = 8
-        self.grid = create_cubed_sphere(self.n)
-        self.cdgrid = create_cubed_sphere_cdgrid(self.grid)
-        self.config = CDGridShallowWaterConfig(A_h=1e5)
-        self.model = CDGridShallowWaterModel(self.grid, self.config)
-
-        n = self.n
-        H0 = 1000.0
-        h = jnp.ones((6, n, n)) * H0
-        u_d = jnp.zeros((6, n + 1, n + 1))
-        v_d = jnp.zeros((6, n + 1, n + 1))
-        h_s = jnp.zeros((6, n, n))
-        self.state0 = CDGridShallowWaterState(h=h, u_d=u_d, v_d=v_d, h_s=h_s)
-
-    def test_rest_state_zero_tendencies(self):
-        """Rest state should have near-zero tendencies."""
-        dh, du, dv = self.model.tendencies(self.state0)
-        self.assertLess(float(jnp.max(jnp.abs(dh))), 1e-10)
-        self.assertLess(float(jnp.max(jnp.abs(du))), 1e-6)
-        self.assertLess(float(jnp.max(jnp.abs(dv))), 1e-6)
-
-    def test_one_step_finite(self):
-        """One time step should produce finite values."""
-        # Add a perturbation
-        key = jax.random.PRNGKey(0)
-        h_pert = self.state0.h + 10.0 * jax.random.normal(key, self.state0.h.shape)
-        state = self.state0._replace(h=h_pert)
-        state_new = self.model.step(state, 60.0)
-        self.assertTrue(jnp.all(jnp.isfinite(state_new.h)))
-        self.assertTrue(jnp.all(jnp.isfinite(state_new.u_d)))
-        self.assertTrue(jnp.all(jnp.isfinite(state_new.v_d)))
-
-    def test_mass_conservation(self):
-        """Mass should be conserved after time stepping."""
-        key = jax.random.PRNGKey(1)
-        h_pert = self.state0.h + 5.0 * jax.random.normal(key, self.state0.h.shape)
-        state = self.state0._replace(h=h_pert)
-
-        area = self.cdgrid.base.area
-        mass_0 = float(jnp.sum(state.h * area))
-
-        state_new = self.model.step(state, 30.0)
-        mass_1 = float(jnp.sum(state_new.h * area))
-
-        rel_err = abs(mass_1 - mass_0) / abs(mass_0)
-        # Post-step fixer corrects mass drift, but float32 state
-        # limits correction precision to ~1e-7. The in-tendency
-        # global-mean subtraction was removed to expose raw flux errors.
-        self.assertLess(rel_err, 1e-6)
-
-    def test_multi_step_stability(self):
-        """10 steps should remain stable."""
-        key = jax.random.PRNGKey(2)
-        h_pert = self.state0.h + 2.0 * jax.random.normal(key, self.state0.h.shape)
-        state = self.state0._replace(h=h_pert)
-
-        for _ in range(10):
-            state = self.model.step(state, 30.0)
-
-        self.assertTrue(jnp.all(jnp.isfinite(state.h)))
-        self.assertTrue(jnp.all(jnp.isfinite(state.u_d)))
-        self.assertTrue(jnp.all(jnp.isfinite(state.v_d)))
-        # h should not blow up
-        self.assertLess(float(jnp.max(jnp.abs(state.h))), 1e6)
-
-    def test_integrate(self):
-        """Integration interface should work."""
-        state_final, traj = self.model.integrate(
-            self.state0, duration=120.0, dt=60.0,
-        )
-        self.assertTrue(jnp.all(jnp.isfinite(state_final.h)))
-        self.assertEqual(len(traj), 3)  # initial + 2 steps
-
-    def test_differentiable(self):
-        """Tendency function should be differentiable."""
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            cdgrid_shallow_water_tendencies,
-        )
-
-        def loss(h):
-            state = self.state0._replace(h=h)
-            dh, du, dv = cdgrid_shallow_water_tendencies(
-                state, self.cdgrid, self.config,
-            )
-            return jnp.sum(dh ** 2)
-
-        grad_fn = jax.grad(loss)
-        g = grad_fn(self.state0.h)
-        self.assertEqual(g.shape, self.state0.h.shape)
-        self.assertTrue(jnp.all(jnp.isfinite(g)))
-
 
 class TestCDGridOceanPE(unittest.TestCase):
     """Test C-D grid ocean primitive equation solver."""
@@ -925,11 +412,7 @@ class TestInterpCornerToCenter(unittest.TestCase):
     """Iter-544: regression lock for `interp_corner_to_center`.
 
     This helper (src/legoesm/core/operators_cdgrid.py:895-910) is
-    load-bearing in the production A-L path: it is the final step that
-    projects corner gradient / divergence-damping contributions back
-    to cell centres before the momentum update in
-    `fv3_sw_tendencies` (at lines 1421-1422 for Bernoulli gradient and
-    1436-1437 for the divergence-damping contribution).
+    used by the cube ocean to project corner values to cell centres.
 
     Before iter-544 the function had NO tests.  A silent refactor to
     an area-weighted average, a skewed 3-point average, or an
@@ -978,40 +461,6 @@ class TestInterpCornerToCenter(unittest.TestCase):
         self.assertTrue(jnp.all(out == 7.5),
                         msg="Constant input must be preserved exactly.")
 
-    def test_exact_4_point_arithmetic_average_2d(self):
-        """Distinct-value stencil check: the function must compute
-        exactly `0.25*(SW + SE + NW + NE)` — not a weighted variant.
-        """
-        import numpy as np
-        from legoesm.core.operators_cdgrid import (
-            interp_corner_to_center)
-        n, _ = self._build()
-        # Build a field where each corner has a unique value so the
-        # exact averaging formula is unambiguous.
-        rng = np.random.default_rng(544)
-        field_np = rng.standard_normal((6, n + 1, n + 1)).astype(
-            np.float64)
-        field = jnp.asarray(field_np)
-        out = np.asarray(interp_corner_to_center(field),
-                         dtype=np.float64)
-        expected = 0.25 * (
-            field_np[:, :-1, :-1]      # SW corner
-            + field_np[:, 1:, :-1]     # SE
-            + field_np[:, :-1, 1:]     # NW
-            + field_np[:, 1:, 1:]      # NE
-        )
-        max_diff = float(np.max(np.abs(out - expected)))
-        self.assertLess(
-            max_diff, 1e-10,
-            msg=(f"`interp_corner_to_center` deviates from "
-                 f"`0.25*(SW+SE+NW+NE)` by {max_diff:.3e}.  If the "
-                 f"implementation changed to an area-weighted or "
-                 f"non-uniform average, UPDATE this test with the "
-                 f"new expected formula and document the change in "
-                 f"docs/fv3_fortran_fidelity_review.md.  The two "
-                 f"production call sites in `fv3_sw_tendencies` "
-                 f"assume plain arithmetic averaging."))
-
     def test_3d_applies_per_level_independently(self):
         """Each vertical level must be averaged independently -- no
         cross-level mixing."""
@@ -1041,9 +490,7 @@ class TestInterpCornerToCenter(unittest.TestCase):
 
     def test_exact_4_point_arithmetic_average_4d(self):
         """Iter-545 (Codex follow-up): the 4D (ndim==4) branch is
-        production-hot (used by `fv3_sw_tendencies` for Bernoulli and
-        divergence-damping projections whenever the SW model is
-        driven with a vertical dimension).  Iter-544's 2D exact-value
+        the one a field with levels takes.  Iter-544's 2D exact-value
         test hits `ndim==3` via the `(6, n+1, n+1)` shape; the 4D
         branch uses different slicing (`field_d[..., :-1, :]` etc.)
         and was NOT covered by an exact-value arithmetic check.  A
@@ -1385,9 +832,7 @@ class TestCgridDivergenceBehavior(unittest.TestCase):
     (loosely, with no magnitude assertion).  A no-op refactor
     `return jnp.zeros_like(u_c[..., :, :n])` would pass.
 
-    Production-critical: used by `fv3_sw_tendencies` for
-    divergence damping and `arakawa_lamb_gradient`-derived
-    divergence diagnostics.
+    Used by the cube ocean (divergence damping, surface solver).
 
     Locks (mirroring iter-572/573 for `arakawa_lamb_gradient`):
       (a) 2D shape: u_c (6, n+1, n), v_c (6, n, n+1) →
@@ -1601,8 +1046,7 @@ class TestArakawaLambGradient(unittest.TestCase):
     """Iter-572: regression lock for `arakawa_lamb_gradient`
     (`src/legoesm/core/operators_cdgrid.py:811-861`).
 
-    Production-critical helper used in `fv3_sw_tendencies` step (d)
-    to compute the Bernoulli gradient at D-grid corners.  Pre-iter-
+    Used by the cube ocean for the Bernoulli gradient at D-grid corners.  Pre-iter-
     572 tests only verified the constant-field → zero invariant;
     no tests caught a no-op or sign-flip regression on non-zero
     input.
@@ -2461,146 +1905,16 @@ class TestCgridTracerAdvectionFct(unittest.TestCase):
                  f"function is not producing meaningful output."))
 
 
-class TestLaplacianDgrid(unittest.TestCase):
-    """Iter-560: regression lock for `laplacian_dgrid`
-    (`src/legoesm/core/operators_cdgrid.py:921-956`).
-
-    Computes a Laplacian of a D-grid `(6, n+1, n+1[, nlev])` field
-    via cell-centre round-trip:
-      1. D-grid → cell centres (4-point average)
-      2. `laplacian_compact` at cell centres (with proper halo
-         exchange)
-      3. Cell centres → D-grid (4-point average, halo-aware)
-
-    Used in production SW
-    (`operators_cdgrid.py:1158-1164` via `cdgrid_momentum_tendencies`
-    for A_h viscosity and biharmonic hyperdiffusion) and
-    compressible Euler (`compressible_euler_cdgrid.py:181-182`).
-    Previously had NO direct tests.
-
-    Locks:
-      (a) Constant field → zero Laplacian (both 2D and 3D).
-      (b) Shape preservation: 2D `(6, n+1, n+1)` → same;
-          3D `(6, n+1, n+1, nlev)` → same.
-      (c) 3D per-level independence: applying to a 3D input with
-          a constant-per-level field yields output that is zero on
-          every level (not a cross-level mixing).
-      (d) 2D vs 3D consistency: taking level k of a 3D input and
-          running the 2D path matches the 3D path's level-k output.
-    """
-
-    def _build(self, n=6):
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import (
-            create_cubed_sphere_cdgrid)
-        grid = create_cubed_sphere(n, use_duogrid=True)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        return n, cdgrid
-
-    def test_constant_field_zero_laplacian_2d(self):
-        from legoesm.core.operators_cdgrid import laplacian_dgrid
-        n, cdgrid = self._build(n=6)
-        u_d = jnp.full((6, n + 1, n + 1), 3.14, dtype=jnp.float64)
-        out = laplacian_dgrid(u_d, cdgrid)
-        max_abs = float(jnp.max(jnp.abs(out)))
-        self.assertLess(
-            max_abs, 1e-6,
-            msg=(f"Constant field gives non-zero Laplacian; max "
-                 f"abs = {max_abs:.3e}.  Expected ~0 to within "
-                 f"halo-interpolation precision."))
-
-    def test_shape_2d_preserved(self):
-        from legoesm.core.operators_cdgrid import laplacian_dgrid
-        n, cdgrid = self._build(n=6)
-        u_d = jnp.zeros((6, n + 1, n + 1))
-        out = laplacian_dgrid(u_d, cdgrid)
-        self.assertEqual(out.shape, (6, n + 1, n + 1))
-
-    def test_shape_3d_preserved(self):
-        from legoesm.core.operators_cdgrid import laplacian_dgrid
-        n, cdgrid = self._build(n=6)
-        nlev = 5
-        u_d = jnp.zeros((6, n + 1, n + 1, nlev))
-        out = laplacian_dgrid(u_d, cdgrid)
-        self.assertEqual(out.shape, (6, n + 1, n + 1, nlev))
-
-    def test_3d_constant_per_level_yields_zero_per_level(self):
-        """A 3D field that is CONSTANT on each level (but differing
-        between levels) must produce zero Laplacian on EVERY level —
-        catches cross-level mixing in the vmap dispatch."""
-        import numpy as np
-        from legoesm.core.operators_cdgrid import laplacian_dgrid
-        n, cdgrid = self._build(n=6)
-        nlev = 4
-        # Level k = constant value (k + 1.0) everywhere
-        u_d_np = np.zeros((6, n + 1, n + 1, nlev))
-        for k in range(nlev):
-            u_d_np[..., k] = float(k + 1)
-        u_d = jnp.asarray(u_d_np)
-        out = np.asarray(laplacian_dgrid(u_d, cdgrid))
-        for k in range(nlev):
-            level_max = float(np.max(np.abs(out[..., k])))
-            self.assertLess(
-                level_max, 1e-6,
-                msg=(f"Level {k} Laplacian on constant-per-level "
-                     f"field has max abs = {level_max:.3e}.  Either "
-                     f"the 3D branch mixes levels or drops the halo "
-                     f"exchange."))
-
-    def test_2d_vs_3d_consistency(self):
-        """A 3D field's k-th level Laplacian must equal the 2D
-        Laplacian of that level's slice.  Catches vmap/axis bugs,
-        cross-level mixing, and broadcasting errors.
-
-        Uses large-amplitude random fields scaled per-level so
-        (i) the Laplacian output is above numerical noise floor
-        for physical grid metrics, and (ii) a cross-level mixing
-        bug (e.g., summing levels before applying the Laplacian)
-        would produce distinctly different output on each level
-        compared to the per-level 2D path.
-        """
-        import numpy as np
-        from legoesm.core.operators_cdgrid import laplacian_dgrid
-        n, cdgrid = self._build(n=6)
-        nlev = 3
-        rng = np.random.default_rng(560)
-        # Distinct per-level random fields — scaled up so signal is
-        # well above the grid-metric noise floor.
-        u_d_np = rng.standard_normal(
-            (6, n + 1, n + 1, nlev)).astype(np.float64) * 1e6
-        u_d = jnp.asarray(u_d_np)
-
-        out_3d = np.asarray(
-            laplacian_dgrid(u_d, cdgrid), dtype=np.float64)
-
-        for k in range(nlev):
-            level = jnp.asarray(u_d_np[..., k])
-            out_2d = np.asarray(
-                laplacian_dgrid(level, cdgrid), dtype=np.float64)
-            scale_k = max(float(np.max(np.abs(out_2d))), 1e-30)
-            diff = float(np.max(np.abs(out_3d[..., k] - out_2d)))
-            # Tolerance 1e-4 * scale: absorbs float32 vmap/grid
-            # metric drift while catching cross-level mixing
-            # (which gives diff ~ scale itself = 100% error).
-            self.assertLess(
-                diff, 1e-4 * scale_k,
-                msg=(f"Level {k}: 3D path output differs from "
-                     f"2D-per-level by {diff:.3e} (scale "
-                     f"{scale_k:.3e}).  The 3D branch should apply "
-                     f"the Laplacian independently on each level."))
-
-
 class TestExtrapolateBoundaryCorners(unittest.TestCase):
     """Iter-558: regression lock for `extrapolate_boundary_corners`
     (`src/legoesm/core/operators_cdgrid.py:963-1006`).
 
     Applies bilinear extrapolation to the 4 cube-vertex corners of
-    momentum tendencies `(du, dv)` on the production A-L path:
+    the cube ocean's momentum tendencies `(du, dv)`:
         tend(0, 0) = tend(1, 0) + tend(0, 1) - tend(1, 1)
     (and analogous formulas at the other 3 corners).
 
-    Used in production SW (`shallow_water_fv3_cdgrid.py:163`) and
-    ocean PE (`ocean_pe_cdgrid.py:225`).  Previously had NO direct
+    Used in (`ocean_pe_cdgrid.py`, the cube ocean).  Previously had NO direct
     tests — a sign flip in the formula, swapped source indices, or
     dropped corner would silently degrade the O(dx²) accuracy claim.
 
@@ -2996,8 +2310,7 @@ class TestInterpCenterToCorner(unittest.TestCase):
     halo exchange) and the `padded=...` (bypass) paths need locks.
 
     Before iter-548 the function had NO direct tests.  Production
-    callers (e.g., `d_sw5_corner_divergence` at fv3_sw_core.py:1024
-    for the Smagorinsky vorticity-to-corner interpolation) rely on
+    callers rely on
     this helper's exact averaging formula.  A silent refactor to
     weighted/skewed averaging would propagate into the damping term
     without a regression.
@@ -3373,8 +2686,7 @@ class TestDgridToCgridAsymmetryIsIntentional(unittest.TestCase):
                  f"orthogonality correction).  Max deviation = "
                  f"{max_abs_dev_v:.3e}.  If a 'symmetrize' refactor "
                  f"added a `v_c = v_avg*sina_v - u_at_v*cosa_v` term, "
-                 f"REVERT IT and see iter-541 + iter-518 convention "
-                 f"notes in docs/fv3_fortran_fidelity_review.md."))
+                 f"REVERT IT."))
 
         # (b) u_c at INTERIOR should DIFFER from plain 2-point average
         # of u_cc (non-orthogonality correction IS applied).
@@ -3399,74 +2711,6 @@ class TestDgridToCgridAsymmetryIsIntentional(unittest.TestCase):
                  f"orthogonality correction must be active.  Max "
                  f"deviation = {max_abs_dev_u:.3e} < 1e-5 threshold.  "
                  f"If the correction term was removed, RESTORE IT."))
-
-
-class TestCellCentreAnglesFrom4Edge(unittest.TestCase):
-    """Iter-528: regression for the new `cell_centre_angles_from_4edge`
-    helper extracted from `run_atmosphere_test_matrix.py:1213-1231`."""
-
-    def test_4edge_helper_matches_matrix_inline_formula(self):
-        """The helper's output must equal the matrix's exact inline
-        formula on a real cdgrid."""
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import (
-            create_cubed_sphere_cdgrid,
-            cell_centre_angles_from_4edge,
-        )
-        import numpy as np
-
-        n = 8
-        grid = create_cubed_sphere(n)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-
-        # Reproduce matrix's inline formula
-        cax = np.asarray(cdgrid.cos_angle_edge_x, dtype=np.float64)
-        sax = np.asarray(cdgrid.sin_angle_edge_x, dtype=np.float64)
-        cay = np.asarray(cdgrid.cos_angle_edge_y, dtype=np.float64)
-        say = np.asarray(cdgrid.sin_angle_edge_y, dtype=np.float64)
-        ca_ref = 0.25 * (cax[:, :, :-1] + cax[:, :, 1:]
-                         + cay[:, :-1, :] + cay[:, 1:, :])
-        sa_ref = 0.25 * (sax[:, :, :-1] + sax[:, :, 1:]
-                         + say[:, :-1, :] + say[:, 1:, :])
-        norm = np.sqrt(ca_ref ** 2 + sa_ref ** 2)
-        ca_ref /= norm
-        sa_ref /= norm
-
-        ca, sa = cell_centre_angles_from_4edge(cdgrid)
-        np.testing.assert_allclose(np.asarray(ca), ca_ref, atol=1e-6)
-        np.testing.assert_allclose(np.asarray(sa), sa_ref, atol=1e-6)
-
-    def test_4edge_helper_outputs_unit_magnitude(self):
-        """The post-renormalization (cos, sin) pair must satisfy
-        cos² + sin² = 1 to machine precision."""
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import (
-            create_cubed_sphere_cdgrid,
-            cell_centre_angles_from_4edge,
-        )
-        import numpy as np
-
-        for n in (8, 16):
-            grid = create_cubed_sphere(n)
-            cdgrid = create_cubed_sphere_cdgrid(grid)
-            ca, sa = cell_centre_angles_from_4edge(cdgrid)
-            mag = np.asarray(ca ** 2 + sa ** 2)
-            np.testing.assert_allclose(
-                mag, 1.0, atol=1e-6,
-                err_msg=f"4-edge angle helper output not unit magnitude at n={n}")
-
-    def test_4edge_shape(self):
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import (
-            create_cubed_sphere_cdgrid,
-            cell_centre_angles_from_4edge,
-        )
-        n = 12
-        grid = create_cubed_sphere(n)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        ca, sa = cell_centre_angles_from_4edge(cdgrid)
-        self.assertEqual(ca.shape, (6, n, n))
-        self.assertEqual(sa.shape, (6, n, n))
 
 
 class TestCgridCornerMin(unittest.TestCase):

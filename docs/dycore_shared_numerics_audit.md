@@ -98,17 +98,13 @@ factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spe
 `config_smdiv` 3-D divergence damping on the acoustic step). Candidate opt-in reusing
 `div_damp_del4_3d`.
 
-### 2e. FV3 vorticity del-n (`del6_vt_flux`) -- 5 copies
+### 2e. FV3 vorticity del-n (`del6_vt_flux`) -- 3 copies
 `C/fv3_duo_sw_core.py:912` (JAX production), `C/fv3_native_d_sw.py:1707` (NumPy oracle),
-`C/fv3_nh_core.py:1063` (documented as a different operator, `:19-25`),
-`C/fv3_del6_vt_flux.py:84/233` (research), `C/fv3_sw_core.py:2018` (experimental).
-**DELIB** for the oracle pair; the research/experimental copies are candidates for
-retirement, not for merging into the oracle lane.
+`C/fv3_nh_core.py:1063`.  **DELIB** for the oracle pair.
 
 ### 2f. Smagorinsky / Leith horizontal
 `C/operators_voronoi.py:962/1028/1150` (MPAS, ocean); ocean latlon twin
-`ocean/dynamics/latlon_cgrid_operators.py:3353`; `C/_smagorinsky_visc.py:62/159` (cube,
-docstring "NOT YET wired": **DEAD**). LES SGS closures are turbulence, not filters.
+`ocean/dynamics/latlon_cgrid_operators.py:3353`. LES SGS closures are turbulence, not filters.
 
 ### 2g. Polar Fourier filter
 Single implementation `G/polar_filter.py:65/211/242`, shared by latlon PE/SW, sharded
@@ -301,7 +297,7 @@ latlon SW (PE uses a wall/vertex-PV design).
 | 9 | Acoustic column kernel (6 copies) | one parameterised kernel | deferred: design note in section 11 |
 | 10 | Positivity dups (`conserving_positive`, `clip_positive_compensated`) | -> `conservative_positive_clip` | not done: NOT bit-identical (degenerate-column rule, `eps_eff` floor, trailing-axis only, global vs per-column borrow) -> would change default conservation behaviour |
 | 11 | HS wrappers / init dedup | one p-sigma helper | PR #2893 (`refactor/held-suarez-pressure-helper`); init functions kept (grid-specific) |
-| 12 | Dead code (S9, S10, `_smagorinsky_visc`, `default_div_damp_coeffs`, `biharmonic_spec`, `_future/vertical_remap`, `_fv3_lin_pgf`, `cubed_sphere.dcmip16_*`, `fix_total_water`, `tools/diagnostics/total_energy_*`) | delete or `_future/` | not done (deletion is the user's call) |
+| 12 | Dead code (S9, S10, `default_div_damp_coeffs`, `biharmonic_spec`, `_future/vertical_remap`, `cubed_sphere.dcmip16_*`, `fix_total_water`, `tools/diagnostics/total_energy_*`) | delete or `_future/` | not done (deletion is the user's call) |
 | 13 | Positive-definite limiter, acceptance gate, conservation tests | owned by other agents | excluded |
 | 14 | FV3 oracle/twin lanes, fillz, SPEEDY, CAM-SE, SAM buoyancy, AS83, metric van Leer | keep | DELIB |
 

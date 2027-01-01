@@ -16,8 +16,6 @@
 
 2. **Geographic-to-grid rotation sign fix** (`operators_cdgrid.py`, `cubed_sphere_cdgrid.py`): Fixed a sign error in the geographic-to-grid wind rotation that caused incorrect momentum tendencies on non-equatorial faces. Removed a broken non-orthogonality correction that introduced spurious cross-face artifacts. See §3.3.3.
 
-3. **Hyperdiffusion tuning and strict Williamson targets** (`shallow_water_fv3_cdgrid.py`): Restored strict Williamson test case 2 targets by tuning the physical hyperdiffusion e-folding time. The hyperdiffusion coefficient is now computed from `nu4 = dx^4 / tau_efold` with a physically motivated e-folding time, eliminating manual tuning across resolutions. See §3.4.
-
 4. **MPAS operator fixes** (`operators_voronoi.py`, `primitive_eq_mpas.py`, `compressible_euler_mpas.py`): Fixed pole-related issues in the MPAS/Voronoi operators affecting high-latitude momentum tendencies. Corrected wind extraction for MPAS primitive equation and compressible Euler models. See §4.1.1.
 
 5. **Kuo convection and gray radiation corrections** (`convection/kuo.py`, `radiation/gray.py`): Fixed parameter handling in Kuo convection scheme and corrected optical depth computation in gray radiation. See §4.1.11.
@@ -79,8 +77,6 @@
 2. **Robert-Asselin-Williams (RAW) time filter** (`semi_implicit.py`): Upgraded the leapfrog Robert-Asselin filter to the Williams (2009) modification that splits the correction between current and next time levels, restoring second-order accuracy while preserving computational-mode damping. The original RA filter introduces a first-order phase error causing slow energy drift in long climate integrations. RAW parameter `alpha=0.5` (default, recommended for AMIP/CMIP); `alpha=0` recovers the original RA filter. The function now returns a `(state_n_filtered, state_np1_filtered)` tuple. See §3.4.
 
 3. **Acoustic off-centering for split-explicit stability** (`compressible_euler.py`, `compressible_euler_cdgrid.py`): Added `acoustic_off_centering` parameter (beta) to both `CompressibleEulerConfig` and `CDGridCompressibleEulerConfig`. When beta > 0, the forward-backward acoustic substep applies temporal off-centering `(1+beta)*rho_new - beta*rho_old` to the density update, selectively damping vertically-propagating acoustic/gravity wave noise without affecting the horizontal CFL constraint (Skamarock & Klemp 2008). Typical value: 0.1 for long AMIP/CMIP runs. See §4.1.4.
-
-4. **Conservation fixer: initial-mass anchoring** (`shallow_water_fv3_cdgrid.py`): The CDGrid shallow water mass conservation fixer now supports anchoring to the initial mass via `set_initial_mass()`, preventing cumulative O(epsilon) drift over millions of timesteps. The fixer uses float64 accumulation (`_accumulation_dtype`) regardless of the state precision. See §3.5.
 
 5. **Grid-portable `compute_hydrostatic_energy`** (`conservation.py`): Fixed a dsigma broadcasting bug in `compute_hydrostatic_energy` that caused it to fail on lat-lon grids. The old code used `dsigma[None, None, None, :]` (4D, cubed-sphere only); the new code uses `p_s[..., None] * dsigma / g` which broadcasts correctly for any grid dimensionality (3D lat-lon or 4D cubed-sphere). See §3.5.
 
@@ -555,7 +551,6 @@ Centered gradient, divergence, curl, Laplacian and hyperdiffusion for lat-lon ge
 
 ```python
 dgrid_to_cgrid(u_d, v_d, cdgrid)                # D-grid → C-grid interpolation
-cgrid_to_dgrid(u_c, v_c, cdgrid)                # C-grid → D-grid
 dgrid_vorticity(u_d, v_d, cdgrid)               # Circulation-based vorticity
 cgrid_divergence(u_c, v_c, cdgrid)              # Divergence at cell centres
 cgrid_mass_flux_divergence(h, u_c, v_c, cdgrid) # Upwind mass transport
@@ -759,8 +754,7 @@ The atmosphere has **24+ implemented dynamical cores** spanning five discretizat
 
 | Model | Grid | Equations | Discretization | Time Integration |
 |-------|------|-----------|----------------|-----------------|
-| `CDGridShallowWaterModel` | Cubed-sphere | Shallow water | C-D grid FV3 | SSP-RK3 |
-| `FVShallowWaterModel` | Cubed-sphere | Shallow water | C-D grid (wrapper) | SSP-RK3 |
+| `fv3_duo_stepper` | Cubed-sphere | Shallow water | FV3 duo | forward-backward |
 | `FVShallowWaterLatLonModel` | Lat-lon | Shallow water | FV (PPM) | SSP-RK3 |
 | `SpectralShallowWaterModel` | Gaussian | Shallow water (vor-div) | Spectral | SSP-RK3 |
 | `SFNOShallowWaterModel` | Gaussian | Shallow water | Learned (SFNO) | — |
@@ -2390,7 +2384,6 @@ legoESM/
 │   ├── atmosphere/                         # Atmosphere component
 │   │   ├── dynamics/
 │   │   │   ├── __init__.py                 # Factory: make_model(equations, discretization)
-│   │   │   ├── shallow_water_fv3_cdgrid.py # FV3 C-D grid SW (cubed-sphere)
 │   │   │   ├── shallow_water_latlon_cgrid.py # C-grid SW (lat-lon)
 │   │   │   ├── shallow_water_mpas.py       # TRiSK SW (MPAS Voronoi)
 │   │   │   ├── primitive_eq_cdgrid.py      # FV3 C-D grid PE (cubed-sphere)

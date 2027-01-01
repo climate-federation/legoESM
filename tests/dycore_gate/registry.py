@@ -90,10 +90,6 @@ _G = "legoesm.atmosphere.dynamics.gcm."
 _N = "legoesm.atmosphere.dynamics.neural."
 _O = "legoesm.ocean.dynamics."
 
-_RETIRED_REASON = ("retired cube atmosphere solver (user decision "
-                   "2026-12-01: the cube atmosphere is FV3 duo only); kept "
-                   "only as the cube ocean's SW barotropic core")
-
 _SW = "no_thermodynamics"
 _OCN = "ocean"
 
@@ -204,16 +200,6 @@ REGISTRY: dict[str, Entry] = {
               reason="column view of the FV3 duo core for the MPAS-lane "
                      "column physics loop; its step calls dyn.step (lane "
                      "conservation: open item)"),
-    # ---- RETIRED cube atmosphere solvers (user decision 2026-12-01: the
-    # cube ATMOSPHERE is FV3 duo only).  The classes stay as cube-OCEAN
-    # barotropic internals (SW_BAROTROPIC_REGISTRY "fv3sw"/"fv3edge", built
-    # by ocean_model.py); no atmosphere route may build them.
-    _G + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel":
-        Entry(RETIRED, reason=_RETIRED_REASON),
-    _G + "shallow_water_fv3_cdgrid.FV3FBShallowWaterModel":
-        Entry(RETIRED, reason=_RETIRED_REASON),
-    _G + "shallow_water_fv3_cdgrid.FV3EdgeShallowWaterModel":
-        Entry(RETIRED, reason=_RETIRED_REASON),
     # ---- ML emulators (driver-reachable) -------------------------------
     _N + "sfno_sw.SFNOShallowWaterModel":
         Entry(EXEMPT, category="ml_emulator", reason="SFNO shallow water"),

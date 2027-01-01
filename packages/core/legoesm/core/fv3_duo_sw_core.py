@@ -52,9 +52,7 @@ nests (``dyn_core.F90:744, 914, 1066, 1218``) precisely so the two duo
 flux-averaging barriers have somewhere to live: ``dyn_core.F90:872``
 (``CGRID_NE``, after ``d_sw1``) and ``:984`` (``BGRID_NE``, on the
 B-grid corner velocities).  A monolithic ``d_sw`` cannot express those
-barriers.  The monolithic JAX ``_d_sw_native`` (``fv3_sw_core.py:3359``)
-is a different, cdgrid-signature research solver: it is NOT the target
-of this port, it is not reused here, and it is not touched.
+barriers.
 
 Mirror doctrine (R1-R5):
 

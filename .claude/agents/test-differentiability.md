@@ -14,14 +14,14 @@ $ARGUMENTS
 Test `jax.grad` through the `.step()` method of each atmosphere dynamical core. The loss function is a scalar reduction of the output state (e.g., `jnp.sum(state_out.T.data**2)` or `jnp.sum(state_out.h.data**2)`).
 
 **1a) Shallow water — all grids**
-For each of: CDGridShallowWaterModel (cubed-sphere C4), FVShallowWaterLatLonModel (8x16), SpectralShallowWaterModel (T5), MPASShallowWaterModel (level-2):
+For each of: FV3DuoDynamicsModel (cubed-sphere C4), FVShallowWaterLatLonModel (8x16), SpectralShallowWaterModel (T5), MPASShallowWaterModel (level-2):
 - Construct model and initial state (rest + small Gaussian perturbation in h).
 - Define `loss(h_init) = sum(model.step(state._replace(h=h_init), dt).h.data**2)`.
 - Compute `grad = jax.grad(loss)(state.h.data)`.
 - Assert: all finite, at least 10% of entries non-zero, not all identical (has spatial structure).
 - Repeat for 5 chained steps (scan or Python loop) to test gradient accumulation.
 
-Note: CDGridShallowWaterModel uses CDGridShallowWaterState with raw arrays (h, u_d, v_d, h_s), not Field objects. SpectralShallowWaterModel uses SpectralSWState (vor_hat, div_hat, phi_hat, phis_hat) — differentiate w.r.t. phi_hat.real. MPASShallowWaterModel uses MPASShallowWaterState with Field objects.
+Note: SpectralShallowWaterModel uses SpectralSWState (vor_hat, div_hat, phi_hat, phis_hat) — differentiate w.r.t. phi_hat.real. MPASShallowWaterModel uses MPASShallowWaterState with Field objects.
 
 **1b) Hydrostatic PE — cubed-sphere and lat-lon**
 For CDGridPrimitiveEquationModel (C4, 5 levels) and LatLonPrimitiveEquationModel (8x16, 5 levels):
@@ -44,7 +44,7 @@ For SpectralPrimitiveEquationModel (T5, 5 levels):
 
 **Key imports:**
 ```python
-from legoesm.atmosphere.dynamics.shallow_water_fv3_cdgrid import CDGridShallowWaterModel, CDGridShallowWaterConfig
+from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel, FV3DuoConfig
 from legoesm.atmosphere.dynamics.shallow_water_fv_latlon import FVShallowWaterLatLonModel, FVShallowWaterLatLonConfig
 from legoesm.atmosphere.dynamics.spectral_sw import SpectralShallowWaterModel, SpectralSWConfig
 from legoesm.atmosphere.dynamics.shallow_water_mpas import MPASShallowWaterModel, MPASShallowWaterConfig

@@ -525,15 +525,6 @@ Scalar transport uses upwind C-grid mass fluxes:
 \end{equation}
 where $u_c,v_c$ are diagnosed from $u_d,v_d$ by face-edge averaging.
 
-\paragraph{FV3 forward--backward shallow-water core (\texttt{fv3\_sw\_core.py}).}
-An FV3-style implementation (kernels certified bit-exact; whole-chain fidelity in progress) of the c\_sw/d\_sw forward--backward stepping algorithm \citep{Lin2004}.  The forward step (c\_sw) computes C-grid mass fluxes and height tendencies; the backward step (d\_sw) updates D-grid winds using the vorticity flux and pressure gradient.  Key components:
-\begin{itemize}[nosep]
-  \item \textbf{d2a2c\_vect}: D-grid $\to$ A-grid $\to$ C-grid vector conversion, faithfully porting the GFDL FV3 algorithm including edge-boundary stencils, one-sided interpolation near cube edges, and non-orthogonality corrections via $\cos\alpha$/$\sin^{-2}\!\alpha$ metrics.
-  \item \textbf{PPM wind advection}: Piecewise Parabolic Method reconstruction for C-grid wind tendencies (\texttt{xtp\_u}, \texttt{ytp\_v}), with FV3-specific interpolation coefficients ($A_1$, $A_2$, $C_1$--$C_3$).
-  \item \textbf{PPM vorticity transport}: Monotonic PPM reconstruction for the absolute vorticity flux, stabilising the D-grid wind update.
-  \item \textbf{Kinetic energy}: Cell-centred kinetic energy computed from A-grid velocities with optional 4th-order averaging via \texttt{a2b\_ord4}.
-\end{itemize}
-
 \paragraph{Duo-grid sub-grid metrics \citep{Mouallem2023}.}
 Following the duo-grid construction of \citet{Mouallem2023}, the cubed-sphere C-D grid includes 9-point sub-grid angle metrics per cell, stored as $\sin\alpha_{\mathrm{sg}}$ and $\cos\alpha_{\mathrm{sg}}$ arrays of shape $(6,n,n,9)$.  These encode the local deviation from orthogonality at cell centres, edge midpoints, and corners, enabling FV3-faithful flux scaling at cube-face boundaries where the gnomonic projection introduces non-orthogonality.  Additional C-D grid metrics include centre-to-centre distances $\Delta x_c$, $\Delta y_c$, and non-orthogonality factors $\cos\alpha_{\mathrm{corner}}$, $(\sin^2\!\alpha_{\mathrm{corner}})^{-1}$ at D-grid corners.
 

@@ -128,55 +128,6 @@ def _rotation_winds_geo(lon, lat, radius, beta):
     return u_east, v_north
 
 
-def rotation_streamfunction(lon, lat, radius, beta):
-    """Velocity streamfunction [m^2/s] of the solid-body rotation wind.
-
-    ``(u_east, v_north) = (-1/R dpsi/dlat, 1/(R cos lat) dpsi/dlon)`` is the
-    curl of this ``psi``; it matches :func:`_rotation_winds_geo` exactly.  This
-    is the FV3 ``test_cases.F90`` wind_field=0 streamfunction (with
-    ``Ubar = u0``) and is used to build a discretely divergence-free transport
-    mass flux on the cube (issue 504; see
-    ``fv_tp_2d.streamfunction_mass_fluxes``).
-    """
-    u0 = 2.0 * jnp.pi * radius / _PERIOD
-    return -u0 * radius * (jnp.sin(lat) * jnp.cos(beta)
-                           - jnp.cos(lon) * jnp.cos(lat) * jnp.sin(beta))
-
-
-# =========================================================================
-# Cubed-sphere (FV3 C-D grid)
-# =========================================================================
-
-def cosine_bell_cubesphere(grid, cdgrid, beta=jnp.pi / 4):
-    """Cosine bell initial condition for the FV3 edge-midpoint C-D grid.
-
-    Returns
-    -------
-    FV3EdgeShallowWaterState
-    """
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-        FV3EdgeShallowWaterState)
-
-    R = grid.radius
-
-    # Height field at cell centres
-    h = _cosine_bell(grid.lon, grid.lat, R)
-    h_s = jnp.zeros_like(h)
-
-    # Winds at edge midpoints (D-grid stagger)
-    u_e_x, v_n_x = _rotation_winds_geo(
-        cdgrid.lon_edge_x, cdgrid.lat_edge_x, R, beta)
-    u_d = (cdgrid.cos_angle_edge_x * u_e_x
-           + cdgrid.sin_angle_edge_x * v_n_x)
-
-    u_e_y, v_n_y = _rotation_winds_geo(
-        cdgrid.lon_edge_y, cdgrid.lat_edge_y, R, beta)
-    v_d = (-cdgrid.sin_angle_edge_y * u_e_y
-           + cdgrid.cos_angle_edge_y * v_n_y)
-
-    return FV3EdgeShallowWaterState(h=h, u_d=u_d, v_d=v_d, h_s=h_s)
-
-
 # =========================================================================
 # Lat-lon
 # =========================================================================

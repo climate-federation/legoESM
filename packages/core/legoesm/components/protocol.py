@@ -40,7 +40,7 @@ from legoesm.core.state import PhysicsModuleProtocol  # noqa: F401
 class DycoreProtocol(Protocol):
     """A dynamical core: constructed on a grid, advances a state pytree by ``dt``.
 
-    Concrete dycores (``CDGridShallowWaterModel``,
+    Concrete dycores (``FV3DuoDynamicsModel``,
     ``SpectralPrimitiveEquationModel``, ``MPASCompressibleEulerModel``, ...) are
     built as ``Model(grid, config)`` and then expose ``step(state, dt) -> state``
     where ``state`` is a registered pytree (D1).  A differentiable training

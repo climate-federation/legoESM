@@ -211,7 +211,7 @@
     "mass_rel_max": 2.161469361178946e-15,
     "energy_rel_max": 4.408856183269109e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=4c96cad159",
+    "variant": "C12L8 cfg=c52c8e0aba",
     "energy_component_rel_max": [
      1.6794210840767198e-12,
      4.408856183269109e-08,

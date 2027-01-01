@@ -2118,8 +2118,7 @@ def explicit_pad_halo_4d(data, mesh, halo=1, interp_offsets=None):
     if data.shape[1] != data.shape[2]:
         raise ValueError(
             f"explicit_pad_halo_4d expects square (n, n) data on each "
-            f"face, got shape {tuple(data.shape)}.  See FV3_3D.md "
-            f"iter-1072 for the silent-corruption probe."
+            f"face, got shape {tuple(data.shape)}."
         )
     if halo == 2:
         if interp_offsets is None:
@@ -2254,8 +2253,7 @@ def packed_pad_halo_4d(
         if f.shape[1] != f.shape[2]:
             raise ValueError(
                 f"packed_pad_halo_4d field {i}: expects square (n, n) "
-                f"data on each face, got shape {tuple(f.shape)}.  See "
-                f"FV3_3D.md iter-1072."
+                f"data on each face, got shape {tuple(f.shape)}."
             )
 
     from legoesm.grids.duogrid import apply_duogrid_4d

@@ -32,10 +32,6 @@ import pytest
         "CGridLatLonShallowWaterModel",
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas."
         "MPASShallowWaterModel",
-        "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid."
-        "FV3EdgeShallowWaterModel",
-        "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid."
-        "FV3FBShallowWaterModel",
         # PE
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid."
         "CGridLatLonPrimitiveEquationModel",

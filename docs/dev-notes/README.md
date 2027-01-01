@@ -5,16 +5,13 @@ Working notes, plans, audits, review trackers, and development logs that are
 They are kept under version control for history and cross-reference, but live
 here so the `docs/` root holds only the curated, rendered pages.
 
-Code and curated docs reference these by **basename** (e.g. `see fv3_faithful.md`)
+Code and curated docs reference these by **basename** (e.g. `see faithful_latlon_FV.md`)
 so comments survive the move into this folder.
 
 ## Cubed-sphere / FV3 fidelity & grids
 
-- `fv3_faithful.md` — FV3-faithfulness state of the cubed-sphere dycore.
-- `fv3_fortran_fidelity_review.md`, `fv3_fortran_fidelity_review_20260414.md` — line-by-line Fortran-vs-JAX fidelity reviews.
 - `faithful_latlon_FV.md` — lat-lon finite-volume faithfulness notes.
 - `cubed_sphere_cgrid_ocean_plan.md` — cubed-sphere C-grid ocean migration plan.
-- `cubed_sphere_edge_artifacts.md` — cube-edge artifact diagnosis (W2 v-wind).
 - `CROSS_GRID_COMPARISON_REPORT.md`, `cross_grid_comparison_plots_plan.md` — cross-grid comparison report + plot plan.
 - `LATLON_CGRID_MIGRATION.md` — lat-lon C-grid migration log.
 - `mercator_grid_plan.md` — Mercator grid plan.
