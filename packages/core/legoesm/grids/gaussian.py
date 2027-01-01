@@ -1208,6 +1208,50 @@ def sh_analysis_3d(grid: GaussianGrid, field_3d: jax.Array) -> jax.Array:
     return _sh_analysis_weighted_3d(grid, field_3d, grid.wPnm)
 
 
+def _synthesis_modes_3d(
+    grid: GaussianGrid,
+    coeffs_3d: jax.Array,
+    P_matrix: jax.Array,
+    *,
+    parity_flip: bool = False,
+) -> jax.Array:
+    """Legendre synthesis step only: ``(n_sh, n_ch) -> (n_lat, n_max+1, n_ch)``."""
+    n_max = grid.n_max
+    ms = grid.ms
+
+    def _kernel(coeffs):
+        if _sh_gemm_enabled():
+            return _synthesis_legendre_gemm(
+                P_matrix, coeffs, grid.ms, grid.ls, n_max,
+                parity_flip=parity_flip,
+            )
+        contributions = P_matrix[..., None] * coeffs[None, :, :]
+        return jnp.swapaxes(
+            _in_parts(lambda c: jax.ops.segment_sum(
+                c, ms, num_segments=n_max + 1,
+            ), jnp.swapaxes(contributions, 0, 1)),
+            0, 1,
+        )
+
+    return _maybe_chunk_trailing(_kernel, coeffs_3d, _sh_chunk_size(), axis=-1)
+
+
+def _irfft_modes_3d(grid: GaussianGrid, f_m: jax.Array) -> jax.Array:
+    """Zero-pad longitudinal Fourier modes ``(n_lat, n_max+1, n_ch)`` and irfft."""
+    n_lat = grid.n_lat
+    n_lon = grid.n_lon
+    n_max = grid.n_max
+
+    def _kernel(sub):
+        f_hat_full = jnp.zeros(
+            (n_lat, n_lon // 2 + 1, sub.shape[-1]), dtype=sub.dtype,
+        )
+        f_hat_full = f_hat_full.at[:, :n_max + 1, :].set(sub)
+        return jnp.fft.irfft(f_hat_full * n_lon, n=n_lon, axis=1).real
+
+    return _maybe_chunk_trailing(_kernel, f_m, _sh_chunk_size(), axis=-1)
+
+
 def _synthesis_3d_with_matrix(
     grid: GaussianGrid,
     coeffs_3d: jax.Array,
@@ -1225,39 +1269,9 @@ def _synthesis_3d_with_matrix(
     variants share a single body — no duplicated Legendre numerics.
     Trailing-axis chunking via ``LEGOESM_SH_CHUNK_SIZE`` (iter 4).
     """
-    n_lat = grid.n_lat
-    n_lon = grid.n_lon
-    n_max = grid.n_max
-    ms = grid.ms  # (n_sh,)
-
-    def _kernel(coeffs):
-        if _sh_gemm_enabled():
-            f_m = _synthesis_legendre_gemm(
-                P_matrix, coeffs, grid.ms, grid.ls, n_max,
-                parity_flip=parity_flip,
-            )  # (n_lat,n_max+1,nlev)
-        else:
-            # contributions: (n_lat, n_sh, nlev_chunk) — P_matrix broadcasts.
-            contributions = P_matrix[..., None] * coeffs[None, :, :]
-            # segment_sum operates on the leading axis; permute
-            # (n_sh, n_lat, n_batch), group, then permute back to
-            # (n_lat, n_max+1, n_batch).
-            f_m = jnp.swapaxes(
-                _in_parts(lambda c: jax.ops.segment_sum(
-                    c,
-                    ms,
-                    num_segments=n_max + 1,
-                ), jnp.swapaxes(contributions, 0, 1)),
-                0, 1,
-            )
-        nlev_chunk = coeffs.shape[-1]
-        f_hat_full = jnp.zeros(
-            (n_lat, n_lon // 2 + 1, nlev_chunk), dtype=f_m.dtype,
-        )
-        f_hat_full = f_hat_full.at[:, :n_max + 1, :].set(f_m)
-        return jnp.fft.irfft(f_hat_full * n_lon, n=n_lon, axis=1).real
-
-    return _maybe_chunk_trailing(_kernel, coeffs_3d, _sh_chunk_size(), axis=-1)
+    return _irfft_modes_3d(
+        grid, _synthesis_modes_3d(grid, coeffs_3d, P_matrix, parity_flip=parity_flip),
+    )
 
 
 def sh_synthesis_3d(grid: GaussianGrid, coeffs_3d: jax.Array) -> jax.Array:
@@ -1407,6 +1421,135 @@ def sh_analysis_oc2_dmu_3d(
     return oc2, dmu
 
 
+def sh_analysis_multi_3d(
+    grid: GaussianGrid,
+    *,
+    plain: jax.Array | None = None,
+    oc2: jax.Array | None = None,
+    oc2_dmu: jax.Array | None = None,
+    dmu: jax.Array | None = None,
+) -> tuple[
+    jax.Array | None,
+    jax.Array | None,
+    tuple[jax.Array, jax.Array] | None,
+    jax.Array | None,
+]:
+    """Combined multi-weight forward SH analysis sharing ONE rfft and parity split.
+
+    Computes any subset of:
+    - ``plain``   with ``grid.wPnm``      (equivalent to :func:`sh_analysis_3d`)
+    - ``oc2``     with ``grid.wPnm_oc2``  (equivalent to :func:`sh_analysis_oc2_3d`)
+    - ``oc2_dmu`` with BOTH ``grid.wPnm_oc2`` and ``grid.wDnm``
+                  (equivalent to :func:`sh_analysis_oc2_dmu_3d`)
+    - ``dmu``     with ``grid.wDnm``      (equivalent to :func:`sh_analysis_dmu_3d`)
+
+    Concatenating in the order ``[plain, oc2, oc2_dmu, dmu]`` makes every
+    Legendre contraction's input a contiguous zero-copy slice of one shared
+    ``rfft`` (and one shared hemisphere-parity split on the GEMM path).
+
+    Returns ``(plain_hat, oc2_hat, (both_oc2_hat, both_dmu_hat) | None, dmu_hat)``.
+    """
+    n_plain = 0 if plain is None else plain.shape[-1]
+    n_oc2 = 0 if oc2 is None else oc2.shape[-1]
+    n_both = 0 if oc2_dmu is None else oc2_dmu.shape[-1]
+    n_dmu = 0 if dmu is None else dmu.shape[-1]
+    parts = [x for x in (plain, oc2, oc2_dmu, dmu) if x is not None]
+    if not parts:
+        return None, None, None, None
+
+    # Preserve independent transform dtypes when callers mix precisions (e.g.,
+    # fp64 passive tracers alongside fp32 dynamical fields with x64 enabled),
+    # and honor LEGOESM_SH_CHUNK_SIZE BEFORE the forward FFT so peak memory
+    # stays bounded by the requested chunk size.
+    chunk = _sh_chunk_size()
+    if chunk > 0 or len({x.dtype for x in parts}) > 1:
+        plain_hat = sh_analysis_3d(grid, plain) if plain is not None else None
+        oc2_hat = sh_analysis_oc2_3d(grid, oc2) if oc2 is not None else None
+        if oc2_dmu is None:
+            both_hat = None
+        elif chunk > 0:
+            both_hat = (
+                sh_analysis_oc2_3d(grid, oc2_dmu),
+                sh_analysis_dmu_3d(grid, oc2_dmu),
+            )
+        else:
+            both_hat = sh_analysis_oc2_dmu_3d(grid, oc2_dmu)
+        dmu_hat = sh_analysis_dmu_3d(grid, dmu) if dmu is not None else None
+        return plain_hat, oc2_hat, both_hat, dmu_hat
+
+    all_fields = parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
+    n_max = grid.n_max
+    n_lat = grid.n_lat
+    two_pi = 2.0 * jnp.pi
+    use_gemm = _sh_gemm_enabled()
+
+    # Shared longitudinal rfft over every channel at once.
+    f_m = jnp.fft.rfft(all_fields, axis=1)[:, :n_max + 1, :] / grid.n_lon
+
+    i0 = n_plain
+    i1 = i0 + n_oc2
+    i2 = i1 + n_both
+    i3 = i2 + n_dmu
+
+    if use_gemm:
+        bf16 = _sh_gemm_bf16_enabled()
+        if n_lat % 2 == 0:
+            n_half = n_lat // 2
+            f_N = f_m[:n_half, :, :]
+            f_S = f_m[n_half:, :, :][::-1, :, :]
+            f_pm = jnp.stack([f_N + f_S, f_N - f_S], axis=0)
+
+            def _contract(W, sl, *, parity_flip=False):
+                W_sym, parity, n_slot = _flat_to_sym(
+                    W, grid.ms, grid.ls, n_max, parity_flip=parity_flip,
+                )
+
+                def _k(sub):
+                    c = _legendre_contract("pmnl,plmv->pmnv", W_sym, sub, bf16)
+                    return two_pi * _in_parts(
+                        lambda x: x[parity, grid.ms, n_slot, :], c,
+                    )
+
+                return _maybe_chunk_trailing(_k, f_pm[..., sl], chunk, axis=-1)
+        else:
+            def _contract(W, sl, *, parity_flip=False):
+                W_bym = _flat_to_bym(W, grid.ms, grid.ls, n_max)
+
+                def _k(sub):
+                    c = _legendre_contract("mnl,lmv->mnv", W_bym, sub, bf16)
+                    return two_pi * _in_parts(lambda x: x[grid.ms, grid.ls, :], c)
+
+                return _maybe_chunk_trailing(_k, f_m[..., sl], chunk, axis=-1)
+    else:
+        def _contract(W, sl, *, parity_flip=False):
+            def _k(sub):
+                g = _in_parts(lambda c: c[:, grid.ms, :], sub)
+                return two_pi * jnp.sum(W[:, :, None] * g, axis=0)
+
+            return _maybe_chunk_trailing(_k, f_m[..., sl], chunk, axis=-1)
+
+    plain_hat = _contract(grid.wPnm, slice(0, i0)) if n_plain else None
+
+    if n_oc2 + n_both:
+        oc2_comb = _contract(grid.wPnm_oc2, slice(i0, i2))
+        oc2_hat = oc2_comb[:, :n_oc2] if n_oc2 else None
+        both_oc2_hat = oc2_comb[:, n_oc2:] if n_both else None
+    else:
+        oc2_hat = None
+        both_oc2_hat = None
+
+    if n_both + n_dmu:
+        dmu_comb = _contract(grid.wDnm, slice(i1, i3), parity_flip=True)
+        both_dmu_hat = dmu_comb[:, :n_both] if n_both else None
+        dmu_hat = dmu_comb[:, n_both:] if n_dmu else None
+    else:
+        both_dmu_hat = None
+        dmu_hat = None
+
+    both_hat = (both_oc2_hat, both_dmu_hat) if n_both else None
+    return plain_hat, oc2_hat, both_hat, dmu_hat
+
+
 # Pole-safe floor for the 1/cos φ in the geographic spectral gradient (Gaussian
 # grids carry no pole row, so this only bounds the highest |lat| Gaussian latitude).
 _GRADIENT_COS_LAT_MIN = 1.0e-6
@@ -1442,6 +1585,102 @@ def spectral_gradient_3d(
     return dfdx, dfdy
 
 
+def sh_synthesis_uv_and_scalars_3d(
+    grid: GaussianGrid,
+    vor_hat_3d: jax.Array,
+    div_hat_3d: jax.Array,
+    *,
+    scalars_pnm: jax.Array | None = None,
+    scalars_hnm: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array | None, jax.Array | None]:
+    """Synthesize ``(u*cos_lat, v*cos_lat)`` and optional scalar Pnm/Hnm batches.
+
+    Combines ``dpsi/dtheta + dchi/dlon`` and ``dpsi/dlon - dchi/dtheta`` in
+    longitudinal Fourier space BEFORE the inverse FFT, halving the wind IRFFT
+    channels (``2*nlev`` instead of ``4*nlev``) and running ONE shared IRFFT
+    across winds and all optional scalar fields.
+    """
+    a = grid.radius
+    n = vor_hat_3d.shape[-1]
+    # Promote (vor, div, grid.ilap) to a common complex dtype first so
+    # mismatched wind precisions never recurse, fp64 grid.ilap never loses
+    # precision on complex64 inputs, and real-valued spectral inputs keep
+    # the imaginary factor in ``(1j * m) * psi`` / ``(1j * m) * chi``.
+    wind_cdt = jnp.result_type(
+        vor_hat_3d.dtype, div_hat_3d.dtype, grid.ilap.dtype, jnp.complex64,
+    )
+    vor_c = vor_hat_3d.astype(wind_cdt)
+    div_c = div_hat_3d.astype(wind_cdt)
+    wind_rdt = jnp.real(vor_c).dtype
+
+    def _wind_only():
+        ilap_w = grid.ilap.astype(wind_rdt)[:, None]
+        psi_w = ilap_w * vor_c
+        chi_w = ilap_w * div_c
+        im_w = (1j * grid.ms).astype(wind_cdt)[:, None]
+        fp = _synthesis_modes_3d(
+            grid, jnp.concatenate([im_w * psi_w, im_w * chi_w], axis=-1), grid.Pnm,
+        )
+        fh = _synthesis_modes_3d(
+            grid, jnp.concatenate([psi_w, chi_w], axis=-1), grid.Hnm,
+            parity_flip=True,
+        )
+        uc_m = (fh[..., :n] + fp[..., n:2 * n]) / a
+        vc_m = (fp[..., :n] - fh[..., n:2 * n]) / a
+        uv_g = _irfft_modes_3d(grid, jnp.concatenate([uc_m, vc_m], axis=-1))
+        return uv_g[..., :n], uv_g[..., n:2 * n]
+
+    scalar_dts = [
+        jnp.result_type(x.dtype, jnp.complex64)
+        for x in (scalars_pnm, scalars_hnm)
+        if x is not None
+    ]
+    if any(dt != wind_cdt for dt in scalar_dts):
+        u_c, v_c = _wind_only()
+        sp = sh_synthesis_3d(grid, scalars_pnm) if scalars_pnm is not None else None
+        sh = sh_synthesis_H_3d(grid, scalars_hnm) if scalars_hnm is not None else None
+        return u_c, v_c, sp, sh
+
+    if scalars_pnm is None and scalars_hnm is None:
+        u_c, v_c = _wind_only()
+        return u_c, v_c, None, None
+
+    ilap = grid.ilap.astype(wind_rdt)[:, None]
+    psi = ilap * vor_c
+    chi = ilap * div_c
+    im_ms = (1j * grid.ms).astype(wind_cdt)[:, None]
+
+    pnm_list = [im_ms * psi, im_ms * chi]
+    if scalars_pnm is not None:
+        pnm_list.append(scalars_pnm.astype(wind_cdt))
+    hnm_list = [psi, chi]
+    if scalars_hnm is not None:
+        hnm_list.append(scalars_hnm.astype(wind_cdt))
+
+    f_p = _synthesis_modes_3d(grid, jnp.concatenate(pnm_list, axis=-1), grid.Pnm)
+    f_h = _synthesis_modes_3d(
+        grid, jnp.concatenate(hnm_list, axis=-1), grid.Hnm, parity_flip=True,
+    )
+
+    u_cos_m = (f_h[..., :n] + f_p[..., n:2 * n]) / a
+    v_cos_m = (f_p[..., :n] - f_h[..., n:2 * n]) / a
+
+    n_sp = 0 if scalars_pnm is None else scalars_pnm.shape[-1]
+    n_sh_s = 0 if scalars_hnm is None else scalars_hnm.shape[-1]
+    m_parts = [u_cos_m, v_cos_m]
+    if n_sp:
+        m_parts.append(f_p[..., 2 * n:])
+    if n_sh_s:
+        m_parts.append(f_h[..., 2 * n:])
+    grid_all = _irfft_modes_3d(grid, jnp.concatenate(m_parts, axis=-1))
+
+    u_cos = grid_all[..., :n]
+    v_cos = grid_all[..., n:2 * n]
+    sp_grid = grid_all[..., 2 * n:2 * n + n_sp] if n_sp else None
+    sh_grid = grid_all[..., 2 * n + n_sp:] if n_sh_s else None
+    return u_cos, v_cos, sp_grid, sh_grid
+
+
 def uv_from_vordiv_3d(
     grid: GaussianGrid,
     vor_hat_3d: jax.Array,
@@ -1450,12 +1689,9 @@ def uv_from_vordiv_3d(
     """Reconstruct (u*cos_lat, v*cos_lat) at all levels from spectral
     vor/div — 3D-native.
 
-    Same algorithm as :func:`uv_from_vordiv` but each synthesis is
-    batched across both the (psi, chi) potentials *and* all vertical
-    levels, using the trailing-axis-passive-batch property of
-    ``sh_synthesis_3d`` / ``sh_synthesis_H_3d``.  4 per-call SH
-    syntheses collapse to 2 (one ``segment_sum`` + IRFFT for both
-    ``d/dtheta`` and ``d/dlon`` — psi/chi share the kernel).
+    Combines ``(dpsi/dtheta + dchi/dlon, dpsi/dlon - dchi/dtheta)`` in
+    longitudinal Fourier space before a single shared IRFFT (halving the IRFFT
+    work relative to transforming all 4 derivatives separately).
 
     Parameters
     ----------
@@ -1465,37 +1701,9 @@ def uv_from_vordiv_3d(
     -------
     u_cos, v_cos : (n_lat, n_lon, nlev) real arrays.
     """
-    a = grid.radius
-
-    # Streamfunction and velocity potential in spectral space
-    # (ilap is shape (n_sh,) — broadcasts over the trailing level axis).
-    psi_hat = grid.ilap[:, None] * vor_hat_3d
-    chi_hat = grid.ilap[:, None] * div_hat_3d
-
-    n_sh_pc, nlev_pc = psi_hat.shape
-    # Stack (psi, chi) along a trailing axis and fold into the level
-    # dim so each SH synthesis runs once on a thicker (n_sh, nlev*2)
-    # tensor instead of being called twice on (n_sh, nlev).
-    pc_stack = jnp.stack([psi_hat, chi_hat], axis=-1)  # (n_sh, nlev, 2)
-    pc_flat = pc_stack.reshape(n_sh_pc, nlev_pc * 2)
-
-    pc_dtheta_flat = sh_synthesis_H_3d(grid, pc_flat) / a
-    pc_dtheta = pc_dtheta_flat.reshape(
-        pc_dtheta_flat.shape[0], pc_dtheta_flat.shape[1], nlev_pc, 2,
+    u_cos, v_cos, _, _ = sh_synthesis_uv_and_scalars_3d(
+        grid, vor_hat_3d, div_hat_3d,
     )
-    dpsi_dtheta = pc_dtheta[..., 0]
-    dchi_dtheta = pc_dtheta[..., 1]
-
-    im_pc = (1j * grid.ms)[:, None] * pc_flat
-    pc_dlon_flat = sh_synthesis_3d(grid, im_pc) / a
-    pc_dlon = pc_dlon_flat.reshape(
-        pc_dlon_flat.shape[0], pc_dlon_flat.shape[1], nlev_pc, 2,
-    )
-    dpsi_dlon = pc_dlon[..., 0]
-    dchi_dlon = pc_dlon[..., 1]
-
-    u_cos = dpsi_dtheta + dchi_dlon
-    v_cos = dpsi_dlon - dchi_dtheta
     return u_cos, v_cos
 
 
