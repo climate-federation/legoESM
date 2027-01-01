@@ -155,7 +155,12 @@ def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, lw
         if lwf:
             for liquid, parent in (("qgl", 5), ("qhl", slots["q_h"])):
                 assert jnp.any(out.tracers.data[..., slots[liquid]] > 0.0)
-                assert jnp.all(out.tracers.data[..., slots[liquid]] <= out.tracers.data[..., parent])
+                # the smooth bound may sit half its width above the parent
+                # (bound_particle_liquid)
+                top = 1.0 + 1e-12 + (
+                    0.5 * config.seifert_beheng.icon_2mom_lwf_bound_width_rel)
+                assert jnp.all(out.tracers.data[..., slots[liquid]]
+                               <= top * out.tracers.data[..., parent])
         calls.append(dt)
         return out
 
@@ -361,7 +366,7 @@ def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):
     remote = tracers[split:, ..., slot]
     weight = plane_total_density(state, hc)[split:] * hc.dz
     remote_totals = iter((jnp.sum(jnp.maximum(remote, 0.0) * weight),
-                          jnp.sum(remote * weight)))
+                          jnp.sum(jnp.maximum(-remote, 0.0) * weight)))   # what the clip added
     local = jax.tree.map(lambda leaf: leaf[:split], state)
     actual = borrow_option_tracers(local, hc, slots, width_rel=0.0,
                                     sum_fn=lambda x: jnp.sum(x) + next(remote_totals))

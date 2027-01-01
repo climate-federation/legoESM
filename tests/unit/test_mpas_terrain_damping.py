@@ -23,10 +23,10 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
     edge_damping_scales,
 )
 from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import (
-    fct_in_out_sums,
     tracer_horizontal_flux_fct,
 )
 from legoesm.core.field import Field
+from legoesm.core.flux_limiters import fct_in_out_sums
 from legoesm.core.operators_voronoi import (
     divergence_cell_3d,
     edge_normal_velocity_from_streamfunction,
@@ -582,10 +582,10 @@ def test_kh_on_pressure_surfaces_removes_the_terrain_diffusion():
 
 
 # Measured: on pressure surfaces the K_h tendency of a T(p) column over a
-# 2000 m mountain is 4.6 % of the model-surface one (leading term only).
+# 2000 m mountain is 1.0 % of the model-surface one.
 # One fingerprint per mesh precision: the session policy sets it (#2768).
-_KH_RATIO = {"float64": 0.04611050996501522,
-             "float32": 0.04611595575219175}[str(MESH.areaCell.dtype)]
+_KH_RATIO = {"float64": 0.009861168912244844,
+             "float32": 0.009854418110435097}[str(MESH.areaCell.dtype)]
 
 
 def _damped(cfg):

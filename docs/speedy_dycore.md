@@ -529,6 +529,38 @@ Measured: Held-Suarez, q_v varying in 3D, 10 steps, |d(tracer mass)| <
 1e-13 of it (`test_tracer_budget_closes_with_the_surface_reservoir`,
 default arm). The budget with the reservoir still closes in both modes.
 
+### Exact energy and momentum (2026-12-26)
+
+SPEEDY loses energy and angular momentum in three places; the default
+(`conserve_energy_and_momentum=True`) closes each at its origin. No field is
+rescaled and nothing is spread over the column.
+
+| place | SPEEDY | default |
+|---|---|---|
+| del^8 / del^2 diffusion and the top zonal drag | the kinetic energy they take is lost (-7e-5 of the energy in 20 days), the drag also takes 0.16 m/s of mean wind | the layer gets it back: kinetic energy as local heat, angular momentum as solid-body rotation, mass-weighted mean T (`return_damping_loss`) |
+| leapfrog, trapezoid, RAW filter | combine levels linearly, so products of p_s with T and wind are not kept (bounded, O(dt^2)) | the energy and the angular momentum travel beside the state like the mass above; the (0,0) coefficient of T and the (1,0) coefficient of vorticity are diagnosed from them (`with_integrals`) |
+| adiabatic heating of moist air | uses T where the pressure force uses T_rho | T_rho in both |
+
+Physics is in the state of level n before the dynamics, so the carried
+integrals are those of that state; the mountain torque enters them as forcing,
+at the mean of both ends of the leapfrog.
+Without the diagnosed mass (`speedy_mean_lnps_invariant=True`, or
+`mass_diagnostic_lnps_mean=False`) the closure is off, and
+`speedy_mean_lnps_invariant=True` stays bit-identical to SPEEDY.
+
+Measured (baroclinic wave, T30L8, dt 2400 s, 10 days, fp64): energy 1e-14,
+mean wind 2e-12 m/s, mass 5e-15. Tests:
+`tests/atmosphere/hydrostatic/unit/test_spectral_conserves_integrals.py`.
+
+Limits: over mountains the truncated tendency makes energy and momentum
+(-4e-6 of the energy per day at T21, -4e-7 at T42, 1e-3 m/s per day); its
+uniform-T and solid-body parts are corrected with global sums
+(`_without_sources`), a projection whose size is the truncation error. With
+`JAX_ENABLE_X64=0` the mean T coefficient rounds at 3e-8 per step: run the
+spectral cores with x64, as the project requires.
+
+The table below is from before this change.
+
 ## Conservation
 
 | quantity | integrated n = 0 (`mass_diagnostic_lnps_mean=False`, the pre-2026-12-14 default) | faithful flag | attribution |
@@ -605,7 +637,7 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
     s = sp.speedy_rest_state(grid, sigma)
     noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0,
                                            perturbation_amplitude=0.1)
-    state = promote_fp64(s._replace(T_hat=s.T_hat.replace(
+    state = to_run_precision(s._replace(T_hat=s.T_hat.replace(
         data=s.T_hat.data + noise.T_hat.data)))
     model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
 
@@ -622,8 +654,10 @@ def probe_pe_speedy(n_steps=20, dt=2400.0):
 
 Measured with the #2750 harness (`integrate` from the branch), with the
 then-default integrated n = 0 tendency. These numbers are superseded: the
-default's mass on this deck is now 2.9e-15, and the budget must be re-measured
-before it is applied:
+default's mass on this deck is now 2.9e-15. Since the energy
+and momentum closure (2026-12-26) the gate holds both to the plain target, mass
+1e-12 and energy 1e-13, and measures 1.4e-15 and 1.0e-15 (exact: `c_p T + K + phi_s p_s` under a top at zero
+pressure). The earlier measurement and its budget, for the record:
 - solver: `...speedy_pe.SpeedyPrimitiveEquationModel`
 - variant: `T30L8 cfg=7db0ab6f33` (measured at 074f1e6f42+; the digest moves with any code change)
 - mass_rel_max 1.181e-9, energy_rel_max 6.786e-10

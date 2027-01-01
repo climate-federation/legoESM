@@ -334,6 +334,7 @@ def test_positional_construction_unshifted_by_tail_field():
         "coriolis_time_scheme",
         "coriolis_baroclinic_operator",
         "open_boundary_smooth_width",
+        "frictional_heating",
     )
     # Head layout unchanged — the slots any positional caller binds first.
     assert f[:9] == (

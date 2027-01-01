@@ -205,3 +205,15 @@ def test_barrier_stacks_follow_the_tracer_count(nq):
     bady = jnp.asarray(rng.standard_normal((6, n, npx, ns + 1)))
     with pytest.raises(ValueError, match="slot axis"):
         average_allflux_shared_edges(bad, bady, ctx.tab)
+
+
+@pytest.mark.parametrize("partition,kt,pad", [
+    ("compute", 1, 3), ("compute", 2, 5), ("compute", 3, 5), ("padded", 2, 5), ("padded", 5, 4)])
+def test_a_sum_over_owned_cells_is_the_sum_over_the_sphere(partition, kt, pad):
+    lay = build_window_layout(N, NG, kt, pad, partition)
+    x6 = np.random.default_rng(3).integers(1, 1000, (6, N, N)).astype(float)
+    windows = np.asarray(gather_windows(lay, jnp.asarray(x6)))
+    own = lay.owned_cells()
+    assert own.shape == windows.shape == (lay.nb, lay.n_w, lay.n_w)
+    assert windows[own].sum() == x6.sum()
+    assert kt == 1 or windows.sum() > x6.sum()      # the copies would count twice

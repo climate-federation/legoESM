@@ -63,6 +63,7 @@ from legoesm.core.fv3_phase3d_common import (
     require_f64_jax,
 )
 from legoesm.core.fv3_tp_core import fv_tp_2d
+from legoesm.core.precision import divide
 from legoesm.grids.fv3_duo_halos import (
     average_shared_edge_cgrid,
     ext_scalar_sixface_allk,
@@ -490,8 +491,8 @@ def tracer_2d_1l_sixface(ctx: dict, q6, dp1_6, flux_cap: dict, *, km: int,
                     d = (fx_l[t][0:n, :] - fx_l[t][1:n + 1, :]
                          + fy_l[t][:, 0:n] - fy_l[t][:, 1:n + 1]) \
                         * gmet["rarea"][t][ng:ng + n, ng:ng + n]
-                    u = ((qn2[t, iq, ng:ng + n, ng:ng + n] * dp1i[t] + d)
-                         / dp2[t])
+                    u = divide(qn2[t, iq, ng:ng + n, ng:ng + n] * dp1i[t] + d,
+                               dp2[t])
                     base = base.at[t, iq].set(
                         qm_l[t].at[ng:ng + n, ng:ng + n].set(u))
             # :361-379: dp1 = dp2 (compute window), then the qn2 halo
@@ -700,8 +701,7 @@ def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
             d6 = ((fx6[:, 0:n, :, :] - fx6[:, 1:n + 1, :, :]
                    + fy6[:, :, 0:n, :] - fy6[:, :, 1:n + 1, :])
                   * rarea_win[..., None])
-            u6 = ((qn2[:, iq, ng:ng + n, ng:ng + n, :] * dp1i + d6)
-                  / dp2)
+            u6 = divide(qn2[:, iq, ng:ng + n, ng:ng + n, :] * dp1i + d6, dp2)
             base = base.at[:, iq].set(
                 qm6.at[:, ng:ng + n, ng:ng + n, :].set(u6))
         # :361-379 qn2 halo refresh, verbatim cross-face exchange, all

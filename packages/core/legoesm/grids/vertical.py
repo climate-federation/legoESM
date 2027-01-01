@@ -4098,18 +4098,37 @@ def sb81_omega_over_p_dyn(
     p_half_safe, ln_ratio, alpha = sb81_halflevel_construction(coord, p_s)
     # Internal Δp from the SAME clipped half-level pressures as L/α.
     dp = p_half_safe[..., 1:] - p_half_safe[..., :-1]
+    top = None if dp_s_dt is None else coord.B_half[0] * dp_s_dt[..., jnp.newaxis]
+    # 1e-10 Pa: division-safety floor only (real layer thicknesses are far
+    # above it; matches the module's other dp floors).
+    return _simmons_burridge_conversion(
+        cumsum_mass_div, ln_ratio, alpha, jnp.maximum(dp, 1e-10), top)
+
+
+def _simmons_burridge_conversion(cumsum_mass_div, ln_ratio, alpha, dp, top=None):
+    """``(omega/p)_k^dyn`` of Simmons-Burridge (1981), the ONE body of
+    :func:`sb81_omega_over_p_dyn` (hybrid) and
+    :func:`sb81_omega_over_p_dyn_sigma`; ``top`` the moving-lid term
+    ``dp_top/dt`` (None = fixed lid).  Its weights are those of
+    :func:`_simmons_burridge_geopotential`."""
     # C_k from the inclusive cumsum (C_0 = cumsum_0): one Pad HLO, no concat.
     pad_axes = ((0, 0),) * (cumsum_mass_div.ndim - 1) + ((1, 0),)
     cumsum_excl = jnp.pad(cumsum_mass_div[..., :-1], pad_axes)  # Σ_{j<k} C_j
     C = cumsum_mass_div - cumsum_excl                           # C_k
-    if dp_s_dt is not None:
-        # Moving-top term: traced multiply by B_half[0] (jit/AD-safe; a
-        # static B_top = 0 const-folds to the fixed-top expression).
-        cumsum_excl = cumsum_excl - coord.B_half[0] * dp_s_dt[..., jnp.newaxis]
-    num = ln_ratio * cumsum_excl + alpha * C
-    # 1e-10 Pa: division-safety floor only (real layer thicknesses are far
-    # above it; matches the module's other dp floors).
-    return -num / jnp.maximum(dp, 1e-10)
+    if top is not None:
+        # traced (jit/AD-safe); a static B_top = 0 const-folds away
+        cumsum_excl = cumsum_excl - top
+    return -(ln_ratio * cumsum_excl + alpha * C) / dp
+
+
+def sb81_omega_over_p_dyn_sigma(cumsum_div, sigma_coord, dlnps_dt):
+    """:func:`sb81_omega_over_p_dyn` on a sigma coordinate, where ``p_s``
+    cancels: ``cumsum_div = cumsum((D + v.grad ln p_s) dsigma)`` [1/s] and
+    ``dlnps_dt`` the raw ``d ln p_s / dt``.  The caller adds
+    ``v_k . grad(ln p_s)``."""
+    return _simmons_burridge_conversion(
+        cumsum_div, sigma_coord.ln_ratio, sigma_coord.alpha, sigma_coord.dsigma,
+        sigma_coord.sigma_half[0] * dlnps_dt[..., jnp.newaxis])
 
 
 def compute_omega_hybrid(

@@ -157,9 +157,12 @@ def test_mpas_unchanged_terms_match(kind, damp):
     same = [("dps", new.dp_s_dt.data, old.dp_s_dt.data),
             ("dq", new.tracer_tendencies["q_v"].data, old.tracer_tendencies["q_v"].data)]
     if kind == "sigma":
-        # sigma: only E5 (1/p guard) touches dT, and p_full > p_floor here.
-        same += [("du", new.du_dt.data, old.du_dt.data),
-                 ("dT", new.dT_dt.data, old.dT_dt.data)]
+        same += [("du", new.du_dt.data, old.du_dt.data)]
+        if not damp:
+            # sigma: only E5 (1/p guard) touches dT, and p_full > p_floor here.
+            # Damped, the shared core also returns what the damping takes
+            # (test_mpas_damping_energy.py); the legacy body never did.
+            same += [("dT", new.dT_dt.data, old.dT_dt.data)]
     for name, a, b in same:
         assert _rel(a, b) < _TOL_SAME, (name, _rel(a, b))
     if kind == "hybrid":   # T1 (SB81 PGF), T4 (same discrete ln p), E5
@@ -521,9 +524,8 @@ def _mpas_fn(kind, form="sb81_theta"):
 @pytest.mark.parametrize("grid_kind", ["latlon", "mpas"])
 def test_no_form_reads_the_config_form(grid_kind):
     """No ``vertical_form`` = the config's own form, bit-for-bit: sb81_theta from
-    an sb81_theta config (not as83: the two differ); a default config runs its
-    model default -- lat-lon "auto" -> as83 (since 2026-11-28, also on sigma
-    through the A = 0 view), MPAS legacy -- on both coordinates."""
+    an sb81_theta config (not as83: the two differ); a default config runs as83
+    on both grids and both coordinates (sigma through the A = 0 view)."""
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic as g
     if grid_kind == "latlon":
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -551,8 +553,8 @@ def test_no_form_reads_the_config_form(grid_kind):
     sb = cfg._replace(vertical_form="sb81_theta")
     same(run(hyb, sb), run(hyb, sb, vertical_form="sb81_theta"))
     assert _rel(run(hyb, sb)[1], run(hyb, sb, vertical_form="as83")[1]) > 1e-6
-    default = "as83" if grid_kind == "latlon" else "legacy"
-    assert cfg.vertical_form == ("auto" if grid_kind == "latlon" else "legacy")
+    default = "as83"
+    assert cfg.vertical_form == ("auto" if grid_kind == "latlon" else "as83")
     same(run(hyb, cfg), run(hyb, cfg, vertical_form=default))
     same(run(_coord("sigma"), cfg), run(_coord("sigma"), cfg, vertical_form=default))
 

@@ -70,6 +70,9 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     recover_velocity_from_streamfunction,
     streamfunction_vorticity_operator,
     coriolis_cgrid,
+    coriolis_pair_coefficients,
+    coriolis_pair_u,
+    coriolis_pair_v,
     min_cell_to_uface,
     min_cell_to_vface,
 )
@@ -535,7 +538,8 @@ def rigid_lid_step(psi, dpsi, dpsi_prev, dpsin, dpsin_prev,
     if rl_data.nisle > 1:
         ab2_isle = ab2_blend(dpsin_new, dpsin, eps)                    # (nisle,)
         # Σ_k ab2_isle[k] · psin[...,k]
-        psi_new = psi_new + dt * jnp.tensordot(rl_data.psin, ab2_isle, axes=([2], [0]))
+        psi_new = psi_new + dt * jnp.tensordot(
+            rl_data.psin, ab2_isle, axes=([2], [0]), precision="highest")
 
     # 6. Recover the new barotropic velocity from ψ^{n+1}.
     u_bt, v_bt = recover_velocity_from_streamfunction(
@@ -645,8 +649,14 @@ def barotropic_rigid_lid_latlon_cgrid(state, dt, grid, z_coord, config, rl_data,
         u_bt_n, v_bt_n = recover_velocity_from_streamfunction(
             psi, rl_data.inv_H_u, rl_data.inv_H_v, grid,
             u_mask=u_mask, v_mask=v_mask)
-        cor_u, cor_v = coriolis_cgrid(
-            u_bt_n, v_bt_n, grid, u_mask=u_mask, v_mask=v_mask)
+        if config.barotropic.barotropic_coriolis == "energy_conserving":
+            pair = coriolis_pair_coefficients(
+                grid, h_u * u_mask[..., jnp.newaxis], h_v * v_mask[..., jnp.newaxis],
+                dtype, depth_sum=True)
+            cor_u, cor_v = coriolis_pair_u(pair, v_bt_n), coriolis_pair_v(pair, u_bt_n, grid)
+        else:
+            cor_u, cor_v = coriolis_cgrid(
+                u_bt_n, v_bt_n, grid, u_mask=u_mask, v_mask=v_mask)
         F_u = F_slow_u + cor_u
         F_v = F_slow_v + cor_v
     else:

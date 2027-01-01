@@ -206,6 +206,7 @@ def implicit_vertical_diffusion_ocean(
         x = thomas_solve(a.astype(f32), b.astype(f32), c.astype(f32),
                          d.astype(f32)).astype(field.dtype)
         return _restore_column_mass(x, field, dz)
+    rhs = _implicit_rhs(field, K, dz, dz_half, dt, extra_diag)
     # Levels-first solve with the bands built inside the sweep: the same bands
     # as _build_implicit_tridiag, without materialising and transposing them.
     flux, inv_dz = _diffusion_interface_coeffs(field, K, dz, dz_half)
@@ -218,8 +219,8 @@ def implicit_vertical_diffusion_ocean(
     if extra.ndim:
         extra = jnp.moveaxis(jnp.broadcast_to(extra, field.shape), -1, 0)
     x = diffusion_thomas_solve(dtf, inv_dz, extra,
-                               jnp.moveaxis(field, -1, 0).astype(work))
-    return jnp.moveaxis(x, 0, -1).astype(field.dtype)
+                               jnp.moveaxis(rhs, -1, 0).astype(work))
+    return _implicit_result(jnp.moveaxis(x, 0, -1), field)
 
 
 def implicit_vertical_diffusion_ocean_pair(
@@ -260,7 +261,7 @@ def implicit_vertical_diffusion_ocean_pair(
     if nlev < 2:
         return field_1, field_2
 
-    a, b, c, d1 = _build_implicit_tridiag(field_1, K, dz, dz_half, dt)
+    a, b, c, _ = _build_implicit_tridiag(field_1, K, dz, dz_half, dt)
     # BOTH fields must be f64 (codex finding 1): keying only off field_1 would
     # force a f32 field_2 through the f32-work path, violating the helper's
     # "no-op if state already f32" contract + the shared-solver mixed-dtype
@@ -270,12 +271,22 @@ def implicit_vertical_diffusion_ocean_pair(
         f32 = jnp.float32
         x1, x2 = thomas_solve_shared(
             a.astype(f32), b.astype(f32), c.astype(f32),
-            (d1.astype(f32), field_2.astype(f32)))
+            (field_1.astype(f32), field_2.astype(f32)))
         x1 = _restore_column_mass(x1.astype(field_1.dtype), field_1, dz)
         x2 = _restore_column_mass(x2.astype(field_2.dtype), field_2, dz)
         return x1, x2
-    x1, x2 = thomas_solve_shared(a, b, c, (d1, field_2))
-    return x1, x2
+    x1, x2 = thomas_solve_shared(a, b, c, tuple(
+        _implicit_rhs(q, K, dz, dz_half, dt) for q in (field_1, field_2)))
+    return _implicit_result(x1, field_1), _implicit_result(x2, field_2)
+
+
+def implicit_vertical_change(field, K, dz, dz_half, dt):
+    """What :func:`implicit_vertical_diffusion_ocean` adds to ``field``, before the
+    sum is rounded to its dtype (``tracer_remainder.add`` keeps the rest)."""
+    if field.shape[-1] < 2:
+        return jnp.zeros_like(field)
+    a, b, c, _ = _build_implicit_tridiag(field, K, dz, dz_half, dt)
+    return thomas_solve(a, b, c, _diffusion_change_rhs(field, K, dz, dz_half, dt))
 
 
 def _round_the_multiply(product: jax.Array) -> jax.Array:
@@ -776,6 +787,37 @@ def _build_implicit_tridiag(
     return a, b, c, d
 
 
+def _implicit_rhs(field, K, dz, dz_half, dt, extra_diag=0.0):
+    """Right side of the backward-Euler solve.  A single-precision ``field`` is
+    solved for its CHANGE (:func:`_implicit_result` adds it): solving for the
+    field rounds every uniform column alike, a drift of the global content
+    (6e-7 of the ocean's salt in 20 steps), while its change is exactly zero."""
+    return (field if field.dtype != jnp.float32
+            else _diffusion_change_rhs(field, K, dz, dz_half, dt, extra_diag))
+
+
+def _diffusion_change_rhs(field, K, dz, dz_half, dt, extra_diag=0.0):
+    """``dt d/dz K d/dz field - extra_diag field``, the explicit change."""
+    flux, inv_dz = _diffusion_interface_coeffs(field, K, dz, dz_half)
+    down = dt * flux * (field[..., :-1] - field[..., 1:])
+    return (-jnp.diff(down, axis=-1, prepend=0.0, append=0.0) * inv_dz
+            - extra_diag * field)
+
+
+def _implicit_result(x, field):
+    """The new field from the solution of the system with :func:`_implicit_rhs`."""
+    return (field + x if field.dtype == jnp.float32 else x).astype(field.dtype)
+
+
+def implicit_vertical_exchange(field_new, K, dz_half, dt):
+    """Content [field m] the backward-Euler solve that gave ``field_new`` moved
+    into each layer: its own interface fluxes, so the column sum is zero also
+    where ``field_new - field_old`` is lost in single precision."""
+    gap = jnp.where(dz_half > 0.0, dz_half, 1.0)        # no water below: K = 0
+    down = dt * jnp.maximum(K, 0.0) * (field_new[..., :-1] - field_new[..., 1:]) / gap
+    return -jnp.diff(down, axis=-1, prepend=0.0, append=0.0)
+
+
 def _diffusion_interface_coeffs(field, K, dz, dz_half):
     """``K/dz_half`` at the interior interfaces (..., nlev-1) and ``1/dz``
     (..., nlev), with K, dz, dz_half promoted to the field's leading shape.
@@ -903,15 +945,16 @@ def implicit_vertical_diffusion_ocean_batched(
     # concatenate into one dtype-uniform thomas_solve_batched call (which
     # requires a/b/c/d to share dtype).  Production passes four dtype-uniform
     # fields ⇒ a single group ⇒ one solve; mixed dtypes ⇒ one solve per dtype.
-    built = []  # per system: (a2d, b2d, c2d, d2d, work_dtype, out_dtype, shape)
+    built = []  # per system: (a2d, b2d, c2d, d2d, work_dtype)
     for (field, K, dz, dz_half, dt) in systems:
-        a, b, c, d = _build_implicit_tridiag(field, K, dz, dz_half, dt)
+        a, b, c, _ = _build_implicit_tridiag(field, K, dz, dz_half, dt)
+        d = _implicit_rhs(field, K, dz, dz_half, dt)
         a2d = a.reshape(-1, nlev)
         b2d = b.reshape(-1, nlev)
         c2d = c.reshape(-1, nlev)
         d2d = d.reshape(-1, nlev)
         work_dtype = jnp.result_type(a2d, b2d, c2d, d2d)
-        built.append((a2d, b2d, c2d, d2d, work_dtype, d.dtype, field.shape))
+        built.append((a2d, b2d, c2d, d2d, work_dtype))
 
     # Group system indices by their work dtype, preserving first-seen order so
     # the (rare) multi-group path is deterministic.
@@ -933,11 +976,9 @@ def implicit_vertical_diffusion_ocean_batched(
         start = 0
         for i in idxs:
             n_i = built[i][0].shape[0]
-            out_dtype = built[i][5]
-            shape = built[i][6]
-            outs[i] = jax.lax.convert_element_type(
-                x_cat[start:start + n_i], out_dtype,
-            ).reshape(shape)
+            field = systems[i][0]
+            outs[i] = _implicit_result(
+                x_cat[start:start + n_i].reshape(field.shape), field)
             start += n_i
     return outs
 

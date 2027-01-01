@@ -90,7 +90,7 @@ from legoesm.ocean.physics.vertical_mixing.output import VerticalMixingOutput
 from legoesm.ocean.physics.vertical_mixing.tke import (
     nemo_tke_effective_ice_fraction,
 )
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, layer_thickness_from_jacobian
 
 from legoesm import constants
 
@@ -824,8 +824,8 @@ def kpp_vertical_mixing(
     ``h_k`` (optional, (..., nlev)): the live layer thicknesses with partial
     bottom cells.  When given, the non-local flux divergence divides by these
     and the flux is kept only at interfaces between two wet cells, so the
-    column content change h_k * dT/dt sums to zero.  Without it the divisor is
-    dz_ref * jacobian, which is thicker than a partial bottom cell.
+    column content change h_k * dT/dt sums to zero.  Default: the thickness of
+    ``z_coord`` (partial cells included) times ``jacobian``.
 
     ``p_cell`` (optional, (..., nlev), Pa): cell-centre pressure for
     ``KPPConfig.n2_mode = "adiabatic"``.  If None it is integrated here from
@@ -1099,7 +1099,7 @@ def kpp_vertical_mixing(
     G_half = sigma_half_clip * (1.0 - sigma_half_clip) ** 2  # (..., nlev-1)
 
     # --- Temperature non-local tendency ---
-    # Non-local flux at interfaces: F_nl = C_s * Q_T * G_half  [K*m/s]
+    # Non-local flux at interfaces: F_T = C_s * Q_T * G_half  [K*m/s]
     # G_half = 0 for sigma_half >= 1 (outside BL) so F_T automatically
     # vanishes below the BL — the divergence ``-dF/dz`` is naturally
     # restricted to the BL.  The previous in-BL mask
@@ -1109,19 +1109,18 @@ def kpp_vertical_mixing(
     # cut through a grid cell (codex adversarial review iter-1,
     # finding #1).  Keep only the column-level ``is_unstable_col``
     # gate.
-    F_T = cfg.gamma_T * Q_T[..., jnp.newaxis] * G_half  # (..., nlev-1)
     # Tendency = -dF/dz at full levels (zero-flux BCs at surface and bottom).
     # AD-safe divisor: dry columns have ``dz_actual = 0`` and the
     # column-level ``is_unstable_col`` mask scrubs the forward value,
     # but the 0/0 division produces NaN gradients in the backward
     # pass.  Safe denominator (``where dz>0, dz, 1``) gives clean
     # gradients while the where-mask still zeroes the forward output.
-    dz_nl = dz_actual
-    if h_k is not None:
-        dz_nl = h_k
-        wet_iface = (h_k[..., :-1] > 0.0) & (h_k[..., 1:] > 0.0)
-        G_half = jnp.where(wet_iface, G_half, 0.0)
-        F_T = cfg.gamma_T * Q_T[..., jnp.newaxis] * G_half
+    # The model's own thickness: on a cut bottom cell the reference one is
+    # thicker and the flux would enter the rock.
+    dz_nl = h_k if h_k is not None else layer_thickness_from_jacobian(z_coord, jacobian)
+    wet_iface = (dz_nl[..., :-1] > 0.0) & (dz_nl[..., 1:] > 0.0)
+    G_half = jnp.where(wet_iface, G_half, 0.0)
+    F_T = cfg.gamma_T * Q_T[..., jnp.newaxis] * G_half
     dz_safe = jnp.where(dz_nl > 0.0, dz_nl, 1.0)
     dT_nonlocal_top = -F_T[..., :1] / dz_safe[..., :1]
     dT_nonlocal_int = (F_T[..., :-1] - F_T[..., 1:]) / dz_safe[..., 1:-1]

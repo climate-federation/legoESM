@@ -95,9 +95,9 @@ def test_corrected_faces_carry_the_target():
 
 def test_interior_volume_follows_the_target():
     """Every step, the first included, adds the target times dt to the
-    interior, at the default sea level damping."""
+    interior, with sea level damping on."""
     grid, zc_pc, st0 = _box()
-    cfg = LatLonCGridOceanConfig.from_flat(fix_eta_drift=False, open_boundary_smooth_width=0.0, physics=OceanPhysicsConfig(
+    cfg = LatLonCGridOceanConfig.from_flat(fix_eta_drift=False, barotropic_diffusion_alpha=0.01, open_boundary_smooth_width=0.0, physics=OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(scheme="constant"),
         lateral_mixing=LateralMixingConfig(scheme="none"), shortwave_penetration=None))
     assert cfg.barotropic.barotropic_diffusion_alpha > 0.0     # the damping must not leak through open faces

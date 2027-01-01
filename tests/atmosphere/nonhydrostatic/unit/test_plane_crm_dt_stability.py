@@ -1,12 +1,16 @@
 """dt-stability regression test for the plane CRM dycore.
 
-Pins the bare-dycore stability boundary documented in
-``CRM_implementation.md`` (finding F1):
+Pins the stability boundary of the legacy split
+(``substep_horizontal_acoustic=False``: the horizontal acoustic terms at the
+long step) documented in ``CRM_implementation.md`` (finding F1), and that the
+full split, the default, removes it:
 
-    dt = 0.5 s -> stable  (max|w| < 0.05 m/s through 100 steps)
-    dt = 1.0 s -> stable  (max|w| < 0.05 m/s through 100 steps)
-    dt = 1.5 s -> growing instability
-    dt = 2.0 s -> blows up by step 70 (max|w| > 50 m/s)
+    dt = 0.5 to 3.0 s -> stable  (max|w| < 0.1 m/s through 100 steps)
+    dt = 4.0 s        -> blows up by step 70
+
+Until 2026-12-26 it grew at 1.5 s and blew up at 2 s.  The flux-form,
+energy-conserving core (10857d2d4e; not traced to one of its changes) is stable
+there with ws_rk3 and ssp_rk3 and gives the full split's |w| (1.52e-2 m/s at 2 s).
 
 Configuration: 48x48 nlev=30 dx=2 km H=33 km, Wing 2018 theta_ref,
 warm bubble (0.5 K, z<1 km, cosine taper), SI acoustic with beta=0.1,
@@ -74,7 +78,7 @@ def _build_model(dt: float, n_acoustic: int = None):
         hyperdiff_coeff=5.0e6,
         hyperdiff_rho_coeff=5.0e6,
         hyperdiff_w_coeff=5.0e6,
-        semi_implicit_acoustic=True,
+        semi_implicit_acoustic=True, substep_horizontal_acoustic=False,
         acoustic_off_centering=0.1,
         use_coriolis=False,
         fix_mass=True, anchor_mass_to_initial=True,
@@ -119,21 +123,15 @@ def _run_steps(dt: float, n_steps: int = 100):
     return float(jnp.max(jnp.abs(state.w.data)))
 
 
-# Caps from F1 measurements at 48x48 nlev=30 dx=2 km H=33 km.
-# F1 results at step 100:
-#   dt=0.5 -> max|w| ~ 4e-3 m/s
-#   dt=1.0 -> max|w| ~ 8e-3 m/s
-#   dt=1.5 -> max|w| ~ 4.3 m/s
-#   dt=2.0 -> max|w| ~ 180 m/s
-STABLE_MAX_W = 0.1      # m/s — bare-dycore stable cap, well above dt<=1 measured
-GROWING_MAX_W = 1.0     # m/s — minimum to confirm growing-instability regime
-BLOWUP_MAX_W = 50.0     # m/s — minimum to confirm full blow-up at dt=2
+# max|w| at step 100, 48x48 nlev=30 dx=2 km H=33 km: 1.2e-2 m/s at 1.5 s,
+# 1.5e-2 at 2 s, 2.1e-2 at 3 s; 4.7 m/s at step 50 and NaN at step 70 at 4 s.
+STABLE_MAX_W = 0.1      # m/s
+BLOWUP_MAX_W = 50.0     # m/s
 
 
-@pytest.mark.parametrize("dt", [0.5, 1.0])
-def test_bare_dycore_stable_at_or_below_1s(dt):
-    """Bare dycore + warm bubble IC must keep max|w| < 0.1 m/s
-    through 100 steps for dt <= 1.0 s."""
+@pytest.mark.parametrize("dt", [0.5, 1.0, 3.0])
+def test_bare_dycore_stable_up_to_3s(dt):
+    """Legacy split + warm bubble IC: max|w| < 0.1 m/s through 100 steps."""
     max_w = _run_steps(dt=dt, n_steps=100)
     assert max_w < STABLE_MAX_W, (
         f"dt={dt}s: max|w|={max_w:.3e} m/s exceeds stable cap "
@@ -143,30 +141,14 @@ def test_bare_dycore_stable_at_or_below_1s(dt):
     )
 
 
-def test_bare_dycore_growing_at_1p5s():
-    """At dt=1.5 s the dycore must show the documented mode growth.
-    A *too-stable* result here means damping has been over-applied
-    (e.g. an unintended hyperdiff boost) — also a regression we
-    want to catch."""
-    max_w = _run_steps(dt=1.5, n_steps=100)
-    assert max_w > GROWING_MAX_W, (
-        f"dt=1.5s: max|w|={max_w:.3e} m/s, below growing-instability "
-        f"threshold {GROWING_MAX_W} m/s. Documentation in F1 says "
-        "this regime should be visibly unstable. If damping has been "
-        "deliberately increased to fix the production blow-up, "
-        "update F1 + the test thresholds."
-    )
-
-
-def test_bare_dycore_blows_up_at_2s():
-    """At dt=2 s the documented blow-up must be reproduced.
-    Regression here typically means the dt limit has shifted —
-    update F1 + relax this test only if the new limit is verified."""
-    max_w = _run_steps(dt=2.0, n_steps=100)
-    assert max_w > BLOWUP_MAX_W or not jnp.isfinite(max_w), (
-        f"dt=2.0s: max|w|={max_w:.3e} m/s, below blow-up threshold "
-        f"{BLOWUP_MAX_W} m/s. F1 says this regime should blow up by "
-        "step 70."
+def test_legacy_split_blows_up_at_4s():
+    """The horizontal sound waves at the long step do have a limit; the full
+    split has none there (below).  Too stable here means that the option does
+    nothing or that damping was added."""
+    max_w = _run_steps(dt=4.0, n_steps=70)
+    assert not max_w < BLOWUP_MAX_W, (
+        f"dt=4.0s: max|w|={max_w:.3e} m/s, below blow-up threshold "
+        f"{BLOWUP_MAX_W} m/s."
     )
 
 
@@ -207,11 +189,9 @@ def test_bare_dycore_clean_ic_bit_stable_up_to_10s(dt):
 
 # --------------------------------------------------------------------------
 # #82 (iter-61): substep_horizontal_acoustic=True LIFTS the dt-stability limit.
-# The F1 "dt=2 s blows up" boundary above is ENTIRELY the
-# substep_horizontal_acoustic=False default (the horizontal acoustic mode is
-# integrated at the OUTER dt). With the full Skamarock-Klemp split, dt=2 AND
-# dt=4 are STABLE (measured max|w| 0.015 / 0.025 m/s vs 182 m/s at dt=2 without
-# it). GATE/LBA drivers + the RCE driver (iter-61) default this ON.
+# The blow-up above belongs to the legacy split, which integrates the horizontal
+# acoustic mode at the OUTER dt. With the full Skamarock-Klemp split dt=2 AND
+# dt=4 are STABLE. It is the default since 2026-12-26.
 # --------------------------------------------------------------------------
 
 def _build_model_substep(dt: float):
@@ -240,8 +220,8 @@ def _build_model_substep(dt: float):
 @pytest.mark.parametrize("dt", [2.0, 4.0])
 def test_substep_horizontal_acoustic_keeps_dt2_dt4_stable(dt):
     """#82 regression: with substep_horizontal_acoustic=True a 0.5 K warm bubble
-    stays STABLE at dt=2 s AND dt=4 s — the dt limit the F1 path (substep OFF)
-    blew up at. If this regresses, the iter-61 horizontal-acoustic substep fix
+    stays STABLE at dt=2 s AND at dt=4 s, where the F1 path (substep OFF)
+    blows up. If this regresses, the iter-61 horizontal-acoustic substep fix
     is broken (the RCE driver would blow up at finite amplitude again)."""
     model, grid, hc = _build_model_substep(dt)
     state = make_rest_state(grid, hc, dtype=jnp.float64)
@@ -252,4 +232,4 @@ def test_substep_horizontal_acoustic_keeps_dt2_dt4_stable(dt):
     assert jnp.isfinite(max_w) and max_w < STABLE_MAX_W, (
         f"dt={dt}s with substep_horizontal_acoustic=True: max|w|={max_w:.3e} "
         f"m/s exceeds {STABLE_MAX_W} — the #82 horizontal-acoustic substep fix "
-        "regressed (without it dt=2 blows up to ~182 m/s).")
+        "regressed (without it dt=4 blows up).")

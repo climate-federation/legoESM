@@ -10,6 +10,8 @@ into column water 23->42 kg/m2, OLR 199->109 W/m2 and +10 K/yr of warming.
 The invariant under test: clipping must not create mass.
 """
 
+import itertools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -17,6 +19,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from legoesm.core import conservation
 from legoesm.core.conservation import conservative_positive_clip
 
 
@@ -1053,3 +1056,21 @@ class TestSmoothClipFn:
         w = jnp.array([1e5])
         out, _ = conservative_positive_clip(q, w, clip_fn=self._smooth)
         np.testing.assert_allclose(np.asarray(out), np.asarray(q), rtol=1e-13)
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("name", ["conservative_positive_clip",
+                                  "conservative_positive_clip_global"])
+def test_nothing_to_clip_changes_nothing_when_sums_round_differently(
+        name, first, monkeypatch):
+    """A GPU rounds two sums of the same numbers differently.  Every other sum
+    here comes out one part in 1e7 low: a clip that compares two totals then
+    takes water from a column it did not have to touch (1.1e-8 of all salt per
+    call, fp32, RTX 5090)."""
+    q = jnp.asarray(np.random.default_rng(0).uniform(0.5, 35.0, (50, 8)), jnp.float32)
+    w = jnp.asarray(np.random.default_rng(1).uniform(10.0, 900.0, (50, 8)), jnp.float32)
+    total, calls = jnp.sum, itertools.count(first)
+    monkeypatch.setattr(jnp, "sum", lambda *a, **k: total(*a, **k) * (
+        1.0 - 1e-7 * (next(calls) % 2)))
+    out, _ = getattr(conservation, name)(q, w)
+    np.testing.assert_array_equal(out, q)

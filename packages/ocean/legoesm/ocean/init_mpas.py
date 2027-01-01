@@ -18,7 +18,9 @@ from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     OceanZStarCoordinate,
+    profile_at_rest,
 )
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def partial_periodic_seam_wall_mpas(
@@ -173,7 +175,7 @@ def rest_state_mpas_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = REST_T_DEEP_C,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
     bathymetry=None,
 ) -> MPASOceanState:
@@ -192,8 +194,10 @@ def rest_state_mpas_ocean(
         Deep temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Ocean depth [m]. Used by the idealized bathymetry path.
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     land_lat_threshold : float
         Land above this latitude [deg]. Used by the idealized
         bathymetry path.
@@ -210,6 +214,8 @@ def rest_state_mpas_ocean(
     -------
     MPASOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     nCells = mesh.nCells
     nEdges = mesh.nEdges
     nlev = z_coord.n_levels
@@ -229,16 +235,11 @@ def rest_state_mpas_ocean(
     dtype = get_policy().storage
 
     # Temperature: exponential profile
-    z_full = z_coord.z_full_ref  # (nlev,), negative values
-    if jnp.ndim(T_water_init_C) == 0 and jnp.ndim(T_deep) == 0:
-        # scalars: the original expression, so the default start stays bitwise
-        T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_full / _SCALE_DEPTH)
-        T_data = jnp.broadcast_to(T_profile[jnp.newaxis, :], (nCells, nlev)).astype(dtype)
-    else:   # per-cell (nCells,) surface and/or deep temperature
-        T_s = jnp.reshape(jnp.asarray(T_water_init_C), (-1, 1))
-        T_d = jnp.reshape(jnp.asarray(T_deep), (-1, 1))
-        T_profile = T_d + (T_s - T_d) * jnp.exp(z_full / _SCALE_DEPTH)[jnp.newaxis, :]
-        T_data = jnp.broadcast_to(T_profile, (nCells, nlev)).astype(dtype)
+    T_s, T_d = T_water_init_C, T_deep      # scalars keep the default start bitwise
+    if jnp.ndim(T_s) or jnp.ndim(T_d):     # per-cell (nCells,) surface and/or deep
+        T_s, T_d = (jnp.reshape(jnp.asarray(q), (-1, 1)) for q in (T_s, T_d))
+    T_data = profile_at_rest(lambda z: T_d + (T_s - T_d) * jnp.exp(z / _SCALE_DEPTH),
+                             H_bathy, z_coord).astype(dtype)
 
     # Salinity: uniform
     S_data = jnp.full((nCells, nlev), S_uniform, dtype=dtype)
@@ -251,7 +252,7 @@ def rest_state_mpas_ocean(
 
     w_data = jnp.zeros((nCells, nlev + 1), dtype=dtype)
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(data=u_data, name="u", dims=("nEdges", "nlev"), units="m/s",
                 staggering="edge"),
         T=Field(data=T_data, name="T", dims=("nCells", "nlev"), units="degC"),
@@ -260,13 +261,15 @@ def rest_state_mpas_ocean(
         w=Field(data=w_data, name="w", dims=("nCells", "nlev+1"), units="m/s"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=("nCells",), units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
-    )
+        heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
+                            dims=("nCells",), units="K m"),
+    ))
 
 
 def wind_driven_gyre_mpas(
     mesh: VoronoiMesh,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -283,8 +286,10 @@ def wind_driven_gyre_mpas(
     ----------
     mesh : VoronoiMesh
     z_coord : OceanZStarCoordinate
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     lon_west, lon_east : float
         Basin longitude bounds [degrees].
     lat_south, lat_north : float
@@ -298,6 +303,8 @@ def wind_driven_gyre_mpas(
     -------
     MPASOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     nCells = mesh.nCells
     nEdges = mesh.nEdges
     nlev = z_coord.n_levels
@@ -330,7 +337,7 @@ def wind_driven_gyre_mpas(
 
     w_data = jnp.zeros((nCells, nlev + 1), dtype=dtype)
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(data=u_data, name="u", dims=("nEdges", "nlev"), units="m/s",
                 staggering="edge"),
         T=Field(data=T_data, name="T", dims=("nCells", "nlev"), units="degC"),
@@ -339,7 +346,9 @@ def wind_driven_gyre_mpas(
         w=Field(data=w_data, name="w", dims=("nCells", "nlev+1"), units="m/s"),
         H_bathy=Field(data=H_bathy, name="H_bathy", dims=("nCells",), units="m"),
         land_mask=Field(data=land_mask, name="land_mask", dims=("nCells",), units="1"),
-    )
+        heat_residual=Field(data=jnp.zeros_like(eta_data), name="heat_residual",
+                            dims=("nCells",), units="K m"),
+    ))
 
 
 def attach_static_rho_ref_z(
@@ -431,7 +440,7 @@ def attach_static_rho_ref_z(
         # dz_ref, so its static profile does too).
         if (
             getattr(config, "use_h_actual_pgf", False)
-            and getattr(config, "pgf_scheme", "centered") == "adcroft"
+            and getattr(config, "pgf_scheme", "adcroft") == "adcroft"
         ):
             h_actual = compute_layer_thickness(
                 eta_2d, H_bathy, z_coord,

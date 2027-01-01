@@ -810,7 +810,10 @@ def test_segment_remat_keeps_forecast_and_gradient(mode):
         outs[remat] = (float(val), jax.tree.leaves(g))
     assert outs[True][0] == pytest.approx(outs[False][0], rel=1e-12)
     for a, b in zip(outs[True][1], outs[False][1]):
-        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-10, atol=1e-30)
+        a, b = np.asarray(a), np.asarray(b)
+        # Relative to the leaf: single entries are small sums of large terms.
+        np.testing.assert_allclose(
+            a, b, rtol=0.0, atol=1e-12 * np.max(np.abs(b), initial=0.0), equal_nan=False)
     assert max(float(jnp.max(jnp.abs(x))) for x in outs[False][1]) > 0.0
 
 

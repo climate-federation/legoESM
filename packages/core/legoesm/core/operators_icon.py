@@ -55,6 +55,14 @@ def tangential_wind(vn, grid):
     return nsum(grid.rbf_vec_coeff_e, vn, grid.e2c2e)
 
 
+def rotation_wind(grid):
+    """Edge-normal wind of a unit solid-body rotation, averaged along each
+    edge (``-t . z`` of the edge vector): no divergence in any cell."""
+    z = grid.vert_xyz[:, 2]
+    return -grid.radius * grid.inv_primal_edge_length * grid.tangent_orientation * (
+        z[grid.e2v[:, 1]] - z[grid.e2v[:, 0]])
+
+
 def cell_to_edge(psi_c, grid):
     """Linear cell -> edge interpolation ``sum c_lin_e * psi(E2C)``."""
     return nsum(grid.c_lin_e, psi_c, grid.e2c)

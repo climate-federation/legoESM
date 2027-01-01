@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -588,6 +589,93 @@ def tangential_velocity_3d(u_edge_3d, mesh):
 
     u_gathered = u_edge_3d[eoe_safe]  # (maxEdges2, nEdges, nlev)
     return jnp.sum(woe[:, :, None] * u_gathered * mask[:, :, None], axis=0)
+
+
+def coriolis_pair_weights(h_edge_3d, mesh, *, min_rule, depth_sum=False):
+    """Weights ``c(e, e')`` of an energy-conserving Coriolis force on normal
+    velocity: ``du_e/dt = sum_e' c(e, e') u_e'`` (:func:`apply_edge_weights`).
+
+    ``c = w(e, e') (f_e + f_e')/2 S(h_e, h_e')/h_e`` with the TRiSK weights
+    ``w``, whose ``dc_e dv_e w(e, e')`` is antisymmetric (Thuburn et al. 2009),
+    and a pair thickness ``S`` symmetric in the two edges: each pair exchanges
+    energy ``h dc dv u^2/2`` with equal and opposite sign, for any velocity.
+    ``f_e v_t(e)``, with f at the edge itself, does net work: a density front
+    across the equator gained twelve times the potential energy it released.
+
+    ``S``: the thinner edge where ``min_rule`` (partial cells, so a dry edge
+    couples to nothing and a thin one never feels more than f), else the
+    harmonic mean, second order on sloping layers.
+
+    ``h_edge_3d``: ``(nEdges, nlev)``.  Returns ``(maxEdges2, nEdges, nlev)``,
+    or with ``depth_sum`` ``(maxEdges2, nEdges)``, the operator of the
+    depth-uniform flow (S and h summed over the levels).
+    """
+    eoe = mesh.edgesOnEdge
+    eoe_safe = jnp.maximum(eoe, 0)
+    f_e = mesh.fEdge
+    wf = jnp.where(eoe >= 0, mesh.weightsOnEdge * 0.5 * (f_e + f_e[eoe_safe]),
+                   0.0).astype(h_edge_3d.dtype)
+    h, h_nb = h_edge_3d, h_edge_3d[eoe_safe]
+    if min_rule:
+        pair = jnp.minimum(h, h_nb)
+    else:
+        total = h + h_nb
+        pair = jnp.where(total > 0, 2.0 * h * h_nb / jnp.where(total > 0, total, 1.0), 0.0)
+    if depth_sum:
+        pair, h = jnp.sum(pair, axis=-1), jnp.sum(h, axis=-1)
+    else:
+        wf = wf[..., None]
+    return wf * jnp.where(h > 0, pair / jnp.where(h > 0, h, 1.0), 0.0)
+
+
+def coriolis_predictor_corrector(u, force, dt, coriolis, f_edge, mask):
+    """One step of ``du/dt = force + coriolis(u)``: predict with the old
+    rotation, turn the flow a fraction ``1/2 + (f dt)^2/8`` of the way there.
+
+    Heun's fraction 1/2 multiplies the energy of a rotating flow by
+    ``1 + (f dt)^4/4`` every step; the added part cancels that to
+    ``O((f dt)^6)`` where the flow turns at f and damps slower turning (short
+    waves on the edges) by less than ``(f dt)^4/4``.  Same cost and stencil."""
+    u_star = (u + dt * (force + coriolis(u))) * mask
+    theta = 0.5 + 0.125 * (f_edge * dt) ** 2
+    return (u + dt * (force + coriolis(u + theta * (u_star - u)))) * mask
+
+
+def apply_edge_weights(weights, u_edge, mesh):
+    """``sum_e' weights(e, e') u_e'`` over ``edgesOnEdge``, for ``(nEdges,)`` or
+    ``(nEdges, nlev)``; unused slots must carry weight zero."""
+    return jnp.sum(weights * u_edge[jnp.maximum(mesh.edgesOnEdge, 0)], axis=0)
+
+
+def centred_coriolis(u_star, u_old, dt, force, edge_mask, refresh_edges=None):
+    """Solve ``x = u_star + dt force((u_old + x)/2)`` for the velocity ``x`` after
+    a Coriolis force centred on the step, by fixed-point iteration (it converges
+    for |f| dt < 2).
+
+    ``u_star - u_old`` is dt times every other tendency.  With a linear ``force``
+    that does no work (:func:`coriolis_pair_weights`) the kinetic energy changes
+    by exactly the work of the other tendencies on ``(u_old + x)/2``.
+
+    Each pass cuts the error by about |f| dt / 2.  After n passes a pure rotation
+    changes its energy by 4 (f dt/2)^(n+2) per step, a loss where n is a multiple
+    of 4.  At |f| dt = 0.26 (the pole, dt = 1800 s) that is 6e-9 for the 8 passes
+    of single precision and 2e-12 for the 12 of double.  Two passes are what a
+    two-ring halo feeds: ``refresh_edges`` is the halo refresh of edge fields
+    between them; ``u_star`` and ``u_old`` arrive with two valid rings.
+    """
+    def two_passes(x):
+        for _ in range(2):
+            x = (u_star + dt * force(0.5 * (u_old + x))) * edge_mask
+        return x
+
+    pairs = 6 if u_star.dtype == jnp.float64 else 4
+    # unrolled: XLA's CPU runtime (jax 0.10) may run an exchange inside a loop at
+    # the same time as one beside it; both use one channel and mix their messages.
+    # Without exchanges too: a loop rounds differently, serial and sharded must not
+    x = two_passes(u_star)
+    for _ in range(1, pairs):
+        x = two_passes(x if refresh_edges is None else refresh_edges(x)[0])
+    return x
 
 
 def cell_to_edge_avg_3d(phi_cell_3d, mesh):

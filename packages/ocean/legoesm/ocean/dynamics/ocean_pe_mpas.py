@@ -65,9 +65,9 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     density_jacobian_pgf_smc03_mpas,
     donor_cell_to_edge,
     min_cell_to_edge,
-    partial_cell_pgf_correction_edge,
     vertex_thickness_hybrid,
 )
+from legoesm.ocean.frictional_heat import add_shares
 from legoesm.ocean.dynamics.ocean_pe_generic import (
     OceanPECoeffs,
     OceanPEOperators,
@@ -92,9 +92,12 @@ from legoesm.ocean.vertical import (
     compute_centroid_depth,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    rest_depth_anomaly,
     diagnose_w_from_flux_div,
     nemo_advective_vertical_momentum_advection,
+    step_sea_level,
     upwind_advective_vertical_momentum_advection,
+    upwind_vertical_momentum_friction,
 )
 
 from legoesm import constants
@@ -321,7 +324,7 @@ def _mpas_tendencies_outside_core(
     #                Machine-zero rest state on partial cells regardless
     #                of step structure (the property SMC03 only achieves
     #                on linear ρ).
-    pgf_scheme = getattr(config, "pgf_scheme", "centered")
+    pgf_scheme = getattr(config, "pgf_scheme", "adcroft")
     use_smc03 = (
         pgf_scheme == "smc03"
         and isinstance(z_coord, OceanPartialCellCoordinate)
@@ -404,13 +407,9 @@ def _mpas_tendencies_outside_core(
     # branches (matching that resolution; ``use_smc03`` already encodes
     # the partial-cell precondition):
     #
-    #   "adcroft"  : add Adcroft & Campin (2004) face correction to
-    #                ``grad_B = ∇(KE + p'/rho_0)``.  Bit-exact zero on
-    #                full cells, so flat-bottom z-star is unaffected.
-    #                Centroid_depth uses the eta=0 reference (matching
-    #                the rho_prime / p_prime reference; using live eta
-    #                breaks the rest-state machine-zero claim once eta
-    #                evolves — see ``ocean_pe_latlon_cgrid.py:961``).
+    #   "adcroft"  : add ``-g rho'_edge grad(depth)`` of the cut cells: with the
+    #                trapezoid p' the exact partner of centred tracer fluxes,
+    #                and no force at rest for a density linear in depth.
     #   "smc03"    : ``grad_B`` currently holds only ``∇KE`` (Bernoulli
     #                was rebuilt without p'/rho_0); add the SMC03
     #                column-aware density-Jacobian PGF acceleration
@@ -422,14 +421,15 @@ def _mpas_tendencies_outside_core(
     #                ``docs/ocean/experiments/density_jacobian_pgf_mpas.md``.
     #   "centered" : no correction; ``grad_B`` already contains the
     #                bare ``∇(KE + p'/rho_0)``.
-    if pgf_scheme == "adcroft" and isinstance(z_coord, OceanPartialCellCoordinate):
-        centroid_depth = compute_centroid_depth(
-            jnp.zeros_like(eta), H_bathy, z_coord,
-        )
-        ac_correction = partial_cell_pgf_correction_edge(
-            centroid_depth, rho_prime, mesh, g, rho_0,
-        )
-        grad_B = grad_B + ac_correction
+    if not isinstance(z_coord, OceanPartialCellCoordinate) and not use_zero_pgf:
+        # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
+        # - g rho'_edge grad_s(depth), the partner of p' in
+        # the discrete energy exchange (0 on a flat floor), for every scheme.
+        grad_B = grad_B + (slope_pressure_gradient(
+            rho_prime, H_bathy, z_coord, mask, mesh, config) / rho_0).astype(grad_B.dtype)
+    elif pgf_scheme == "adcroft":
+        grad_B = grad_B + (slope_pressure_gradient(
+            rho_prime, H_bathy, z_coord, mask, mesh, config) / rho_0).astype(grad_B.dtype)
     elif use_smc03:
         pgf_smc03 = density_jacobian_pgf_smc03_mpas(
             rho_prime, z_coord.h_partial, z_coord.is_active, mesh, g,
@@ -475,6 +475,8 @@ def _mpas_tendencies_outside_core(
     if _vms == "upwind_perturbation":
         vert_adv_u = upwind_advective_vertical_momentum_advection(
             u_prime_3d, w_e, h_e_3d, face_active=edge_mask_3d)
+        friction = visc + upwind_vertical_momentum_friction(
+            u_prime_3d, w_e, h_e_3d, face_active=edge_mask_3d)
     elif _vms == "nemo_advective":
         # NEMO dynzad: 2-cell mean of areaCell*w at the edge, normalised by the
         # 2-cell mean area (the edge's e1e2u analogue), full velocity.
@@ -484,6 +486,7 @@ def _mpas_tendencies_outside_core(
             (0.5 * (mesh.areaCell[c1] + mesh.areaCell[c2]))[:, jnp.newaxis],
             face_active=edge_mask_3d,
         )
+        friction = visc
     else:
         raise ValueError(
             f"MPASOceanConfig.vertical_momentum_scheme={_vms!r}: expected "
@@ -494,6 +497,7 @@ def _mpas_tendencies_outside_core(
     # so spurious ∇p' from dry-cell-filled tracers can't drive a
     # phantom tendency at the bottom partial cell of the deeper column.
     du_dt_full = (-grad_B + pv_flux + visc + vert_adv_u) * edge_mask_3d
+    du_dt_before_drag = du_dt_full
 
     # Bottom drag on full velocity (not perturbation) — the ocean floor
     # sees the total flow.  Applied before F_slow_u computation so the
@@ -644,12 +648,13 @@ def _mpas_tendencies_outside_core(
     # Coriolis. So F_slow_u passed to the barotropic solver contains no
     # planetary Coriolis either, and the barotropic substep applies
     # evolving f·v_t(u_bar) online.
+    friction = friction * edge_mask_3d + (du_dt_full - du_dt_before_drag)
     F_slow_u = jnp.sum(du_dt_full * h_e_3d, axis=1) / jnp.maximum(H_e, 1e-10)
     F_slow_u = F_slow_u * edge_mask  # (nEdges,)
 
     # Baroclinic perturbation = full minus depth-mean. Planetary Coriolis
-    # on this perturbation is applied via forward-backward Matsuno in the
-    # step() function (see _forward_backward_coriolis_mpas_3d).
+    # on this perturbation is applied at the mean of old and new flow in the
+    # step() function (see _centred_coriolis_mpas_3d).
     du_dt_3d = (du_dt_full - F_slow_u[:, jnp.newaxis]) * edge_mask_3d
 
     # ---- Tracer tendencies (diffusion + physics only) ----
@@ -663,7 +668,7 @@ def _mpas_tendencies_outside_core(
     # field instead of being called twice per timestep — eliminates the
     # per-tracer kernel duplication.  Vertical diffusion stays per-tracer
     # because ``_vertical_diffusion`` hard-codes the vertical axis at -1.
-    h_safe = jnp.maximum(h_k, 1e-10)  # (nCells, nlev)
+    h_safe = jnp.where(h_k > 0.0, h_k, 1.0)  # no floor: thin layers keep their content
     tracer_stack = jnp.stack([T_3d, S_3d], axis=-1)  # (nCells, nlev, 2)
     nCells_t, nlev_t, n_tracers = tracer_stack.shape
 
@@ -704,6 +709,7 @@ def _mpas_tendencies_outside_core(
     # in ``step()`` (unconditionally stable).  The explicit tendency here
     # is skipped.  The legacy explicit path is kept for back-compat when
     # the flag is False.
+    mixing = (dT_dt_3d, dS_dt_3d) if _need_tracer_grad else None
     if not config.implicit_vertical_mixing:
         dz_half = z_coord.dz_half_ref  # (nlev-1,)
         dz = z_coord.dz_ref  # (nlev,)
@@ -714,10 +720,12 @@ def _mpas_tendencies_outside_core(
         # (nonzero at all levels) and injects momentum below the seafloor at
         # step edges, creating a positive feedback that drives SSH blow-up
         # when A_v is large (e.g., KPP-produced viscosity).
-        du_dt_3d = du_dt_3d + _vertical_diffusion(
+        vdiff_u = _vertical_diffusion(
             u_prime_3d, dz_half, dz, jacobian=jacobian, coeff=config.A_v,
             is_edge=True, mesh=mesh,
         ) * edge_mask_3d
+        du_dt_3d = du_dt_3d + vdiff_u
+        friction = friction + vdiff_u
 
         # Vertical tracer diffusion (per-tracer; axis -1 of the input is nlev,
         # so vmap over the trailing tracer axis to get one batched kernel).
@@ -731,10 +739,11 @@ def _mpas_tendencies_outside_core(
         vdiff_stack = vdiff_stack * mask[:, jnp.newaxis, jnp.newaxis]
         dT_dt_3d = dT_dt_3d + vdiff_stack[..., 0]
         dS_dt_3d = dS_dt_3d + vdiff_stack[..., 1]
+        mixing = (dT_dt_3d, dS_dt_3d)
 
     # ---- Physics (surface forcing, bottom drag, etc.) ----
     if physics_fn is not None:
-        phys = physics_fn(state, mesh, z_coord, surface_forcing)
+        phys = physics_fn(_state_for_physics(state, config), mesh, z_coord, surface_forcing)
         # Mask physics du_dt by edge_mask_3d: KPP (and any future physics
         # producing edge tendencies) uses dz_ref*J_edge as its vertical
         # metric, which is nonzero at ALL levels including below the
@@ -747,8 +756,11 @@ def _mpas_tendencies_outside_core(
         # feed the next step's diffusion), and ultimately drives the
         # SSH explosion observed when KPP is activated on ETOPO.
         du_dt_3d = du_dt_3d + phys.du_dt.data * edge_mask_3d
+        if phys.du_dt_friction is not None:
+            friction = friction + phys.du_dt_friction.data * edge_mask_3d
         dT_dt_3d = dT_dt_3d + phys.dT_dt.data
         dS_dt_3d = dS_dt_3d + phys.dS_dt.data
+        mixing = add_shares(mixing, (phys.dT_mixing, phys.dS_mixing))
 
     # ---- Free surface tendency ----
     # deta/dt = -sum_k div(u_k * h_e_k)
@@ -829,6 +841,12 @@ def _mpas_tendencies_outside_core(
                       dims=("nCells",), units="m/s"),
         F_slow_u=Field(data=F_slow_u, name="F_slow_u",
                        dims=("nEdges",), units="m/s²"),
+        du_dt_friction=Field(data=friction, name="du_dt_friction",
+                             dims=("nEdges", "nlev"), units="m/s²"),
+        du_dt_pressure=Field(data=(gradient_edge_3d(ke, mesh) - grad_B) * edge_mask_3d, name="du_dt_pressure",
+                             dims=("nEdges", "nlev"), units="m/s²"),
+        dT_mixing=None if mixing is None else mixing[0],
+        dS_mixing=None if mixing is None else mixing[1],
     )
 
 
@@ -878,6 +896,27 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         )
         dS_dt_3d = dS_dt_3d.at[:, 0].add(dS_salt * mask)
     return dT_dt_3d, dS_dt_3d
+
+def _state_for_physics(state, config):
+    return state._replace(eta=state.eta.replace(data=step_sea_level(
+        state.eta.data, state.H_bathy.data, state.land_mask.data, config.min_water_column_m)))
+
+
+def slope_pressure_gradient(rho_prime, H_bathy, z_coord, mask, mesh, config):
+    """``-g rho'_edge grad(depth)`` [Pa/m]: turns the gradient of ``p'`` along a
+    level into the gradient at constant height, where z* levels follow the floor
+    or cells are cut.  The two-cell mean density makes it the partner of centred
+    tracer fluxes in the energy exchange.  Depths at eta = 0, as ``p'``."""
+    c1, c2 = mesh.cellsOnEdge
+
+    def fill(q):
+        return fill_land_cells_mpas(q, mask, c1, c2, mesh.edgesOnCell, mesh.nEdgesOnCell,
+                                    band_capacity=config.land_fill_band_capacity)
+
+    rho_f = fill(rho_prime)
+    depth = fill(rest_depth_anomaly(H_bathy, z_coord))
+    return -0.5 * config.g * (rho_f[c1] + rho_f[c2]) * gradient_edge_3d(depth, mesh)
+
 
 def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
     """Layer thickness, Jacobian, density anomaly and the land-filled
@@ -933,34 +972,23 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         _is_active_3d = z_coord.is_active.astype(T_3d.dtype)
     else:
         _is_active_3d = None
-    # Integrate the baroclinic pressure anomaly p' against the actual
-    # partial-cell thickness h_k (NEMO ``ln_hpg_zps`` / MITgcm) ONLY for
-    # the Adcroft scheme.  This is the matched partner of the
-    # ``pgf_scheme == "adcroft"`` Adcroft–Campin face-correction branch
-    # below and MUST fire under the same guard: the AC correction reads
-    # centroid depths from h_partial, so p' has to be on the h_partial
-    # grid too (commit 62913cbe6 fixed that mismatch by enabling
-    # ``use_h_actual_pgf`` for the adcroft comparison runs).
-    #
-    # The bare "centered" scheme carries NO such correction.  Integrating
-    # p' on h_partial places p'[k] at each cell's *actual* centroid
-    # depth, which differs across a bottom-level step; the centered
-    # ``gradient_edge(p')`` then differences pressures at mismatched
-    # depths, injecting an uncompensated spurious ∇p' that blows up the
-    # rest state on a seamount step (max|u| 5.5e-4 → 1.2e-1 over 1 h).
-    # Centered therefore always integrates p' on the dz_ref reference-
-    # depth grid (its stable, common-depth treatment) regardless of
-    # ``use_h_actual_pgf``.  smc03/ahh08/zero drop p' from the Bernoulli
-    # scalar entirely, so the choice is moot for them and they too keep
-    # the dz_ref default.  When unset, falls back to dz_ref (legacy z*).
-    _use_h_actual_pgf = (
-        getattr(config, "use_h_actual_pgf", False)
-        and getattr(config, "pgf_scheme", "centered") == "adcroft"
-    )
-    if _use_h_actual_pgf and isinstance(z_coord, OceanPartialCellCoordinate):
-        _h_for_pgf = h_k
+    # p' on the cells the energy is counted on: squeezed z* layers or cut cells.
+    # "centered" has no slope term, so on cut cells it keeps p' at the common
+    # reference depths (dz_ref) and is not the energy partner of the transport.
+    is_partial = isinstance(z_coord, OceanPartialCellCoordinate)
+    cut = is_partial and config.pgf_scheme == "adcroft"
+    if cut and not config.use_h_actual_pgf:
+        raise ValueError(
+            "pgf_scheme='adcroft' on cut cells turns p' of the actual cells to "
+            "constant height; use_h_actual_pgf=False integrates p' over the "
+            "reference layers, where that term is a force without a density "
+            "gradient. Use use_h_actual_pgf=True, or pgf_scheme='centered'.")
+    if not is_partial:
+        _h_for_pgf = compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord)
     else:
-        _h_for_pgf = None
+        _h_for_pgf = z_coord.h_partial if cut else None
+    if cut:
+        _is_active_3d = z_coord.is_active.astype(T_3d.dtype)
     rho, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T_3d, S_3d, mask,
         lambda field: _fill_land_cells_mpas(field, mask),
@@ -969,7 +997,8 @@ def mpas_ocean_geometry_and_density(state, mesh, z_coord, config):
         use_depth_dependent_ref=_use_dd_rho_ref,
         is_active_3d=_is_active_3d,
         h_actual=_h_for_pgf,
-        rho_ref_z_static=_rho_ref_z_static,
+        quadrature="trapezoid" if cut or not is_partial else "cell_integral",
+        rho_ref_z_static=_rho_ref_z_static, eos_depth="boussinesq",
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
 
@@ -1271,9 +1300,10 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         h_e = ctx.h_face_metric[0]
         pv_flux = mpas_ocean_pv_flux(u_3d, ctx.h_k, h_e, z_coord, mesh, config)
         visc = mpas_ocean_momentum_viscosity(u_3d, mesh, config, halo_refresh)
-        vert_adv = upwind_advective_vertical_momentum_advection(
-            ctx.vel_prime[0], 0.5 * (ctx.w[c1] + ctx.w[c2]), h_e)
-        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,)
+        w_e = 0.5 * (ctx.w[c1] + ctx.w[c2])
+        vert_adv = upwind_advective_vertical_momentum_advection(ctx.vel_prime[0], w_e, h_e)
+        friction = visc + upwind_vertical_momentum_friction(ctx.vel_prime[0], w_e, h_e)
+        return ((dvel[0] + pv_flux + visc + vert_adv) * edge_mask_3d,), (friction,)
 
     def finalize(dvel, ctx):
         h_e = ctx.h_face_metric[0]
@@ -1283,15 +1313,19 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
 
     def sources(dvel, dT, dS, ctx):
         du = dvel[0]
+        phys_friction = phys_mixing = None
         if physics_fn is not None:
-            phys = physics_fn(state, mesh, z_coord, surface_forcing)
+            phys = physics_fn(_state_for_physics(state, config), mesh, z_coord, surface_forcing)
+            phys_mixing = (phys.dT_mixing, phys.dS_mixing)
             du = du + phys.du_dt.data * edge_mask_3d
+            if phys.du_dt_friction is not None:
+                phys_friction = phys.du_dt_friction.data * edge_mask_3d
             dT = dT + phys.dT_dt.data
             dS = dS + phys.dS_dt.data
         dT, dS = mpas_ocean_freshwater_salt_sources(
             dT, dS, state.T.data, state.S.data, ctx.h_k, mask, mesh, config,
             freshwater, surface_forcing, halo_refresh)
-        return (du,), dT, dS, None
+        return (du,), dT, dS, (phys_friction, phys_mixing)
 
     coeffs = OceanPECoeffs(config.rho_0, config.K_h, config.K_bih, config.K_v, config.A_v,
                            config.implicit_vertical_mixing, config.bottom_drag_r)
@@ -1309,7 +1343,9 @@ def mpas_ocean_pe_operators(state, mesh, z_coord, config=MPASOceanConfig(), *,
         depth_mean_divisor=depth_mean_divisor,
         cell_to_face=edge_mean,
         kinetic_energy=lambda vel: kinetic_energy_cell_3d(vel[0] * edge_mask[:, None], mesh),
-        pgf_correction=lambda grad, ctx: grad,
+        pgf_correction=lambda grad, ctx: (grad[0] + (slope_pressure_gradient(
+            ctx.rho_prime, state.H_bathy.data, z_coord, mask, mesh, config)
+            / config.rho_0).astype(grad[0].dtype),),
         momentum_terms=momentum_terms,
         finalize=finalize,
         sources=sources,
@@ -1328,10 +1364,19 @@ def mpas_ocean_pe_tendencies(state, mesh, z_coord, config=MPASOceanConfig(), *,
     vel_ref = None if sponge is None or sponge.u_ref is None else (sponge.u_ref,)
     t = ocean_baroclinic_tendencies((state.u.data,), state.T.data, state.S.data, ops,
                                     sponge=sponge, sponge_vel_ref=vel_ref)
+    phys_friction, phys_mixing = t.sources_info
+    friction = t.friction[0] if phys_friction is None else t.friction[0] + phys_friction
+    mixing = add_shares(t.mixing, phys_mixing)
     return MPASOceanTendencies(
         du_dt=Field(data=t.dvel[0], name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=t.dT, name="dT_dt", dims=("nCells", "nlev"), units="degC/s"),
         dS_dt=Field(data=t.dS, name="dS_dt", dims=("nCells", "nlev"), units="PSU/s"),
         deta_dt=Field(data=t.deta, name="deta_dt", dims=("nCells",), units="m/s"),
         F_slow_u=Field(data=t.extra, name="F_slow_u", dims=("nEdges",), units="m/s²"),
+        du_dt_friction=Field(data=friction, name="du_dt_friction", dims=("nEdges", "nlev"),
+                             units="m/s²"),
+        du_dt_pressure=Field(data=t.pressure[0], name="du_dt_pressure",
+                             dims=("nEdges", "nlev"), units="m/s²"),
+        dT_mixing=None if mixing is None else mixing[0],
+        dS_mixing=None if mixing is None else mixing[1],
     )

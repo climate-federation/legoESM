@@ -10,9 +10,9 @@ This gate pins:
   * ``pgf_scheme="smc03"`` (Shchepetkin-McWilliams density-Jacobian) is
     well-balanced on BOTH the partial-cell coord (machine-zero) and pure z-star
     (≈1e-5, ~13000x better than the uncorrected legacy path).
-  * the SELF-TEST: the legacy z-star path (no PGF correction) IS large at rest,
-    so the gate is provably non-vacuous (it would catch a regression that drops
-    the smc03 z-star wiring).
+  * so is the default ``adcroft`` on z-star, with the levels' slope.
+  * the SELF-TEST: without that slope term the flow IS large, so the gate is
+    provably non-vacuous.
 
 The IC must use the physical centroid depth, NOT ``z_full_ref`` — using the
 reference depth fabricates a density gradient at the partial bottom cell that
@@ -35,6 +35,7 @@ from legoesm.grids.latlon import create_beta_plane_cgrid_geometry
 from legoesm.ocean.eos import LinearEOSConfig
 from legoesm.ocean.fidelity.oceananigans_recipe import oceananigans_canonical_ocean_config
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
+from legoesm.ocean.state import LatLonCGridOceanConfig
 from legoesm.ocean.vertical import (
     create_ocean_z_star, create_partial_cell_coordinate, compute_centroid_depth,
 )
@@ -77,7 +78,9 @@ def _build(partial: bool, pgf_scheme: str, orient: str = "x"):
         coriolis_scheme="explicit_ab2", bottom_drag_r=0.0,
         tracer_advection="weno5", weno_smoothness="split")
     cfg = cfg._replace(barotropic=cfg.barotropic._replace(barotropic_implicit_theta_eta=1.0,
-                       barotropic_implicit_theta_pgf=1.0), pgf_scheme=pgf_scheme)
+                       barotropic_implicit_theta_pgf=1.0), pgf_scheme=pgf_scheme,
+                       # the model's own, not the one the recipe was matched with
+                       pgf_quadrature=LatLonCGridOceanConfig().pgf_quadrature)
     wall = jnp.ones((NY, NX), dtype=jnp.asarray(grid.cos_lat).dtype)
     state = rest_state_latlon_cgrid_ocean(
         grid, z, land_mask_override=wall, H_bathy_override=jnp.asarray(Hb),
@@ -115,23 +118,22 @@ def test_smc03_zstar_rest_balance():
     assert _rest_step_max_du(False, "smc03") < 1e-5
 
 
-def test_smc03_zstar_meridional_slope_balance():
-    """Independently pin density_jacobian_pgf_smc03_y on z-star: a meridional
-    (y) bathymetry slope at rest must not generate flow either (the x-ridge
-    test above only exercises smc03_x well-balancedness)."""
-    assert _rest_step_max_du(False, "smc03", orient="y") < 1e-5
-    # non-vacuous: uncorrected z-star over the same y-slope IS large.
-    assert _rest_step_max_du(False, "adcroft", orient="y") > 1e-2
+@pytest.mark.parametrize("orient", ["x", "y"])
+@pytest.mark.parametrize("scheme", ["smc03", "adcroft"])
+def test_zstar_slope_balance(scheme, orient):
+    """Levels that follow a ridge (x) or a ramp (y) make no flow at rest, with
+    either scheme (4e-7 m/s measured)."""
+    assert _rest_step_max_du(False, scheme, orient=orient) < 1e-5
 
 
-def test_zstar_uncorrected_pgf_is_large_selftest():
-    """Non-vacuous self-test: the legacy z-star path (no PGF correction) spins up
-    a LARGE spurious flow from rest — so the smc03 gate above is provably
-    catching a real defect, not passing trivially."""
-    legacy = _rest_step_max_du(False, "adcroft")   # adcroft on z-star == no correction
-    assert legacy > 1e-2
-    # and smc03 must be at least 1000x better than the uncorrected path
-    assert _rest_step_max_du(False, "smc03") < legacy / 1000.0
+@pytest.mark.parametrize("orient", ["x", "y"])
+def test_zstar_without_the_slope_term_is_far_from_rest(orient, monkeypatch):
+    """The gate can fail: without the levels' slope the ridge drives a flow."""
+    from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as pe
+    slope = pe.slope_pressure_gradient
+    monkeypatch.setattr(pe, "slope_pressure_gradient",
+                        lambda *a, **k: tuple(0.0 * q for q in slope(*a, **k)))
+    assert _rest_step_max_du(False, "adcroft", orient=orient) > 1e-2
 
 
 def test_unknown_pgf_scheme_raises():

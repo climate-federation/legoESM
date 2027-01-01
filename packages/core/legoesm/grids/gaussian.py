@@ -143,7 +143,9 @@ def _legendre_contract(
     dtype."""
     def product(x):
         if not compute_bf16:
-            return jnp.einsum(spec, mat_real, x)
+            # "highest": GPUs from Ampere on compute plain fp32 products in TF32
+            # (10-bit mantissa), 1e-3 of every coefficient
+            return jnp.einsum(spec, mat_real, x, precision="highest")
         return jnp.einsum(spec, mat_real.astype(jnp.bfloat16), x.astype(jnp.bfloat16),
                           preferred_element_type=jnp.float32)
 
@@ -1061,10 +1063,21 @@ def sh_laplacian_eigenvalue(grid: GaussianGrid) -> jax.Array:
     return nn * (nn + 1.0) / a2
 
 
-def _hyperdiff_damping(grid: GaussianGrid, nu, order) -> jax.Array:
-    """``-nu [n(n+1)/a^2]^order`` (non-finite -> 0), shared by the 2-D and
-    3-D explicit hyperdiffusion."""
-    damping = -nu * sh_laplacian_eigenvalue(grid) ** order
+def sh_wind_laplacian_eigenvalue(grid: GaussianGrid) -> jax.Array:
+    """``(n(n+1) - 2)/a^2``: the negated Laplacian eigenvalue of the WIND, for
+    its vorticity and divergence coefficients.  Zero at ``n = 1``: a
+    solid-body rotation has no shear, and its angular momentum must not be
+    diffused away.  (``n = 0`` of vor/div is zero.)"""
+    return jnp.maximum(
+        sh_laplacian_eigenvalue(grid) - 2.0 / (grid.radius * grid.radius), 0.0
+    ) * (grid.ls > 1)
+
+
+def _hyperdiff_damping(grid: GaussianGrid, nu, order, wind=False) -> jax.Array:
+    """``-nu eigenvalue^order`` (non-finite -> 0), shared by the 2-D and 3-D
+    explicit hyperdiffusion."""
+    eig = sh_wind_laplacian_eigenvalue if wind else sh_laplacian_eigenvalue
+    damping = -nu * eig(grid) ** order
     return jnp.where(jnp.isfinite(damping), damping, 0.0)
 
 
@@ -1098,7 +1111,8 @@ def spectral_hyperdiffusion(
 def exponential_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65, *, xp=jnp):
     """Exponential spectral filter ``exp(-alpha (n/n_max)^order)``, with
     ``alpha = -ln(cutoff_fraction)`` so the filter equals ``cutoff_fraction``
-    at ``n = n_max`` and is exactly 1 at ``n = 0`` (global means untouched).
+    at ``n = n_max`` and is exactly 1 at ``n = 0`` (global means untouched) and
+    at ``n = 1`` (the angular momentum of solid-body rotation untouched).
 
     The single implementation behind every spectral dycore's post-step filter
     (spectral PE, spectral SW, spectral NH). ``xp`` selects the array module:
@@ -1109,7 +1123,7 @@ def exponential_spectral_filter(ls, n_max, order=8, cutoff_fraction=0.65, *, xp=
     Returns a multiplicative ``(n_sh,)`` filter in ``[cutoff_fraction, 1]``.
     """
     alpha = -xp.log(cutoff_fraction)
-    ratio = ls / n_max
+    ratio = (ls / n_max) * (ls > 1)
     return xp.exp(-alpha * ratio**order)
 
 
@@ -1537,7 +1551,7 @@ def vordiv_from_uv_3d(
     A_oc2, B_oc2 = AB_oc2[..., 0], AB_oc2[..., 1]
     A_dmu, B_dmu = AB_dmu[..., 0], AB_dmu[..., 1]
 
-    im_over_a = 1j * grid.ms.astype(jnp.float64) / a
+    im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
     div_hat = im_over_a[:, None] * A_oc2 - one_over_a * B_dmu
@@ -1763,6 +1777,8 @@ def spectral_hyperdiffusion_3d(
     coeffs_3d: jax.Array,
     nu: float,
     order: int = 2,
+    *,
+    wind: bool = False,
 ) -> jax.Array:
     """Apply spectral hyperdiffusion to 3D spectral field, per level.
 
@@ -1771,6 +1787,10 @@ def spectral_hyperdiffusion_3d(
     Parameters
     ----------
     coeffs_3d : (n_sh, nlev) complex.
+    wind : bool
+        ``coeffs_3d`` is vorticity or divergence: diffuse the wind
+        (:func:`sh_wind_laplacian_eigenvalue`), which keeps the angular
+        momentum of solid-body rotation.
 
     Returns
     -------
@@ -1785,7 +1805,7 @@ def spectral_hyperdiffusion_3d(
     if nu == 0.0:
         return jnp.zeros_like(coeffs_3d)
 
-    damping = _hyperdiff_damping(grid, nu, order)  # (n_sh,)
+    damping = _hyperdiff_damping(grid, nu, order, wind)  # (n_sh,)
     # f64 damping, applied at the coefficient real dtype (no c64->c128 promote).
     _rdt = jnp.float32 if coeffs_3d.dtype == jnp.complex64 else jnp.float64
     return damping[:, None].astype(_rdt) * coeffs_3d

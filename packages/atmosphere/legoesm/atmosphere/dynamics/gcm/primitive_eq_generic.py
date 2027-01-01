@@ -838,7 +838,7 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
     ``theta_horizontal_scheme = "mpas3"``."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         edge_damping_scales,
-        mpas_momentum_dissipation,
+        mpas_damping_with_heat,
         mpas_tracer_tendencies,
         validate_vert4_flux_form_tracers,
         vertical_del4_T_tendency,
@@ -968,12 +968,18 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
                          f"needs dt > 0 (got {dt!r})")
 
     def dissipation(ctx, dvel, dT):
-        du = mpas_momentum_dissipation(dvel[0], ctx["vel"][0], mesh, config, scales)
-        T = ctx["T"]
-        if config.K_h > 0:
-            dT = dT + config.K_h * gops.divergence(s2(gops.gradient(T)))
+        # Every damping keeps the column energy sum((c_pd T + K) dp + phis p_s)
+        # over the sphere: what it takes from the wind heats the same cell, and
+        # heat and air move between cells in flux form.
+        u, T, dp = ctx["vel"][0], ctx["T"], ctx["dp"]
+        du, heat = mpas_damping_with_heat(u, mesh, config, scales)
+        if du is None:
+            du = dvel[0]
+        else:
+            du, dT = dvel[0] + du, dT + heat / constants.c_pd
+        grad_T = s2(gops.gradient(T)) if config.K_h > 0 else None
         if config.K_h_pressure_surfaces:
-            # lap_p T = lap_eta T - (dT/dp) lap_eta p, lap_eta p = B lap(p_s)
+            # grad_p T = grad_eta T - (dT/dp) grad_eta p, grad_eta p = B grad(p_s)
             # (sigma: B = sigma); dT/dp centred, one-sided at top and bottom.
             pf = ctx["p_full"]
             dTdp = jnp.concatenate([
@@ -982,8 +988,20 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
                 (T[:, -1:] - T[:, -2:-1]) / (pf[:, -1:] - pf[:, -2:-1])], axis=-1)
             sc = ctx["sigma_coord"]
             Bk = sc.B_full if ctx["hybrid"] else sc.sigma_full
-            lap_ps = gops.divergence(s2(gops.gradient(ctx["p_s"][:, None])))
-            dT = dT - config.K_h * dTdp * (Bk[None, :] * lap_ps)
+            grad_T = grad_T - (cell_to_edge_avg_3d(dTdp, mesh) * Bk[None, :]
+                               * s2(gops.gradient(ctx["p_s"][:, None])))
+        if grad_T is not None:
+            dT = dT + config.K_h * gops.divergence(ctx["dp_face"][0] * grad_T) / dp
+        dps4 = ps_del4(ctx)
+        if dps4 is not None:
+            # the air it moves takes its enthalpy, kinetic and potential energy along
+            sc = ctx["sigma_coord"]
+            dB = sc.dB if ctx["hybrid"] else sc.dsigma
+            h = (constants.c_pd * T + kinetic_energy_cell_3d(u, mesh)
+                 + ctx["phis"][:, None])
+            dT = dT + dB * (
+                gops.divergence(ctx["ps_del4_flux"][:, None] * cell_to_edge_avg_3d(h, mesh))
+                - h * dps4[:, None]) / (constants.c_pd * dp)
         if config.nu_vert4_T > 0.0 and T.shape[-1] > 2:
             w = ctx["dp"] if ctx["hybrid"] else ctx["sigma_coord"].dsigma
             dT = dT + vertical_del4_T_tendency(T, config.nu_vert4_T, w)
@@ -1006,7 +1024,8 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             if config.ps_del4_t_ref_K > 0.0:
                 ps = ps * jnp.exp(ctx["phis"] / (constants.R_d * config.ps_del4_t_ref_K))
             del2 = gops.divergence(gops.gradient(ps))
-            ctx["dps_del4"] = -config.nu_del4_ps * gops.divergence(s4(gops.gradient(del2)))
+            ctx["ps_del4_flux"] = -config.nu_del4_ps * s4(gops.gradient(del2))
+            ctx["dps_del4"] = gops.divergence(ctx["ps_del4_flux"])
         return ctx["dps_del4"]
 
     def tracer_fn(ctx):
@@ -1059,6 +1078,12 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
     if return_thermo_terms:
         raise ValueError(f"vertical_form={vertical_form!r} has no thermo-term "
                          "diagnostics (legacy only)")
+    if vertical_form.startswith("as83") and not isinstance(
+            sigma_coord, HybridSigmaPressureCoordinate):
+        # sigma is the hybrid coordinate with A = 0 (same view, and the same
+        # moving lid, as the lat-lon lane above)
+        from legoesm.grids.vertical import sigma_as_hybrid
+        sigma_coord = sigma_as_hybrid(sigma_coord)
     ops = mpas_pe_operators(mesh, config, state.tracers, dt, vertical_form=vertical_form,
                             fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(

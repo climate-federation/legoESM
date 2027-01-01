@@ -484,12 +484,14 @@ def apply_balanced_init(state, grid, z_coord, config,
     from legoesm.ocean.dynamics.latlon_cgrid_operators import (
         gradient_x_cgrid, gradient_y_cgrid, cell_to_cgrid_winds,
     )
-    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import neumann_fill_cgrid
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        neumann_fill_cgrid, slope_pressure_gradient,
+    )
     from legoesm.ocean.dynamics.ocean_tendency_common import (
         iterate_eos_and_pressure_anomaly,
     )
     from legoesm.ocean.eos import make_eos_fn
-    from legoesm.ocean.vertical import OceanPartialCellCoordinate
+    from legoesm.ocean.vertical import OceanPartialCellCoordinate, compute_layer_thickness
     from legoesm import constants
 
     T = state.T.data
@@ -499,13 +501,15 @@ def apply_balanced_init(state, grid, z_coord, config,
     g_val = float(config.g)
     is_pc = isinstance(z_coord, OceanPartialCellCoordinate)
     eos_fn = make_eos_fn(config.eos, getattr(config, "eos_linear", None))
-    h_actual = z_coord.h_partial if is_pc else None
+    h_actual = (z_coord.h_partial if is_pc else compute_layer_thickness(
+        jnp.zeros_like(state.H_bathy.data), state.H_bathy.data, z_coord))
 
-    _, _, p_prime = iterate_eos_and_pressure_anomaly(
+    _, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T, S, mask,
         lambda fld: neumann_fill_cgrid(fld, mask, grid=grid),
         eos_fn, z_coord.dz_ref, rho_0, g_val,
-        n_iter=2, hi_precision_pressure=True, h_actual=h_actual,
+        eos_depth="boussinesq", hi_precision_pressure=True, h_actual=h_actual,
+        is_active_3d=z_coord.is_active if is_pc else None,
     )                                                    # (n_lat, n_lon, nlev)
 
     # Reference level for the level-of-no-motion: a FIXED depth (~ref_depth_m)
@@ -526,6 +530,10 @@ def apply_balanced_init(state, grid, z_coord, config,
     p_ref_filled = neumann_fill_cgrid(p_ref, mask, grid=grid)
     gx_u = gradient_x_cgrid(p_ref_filled, grid)            # (n_lat, n_lon+1, nlev)
     gy_v = gradient_y_cgrid(p_ref_filled, grid)            # (n_lat+1, n_lon, nlev)
+    # levels slope with the floor or cells are cut: the force the dycore feels
+    slope_x, slope_y = slope_pressure_gradient(
+        rho_prime, state.H_bathy.data, z_coord, mask, grid, g_val)
+    gx_u, gy_v = gx_u + slope_x, gy_v + slope_y
     gx_T = 0.5 * (gx_u[:, :-1] + gx_u[:, 1:])              # (n_lat, n_lon, nlev)
     gy_T = 0.5 * (gy_v[:-1] + gy_v[1:])
 
@@ -1122,10 +1130,12 @@ def attach_nemo_carried_pair(state, config, *, balanced_init=False, n_gpus=1):
 
 def reject_yaml_undoing_coriolis_flags(args, resolved_cfg) -> None:
     """--config ocean.* is applied AFTER the builders; refuse a YAML that
-    resolves either Coriolis flag to a different value than the CLI asked for
-    (same contract as the --kpp-ri-crit / --gateway-transports conflicts)."""
-    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving"):
-        want, got = getattr(args, name), resolved_cfg.flat_get(name)
+    resolves either Coriolis flag or the frictional heating to a different value
+    than the CLI asked for (same contract as the --kpp-ri-crit /
+    --gateway-transports conflicts)."""
+    for name in ("coriolis_baroclinic_operator", "coriolis_energy_conserving",
+                 "frictional_heating"):
+        want, got = getattr(args, name, None), resolved_cfg.flat_get(name)
         if want is not None and got != want:
             raise ValueError(
                 f"--{name.replace('_', '-')}={want!r} conflicts with --config: "
@@ -1315,6 +1325,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   barotropic_diffusion_book_transport=None,
                   coriolis_baroclinic_operator=None,
                   coriolis_energy_conserving=None,
+                  frictional_heating=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -1461,6 +1472,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                                coriolis_baroclinic_operator),
                               ("coriolis_energy_conserving",
                                coriolis_energy_conserving),
+                              ("frictional_heating", frictional_heating),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -1913,6 +1925,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                   barotropic_diffusion_book_transport=None,
                   coriolis_baroclinic_operator=None,
                   coriolis_energy_conserving=None,
+                  frictional_heating=None,
                   barotropic_time_filter=None, bottom_drag_r=None,
                   barotropic_slow_forcing_depth_evaluation=None,
                   nemo_carried_external_mode=None,
@@ -1980,6 +1993,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                                coriolis_baroclinic_operator),
                               ("coriolis_energy_conserving",
                                coriolis_energy_conserving),
+                              ("frictional_heating", frictional_heating),
                               ("n_barotropic_substeps", n_barotropic_substeps),
                               ("barotropic_time_filter", barotropic_time_filter),
                               ("barotropic_slow_forcing_depth_evaluation",
@@ -3272,7 +3286,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                      gm_treguier=False, gm_aei0=_GM_AEI0_DEFAULT,
                      gm_kappa_min=0.0, nemo_ldf_file=None,
                      lateral_side_bc=None, vertical_momentum_scheme=None,
-                     convection_cfg=None, gm_implicit_k33=None):
+                     convection_cfg=None, frictional_heating=None, gm_implicit_k33=None):
     """Build an MPAS (icosahedral Voronoi) ocean for the faithful CORE-II NEMO
     comparison — the 4th grid.  Reuses ``run_omip._create_setup('mpas', ...)``
     (the wired MPASOceanModel: KPP + GM/Redi + smc03 PGF + implicit-CN
@@ -3384,6 +3398,7 @@ def build_mpas_ocean(nlev: int, H_max: float, mesh_path: str, level: int = 6,
                               ("freeze_floor", freeze_floor),
                               ("freezing", freezing),
                               ("runoff_depth_spread_m", runoff_depth_spread_m),
+                              ("frictional_heating", frictional_heating),
                               ("vertical_momentum_scheme", vertical_momentum_scheme))
             if v is not None}
     if _ovr:
@@ -6918,10 +6933,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "marginal-sea jet spikes (caveated open-ocean run).")
     p.add_argument("--cube-tracer-constant-preserving",
                    action=argparse.BooleanOptionalAction, default=None,
-                   help="cube: add q*div_h(u) to the FCT tracer tendency so a uniform "
-                        "tracer stays uniform (config default True). --no-... selects the "
-                        "pre-2026-11-26 operator, where uniform salinity drifts wherever "
-                        "the flow is divergent.")
+                   help="cube: move heat and salt in flux form with the free-surface "
+                        "solver's own volumes: content conserved, a uniform tracer stays "
+                        "uniform (config default True). --no-... selects the "
+                        "pre-2026-11-26 operator, which does neither.")
     p.add_argument("--cube-tracer-diffusion-no-flux",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="cube: horizontal tracer diffusion with land/seafloor faces closed "
@@ -7037,12 +7052,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "slip, 2 no slip; ORCA1 = 2). Default (None) preserves "
                         "the config.")
     p.add_argument("--barotropic-coriolis", type=str, default=None,
-                   choices=["avg", "een", "een_metric"],
-                   help="Coriolis discretization inside the barotropic "
-                        "substep loop. NEMO ORCA1 runs ln_dynvor_een; ours "
-                        "supports een/een_metric but had no flag at all. "
-                        "'avg' is the legacy 4-point average. Default (None) "
-                        "preserves the config.")
+                   choices=["energy_conserving", "avg", "een", "een_metric"],
+                   help="Coriolis discretization of the barotropic solver. "
+                        "'energy_conserving' (config default) is the depth-summed "
+                        "pair form of --coriolis-baroclinic-operator; NEMO ORCA1 "
+                        "runs ln_dynvor_een (een/een_metric, explicit substeps "
+                        "only); 'avg' is the former 4-point average, which does "
+                        "net work. Default (None) preserves the config.")
     p.add_argument("--A-h", type=float, default=None, help="Override Laplacian viscosity [m2/s].")
     p.add_argument("--tracer-advection", type=str, default=None,
                    help="Override the tracer advection scheme (e.g. ppm_fct "
@@ -7189,7 +7205,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(=explicit_substep here, with a dissipative cosine time filter); OMIP "
                         "default is implicit_cn (Crank-Nicolson, NEUTRAL -- no fast-gravity-wave damping).")
     p.add_argument("--barotropic-diffusion-alpha", type=float, default=None,
-                   help="Barotropic 2D Laplacian damping coefficient (explicit_substep).")
+                   help="Barotropic 2D Laplacian damping of the free surface "
+                        "(explicit_substep; default 0: it moves water against the "
+                        "total pressure and creates energy).")
     p.add_argument("--barotropic-diffusion-book-transport",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Tripole, lat-lon and MPAS grids: book the explicit_substep eta "
@@ -7202,19 +7220,26 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "(Matsuno-split) Coriolis rotation. 'energy_conserving' is the "
                         "CROCO cell-centre pair form, whose spatial operator is energy "
                         "neutral to round-off (the forward-backward time update can "
-                        "still change energy). It does not support the tripolar fold "
-                        "and raises when the rotation first runs on --grid tripole, so "
-                        "it is lat-lon only in practice. 'four_point' is the 4-point "
-                        "face average. Default (None) keeps the config.")
+                        "still change energy); the config default. 'four_point' is the "
+                        "former 4-point face average, which does net work. Default "
+                        "(None) keeps the config.")
     p.add_argument("--coriolis-energy-conserving",
                    action=argparse.BooleanOptionalAction, default=None,
                    help="Tripole and lat-lon grids: energy-conserving (shared vertex f) "
                         "barotropic Coriolis in the implicit_cn solver. Raises on the "
                         "tripolar fold, so lat-lon only in practice. Inert on "
-                        "explicit_substep (its knob is barotropic_coriolis=een_metric; "
-                        "--barotropic-coriolis reaches --grid tripole only); True is "
+                        "explicit_substep (its knob is barotropic_coriolis, by default "
+                        "energy_conserving; --barotropic-coriolis reaches --grid "
+                        "tripole only); True is "
                         "refused under explicit_ab2 Coriolis. Default (None) keeps "
                         "the config.")
+    p.add_argument("--frictional-heating",
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help="Tripole, lat-lon and MPAS grids: warm the water column by "
+                        "the kinetic energy friction removes from it (energy "
+                        "conservation). Default (None) keeps the config: on, except "
+                        "with the lat-lon/tripole steppers that reproduce another "
+                        "model, where asking for it raises.")
     p.add_argument("--n-barotropic-substeps", type=int, default=None,
                    help="Number of barotropic substeps (explicit_substep).")
     p.add_argument("--barotropic-time-filter", default=None, choices=[None,"box","cosine"],
@@ -8905,6 +8930,11 @@ def main() -> int:
         ("--coriolis-baroclinic-operator", args.coriolis_baroclinic_operator),
         ("--coriolis-energy-conserving", args.coriolis_energy_conserving))
         if v is not None]
+    if args.frictional_heating is not None and args.grid not in (
+            "tripole", "latlon_bathy", "mpas"):
+        raise SystemExit(
+            "--frictional-heating is wired for --grid tripole, latlon_bathy and "
+            f"mpas only; got --grid {args.grid!r}. It would have been silently discarded.")
     if _latlon_family_only and args.grid not in ("tripole", "latlon_bathy"):
         raise SystemExit(
             f"{' and '.join(_latlon_family_only)} is wired for --grid tripole and "
@@ -9104,6 +9134,7 @@ def main() -> int:
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
             coriolis_energy_conserving=args.coriolis_energy_conserving,
+            frictional_heating=args.frictional_heating,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,
@@ -9230,6 +9261,7 @@ def main() -> int:
             # dispatch incl. superbee; ocean_pe_mpas smc03 branch).
             pgf_scheme=args.pgf_scheme,
             tracer_advection=args.tracer_advection,
+            frictional_heating=args.frictional_heating,
             # Same silent-drop class as pgf/tracer above: the builder accepts
             # these overrides but the call never passed them.
             A_h=args.A_h, B_h=args.B_h, K_bih=args.K_bih,
@@ -9365,6 +9397,7 @@ def main() -> int:
             barotropic_diffusion_book_transport=args.barotropic_diffusion_book_transport,
             coriolis_baroclinic_operator=args.coriolis_baroclinic_operator,
             coriolis_energy_conserving=args.coriolis_energy_conserving,
+            frictional_heating=args.frictional_heating,
             n_barotropic_substeps=args.n_barotropic_substeps,
             barotropic_time_filter=args.barotropic_time_filter,
             barotropic_slow_forcing_depth_evaluation=args.barotropic_slow_forcing_depth_evaluation,

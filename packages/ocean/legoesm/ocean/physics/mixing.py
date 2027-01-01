@@ -15,7 +15,7 @@ from legoesm.core.operators_3d import (
 )
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo import pad_halo_4d
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, layer_thickness_from_jacobian
 
 
 # Default explicit-diffusion CFL safety factor (numerics).
@@ -154,7 +154,7 @@ def vertical_diffusion(
     coeff = jnp.asarray(coeff, dtype=dtype)
 
     # Actual layer thickness and interface spacing
-    dz = z_coord.dz_ref * jacobian[..., jnp.newaxis]         # (..., nlev)
+    dz = layer_thickness_from_jacobian(z_coord, jacobian)    # (..., nlev)
     dz_half = 0.5 * (dz[..., :-1] + dz[..., 1:])  # (..., nlev-1)
 
     if dt is not None:
@@ -177,7 +177,9 @@ def vertical_diffusion(
     dz_safe = jnp.where(dz > 0.0, dz, 1.0)
     field_safe = jnp.where(dz > 0.0, field, 0.0)
     df_dz = (field_safe[..., :-1] - field_safe[..., 1:]) / dz_half_safe
-    flux = coeff_eff * df_dz  # (..., nlev-1)
+    # no flux into a layer without water (rock below a partial bottom cell)
+    wet_iface = (dz[..., :-1] > 0.0) & (dz[..., 1:] > 0.0)
+    flux = jnp.where(wet_iface, coeff_eff * df_dz, 0.0)  # (..., nlev-1)
 
     # Tendency at full levels: d(flux)/dz with zero-flux BCs (shared kernel,
     # #518 item 4).  ``dz_safe`` carries this site's where(dz>0, dz, 1.0) floor.
@@ -228,7 +230,7 @@ def vertical_diffusion_variable_K(
     jacobian = jacobian.astype(dtype)
     K_half = K_half.astype(dtype)
 
-    dz = z_coord.dz_ref * jacobian[..., jnp.newaxis]         # (..., nlev)
+    dz = layer_thickness_from_jacobian(z_coord, jacobian)    # (..., nlev)
     dz_half = 0.5 * (dz[..., :-1] + dz[..., 1:])  # (..., nlev-1)
 
     # Substitute K_half with 0 on dry interfaces BEFORE any arithmetic.

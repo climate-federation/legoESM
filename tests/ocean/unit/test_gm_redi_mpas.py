@@ -769,7 +769,8 @@ def test_implicit_k33_in_the_step_is_the_same_flux(mesh, z_coord, bottom, ratio)
     def step(gm):
         model = MPASOceanModel(mesh=mesh, z_coord=coord, config=MPASOceanConfig(
             eos="linear", eos_linear=linear, n_barotropic_substeps=8, gm_redi=gm,
-            tracer_dt_level_ratio=ratio))
+            tracer_dt_level_ratio=ratio,
+            frictional_heating=False))      # else mixing pays for the water it lifts with heat
         return model.step(state if ratio is None else model.seed_accel_sink(state), dt)
     off, on = step(gm), step(gm._replace(implicit_K33=True))
     args = (state.T.data, state.S.data, state.eta.data, state.H_bathy.data, mesh, coord)

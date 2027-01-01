@@ -12,15 +12,13 @@ that grew monotonically over 5 yr in the explicit run cannot accumulate.
 Equations (depth-averaged, z-star reference column held over the step):
 
     ∂η/∂t = -∇·(H · u_bar)                  [continuity, cell-centered]
-    ∂u_bar/∂t = -g·∇η + f·v_t(u_bar) + R_u  [momentum, edge-normal]
+    ∂u_bar/∂t = -g·∇η + C·u_bar + R_u       [momentum, edge-normal]
 
-Scheme — Crank-Nicolson with Heun (trapezoidal) Coriolis predictor:
+Scheme — Crank-Nicolson with a centred Coriolis predictor (C: the
+energy-conserving pairs of ``coriolis_pair_weights``):
 
-    Predictor (Heun on Coriolis, OLD η gradient):
-        v_t_old = tangential_velocity(u_n, mesh)
-        u_star  = u_n + dt·[-g·∇η_n + f·v_t_old + F_slow_u]
-        v_t_star = tangential_velocity(u_star, mesh)
-        u_pred  = u_n + dt·[-g·∇η_n + f·½(v_t_old + v_t_star) + F_slow_u]
+    Predictor (OLD η gradient), solved by ``centred_coriolis``:
+        u_pred  = u_n + dt·[-g·∇η_n + C·½(u_n + u_pred) + F_slow_u]
 
     Time-averaged predicted transport (continuity weight θ_eta):
         u_avg = (1-θ_eta)·u_n + θ_eta·u_pred
@@ -37,14 +35,6 @@ Scheme — Crank-Nicolson with Heun (trapezoidal) Coriolis predictor:
 θ_eta = θ_pgf = 0.55 by default (slightly past Crank-Nicolson — gives
 unconditional gravity-wave damping while staying close to 2nd-order
 accurate; standard MITgcm/MPAS-O choice).
-
-Coriolis treatment differs from the lat-lon C-grid path:
-the lat-lon solver uses Forward-Backward (Matsuno) which directly
-couples staggered (U, V) edges; on a Voronoi mesh tangential velocity
-is reconstructed from neighboring normal velocities (Thuburn 2009
-weights), so we use a Heun predictor-corrector instead. This is the
-same scheme the explicit substep loop already uses (see
-``barotropic_substeps_mpas`` line 221+).
 
 Mass conservation:
 the operator ``A(η) = η - coeff · div(H · grad η)`` is built from the
@@ -86,9 +76,11 @@ from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.core.operators_voronoi import (
+    apply_edge_weights,
+    centred_coriolis,
+    coriolis_pair_weights,
     divergence_cell,
     gradient_edge,
-    tangential_velocity,
     vector_laplacian_del2,
     vector_laplacian_del4,
     edge_thickness as _edge_avg,
@@ -540,17 +532,18 @@ def barotropic_implicit_mpas(
         u_3d, h_k_old, H_e_old, mesh, partial_cells=partial_cells,
     ).astype(eta_dtype)
 
-    # ----- Step 2: predictor (Heun on Coriolis, OLD η gradient) ---------
+    # ----- Step 2: predictor (centred Coriolis, OLD η gradient) ----------
     # [stage-halo I0] u_bar_old was depth-averaged from the post-Coriolis
     # u (its ring consumed 2 tangential hops) and F_slow_u's ring carries
-    # the neighbor rank's masked-wrong tendency depth-means; the Heun
-    # predictor consumes 1-2 more tangential hops of both.  One packed
+    # the neighbor rank's masked-wrong tendency depth-means; the predictor
+    # consumes two tangential hops of both between refreshes.  One packed
     # edge message re-arms them (solver-internal matvecs already exchange
     # per iteration — audit table stage 4').
     # [stage-halo I1] the step-3 flux divergence of the eta gradient needs a
-    # refreshed gradient ring (stage audit).  grad_eta_old does not depend on
-    # the I0-refreshed fields, so it rides in the same message; the predictor
-    # keeps the unrefreshed copy.
+    # refreshed gradient ring (stage audit), and so does the predictor's centred
+    # rotation, which reads the forced velocity of the edges around.
+    # grad_eta_old does not depend on the I0-refreshed fields, so it rides in
+    # the same message.
     eta_filled_old = fill_land_cells_mpas(eta_old, mask, c1, c2,
                                           mesh.edgesOnCell, mesh.nEdgesOnCell,
                                           band_capacity=config.land_fill_band_capacity)
@@ -559,21 +552,16 @@ def barotropic_implicit_mpas(
     if halo_refresh is not None:
         u_bar_old, F_slow_u, grad_eta_for_div = halo_refresh.edges(
             u_bar_old, F_slow_u, grad_eta_old)
-    f_e = mesh.fEdge.astype(eta_dtype)
-
-    v_t_old = tangential_velocity(u_bar_old, mesh)
-    u_star = (
-        u_bar_old + dt_t * (-g * grad_eta_old + f_e * v_t_old + F_slow_u)
-    ) * edge_mask
-    v_t_star = tangential_velocity(u_star, mesh)
-    u_pred = (
-        u_bar_old
-        + dt_t * (
-            -g * grad_eta_old
-            + f_e * 0.5 * (v_t_old + v_t_star)
-            + F_slow_u
-        )
-    ) * edge_mask
+    if partial_cells:
+        h_e_k = min_cell_to_edge(h_k_old, mesh)
+    else:
+        h_e_k = 0.5 * (h_k_old[c1] + h_k_old[c2])
+    coriolis_weights = coriolis_pair_weights(
+        h_e_k, mesh, min_rule=partial_cells, depth_sum=True).astype(eta_dtype)
+    u_pred = centred_coriolis(
+        (u_bar_old + dt_t * (-g * grad_eta_for_div + F_slow_u)) * edge_mask,
+        u_bar_old, dt_t, lambda u: apply_edge_weights(coriolis_weights, u, mesh), edge_mask,
+        None if halo_refresh is None else halo_refresh.edges)
 
     # ----- Step 3: Helmholtz RHS ----------------------------------------
     theta_eta = jnp.asarray(

@@ -114,7 +114,9 @@ def test_moist_anomaly_changes_geopotential_by_tv_increment():
 
 
 def test_conversion_term_uses_tv():
-    """Divergent flow, uniform p_s: dT moist - dry = kappa dTv omega / p."""
+    """Divergent flow, uniform p_s: dT moist - dry = kappa dTv omega / p, and
+    one uniform heating rate, the energy the truncation of this grid-scale
+    flow makes (the tendency returns it), small beside the term."""
     grid = create_gaussian_grid(21)
     nlev = 8
     coord = create_sigma_coordinate(nlev)
@@ -135,7 +137,9 @@ def test_conversion_term_uses_tv():
     got = wet.T_hat.data - dry.T_hat.data
     scale = float(jnp.max(jnp.abs(expect)))
     assert scale > 1e-12
-    np.testing.assert_allclose(np.asarray(got), np.asarray(expect),
+    uniform = jnp.mean((got - expect)[0])
+    assert abs(uniform) < 0.01 * scale
+    np.testing.assert_allclose(np.asarray(got.at[0].add(-uniform)), np.asarray(expect),
                                atol=1e-6 * scale, rtol=0)
 
 

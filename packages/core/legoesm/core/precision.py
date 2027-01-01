@@ -372,12 +372,50 @@ def const(value: float, module: str | None, role: str) -> jax.Array:
     return jnp.array(value, dtype=target)
 
 
+def round_to(x: jax.Array, dtype) -> jax.Array:
+    """``x.astype(dtype)`` for code that goes on to measure what the rounding
+    dropped.  XLA may skip an fp64 to fp32 cast that is widened again
+    (``xla_allow_excess_precision``; GPUs do, complex pairs they keep), so the
+    program would store the rounded number and measure a rest of zero.
+    A result that fp32 could only hold as a subnormal (below 2**-126) becomes 0;
+    the measured rest then holds all of it."""
+    if x.dtype == jnp.float64 and jnp.dtype(dtype) == jnp.float32:
+        x = jax.lax.reduce_precision(x, exponent_bits=8, mantissa_bits=23)
+    return x.astype(dtype)
+
+
+def divide(a: jax.Array, b: jax.Array) -> jax.Array:
+    """``a / b``; in fp32 without a bias on a GPU too.
+
+    A GPU's own fp32 division misses the nearest number in 26 % of cases and is
+    3e-9 too large on average (RTX 5090; a CPU misses none).  A core that turns
+    layer mass back into a mixing ratio every step gained water that way: 4e-5 of
+    all of it per day at dt = 30 s.  Here the quotient is corrected by its
+    remainder, which is exact because quotient and divisor are multiplied in
+    halves of 12 bits.  A quotient that is already the nearest number keeps its
+    bits, so a CPU gives ``a / b`` itself; the derivative is that of ``a / b``.
+    For ``|a|``, ``|b|`` and ``|a / b|`` between 1e-30 and 1e30, and ``a = 0``."""
+    if jnp.result_type(a, b) != jnp.float32:
+        return a / b
+    a, b = jnp.asarray(a, jnp.float32), jnp.asarray(b, jnp.float32)
+
+    def half(x):
+        return jax.lax.reduce_precision(x, exponent_bits=8, mantissa_bits=11)
+    plain = a / b
+    a, b, q = jax.lax.stop_gradient((a, b, plain))
+    q_hi, b_hi = half(q), half(b)
+    q_lo, b_lo = q - q_hi, b - b_hi
+    rest = (((a - q_hi * b_hi) - q_hi * b_lo) - q_lo * b_hi) - q_lo * b_lo
+    return plain + rest / b
+
+
 def match_leaf_dtypes(pytree, reference):
     """Cast each array leaf of ``pytree`` to the dtype of the matching leaf of
-    ``reference`` (same tree structure); non-array leaves pass through."""
+    ``reference`` (same tree structure); non-array leaves pass through.
+    Energy closures measure what this rounding does (:func:`round_to`)."""
     def _cast(x, r):
         if hasattr(x, "dtype") and hasattr(r, "dtype") and x.dtype != r.dtype:
-            return x.astype(r.dtype)
+            return round_to(x, r.dtype)
         return x
     return jax.tree.map(_cast, pytree, reference)
 

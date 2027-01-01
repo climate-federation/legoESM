@@ -39,7 +39,8 @@ def _cgrid(closure):
     cfg = LatLonCGridOceanConfig.from_flat(
         freshwater_closure=closure, normalize_freshwater=True,
         use_conservation_fixer=False, fix_salt=False, fix_volume=False,
-        enable_runtime_checks=False, n_barotropic_substeps=20)
+        enable_runtime_checks=False, n_barotropic_substeps=20,
+        frictional_heating=False)       # only the water may bring heat
     return LatLonCGridOceanModel(g, z, cfg), rest_state_latlon_cgrid_ocean(g, z, land_lat_threshold=90.0), cfg, z, g.area_T
 
 
@@ -50,7 +51,10 @@ def _mpas(closure):
     from legoesm.ocean.mpas_config import MPASOceanConfig
     mesh, z = create_voronoi_mesh(2), create_ocean_z_star(4, H_max=400.0)
     cfg = MPASOceanConfig(freshwater_closure=closure, normalize_freshwater=True,
-                          use_conservation_fixer=False, fix_volume=False)
+                          use_conservation_fixer=False, fix_volume=False,
+                          # only the water may bring heat, at the surface temperature
+                          # of the start: mixing would cool it within the step
+                          frictional_heating=False, K_v=0.0)
     return MPASOceanModel(mesh, z, cfg), rest_state_mpas_ocean(mesh, z), cfg, z, mesh.areaCell
 
 

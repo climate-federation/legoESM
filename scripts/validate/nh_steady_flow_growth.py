@@ -59,7 +59,7 @@ def _config_kwargs(pairs):
     return out
 
 
-def _balanced(hc, tm, sin_lat, u0, radius):
+def balanced_flow(hc, tm, sin_lat, u0, radius):
     from legoesm import constants as c
     from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
         TC1_PARAMS as p, piecewise_lapse_theta_ref)
@@ -95,7 +95,7 @@ class Spectral:
         s, self.hc, self.tm = nh.dcmip25_tc1_init_spectral(
             g, n_levels=a.nlev, params={"mountain_height": 0.0, "u0": a.u0})
         if a.ic == "balanced":
-            th, rho = _balanced(self.hc, self.tm, jnp.sin(g.lat2d), a.u0, g.radius)
+            th, rho = balanced_flow(self.hc, self.tm, jnp.sin(g.lat2d), a.u0, g.radius)
             s = s._replace(
                 theta_prime_hat=s.theta_prime_hat.replace(data=sh_analysis_3d(g, th)),
                 jrho_prime_hat=s.jrho_prime_hat.replace(data=sh_analysis_3d(g, rho)))
@@ -130,8 +130,8 @@ class Spectral:
         w = sh_synthesis_3d(g, s.w_hat.data)
         th = hc.theta_ref + sh_synthesis_3d(g, s.theta_prime_hat.data)
         rho = hc.rho_ref + sh_synthesis_3d(g, s.jrho_prime_hat.data)
-        ke = 0.5 * ((uc ** 2 + vc ** 2) / cos ** 2
-                    + (0.5 * (w[..., 1:] + w[..., :-1])) ** 2)
+        ke = 0.5 * ((uc ** 2 + vc ** 2) / cos ** 2       # w^2 as in the core's energy
+                    + 0.5 * (w[..., 1:] ** 2 + w[..., :-1] ** 2))
         mass = g.grid_area[..., None] * hc.dz * rho
         return {"P_vor": power(s.vor_hat), "P_div": power(s.div_hat),
                 "P_w": power(s.w_hat), "P_theta": power(s.theta_prime_hat),
@@ -155,7 +155,7 @@ class MPAS:
         s, self.hc, self.tm, base = dcmip25_tc1_init_mpas(
             m, n_levels=a.nlev, params={"mountain_height": 0.0, "u0": a.u0})
         if a.ic == "balanced":
-            th, rho = _balanced(self.hc, self.tm, jnp.sin(m.latCell), a.u0, m.radius)
+            th, rho = balanced_flow(self.hc, self.tm, jnp.sin(m.latCell), a.u0, m.radius)
             s = s._replace(theta_prime=s.theta_prime.replace(data=th),
                            rho_prime=s.rho_prime.replace(data=rho))
         if a.ic == "rest":

@@ -53,12 +53,28 @@ def test_ws_rk3_energy_error_falls_with_the_substep():
     assert _drift(default, 12) < 0.2 * _drift("ssp_rk3", 12), e
 
 
-@pytest.mark.parametrize("n", [0, -6, 10])
-def test_ws_rk3_needs_a_positive_multiple_of_6_substeps(n):
+@pytest.mark.parametrize("n", [0, -6])
+def test_ws_rk3_needs_a_positive_number_of_substeps(n):
     model, state = _tc2a(2, 6, cfg={"outer_integrator": "ws_rk3",
                                     "n_acoustic_substeps": n})
-    with pytest.raises(ValueError, match="divisible by 6"):
+    with pytest.raises(ValueError, match="positive integer"):
         model.step(state, 6.0)
+
+
+def test_ws_rk3_stages_never_take_a_longer_substep():
+    """10 is no multiple of 6: the dt/3 and dt/2 stages round their count up."""
+    from legoesm.timestepping.split_explicit import (
+        SplitExplicitConfig, split_explicit_step)
+    seen = []
+
+    def sound(state, tend, dt_s, n, config):
+        seen.append((n, dt_s * n))
+        assert dt_s <= 6.0 / 10
+        return state
+    split_explicit_step(jnp.zeros(2), jnp.zeros_like, sound, 6.0,
+                        SplitExplicitConfig(10, "ws_rk3"))
+    assert [n for n, _ in seen] == [4, 5, 10]
+    np.testing.assert_allclose([t for _, t in seen], [2.0, 3.0, 6.0])
 
 
 def _one_substep(model, state, slow, in_loop, n=1, **kw):

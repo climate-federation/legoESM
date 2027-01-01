@@ -598,10 +598,9 @@ def test_w_identity_residual_tracks_the_state_precision():
     and the STORED residual must collapse by roughly eps(f32)/eps(f64) ~ 1e9
     -- a factor of 1e3 is asserted as a deliberately loose floor.  The
     RECONSTRUCTION residual must NOT collapse: it is a real physical
-    difference (the missing barotropic correction), so it is
-    precision-independent to within a factor of a few.  A genuinely-different
-    stored array would behave like the reconstruction and fail the first
-    assertion.
+    difference (the missing barotropic correction, 8e-7 here; in f32 it hides
+    under the round-off).  A genuinely-different stored array would behave like
+    the reconstruction and fail the first assertion.
     """
     from legoesm.core.precision import PrecisionPolicy
 
@@ -623,9 +622,9 @@ def test_w_identity_residual_tracks_the_state_precision():
         "It is therefore NOT round-off, and the stored array is not the one "
         "the step diagnosed w from.  Do not paper over this with a looser "
         "tolerance -- find the second writer.")
-    assert r64 > r32 / 10.0, (
-        f"the RECONSTRUCTION residual also collapsed with precision "
-        f"(f32 {r32:.3e} -> f64 {r64:.3e}); it is supposed to be a real "
+    assert r64 > 1.0e6 * e64, (
+        f"the RECONSTRUCTION residual is as small as the stored one in f64 "
+        f"({r64:.3e} against {e64:.3e}); it is supposed to be a real "
         "physical difference (the missing barotropic correction), so this "
         "test can no longer tell round-off from a genuine mismatch")
 
@@ -1447,6 +1446,7 @@ def test_store_mass_flux_is_the_last_config_field():
             "coriolis_time_scheme",
             "coriolis_baroclinic_operator",
             "open_boundary_smooth_width",
+            "frictional_heating",
             )
     assert fields[-len(tail):] == tail, (
         f"config tail is {fields[-len(tail):]}, expected {tail}; a new field "

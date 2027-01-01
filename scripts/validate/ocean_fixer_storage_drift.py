@@ -86,7 +86,10 @@ def run(a):
         return out
 
     def total(s, name):
-        return content(s.eta.data, H, getattr(s, name).data, dz, z.H_max, weight)
+        q, lo = getattr(s, name).data, getattr(s, f"{name}_lo")
+        if lo is not None:      # what fp32 could not hold
+            q = np.asarray(q, np.float64) + np.asarray(lo.data, np.float64)
+        return content(s.eta.data, H, q, dz, z.H_max, weight)
 
     def integrate():
         model, s, rows = om.OceanModel(grid, z, cfg), st, []

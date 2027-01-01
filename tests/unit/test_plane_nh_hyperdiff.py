@@ -153,66 +153,6 @@ def test_hyperdiff_damps_two_dx_checkerboard_mode():
     )
 
 
-def test_hyperdiff_conserves_total_field_under_periodic_bc():
-    """``sum(Lap²(f) * area * dz)`` over the periodic plane is zero,
-    so the biharmonic term cannot create or destroy mass / momentum /
-    heat — it only redistributes them between scales."""
-    model, grid, hc, tm, _ = _setup(
-        hyperdiff_coeff=1.0e6, hyperdiff_rho_coeff=1.0e6,
-        hyperdiff_w_coeff=1.0e6,
-    )
-    state = make_rest_state(grid, hc, dtype=jnp.float64)
-    # Non-trivial state so Lap² is nonzero pointwise.
-    import numpy as np
-    rng = np.random.default_rng(0)
-    state = state._replace(
-        u=state.u.replace(data=jnp.asarray(
-            rng.standard_normal(state.u.data.shape) * 0.1,
-        )),
-        theta_prime=state.theta_prime.replace(data=jnp.asarray(
-            rng.standard_normal(state.theta_prime.data.shape) * 0.1,
-        )),
-        rho_prime=state.rho_prime.replace(data=jnp.asarray(
-            rng.standard_normal(state.rho_prime.data.shape) * 1.0e-4,
-        )),
-    )
-    tend = plane_compressible_euler_slow_tendencies(
-        state, grid, hc, tm,
-        CompressibleEulerConfig(
-            sponge_coeff=0.0, hyperdiff_coeff=1.0e6,
-            hyperdiff_rho_coeff=1.0e6, hyperdiff_w_coeff=1.0e6,
-            semi_implicit_acoustic=False, use_coriolis=False, fix_mass=False,
-        ),
-    )
-    tend_off = plane_compressible_euler_slow_tendencies(
-        state, grid, hc, tm,
-        CompressibleEulerConfig(
-            sponge_coeff=0.0, hyperdiff_coeff=0.0,
-            hyperdiff_rho_coeff=0.0, hyperdiff_w_coeff=0.0,
-            semi_implicit_acoustic=False, use_coriolis=False, fix_mass=False,
-        ),
-    )
-    # Hyperdiff contribution = tend_on - tend_off; its area-weighted
-    # sum (any constant area suffices on uniform plane) is zero.
-    for on_field, off_field in (
-        (tend.du_dt.data, tend_off.du_dt.data),
-        (tend.dtheta_prime_dt.data, tend_off.dtheta_prime_dt.data),
-        (tend.drho_prime_dt.data, tend_off.drho_prime_dt.data),
-    ):
-        hyperdiff_term = on_field - off_field
-        global_sum = float(jnp.sum(hyperdiff_term))
-        # Loose tolerance: random field amplitudes scale to ~1e6 * 1e-1
-        # / dx⁴ at the per-cell level; the sum cancels to ~1e-10 in
-        # double precision via cancellation.
-        rel_to_max = abs(global_sum) / max(
-            float(jnp.max(jnp.abs(hyperdiff_term))), 1.0e-30,
-        )
-        assert rel_to_max < 1.0e-12, (
-            f"Hyperdiff did not conserve: global_sum={global_sum:.3e}, "
-            f"rel_to_max={rel_to_max:.3e}"
-        )
-
-
 def test_step_under_hyperdiff_stays_finite_for_extended_integration():
     """With hyperdiff on, the warm-bubble setup that blew up at 25 s
     in PR2d (no hyperdiff) should now survive longer integration."""

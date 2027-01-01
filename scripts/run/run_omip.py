@@ -7194,6 +7194,10 @@ def run_omip_single(grid_type: str, args) -> dict:
               f"{float(np.median(_off)):.1f} m median, "
               f"{float(np.max(_off)):.1f} m max")
         del _live, _off, _zref, _H
+    else:      # z* levels follow the floor, so their real depth differs too
+        from legoesm.ocean.vertical import rest_cell_depth
+        _cell_depths = np.asarray(rest_cell_depth(
+            jnp.asarray(state.H_bathy.data, dtype=jnp.float64), _zc_final))
     if getattr(args, "ic_from_fesom_mesh", None):
         from legoesm.ocean.init_woa import init_ocean_from_fesom_mesh
         T_woa, S_woa = init_ocean_from_fesom_mesh(

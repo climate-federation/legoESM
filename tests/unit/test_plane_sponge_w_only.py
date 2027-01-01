@@ -2,12 +2,12 @@
 
 SAM ``damping.f90`` damps the VERTICAL velocity ONLY (``w/(1+taudamp)``);
 u/v/θ/ρ are untouched, so the sponge absorbs gravity waves while leaving the
-anvil-level horizontal wind + thermodynamics intact. ``sponge_w_only=True``
-makes the plane dycore match that; the default (False) damps all 5 fields.
+anvil-level horizontal wind + thermodynamics intact. ``sponge_w_only=True``,
+the default, makes the plane dycore match that; False damps all 5 fields.
 
-These tests isolate the sponge term: with the SAME state, the only difference
-between the two configs is the u/v/θ/ρ sponge damping, so the tendency
-difference equals exactly ``sponge_profile · field``.
+These tests isolate the sponge term: the w-only sponge is applied once after
+the RK step, so with the SAME state the tendency difference between the two
+configs equals exactly ``sponge_profile · field``.
 """
 
 from __future__ import annotations
@@ -58,9 +58,8 @@ def _perturbed_state(grid, hc):
     )
 
 
-def test_w_only_removes_uvtr_sponge_keeps_w():
-    """tend(w_only) − tend(5-field) = +sponge·field for u/v/θ/ρ; dw_dt
-    identical (w damped in BOTH)."""
+def test_w_only_has_no_sponge_tendency():
+    """tend(w_only) − tend(5-field) = +sponge·field for u/v/w/θ/ρ."""
     grid, hc, tm, cfg_5 = _setup(sponge_w_only=False)
     _, _, _, cfg_w = _setup(sponge_w_only=True)
     state = _perturbed_state(grid, hc)
@@ -78,9 +77,11 @@ def test_w_only_removes_uvtr_sponge_keeps_w():
     np.testing.assert_allclose(
         np.asarray(tw.drho_prime_dt.data - t5.drho_prime_dt.data),
         np.asarray(sponge_full * state.rho_prime.data), rtol=0.0, atol=1e-12)
-    # w damping unchanged
-    np.testing.assert_array_equal(
-        np.asarray(tw.dw_dt.data), np.asarray(t5.dw_dt.data))
+    sponge_half = sponge_profile(
+        hc.z_half, hc.H, cfg_5.sponge_width, cfg_5.sponge_coeff)
+    np.testing.assert_allclose(
+        np.asarray(tw.dw_dt.data - t5.dw_dt.data),
+        np.asarray(sponge_half * state.w.data), rtol=0.0, atol=1e-12)
 
 
 def test_w_only_preserves_upper_level_wind_tendency():
@@ -107,9 +108,9 @@ def test_w_only_preserves_upper_level_wind_tendency():
         np.asarray(tw.du_dt.data)[..., -1], rtol=0.0, atol=1e-13)
 
 
-def test_w_only_config_default_false():
-    """Back-compat: default keeps the 5-field sponge + sin² profile."""
-    assert CompressibleEulerConfig().sponge_w_only is False
+def test_w_only_is_the_default():
+    """The default sponge removes no mass, momentum or heat."""
+    assert CompressibleEulerConfig().sponge_w_only is True
     assert CompressibleEulerConfig().sponge_profile_shape == "sin2"
 
 

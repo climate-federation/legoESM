@@ -131,7 +131,7 @@ def _duo_tables(ctx):
     return tab
 
 
-def _exchange_scalar_stack(f6, tab, km):
+def exchange_scalar_stack(f6, tab, km):
     """A-grid scalar halo refresh on a (6, m, m, km) stack, ONE batched
     exchange call (v2a).
 
@@ -155,7 +155,7 @@ def _exchange_scalar_stack(f6, tab, km):
     """
     if f6.shape[-1] != km:
         raise ValueError(
-            f"_exchange_scalar_stack: trailing axis {f6.shape[-1]} != "
+            f"exchange_scalar_stack: trailing axis {f6.shape[-1]} != "
             f"km {km} -- the batched exchange runs the WHOLE stack, so "
             f"a mismatch would exchange different levels than the old "
             f"per-k loop")
@@ -220,12 +220,12 @@ def exchange_state_halos_3d(ctx, state: dict, km: int, *, scalars: bool,
     out = dict(state)
     if scalars:
         for _nm in ("delp", "pt"):
-            out[_nm] = _exchange_scalar_stack(out[_nm], tab, km)
+            out[_nm] = exchange_scalar_stack(out[_nm], tab, km)
     if winds:
         out["u"], out["v"] = _exchange_dgrid_winds_stack(
             out["u"], out["v"], tab, km)
     if w_field:
-        out["w"] = _exchange_scalar_stack(out["w"], tab, km)
+        out["w"] = exchange_scalar_stack(out["w"], tab, km)
     return out
 
 
@@ -592,7 +592,7 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
     # chain and the NEXT sub-step.  Static `if` on `exchange` (C3).
     if exchange:
         for _nm in ("delp", "pt"):
-            dsw = {**dsw, _nm: _exchange_scalar_stack(dsw[_nm], tab, km)}
+            dsw = {**dsw, _nm: exchange_scalar_stack(dsw[_nm], tab, km)}
 
     if hydrostatic:
         press = dgrid_pressure_phase_3d(ctx, dsw, tail, km, dt=dt,
@@ -984,7 +984,7 @@ def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
     ``(6, m_a, m_a, km)`` A-grid stack, duo lane.
 
     One ``mpp_update_domains`` (the lane's duo A-grid scalar exchange,
-    :func:`_exchange_scalar_stack`), then ``ntimes = min(3, nmax)``
+    :func:`exchange_scalar_stack`), then ``ntimes = min(3, nmax)``
     passes; pass ``n`` runs on the window extended by ``nt = ntimes - n``
     (the compute window on the last pass)::
 
@@ -1001,7 +1001,7 @@ def del2_cubed_3d(ctx, q, km: int, *, cd: float, nmax: int):
     exchange-every-pass schedule.
     """
     tab = _duo_tables(ctx)
-    q = _exchange_scalar_stack(q, tab, km)
+    q = exchange_scalar_stack(q, tab, km)
     ng, n = ctx.ng, ctx.n
     ntimes = min(3, int(nmax))
     nb = batch_size(ctx)

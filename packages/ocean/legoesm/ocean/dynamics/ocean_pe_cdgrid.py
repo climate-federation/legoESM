@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
-from legoesm.core.operators_3d import hyperdiffusion_3d
+from legoesm.core.operators_3d import hyperdiffusion_3d, wet_face_thickness_3d
 from legoesm.core.operators_cdgrid import (
     center_to_dgrid_vector,
     dgrid_to_center_vector,
@@ -52,8 +52,10 @@ from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     compute_layer_thickness,
     compute_ocean_jacobian,
+    rest_depth_anomaly,
     compute_centroid_depth,
     extrapolate_below_seafloor,
+    step_sea_level,
 )
 from legoesm.ocean.state import OceanState, OceanTendencies, OceanConfig
 from legoesm.ocean.dynamics.ocean_tendency_common import (
@@ -139,11 +141,7 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     ``q``/``h_k``/``wet`` are ``(6, n, n, nlev*n_tracers)`` / ``(6, n, n, nlev)``.
     """
     rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
-    m_u, m_v = cgrid_wet_face_masks(wet, cdgrid, exact_halo=True)
-    hp = pad_halo_4d(h_k)
-    hm = lambda a, b: jnp.where(a + b > 0.0, 2.0 * a * b / jnp.where(a + b > 0.0, a + b, 1.0), 0.0)
-    t_u = rep(hm(hp[:, 1:, 1:-1], hp[:, :-1, 1:-1]) * m_u)
-    t_v = rep(hm(hp[:, 1:-1, 1:], hp[:, 1:-1, :-1]) * m_v)
+    t_u, t_v = (rep(a) for a in wet_face_thickness_3d(jnp.where(wet > 0.5, h_k, 0.0)))
     scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
 
     len_u = cdgrid.dy_edge_x[..., None]
@@ -378,13 +376,19 @@ def ocean_baroclinic_tendencies_cdgrid(
     # would reintroduce SSH into the baroclinic pressure and double-count the
     # barotropic forcing.  Matches the proven latlon C-grid backend
     # (ocean_pe_latlon_cgrid.py).  Below-seafloor cells carry ``h_partial = 0``
-    # and contribute nothing.  ``h_actual=None`` keeps the legacy z* path
-    # bit-exact.
+    # and contribute nothing.  A z* column shallower than the coordinate has
+    # its layers squeezed by H_bathy / H_max (reference pressure on ``dz_ref``
+    # made the force of a 2000 m column on a 4000 m coordinate twice too large).
+    h_rest = (z_coord.h_partial if is_partial
+              else compute_layer_thickness(jnp.zeros_like(eta), H_bathy, z_coord))
     rho, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T, S, mask, fill_TS, eos_fn, z_coord.dz_ref, rho_0, g,
         n_iter=2, hi_precision_pressure=True,
-        h_actual=(z_coord.h_partial if is_partial else None),
+        h_actual=h_rest,
         is_active_3d=(active_3d if is_partial else None),
+        # the corner-averaged force is no exact partner of the face fluxes with
+        # either rule; this one leaves 0.3 % of the exchange, the trapezoid 0.9 %
+        quadrature="cell_integral", eos_depth="boussinesq",
         allow_baroclinic_f32=True,   # opt-in f32-EOS lever (LEGOESM_BAROCLINIC_F32)
     )
 
@@ -616,6 +620,17 @@ def ocean_baroclinic_tendencies_cdgrid(
             dp_dx = dp_dx + corr_dx
             dp_dy_perp = dp_dy_perp + corr_dy
 
+    else:
+        # z*: levels slope where the depth varies.  grad_z p' = grad_s p'
+        # - g rho' grad_s(depth) with the corner-mean rho', the partner of the
+        # cell-integral p' in the discrete energy exchange; 0 on a flat floor.
+        depth = fill_land_cells(rest_depth_anomaly(H_bathy, z_coord), mask, grid)
+        dz_dx, dz_dy = arakawa_lamb_gradient(depth, cdgrid)
+        g_rho_c = g * interp_center_to_corner(
+            fill_land_cells(rho_prime, mask, grid), cdgrid)
+        dp_dx = dp_dx - (g_rho_c * dz_dx).astype(T.dtype)
+        dp_dy_perp = dp_dy_perp - (g_rho_c * dz_dy).astype(T.dtype)
+
     # --- 10c. PGF-ZERO falsification diagnostic (config.pgf_scheme == "zero") ---
     # Remove the horizontal pressure force ENTIRELY.  A rest state then has NO
     # horizontal force at all, so if the cube cold-start stays stable with
@@ -644,7 +659,6 @@ def ocean_baroclinic_tendencies_cdgrid(
     )
     zeta_corner = _zd_corner[..., 0]
     div_corner = _zd_corner[..., 1]
-    f_corner_3d = cdgrid.f_corner[:, :, :, None]   # (6, n+1, n+1, 1)
 
     # --- 12. Baroclinic Coriolis split ---
     # Planetary Coriolis: barotropic part (f*v_bar) handled by barotropic
@@ -659,14 +673,14 @@ def ocean_baroclinic_tendencies_cdgrid(
     V_bar_a = _bar_triple[..., 2] / H_total * mask
     u_prime_a = (u_a - U_bar_a[..., jnp.newaxis]) * mask_3d
     v_prime_a = (v_a - V_bar_a[..., jnp.newaxis]) * mask_3d
-    u_prime_d, v_prime_d = center_to_dgrid_vector(u_prime_a, v_prime_a, cdgrid)
+    # u' and v' share the cell, so f k x v' is applied there, unaveraged: it
+    # does no work, and OceanModel's forward-Euler step can centre it in time.
+    f_cell = grid.f[..., jnp.newaxis]
 
     # --- 13. D-grid momentum tendencies ---
-    # ζ*v + f*v' (relative vorticity × full velocity, Coriolis × deviation)
-    du_d_dt = (zeta_corner * v_d + f_corner_3d * v_prime_d
-               - dKE_dx - dp_dx / rho_0)
-    dv_d_dt = (-zeta_corner * u_d - f_corner_3d * u_prime_d
-               - dKE_dy_perp - dp_dy_perp / rho_0)
+    # ζ*v (relative vorticity × full velocity)
+    du_d_dt = zeta_corner * v_d - dKE_dx - dp_dx / rho_0
+    dv_d_dt = -zeta_corner * u_d - dKE_dy_perp - dp_dy_perp / rho_0
 
     # Skew-symmetric correction (``div_corner`` was already computed
     # alongside ``zeta_corner`` via the batched corner interpolation).
@@ -680,6 +694,10 @@ def ocean_baroclinic_tendencies_cdgrid(
 
     # --- 14. Convert D-grid tendencies back to cell-centre ---
     du_dt, dv_dt = dgrid_to_center_vector(du_d_dt, dv_d_dt)
+    du_pressure, dv_pressure = dgrid_to_center_vector(*extrapolate_boundary_corners(
+        -dp_dx / rho_0, -dp_dy_perp / rho_0, cdgrid.n))
+    du_dt = du_dt + f_cell * v_prime_a
+    dv_dt = dv_dt - f_cell * u_prime_a
 
     # --- 15. Vertical advection of u, v (cell-centre) ---
     # Same continuity-paired operator as the tracers (u, v, w and h are all
@@ -733,6 +751,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     tracer_adv_in = (fill_TS(tracer_flat)
                      if config.tracer_advection_constant_preserving else tracer_flat)
     horiz_flat = cgrid_tracer_advection_fct(tracer_adv_in, u_c_b, v_c_b, cdgrid)
+    source_flat = jnp.zeros_like(horiz_flat)     # everything but the transport
     if config.K_h > 0 and config.tracer_diffusion_no_flux_coast:
         wet_tr = mask_3d * active_3d if is_partial else jnp.broadcast_to(mask_3d, h_k.shape)
         if dt is not None and not isinstance(dt, jax.core.Tracer):
@@ -743,25 +762,28 @@ def ocean_baroclinic_tendencies_cdgrid(
                 "count; pass diffusion_dt (OceanModel.step does)")
         n_sub = (None if dt is None
                  else no_flux_diffusion_substeps(cdgrid, config.K_h, diffusion_dt))
-        horiz_flat = horiz_flat + _no_flux_tracer_diffusion(
+        source_flat = _no_flux_tracer_diffusion(
             tracer_flat, h_k, wet_tr, n_tracers, config.K_h, dt, n_sub, cdgrid)
+        horiz_flat = horiz_flat + source_flat
     elif config.K_h > 0:
         # Same filled input: the Laplacian otherwise read raw land values too
         # (3.8e-5 psu drift next to S=0 land at K_h=1e3 on C8); filled land is
         # a zero-gradient coastal BC, exact for uniform tracers only.
-        horiz_flat = horiz_flat + laplacian_viscosity_3d(
+        source_flat = laplacian_viscosity_3d(
             tracer_adv_in, grid, config.K_h,
         )
+        horiz_flat = horiz_flat + source_flat
     horiz_stack = horiz_flat.reshape(n_face, n_i, n_j, nlev_t, n_tracers)
     # The FCT operator is the flux form -div_h(u q) on velocity alone, while the
     # vertical term below is advective (-w dq/dz) and the update is in
     # concentration form, so a uniform q would pick up -q div_h(u).  Adding
     # q div_h(u) (same unweighted C-grid divergence of the same tracer-path
     # face velocities the fluxes use) makes the
-    # horizontal term advective too: uniform tracers stay uniform.  KNOWN GAP:
-    # the update is then not exactly tracer-content conserving (nor was the old
-    # one, which ignored the thickness change); a thickness-weighted (h q) update
-    # would fix both.  False restores the old operator.
+    # horizontal term advective too: uniform tracers stay uniform.  This is a
+    # TENDENCY at fixed thickness (it feeds the RK3 stages' density); it does
+    # not conserve the content.  OceanModel's step therefore takes only
+    # ``dT_source`` / ``dS_source`` from here and transports the tracers in
+    # flux form (tracer_transport_cdgrid).  False restores the old operator.
     if config.tracer_advection_constant_preserving:
         horiz_stack = horiz_stack + tracer_stack * div_tr[..., None]
 
@@ -781,10 +803,14 @@ def ocean_baroclinic_tendencies_cdgrid(
         vdiff_stack = jax.vmap(_vdiff, in_axes=-1, out_axes=-1)(tracer_stack)
         tracer_tend_stack = horiz_stack + vert_adv_stack + vdiff_stack
     else:
+        vdiff_stack = 0.0
         tracer_tend_stack = horiz_stack + vert_adv_stack
+    source_stack = source_flat.reshape(horiz_stack.shape) + vdiff_stack
+    mixing_stack = source_stack      # plus the physics' share, without the surface's
 
     dT_dt = tracer_tend_stack[..., 0]
     dS_dt = tracer_tend_stack[..., 1]
+    dT_source, dS_source = source_stack[..., 0], source_stack[..., 1]
 
     # --- 17. Mixing (always applied from config, grid-native operators) ---
     # Stack u, v along a trailing axis and fold it into the level dim so
@@ -794,6 +820,7 @@ def ocean_baroclinic_tendencies_cdgrid(
     # pad_halo_4d MPI exchanges per call.  Vertical diffusion stays
     # per-component (axis -1 = nlev hard-coded, no halo).
     n_face_v, n_i_v, n_j_v, nlev_v = u_a.shape
+    du_before_friction, dv_before_friction = du_dt, dv_dt
     if config.A_h > 0 or config.hyperdiff_coeff > 0:
         vel_masked_stack = jnp.stack(
             [u_a * mask_3d, v_a * mask_3d], axis=-1,
@@ -853,18 +880,34 @@ def ocean_baroclinic_tendencies_cdgrid(
             du_dt, dv_dt, u_a, v_a, h_k, z_coord, config,
         )
 
+    # everything since step 17, and the diffusive part of the upwind vertical
+    # transport: its work returns as heat (OceanModel.step)
+    _uv_upwind = _uv_a_va_adv - _vertical_advection_ocean(
+        _uv_a_va, w, z_coord, J, face="mean")
+    du_friction = du_dt - du_before_friction + _uv_upwind[0]
+    dv_friction = dv_dt - dv_before_friction + _uv_upwind[1]
+
     # --- 17b. Physics tendencies (surface forcing, bottom drag, etc.) ---
     if physics_fn is not None:
         # dt (the run's timestep) is forwarded only when known, so custom
         # physics_fns without a dt argument keep working on dt-free calls.
+        phys_state = state._replace(eta=state.eta.replace(data=step_sea_level(
+            eta, H_bathy, mask, config.min_water_column_m)))
         if dt is None:
-            phys = physics_fn(state, grid, z_coord, surface_forcing)
+            phys = physics_fn(phys_state, grid, z_coord, surface_forcing)
         else:
-            phys = physics_fn(state, grid, z_coord, surface_forcing, dt=dt)
+            phys = physics_fn(phys_state, grid, z_coord, surface_forcing, dt=dt)
         du_dt = du_dt + phys.du_dt.data
         dv_dt = dv_dt + phys.dv_dt.data
         dT_dt = dT_dt + phys.dT_dt.data
         dS_dt = dS_dt + phys.dS_dt.data
+        if phys.du_friction is not None:      # all but the surface stress
+            du_friction = du_friction + phys.du_friction.data
+            dv_friction = dv_friction + phys.dv_friction.data
+        if phys.dT_mixing is not None:
+            mixing_stack = mixing_stack + jnp.stack([phys.dT_mixing, phys.dS_mixing], axis=-1)
+        dT_source = dT_source + phys.dT_dt.data
+        dS_source = dS_source + phys.dS_dt.data
 
     # --- 18. Land masking (+ partial-cell below-seafloor gating) ---
     du_dt = du_dt * mask_3d
@@ -880,6 +923,7 @@ def ocean_baroclinic_tendencies_cdgrid(
         dv_dt = dv_dt * active_3d
         dT_dt = dT_dt * active_3d
         dS_dt = dS_dt * active_3d
+    wet_3d = mask_3d * active_3d if is_partial else mask_3d
 
     # --- 19. Free-surface tendency ---
     deta_dt = -jnp.sum(flux_div_k, axis=-1) * mask
@@ -901,4 +945,12 @@ def ocean_baroclinic_tendencies_cdgrid(
             data=jnp.zeros_like(mask), name="dland_mask_dt",
             dims=dims_2d, units="1/s",
         ),
+        dT_source=dT_source * wet_3d,
+        dS_source=dS_source * wet_3d,
+        du_friction=du_friction * wet_3d,
+        dv_friction=dv_friction * wet_3d,
+        du_pressure=du_pressure * wet_3d,
+        dv_pressure=dv_pressure * wet_3d,
+        dT_mixing=mixing_stack[..., 0] * wet_3d,
+        dS_mixing=mixing_stack[..., 1] * wet_3d,
     )

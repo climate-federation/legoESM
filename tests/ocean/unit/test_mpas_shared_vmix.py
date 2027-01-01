@@ -32,6 +32,8 @@ def test_mpas_shared_vmix_model_parity_conservation_and_grad(monkeypatch):
         cfg = MPASOceanConfig(
             implicit_vertical_mixing=True,
             barotropic_solver="implicit_cn",
+            # the heat alone: else it also pays for the water that mixing lifts
+            frictional_heating=False,
         )
         model = MPASOceanModel(mesh, z_coord, cfg)
         state = rest_state_mpas_ocean(mesh, z_coord)

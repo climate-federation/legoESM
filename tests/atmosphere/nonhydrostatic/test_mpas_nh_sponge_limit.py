@@ -1,4 +1,6 @@
-"""The MPAS NH explicit sponge refuses a rate * dt that RK3 amplifies (#3033)."""
+"""The MPAS NH all-field sponge, a slow tendency of the explicit RK stages,
+refuses a rate * dt that they amplify (#3033); the default w-only sponge, applied
+once after the step, decays at any rate * dt."""
 
 from __future__ import annotations
 
@@ -26,7 +28,8 @@ def case():
 
     def model(**cfg):
         return nh.MPASCompressibleEulerModel(
-            mesh, hc, tm, nh.MPASCompressibleEulerConfig(**cfg), base_state=base)
+            mesh, hc, tm, nh.MPASCompressibleEulerConfig(
+                **{"sponge_w_only": False, **cfg}), base_state=base)
     return model, state
 
 
@@ -96,3 +99,18 @@ def test_refusal_reaches_a_concrete_dt_inside_an_outer_jit(case):
         jax.jit(lambda s: m.step(s, 60.0))(state)
     # A traced dt has no value to check.
     jax.eval_shape(lambda s, dt: m.step(s, dt), state, jnp.asarray(60.0))
+
+
+def test_w_only_sponge_decays_at_any_rate(case):
+    """The default sponge at 40 times the explicit limit: accepted, and the
+    top interface loses its vertical wind instead of amplifying it."""
+    model, state = case
+    kw = dict(sponge_w_only=True, energy_fixer=False)
+    assert nh.MPASCompressibleEulerConfig().sponge_w_only is True
+    free, damped = (np.asarray(model(sponge_coeff=c, **kw).step(state, 1.0).w.data)
+                    for c in (0.0, 100.0))
+    rate = np.asarray(nh.sponge_profile(
+        model().height_coord.z_half, model().height_coord.H, 10000.0, 100.0))
+    k = np.argmax(np.abs(free).max(axis=0) * (rate > 0.0))
+    assert rate[k] > nh._SPONGE_RATE_DT_MAX and np.abs(free[:, k]).max() > 0.0
+    np.testing.assert_allclose(damped, free * np.exp(-rate), rtol=1e-12, atol=1e-15)

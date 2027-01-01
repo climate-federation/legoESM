@@ -434,7 +434,7 @@ class TestFV3DuoDynamicsModel:
             duo_sw_deck,
             resolve_pgrad_beta,
         )
-        from legoesm.core.fv3_dynamics import make_fv_dynamics_step_jit
+        from legoesm.core.fv3_dynamics import cube_rotation, make_fv_dynamics_step_jit
         from legoesm.grids.fv3_native_gridstruct import (
             FV3_CP_AIR, FV3_KAPPA, FV3_RDGAS, FV3_RVGAS)
         dry = FV3DuoDynamicsModel(bundle, FV3DuoConfig(km=KM, n_split=2))
@@ -463,6 +463,8 @@ class TestFV3DuoDynamicsModel:
                 "nord", "d4_bg", "sponge_del2_top_layers",
                 "sponge_del2_top_factor", "sponge_d2_top")}),
             zvir=wet.zvir, sphum_index=0,
+            # the model's own budgets (on by default, off in the oracle deck)
+            conserve_energy=True, rotation=cube_rotation(bundle.ctx_np),
             # the model's resolved PG off-centering (production 0.4,
             # user approved 2026-11-28; FV3DuoConfig.beta)
             beta=resolve_pgrad_beta(wet.config))
@@ -525,7 +527,7 @@ class TestComponentFactoryDispatch:
         (dict(microphysics="sundqvist"), "silently inert"),
         (dict(turbulence="louis"), "silently inert"),
         (dict(gravity_wave_drag="rayleigh"), "silently inert"),
-        (dict(precision="fp32"), "fp64"),
+        (dict(precision="mixed"), "fp64"),
         # HS is now SUPPORTED on the hydrostatic arm (certified 3-pass
         # step); the NH combination stays refused as uncertified.
         (dict(held_suarez_forcing=True, model_type="nonhydrostatic"),
@@ -591,9 +593,15 @@ class TestComponentFactoryDispatch:
                                          create_sigma_coordinate(KM))
         # the five DAMPING fields; the driver has no PG-beta knob, so a
         # driver-built model runs the production beta (0.4, user approved
-        # 2026-11-28), not the oracle deck's 0.0 -- asserted, not hidden
-        damping = {k: v for k, v in ORACLE_DAMPING.items() if k != "beta"}
+        # 2026-11-28), not the oracle deck's 0.0 -- asserted, not hidden.
+        # The same for the energy and angular-momentum budgets: no driver knob
+        # turns them off, whatever the damping
+        budgets = {"conserve_energy", "conserve_momentum"}
+        damping = {k: v for k, v in ORACLE_DAMPING.items()
+                   if k != "beta" and k not in budgets}
+        assert len(damping) == len(ORACLE_DAMPING) - 3
         assert {k: getattr(model.config, k) for k in damping} == damping
+        assert all(getattr(model.config, k) for k in budgets)
         assert model.config.beta is None
         sponge = base._replace(dycore=base.dycore._replace(
             fv3_duo_sponge_layers=1, fv3_duo_sponge_factor=4.0,

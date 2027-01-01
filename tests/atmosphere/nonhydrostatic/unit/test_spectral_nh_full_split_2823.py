@@ -143,26 +143,30 @@ def test_gradient_through_the_full_split(semi_implicit):
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-8)
 
 
-def _energy_rate_of_the_split(dt):
+def _energy_rate_of_the_split(dt, closed):
     """Total-energy change [W/m^2] of one step of a balanced 20 m/s flow, the
-    sound-loop split minus the stage-held one (T10, 10 levels)."""
+    sound-loop split minus the stage-held one (T10, 10 levels); ``closed``: with the
+    core's energy and momentum closures."""
     rates = []
     for on in (False, True):
         core = probe.Spectral(argparse.Namespace(
             size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
-            set=[f"substep_horizontal_acoustic={on}"]))
+            set=[f"substep_horizontal_acoustic={on}", f"conserve_energy={closed}",
+                 f"conserve_momentum={closed}"]))
         e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
         rates.append(float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area)))
     return rates[1] - rates[0]
 
 
 def test_known_energy_gain_of_the_sound_loop_split_is_first_order_in_dt():
-    """KNOWN non-conservation of the default (no energy fixer in this core):
-    pinned so that it cannot grow unnoticed."""
-    coarse, fine = _energy_rate_of_the_split(5.0), _energy_rate_of_the_split(2.5)
-    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine)
+    """What the split gains before the closures (the default) return it: pinned so
+    that it cannot grow unnoticed behind them."""
+    coarse, fine = (_energy_rate_of_the_split(dt, False) for dt in (5.0, 2.5))
+    closed = _energy_rate_of_the_split(5.0, True)
+    print("energy gain of the split [W/m2], dt 5 / 2.5 s:", coarse, fine, "closed:", closed)
     assert abs(coarse) < 0.015
     assert abs(fine) < 0.6 * abs(coarse)
+    assert abs(closed) < 1e-3 * abs(coarse)
 
 
 def _vertical_ke_source(form):
@@ -219,7 +223,8 @@ def _balanced_core(integrator, semi_implicit=False):
     return probe.Spectral(argparse.Namespace(
         size=10, nlev=10, u0=20.0, ic="balanced", noise=0.0,
         set=[f"outer_integrator={integrator}", f"semi_implicit_acoustic={semi_implicit}",
-             "n_acoustic_substeps=12"]))
+             "n_acoustic_substeps=12",      # the drift of the split itself
+             "conserve_energy=False", "conserve_momentum=False"]))
 
 
 def _after(core, dt, t_end=100.0):
@@ -251,7 +256,7 @@ def test_ws_rk3_gains_less_energy_in_one_step_of_a_balanced_flow(dt, semi_implic
         e = [core.sample(x)["E"] for x in (core.state0, core.model.step(core.state0, dt))]
         rates[integrator] = float((e[1] - e[0]) / dt / jnp.sum(core.grid.grid_area))
     print("energy rate of one step [W/m2]:", dt, rates)
-    assert 0.0 < rates["ws_rk3"] < 0.8 * rates["ssp_rk3"]
+    assert 0.0 < abs(rates["ws_rk3"]) < 0.8 * abs(rates["ssp_rk3"])     # -0.04, -0.20
 
 
 @pytest.mark.parametrize("semi_implicit", [False, True])
@@ -282,8 +287,8 @@ def test_ws_rk3_transports_the_stage_states_mixing_ratios(monkeypatch):
     model = _ws(model, n_acoustic_substeps=6)
     build, seen = model._build_se_functions, []
 
-    def spy(physics_fn=None):
-        slow, acoustic = build(physics_fn)
+    def spy(*args):
+        slow, acoustic = build(*args)
 
         def observed(s, *args, **kw):
             seen.append((s, kw["eval_state"], acoustic, args))

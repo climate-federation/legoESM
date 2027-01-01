@@ -54,7 +54,7 @@ def _run(stepper, rain, n_steps=12, uniform=False, restart_path=None, **cfg_kw):
         "outer_integrator": stepper, "A_h": 2.0e4, "K_h": 1.0e3, "bottom_drag_r": 1.0e-3,
         "n_barotropic_substeps": 30, "enable_runtime_checks": False,
         "implicit_vertical_mixing": True, "use_conservation_fixer": False,
-        "freshwater_closure": "real_freshwater",
+        "freshwater_closure": "real_freshwater", "frictional_heating": False,
         **STEPPERS[stepper], **cfg_kw})
     model = LatLonCGridOceanModel(grid, z_coord, cfg)
     z = jnp.zeros_like(state.eta.data)
@@ -87,6 +87,17 @@ def test_rain_changes_no_salt(stepper):
     print(f"MEASURED {stepper} salt {after[1] / before[1] - 1:.3e} volume {after[2] / before[2] - 1:.3e}")
     assert after[2] / before[2] - 1 > 1e-4
     assert abs(after[1] / before[1] - 1) < 1e-13
+
+
+@pytest.mark.parametrize("stepper", STEPPERS)
+def test_every_step_runs_in_single_precision(stepper):
+    """With 64-bit types allowed AB2 hands its old velocity over in fp64, and the
+    Coriolis passes refused to mix the two."""
+    set_policy(PrecisionPolicy.fp32())
+    before, after, _ = _run(stepper, rain=60.0 / (12 * DT), n_steps=4)
+    print(f"MEASURED {stepper} fp32 salt {after[1] / before[1] - 1:.3e} volume {after[2] / before[2] - 1:.3e}")
+    assert after[2] / before[2] - 1 > 3e-5
+    assert abs(after[1] / before[1] - 1) < 1e-6
 
 
 @pytest.mark.parametrize("stepper", STEPPERS)

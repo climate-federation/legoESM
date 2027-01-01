@@ -211,12 +211,12 @@ if __name__ == "__main__":                    # subprocess entry (rank 0)
 
 
 @pytest.mark.skipif(_SIZE != 1, reason="serial gate; run without mpirun")
-def test_implicit_predictor_refresh_feeds_gradient_to_rhs_divergence_only(monkeypatch):
+def test_implicit_predictor_and_rhs_take_the_refreshed_gradient(monkeypatch):
     """The implicit predictor's single edge refresh carries (u_bar_old,
-    F_slow_u, grad_eta_old).  Only the Helmholtz-RHS divergence may read the
-    refreshed gradient; the predictor keeps the local copy.  A fake refresh
-    returns that gradient perturbed, and the two divergence inputs are
-    compared against an unperturbed run."""
+    F_slow_u, grad_eta_old).  The Helmholtz-RHS divergence and the predictor,
+    whose centred rotation reads the forced velocity of neighbouring edges, both
+    need the refreshed gradient.  A fake refresh returns it perturbed, and the
+    two divergence inputs are compared against an unperturbed run."""
     import legoesm.ocean.dynamics.barotropic_implicit_mpas as bim
     from legoesm.ocean.mpas_config import MPASOceanConfig
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
@@ -254,8 +254,7 @@ def test_implicit_predictor_refresh_feeds_gradient_to_rhs_divergence_only(monkey
     (pred0, rhs0), merged = run(False)
     (pred1, rhs1), _ = run(True)
     assert len(merged) == 1, "expected ONE merged predictor edge refresh per step"
-    np.testing.assert_array_equal(
-        pred1, pred0, err_msg="the predictor consumed the REFRESHED gradient")
+    assert (pred1 != pred0).any(), "the predictor ignored the refreshed gradient"
     changed = rhs1 != rhs0
     assert changed.any(), "the RHS divergence ignored the refreshed gradient"
     assert not changed[delta_np == 0.0].any(), "the RHS changed where nothing was perturbed"

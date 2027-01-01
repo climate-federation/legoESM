@@ -56,7 +56,10 @@ def _ocean(grid, fixer, **flat):
     st = st._replace(T=st.T.replace(data=jnp.broadcast_to(jnp.asarray(T), st.T.data.shape)))
     model = LatLonCGridOceanModel(grid, zc, LatLonCGridOceanConfig.from_flat(
         freshwater_closure="real_freshwater", implicit_vertical_mixing=True,
-        use_conservation_fixer=fixer, fix_heat=fixer, fix_salt=fixer, fix_volume=False, **flat))
+        use_conservation_fixer=fixer, fix_heat=fixer, fix_salt=fixer, fix_volume=False,
+        # the water's heat is the only one here: no exchange with the motion (mixing
+        # lifts water with heat, 4e-5 W/m2; closed in test_friction_heat.py)
+        frictional_heating=False, **flat))
     return model, st, zc, wet
 
 

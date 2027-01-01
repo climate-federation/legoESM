@@ -42,8 +42,10 @@ def _fp64():
 
 def _ocean(grid):
     """``(model, state, cell areas)`` of a small ocean with the default freshwater option."""
+    # frictional_heating off: vertical mixing pays for the water it lifts with heat (1.2 W/m2
+    # in the melting MPAS case, KPP in a coarse stratified column), which is not the ice water's
     off = dict(freshwater_closure="virtual_salt_flux", use_conservation_fixer=False,
-               normalize_freshwater=False)
+               normalize_freshwater=False, frictional_heating=False)
     if grid == "mpas":
         from tests.coupler.unit.test_mpas_dynamic_ocean import _build_mpas_driver
         d, mesh = _build_mpas_driver()

@@ -172,13 +172,17 @@ def test_segment_legacy_path_ignores_dycore_tracers():
 
 # --- driver gate -------------------------------------------------------------
 
-def _fake_driver(grid_type, discretization, flag=True):
+def _fake_driver(grid_type, discretization, flag=True, microphysics="none"):
     fake = SimpleNamespace()
     fake.config = SimpleNamespace(
         moisture_advection=flag,
         grid=SimpleNamespace(grid_type=grid_type),
-        dycore=SimpleNamespace(discretization=discretization),
+        dycore=SimpleNamespace(discretization=discretization,
+                               column_lane=False),
+        microphysics=microphysics, convection="none", turbulence="none",
     )
+    fake._latlon_moist_in_dycore = (
+        lambda: ModelDriver._latlon_moist_in_dycore(fake))
     return fake
 
 
@@ -189,8 +193,15 @@ def _fake_driver(grid_type, discretization, flag=True):
 def test_gate_off_when_disabled_or_unsupported():
     assert ModelDriver._moisture_advection_active(
         _fake_driver("cubed_sphere", "cdgrid", flag=False)) is False
+    # a DRY lat-lon run keeps the column-locked path (the legacy switch is
+    # not read there) ...
     assert ModelDriver._moisture_advection_active(
         _fake_driver("latlon", "latlon_cgrid")) is False
+    # ... a moist one carries its moisture in the C-grid dycore state
+    for disc in ("latlon_cgrid", "finite_volume", "centered"):
+        assert ModelDriver._moisture_advection_active(
+            _fake_driver("latlon", disc, flag=False,
+                         microphysics="kessler")) is True
     with pytest.raises(ValueError, match="fv3_duo"):
         ModelDriver._moisture_advection_active(
             _fake_driver("cubed_sphere", "spectral"))
@@ -209,11 +220,11 @@ def test_every_water_species_is_advected_now_that_all_are_per_mass():
     # conversions at the physics bridges and the compiled_segments readback
     # fallback MUST be revisited together.
     from legoesm.core.tracers import make_full_moisture_registry
-    from legoesm.driver.compiled_segments import _ADVECTED_TRACER_NAMES
+    from legoesm.driver.compiled_segments import ADVECTED_TRACER_NAMES
 
-    assert set(_ADVECTED_TRACER_NAMES) == set(make_full_moisture_registry().names)
+    assert set(ADVECTED_TRACER_NAMES) == set(make_full_moisture_registry().names)
     for name in ("N_c", "N_r", "N_i"):
-        assert name in _ADVECTED_TRACER_NAMES
+        assert name in ADVECTED_TRACER_NAMES
     # ... and the registry agrees they are all per-mass, which is what makes
     # advecting them correct.
     units = {t.name: t.units for t in make_full_moisture_registry().tracers}

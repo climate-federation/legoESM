@@ -87,7 +87,7 @@ def mpas():
     set_policy(prev)
 
 
-def _mpas_model(mesh, sigma, fixer, fix_mass=False):
+def _mpas_model(mesh, sigma, fixer, fix_mass=False, vertical_form="as83"):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
     # damping ON (the sink the fixer closes); no mass fixer, so the step's
@@ -95,7 +95,7 @@ def _mpas_model(mesh, sigma, fixer, fix_mass=False):
     cfg = MPASPrimitiveEquationConfig(
         nu_del2=2.0e5, nu_del4=1.0e19, nu_div4=1.0e19,
         sponge_del2_top_layers=2, sponge_del2_top_factor=8.0,
-        fix_mass=fix_mass, energy_fixer=fixer)
+        fix_mass=fix_mass, energy_fixer=fixer, vertical_form=vertical_form)
     return MPASPrimitiveEquationModel(mesh, sigma, cfg)
 
 
@@ -111,8 +111,9 @@ def _mpas_energy(state, mesh, sigma):
 def test_mpas_step_conserves_total_energy_with_the_fixer(mpas):
     mesh, sigma, s0 = mpas
     e0 = _mpas_energy(s0, mesh, sigma)
-    off = _mpas_model(mesh, sigma, False).step(s0, DT)
-    on = _mpas_model(mesh, sigma, True).step(s0, DT)
+    # the legacy body returns no damping heat, so the fixer has work to do there
+    off, on = (_mpas_model(mesh, sigma, f, vertical_form="legacy").step(s0, DT)
+               for f in (False, True))
     rel_off = (_mpas_energy(off, mesh, sigma) - e0) / e0
     rel_on = (_mpas_energy(on, mesh, sigma) - e0) / e0
     assert on.T.data.dtype == jnp.float64, on.T.data.dtype
@@ -123,7 +124,11 @@ def test_mpas_step_conserves_total_energy_with_the_fixer(mpas):
     # the fix is a uniform warming, nothing else moves
     dT = np.asarray(on.T.data - off.T.data)
     assert np.all(dT > 0.0) and np.ptp(dT) < 1e-12   # K: T round-off only
-    np.testing.assert_array_equal(np.asarray(on.u.data), np.asarray(off.u.data))
+    np.testing.assert_allclose(on.u.data, off.u.data, rtol=0, atol=1e-13)   # wind closure round-off
+    # the default body heats each cell with its own loss: the same damping leaves
+    # only the time error of the step without any fixer
+    own = _mpas_model(mesh, sigma, False).step(s0, DT)
+    assert abs(_mpas_energy(own, mesh, sigma) - e0) < 0.1 * abs(rel_off * e0)
 
 
 @pytest.mark.parametrize("option", ["vert_advection_scheme", "wind_vertical_scheme",
@@ -784,10 +789,13 @@ def test_own_base_sponge_step_closes_energy_and_mass(mpas, monkeypatch, vertical
     monkeypatch.setattr(M, "voronoi_energy_fixer_dT", lambda *a, **k: jnp.asarray(0.0))
     off = M.MPASPrimitiveEquationModel(mesh, sigma, cfg).step(s0, DT)
     rel_off = (_mpas_energy(off, mesh, sigma) - e0) / e0
-    assert abs(rel_off) > 1e-10, rel_off
     dT = np.asarray(on.T.data - off.T.data)
-    assert np.ptp(dT) < 1e-12 and dT.flat[0] != 0.0
-    np.testing.assert_array_equal(on.u.data, off.u.data)
+    assert np.ptp(dT) < 1e-12
+    if vertical_form == "legacy":
+        assert abs(rel_off) > 1e-10 and dT.flat[0] != 0.0, rel_off
+    else:                       # the sponge heats the cells it damps
+        assert abs(rel_off) < 1e-12, rel_off
+    np.testing.assert_allclose(on.u.data, off.u.data, rtol=0, atol=1e-13)   # wind closure round-off
     m0 = float(model.compute_mass(s0))
     mass_residual = (float(model.compute_mass(on)) - m0) / m0
     assert abs(mass_residual) < 1e-13, mass_residual

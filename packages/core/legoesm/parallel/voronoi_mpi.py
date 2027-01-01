@@ -47,6 +47,7 @@ from legoesm.core.conservation import (
     dry_surface_pressure,
     shift_ps_keep_tracer_mass,
     voronoi_energy_fixer_dT,
+    voronoi_hydrostatic_momentum_return,
 )
 from legoesm.core.numerics_mode import PROJECTION_LAYOUT
 from legoesm.core.precision import cast_pytree, finalize_to_storage
@@ -354,7 +355,8 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
     # would pass through _replace UNSLICED silently — fail loudly so
     # the scatter/gather pair is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt", "heat_residual",
+                 "T_lo", "S_lo"}
     if set(global_state._fields) != _expected:
         raise ValueError(
             "scatter_state_mpas_ocean: MPASOceanState schema changed "
@@ -382,6 +384,11 @@ def scatter_state_mpas_ocean(global_state, partition: VoronoiPartition):
                     else _cell(global_state.accel_heat)),
         accel_salt=(None if global_state.accel_salt is None
                     else _cell(global_state.accel_salt)),
+        heat_residual=(None if global_state.heat_residual is None
+                       else _cell(global_state.heat_residual)),
+        # what fp32 T and S could not hold, per cell; None in fp64
+        T_lo=(None if global_state.T_lo is None else _cell(global_state.T_lo)),
+        S_lo=(None if global_state.S_lo is None else _cell(global_state.S_lo)),
     )
     return new
 
@@ -408,6 +415,10 @@ def gather_state_mpas_ocean(local_state, partition: VoronoiPartition):
                     else _g(local_state.accel_heat, "cell")),
         accel_salt=(None if local_state.accel_salt is None
                     else _g(local_state.accel_salt, "cell")),
+        heat_residual=(None if local_state.heat_residual is None
+                       else _g(local_state.heat_residual, "cell")),
+        T_lo=(None if local_state.T_lo is None else _g(local_state.T_lo, "cell")),
+        S_lo=(None if local_state.S_lo is None else _g(local_state.S_lo, "cell")),
     )
 
 
@@ -438,14 +449,17 @@ def exchange_state_mpas_ocean(local_state, layout: VoronoiPartitionLayout):
     # field would silently pass through UNEXCHANGED — fail loudly so the
     # scatter/gather/exchange triple is extended deliberately.
     _expected = {"u", "T", "S", "eta", "w", "H_bathy", "land_mask",
-                 "rho_ref_z", "tke", "accel_heat", "accel_salt"}
+                 "rho_ref_z", "tke", "accel_heat", "accel_salt", "heat_residual",
+                 "T_lo", "S_lo"}
     # ``tke`` (prognostic TKE carry) is deliberately NOT exchanged: the TKE
     # closure is COLUMN-LOCAL (no lateral stencil reads the carry), halo
     # columns are seeded at scatter, and each rank advances its own columns —
     # a halo copy would be dead traffic. Revisit if TKE advection
     # (advection_scheme != 'none') ever lands on MPAS.  ``accel_heat`` /
-    # ``accel_salt`` (the depth-dependent tracer step's sink) are column
-    # sums each rank adds to from its own columns; not exchanged either.
+    # ``accel_salt`` (the depth-dependent tracer step's sink) and
+    # ``heat_residual`` are column sums each rank adds to from its own
+    # columns, ``T_lo`` / ``S_lo`` the rounding of its own cells, which no
+    # stencil reads; not exchanged either.
     if set(local_state._fields) != _expected:
         raise ValueError(
             "exchange_state_mpas_ocean: MPASOceanState schema changed "
@@ -1249,13 +1263,24 @@ def make_voronoi_mpi_step(
             lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
             config.time_integrator,
         )._replace(phis=state.phis)
-        if getattr(config, "energy_fixer", False):
-            # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
-            # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
-            # every edge of an owned cell, so both states get a fresh halo.
+        conserve_momentum = getattr(config, "conserve_momentum", False)
+        energy_fixer = getattr(config, "energy_fixer", False)
+        # Both budgets mirror the serial ``_step_jit``: owned cells + one
+        # allreduce-SUM each (AD-safe).  The cell KE reads every edge of an
+        # owned cell, so both states get a fresh halo.
+        if conserve_momentum or energy_fixer:
+            state_old, state_new = (_exchange_mpas_state(state),
+                                    _exchange_mpas_state(state_new))
+        if conserve_momentum:
+            u, T = voronoi_hydrostatic_momentum_return(
+                state_old, state_new, local_mesh, sigma_coord, _owned_area, dt,
+                model.planet, sum_fn=global_sum_mpi)
+            state_new = state_new._replace(u=state_new.u.replace(data=u),
+                                           T=state_new.T.replace(data=T))
+        if energy_fixer:
             _dT_fix = voronoi_energy_fixer_dT(
-                _exchange_mpas_state(state), _exchange_mpas_state(state_new),
-                local_mesh, sigma_coord, _owned_area, sum_fn=global_sum_mpi)
+                state_old, state_new, local_mesh, sigma_coord, _owned_area,
+                sum_fn=global_sum_mpi)
             state_new = state_new._replace(T=state_new.T.replace(
                 data=state_new.T.data
                 + _dT_fix.astype(state_new.T.data.dtype)))

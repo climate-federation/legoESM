@@ -2057,7 +2057,7 @@ def ext_scalar_sixface_allk(f6k, tab: DuoHaloTables, stag: str):
     Certified path: the certified per-level impl vmapped over the
     trailing K -- each slice exchanged independently, reading/writing
     only its own slice.  Bitwise-equal to the per-level caller loop
-    (e.g. ``fv3_acoustic_3d._exchange_scalar_stack``) eager by
+    (e.g. ``fv3_acoustic_3d.exchange_scalar_stack``) eager by
     measurement; under jit both loop and vmap sit within XLA's FMA
     class of eager (3e-12 rel, ``test_fv3_duo_spmd.py`` gates).
     """

@@ -16,8 +16,10 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-# The last commit that changed output files on purpose (lat-lon halo across the poles).
-BASE = "284461366ce300c87295486730c716e48166844d"
+# The last commit that changed output files on purpose: energy and momentum closures of
+# the MPAS, cube and spectral cores (at most 1.5e-3 K and 3e-3 m/s in four steps), and
+# main's lat-lon halo across the poles.
+BASE = "4091ea517c5c2aa678941b34a95b68232d145d2e"
 DT = 120.0
 START = 31.0 - 2.5 * DT / 86400.0
 RUN_DAYS = 4.0 * DT / 86400.0

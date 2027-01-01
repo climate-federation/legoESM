@@ -97,6 +97,8 @@ def test_coriolis_energy_conserving_flags_parse() -> None:
     parser = _parser()
     a = parser.parse_args([])
     assert a.coriolis_baroclinic_operator is None and a.coriolis_energy_conserving is None
+    assert a.frictional_heating is None
+    assert parser.parse_args(["--no-frictional-heating"]).frictional_heating is False
     a = parser.parse_args(["--coriolis-baroclinic-operator", "energy_conserving",
                            "--coriolis-energy-conserving"])
     assert a.coriolis_baroclinic_operator == "energy_conserving"
@@ -108,14 +110,17 @@ def test_coriolis_energy_conserving_flags_parse() -> None:
 
 
 def test_coriolis_energy_conserving_flags_reach_both_builders() -> None:
-    """Both the tripole and lat-lon builder calls pass the two flags, and each
-    builder puts them in its config override map."""
+    """Both the tripole and lat-lon builder calls pass the two flags and the
+    frictional heating (the MPAS one the latter), and each builder puts them in its
+    config override map."""
     import ast
     import inspect
     src = _SCRIPT.read_text()
     tree = ast.parse(src)
-    wanted = {"coriolis_baroclinic_operator", "coriolis_energy_conserving"}
-    for builder in ("build_tripole", "build_latlon_bathy"):
+    lat_lon = {"coriolis_baroclinic_operator", "coriolis_energy_conserving",
+               "frictional_heating"}
+    for builder, wanted in (("build_tripole", lat_lon), ("build_latlon_bathy", lat_lon),
+                            ("build_mpas_ocean", {"frictional_heating"})):
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and getattr(n.func, "id", None) == builder]
         assert calls, builder
@@ -160,6 +165,11 @@ def test_yaml_config_cannot_undo_the_coriolis_flags() -> None:
     mod.reject_yaml_undoing_coriolis_flags(
         SimpleNamespace(coriolis_baroclinic_operator=None,
                         coriolis_energy_conserving=None), base)
+    with pytest.raises(ValueError, match="conflicts with --config"):
+        mod.reject_yaml_undoing_coriolis_flags(
+            SimpleNamespace(coriolis_baroclinic_operator=None,
+                            coriolis_energy_conserving=None, frictional_heating=False),
+            base.replace_flat(frictional_heating=True))
     for undo in (dict(coriolis_baroclinic_operator="four_point"),
                  dict(coriolis_energy_conserving=False)):
         with pytest.raises(ValueError, match="conflicts with --config"):

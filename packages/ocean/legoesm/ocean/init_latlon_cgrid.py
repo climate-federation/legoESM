@@ -10,9 +10,10 @@ from legoesm.core.field import Field
 from legoesm.core.precision import get_policy
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import LatLonCGridOceanState
 from legoesm.ocean.dynamics.latlon_cgrid_operators import compute_face_masks
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def partial_periodic_seam_wall_latlon(
@@ -108,7 +109,7 @@ def rest_state_latlon_cgrid_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = 2.0,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
     land_mask_override: jnp.ndarray | None = None,
     H_bathy_override: jnp.ndarray | None = None,
@@ -131,8 +132,10 @@ def rest_state_latlon_cgrid_ocean(
         Surface and deep temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     land_lat_threshold : float
         Latitude threshold for land [degrees].  Ignored when
         *land_mask_override* is provided.
@@ -174,6 +177,8 @@ def rest_state_latlon_cgrid_ocean(
     -------
     LatLonCGridOceanState
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     from legoesm.grids.halo_latlon import meridional_periodicity
     with meridional_periodicity(meridionally_periodic):
         return _rest_state_body(
@@ -209,9 +214,8 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
 
     # Vertical T stratification: exponential (default, legacy) or linear.
     if stratification == "exponential":
-        T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(
-            z_coord.z_full_ref / _SCALE_DEPTH,
-        )
+        def T_profile(z):
+            return T_deep + (T_water_init_C - T_deep) * jnp.exp(z / _SCALE_DEPTH)
     elif stratification == "linear":
         # T linear from T_water_init_C at the surface (z=0) to T_deep at the
         # deepest interface z_bottom (= z_half_ref[-1] = -H_max).
@@ -219,8 +223,9 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         # "veros_acc_linear" below (the earlier comment here claimed it was;
         # the transcription misread Veros's bottom-first ``zw[0]``).
         z_bottom = z_coord.z_half_ref[-1]
-        frac = z_coord.z_full_ref / z_bottom          # 0 (surface) -> ~1 (bottom)
-        T_profile = T_water_init_C + (T_deep - T_water_init_C) * frac
+
+        def T_profile(z):          # z / z_bottom: 0 (surface) -> ~1 (bottom)
+            return T_water_init_C + (T_deep - T_water_init_C) * (z / z_bottom)
     elif stratification == "veros_acc_linear":
         # The LITERAL Veros ACC initial condition (veros/setups/acc/acc.py:117):
         #     temp = (1 - zt / zw[0]) * 15
@@ -238,16 +243,16 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         # temperature. legoESM is surface-first: Veros zt = z_full_ref and
         # zw[0] = z_half_ref[-2] (the second-deepest interface).
         zw0 = z_coord.z_half_ref[-2]
-        T_profile = T_water_init_C * (1.0 - z_coord.z_full_ref / zw0)
+
+        def T_profile(z):
+            return T_water_init_C * (1.0 - z / zw0)
     else:
         raise ValueError(
             f"Unknown stratification={stratification!r}; expected "
             f"'exponential', 'linear' or 'veros_acc_linear'."
         )
     dtype = get_policy().storage
-    T_3d = jnp.broadcast_to(
-        T_profile[jnp.newaxis, jnp.newaxis, :], (n_lat, n_lon, nlev),
-    ).astype(dtype)
+    T_3d = profile_at_rest(T_profile, H_bathy, z_coord).astype(dtype)
 
     S_3d = jnp.full((n_lat, n_lon, nlev), S_uniform, dtype=dtype)
 
@@ -270,7 +275,7 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
     dims_u2d = ("lat", "lon_u")
     dims_v2d = ("lat_v", "lon")
 
-    return LatLonCGridOceanState(
+    return seeded(LatLonCGridOceanState(
         u=Field(data=u_zeros, name="u", dims=dims_u, units="m/s",
                 staggering="edge"),
         v=Field(data=v_zeros, name="v", dims=dims_v, units="m/s",
@@ -283,6 +288,8 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
         u_mask=Field(data=u_mask, name="u_mask", dims=dims_u2d, units=""),
         v_mask=Field(data=v_mask, name="v_mask", dims=dims_v2d, units=""),
         w=Field(data=w_zeros, name="w", dims=dims_3d, units="m/s"),
+        heat_residual=Field(data=jnp.zeros((n_lat, n_lon), dtype=dtype),
+                            name="heat_residual", dims=dims_2d, units="K m"),
         uu_b=(Field(data=jnp.zeros((n_lat, n_lon + 1), dtype=dtype),
                     name="uu_b", dims=dims_u2d, units="m/s",
                     staggering="edge")
@@ -291,13 +298,13 @@ def _rest_state_body(grid, z_coord, T_water_init_C, T_deep, S_uniform, H_max,
                     name="vv_b", dims=dims_v2d, units="m/s",
                     staggering="edge")
               if nemo_prognostic_barotropic_velocity else None),
-    )
+    ))
 
 
 def wind_driven_gyre_latlon_cgrid(
     grid: LatLonGrid,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -309,6 +316,8 @@ def wind_driven_gyre_latlon_cgrid(
 
     Uniform T and S inside a rectangular basin. Purely barotropic setup.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n_lat = grid.n_lat
     n_lon = grid.n_lon
     nlev = z_coord.n_levels
@@ -342,7 +351,7 @@ def wind_driven_gyre_latlon_cgrid(
     dims_u2d = ("lat", "lon_u")
     dims_v2d = ("lat_v", "lon")
 
-    return LatLonCGridOceanState(
+    return seeded(LatLonCGridOceanState(
         u=Field(data=u_zeros, name="u", dims=dims_u, units="m/s",
                 staggering="edge"),
         v=Field(data=v_zeros, name="v", dims=dims_v, units="m/s",
@@ -355,7 +364,9 @@ def wind_driven_gyre_latlon_cgrid(
         u_mask=Field(data=u_mask, name="u_mask", dims=dims_u2d, units=""),
         v_mask=Field(data=v_mask, name="v_mask", dims=dims_v2d, units=""),
         w=Field(data=w_zeros, name="w", dims=dims_3d, units="m/s"),
-    )
+        heat_residual=Field(data=jnp.zeros((n_lat, n_lon), dtype=dtype),
+                            name="heat_residual", dims=dims_2d, units="K m"),
+    ))
 
 
 def replace_land_mask(
@@ -425,12 +436,14 @@ def apply_balanced_init(state, grid, z_coord, config,
     from legoesm.ocean.dynamics.latlon_cgrid_operators import (
         gradient_x_cgrid, gradient_y_cgrid, cell_to_cgrid_winds,
     )
-    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import neumann_fill_cgrid
+    from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
+        neumann_fill_cgrid, slope_pressure_gradient,
+    )
     from legoesm.ocean.dynamics.ocean_tendency_common import (
         iterate_eos_and_pressure_anomaly,
     )
     from legoesm.ocean.eos import make_eos_fn
-    from legoesm.ocean.vertical import OceanPartialCellCoordinate
+    from legoesm.ocean.vertical import OceanPartialCellCoordinate, compute_layer_thickness
     from legoesm import constants
 
     T = state.T.data
@@ -441,13 +454,15 @@ def apply_balanced_init(state, grid, z_coord, config,
     is_pc = isinstance(z_coord, OceanPartialCellCoordinate)
     eos_fn = make_eos_fn(config.eos, getattr(config, "eos_linear", None),
                          eos_nemo_seos=getattr(config, "eos_nemo_seos", None))
-    h_actual = z_coord.h_partial if is_pc else None
+    h_actual = (z_coord.h_partial if is_pc else compute_layer_thickness(
+        jnp.zeros_like(state.H_bathy.data), state.H_bathy.data, z_coord))
 
-    _, _, p_prime = iterate_eos_and_pressure_anomaly(
+    _, rho_prime, p_prime = iterate_eos_and_pressure_anomaly(
         T, S, mask,
         lambda fld: neumann_fill_cgrid(fld, mask, grid=grid),
         eos_fn, z_coord.dz_ref, rho_0, g_val,
-        n_iter=2, hi_precision_pressure=True, h_actual=h_actual,
+        eos_depth="boussinesq", hi_precision_pressure=True, h_actual=h_actual,
+        is_active_3d=z_coord.is_active if is_pc else None,
     )                                                    # (n_lat, n_lon, nlev)
 
     # Reference level for the level-of-no-motion: a FIXED depth (~ref_depth_m)
@@ -468,6 +483,10 @@ def apply_balanced_init(state, grid, z_coord, config,
     p_ref_filled = neumann_fill_cgrid(p_ref, mask, grid=grid)
     gx_u = gradient_x_cgrid(p_ref_filled, grid)            # (n_lat, n_lon+1, nlev)
     gy_v = gradient_y_cgrid(p_ref_filled, grid)            # (n_lat+1, n_lon, nlev)
+    # levels slope with the floor or cells are cut: the force the dycore feels
+    slope_x, slope_y = slope_pressure_gradient(
+        rho_prime, state.H_bathy.data, z_coord, mask, grid, g_val)
+    gx_u, gy_v = gx_u + slope_x, gy_v + slope_y
     gx_T = 0.5 * (gx_u[:, :-1] + gx_u[:, 1:])              # (n_lat, n_lon, nlev)
     gy_T = 0.5 * (gy_v[:-1] + gy_v[1:])
 

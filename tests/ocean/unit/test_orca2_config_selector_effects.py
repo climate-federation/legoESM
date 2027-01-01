@@ -308,6 +308,12 @@ def _ws_rk3_tripole_pivot_fixture():
         barotropic_slow_forcing_depth_evaluation="min_rule_live",
         barotropic_face_depth="nemo_ssh_avg",
         n_barotropic_substeps=3,
+        # the operators the pinned digests were taken with
+        coriolis_baroclinic_operator="four_point",
+        coriolis_time_scheme="forward_backward",
+        barotropic_coriolis="avg",
+        barotropic_diffusion_alpha=0.01,
+        pgf_quadrature="cell_integral",
         enable_runtime_checks=False,
     )
     return grid, z_coord, state, base
@@ -775,6 +781,12 @@ def _stage3_tracer_step_fixture():
         rk3_stage3_tracer_krhs_nemo_order=True,
         rk3_stage3_tracer_nemo_stored_thickness=True,
         n_barotropic_substeps=2,
+        # the operators the pinned digests were taken with
+        coriolis_baroclinic_operator="four_point",
+        coriolis_time_scheme="forward_backward",
+        barotropic_coriolis="avg",
+        barotropic_diffusion_alpha=0.01,
+        pgf_quadrature="cell_integral",
         enable_runtime_checks=False,
         physics=OceanPhysicsConfig(
             lateral_mixing=LateralMixingConfig(scheme="none"),

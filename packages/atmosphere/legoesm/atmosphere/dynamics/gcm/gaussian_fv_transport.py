@@ -199,7 +199,8 @@ def poisson_solve(rhs, m: GaussianFVMetrics):
     """``chi`` with ``div(len grad chi)/area = rhs`` (rhs area-mean zero),
     area-weighted mean zero; exact (dense inverses per zonal wavenumber)."""
     rh = jnp.fft.rfft(rhs, axis=1)                    # (n_lat, n_m)
-    ch = jnp.einsum("mij,jm->im", m.poisson_inv.astype(rh.dtype), rh)
+    ch = jnp.einsum("mij,jm->im", m.poisson_inv.astype(rh.dtype), rh,
+                    precision="highest")      # no TF32 on GPUs
     return jnp.fft.irfft(ch, n=m.n_lon, axis=1)
 
 

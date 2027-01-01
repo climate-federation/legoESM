@@ -14,6 +14,8 @@ from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
     ICONVerticalConfig,
     build_icon_metrics,
 )
+from legoesm.core import operators_icon as op
+from legoesm.core.conservation import column_angular_momentum
 from legoesm.grids.icon_grid import create_icon_grid
 
 pytestmark = pytest.mark.skipif(not jax.config.read("jax_enable_x64"),
@@ -50,7 +52,7 @@ def test_mass_conserved_to_roundoff_over_terrain(setup):
         st = model.step(st, 900.0)
         drift.append(abs(float(model.compute_dry_mass(st)) / m0 - 1.0))
     assert np.all(np.isfinite(np.asarray(st.vn)))
-    assert max(drift) < 1e-13, drift
+    assert np.max(drift) < 1e-13, drift
     # the run is not trivially static
     assert float(jnp.max(jnp.abs(st.w))) > 1e-4
 
@@ -80,7 +82,8 @@ def test_surface_mass_flux_is_zero(setup):
     scale = jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * jnp.abs(rho_new - rho_expl))
     assert float(jnp.abs(w[:, -1] - wcc[:, -1]).max()) == 0.0
     assert float(scale) > 0.0
-    assert abs(float(dm / scale)) < 1e-13
+    # round-off of rho (~1 kg/m^3) against changes of ~1e-6: 4e-13 of the sum
+    assert abs(float(dm / scale)) < 1e-12
 
 
 def test_flat_reference_rest_is_exact(setup):
@@ -245,15 +248,15 @@ def test_cold_pool_hard_limit_and_neutral_when_inactive(setup):
     g, m, _ = setup
     st = nh.make_state(jnp.zeros((g.n_edges, m.nlev)), jnp.zeros((g.n_cells, m.nlev + 1)),
                        m.rho_ref_mc, m.exner_ref_mc, m.theta_ref_mc, m)
-    cfg = nh.ICONNHConfig()
+    cfg = nh.ICONNHConfig(conserve_energy=False)
     # no cold pool: theta = reference -> diffusion leaves theta unchanged at rest
-    _, _, th, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
+    _, _, th, *_ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, cfg)
     np.testing.assert_array_equal(np.asarray(th), np.asarray(st.theta_v))
     # a 12 K cold cell: hard limit vs literal reference
     th_c = st.theta_v.at[7, -1].add(-12.0)
     hard = cfg._replace(upwind_width=0.0, cfl_width=0.0, smag_width=0.0, coldpool_width=0.0,
                         coldpool_max_width=0.0)
-    _, _, th_h, _ = nh.apply_diffusion(st.vn, st.w, th_c, st.exner, g, m, 900.0, hard)
+    _, _, th_h, *_ = nh.apply_diffusion(st.vn, st.w, th_c, st.exner, g, m, 900.0, hard)
     tc = np.asarray(th_c)
     tr = np.asarray(m.theta_ref_mc)
     c2e2c, e2c = np.asarray(g.c2e2c), np.asarray(g.e2c)
@@ -308,33 +311,191 @@ def test_rule5_switch_primitives(width):
     assert float(jax.grad(lambda y: nh._step(y, width))(0.1 * width)) > 0.0  # noqa: SLF001
 
 
-def test_dissipative_heating_closes_diffusion_ke_exactly(setup):
-    """legoESM addition: with the flag on, the KE the vn / w diffusion removes
-    returns as heat at fixed density -- the total-energy change of the momentum
-    diffusion is zero to round-off; flag off is bitwise the reference."""
-    g, m, _ = setup
+def test_every_step_conserves_total_energy(setup):
+    """legoESM addition ``conserve_energy``: a flux-form energy budget per cell
+    in the dynamics substeps and in the diffusion, over steep terrain too.
+    Reference ICON (flag off) is not closed, so the test is not vacuous."""
+    g, _, m = setup
+    assert float(jnp.max(m.zd_diffcoef)) > 0.0           # z-level mixing is on
+    ref = nh.ICONNHConfig(conserve_energy=False, conserve_momentum=False)
+    st = nh.make_state(*(getattr(ic.jablonowski_williamson(g, m, perturbed=True), f)
+                         for f in ("vn", "w", "rho", "exner", "theta_v")), m)
+
+    def run(cfg, s):
+        model = nh.ICONNonhydrostaticModel(g, m, cfg)
+        e0, drift = float(model.compute_total_energy(s)), []
+        for _ in range(3):
+            s = model.step(s, 900.0)
+            drift.append(abs(float(model.compute_total_energy(s)) / e0 - 1.0))
+        return s, np.max(drift)                 # np.max: a NaN step fails
+    (closed, drift), (icon, open_drift) = run(nh.ICONNHConfig(), st), run(ref, st)
+    assert drift < 5e-15
+    assert open_drift > 1e-8
+    # the heat is the truncation error of the wind equations, cell by cell: a
+    # flux of the wrong sign would also cancel in the sum, and blow up here
+    dT = np.abs(np.asarray(closed.theta_v * closed.exner - icon.theta_v * icon.exner))
+    assert dT.max() < 0.3 and np.sqrt((dT ** 2).mean()) < 0.03, (dT.max(), dT.std())
+
+    def diffuse(cfg):
+        vn, w, th, ex, _ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+                                           cfg, st.rho)
+        out = st._replace(vn=vn, w=w, theta_v=th, exner=ex)
+        return abs(float(nh.total_energy(out, g, m)) / float(nh.total_energy(st, g, m)) - 1.0)
+    assert diffuse(nh.ICONNHConfig()) < 5e-16
+    assert diffuse(ref) > 1e-10
+    with pytest.raises(ValueError, match="rho"):
+        nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, nh.ICONNHConfig())
+
+
+def test_heating_has_no_bias_in_single_precision():
+    """``ratio ** (cv/cp)`` is 1e-8 low on average, at every call; what the
+    result cannot hold comes back as the third value."""
+    rng, n = np.random.default_rng(0), 200000
+    th, ex, dE = (jnp.asarray(x, jnp.float32) for x in (
+        rng.uniform(280.0, 600.0, n), rng.uniform(0.3, 1.0, n), 0.01 * rng.standard_normal(n)))
+    out = nh.add_heat_at_fixed_density(th, ex, dE)
+    assert all(x.dtype == jnp.float32 for x in out)
+    th, ex, dE, th1, ex1, owed = (np.asarray(x, float) for x in (th, ex, dE, *out))
+    heat = constants.c_vd * th * ex
+    short = heat + dE - constants.c_vd * th1 * ex1
+    assert abs(np.mean(short / heat)) < 1e-9
+    assert np.max(np.abs(short)) > 1e-3 and np.max(np.abs(short - owed)) < 1e-6
+
+
+def _single(tree):
+    return jax.tree.map(
+        lambda x: x.astype(jnp.float32) if getattr(x, "dtype", None) == jnp.float64 else x, tree)
+
+
+def test_single_precision_keeps_the_energy(setup):
+    """Without ``heat_lo`` 12 steps gain 4e-8 of the energy, and every later step
+    more: the returned heat is below half the last digit of the temperature."""
+    g, _, m = setup
+    double = lambda t: jax.tree.map(  # noqa: E731
+        lambda x: x.astype(jnp.float64) if x.dtype == jnp.float32 else x, t)
+    st = _single(ic.jablonowski_williamson(g, m, perturbed=True))
+    st = nh.make_state(st.vn, st.w, st.rho, st.exner, st.theta_v, _single(m))
+    assert st.heat_lo is not None
+    model = nh.ICONNonhydrostaticModel(_single(g), _single(m))
+
+    def drift(s):
+        e0 = float(model.compute_total_energy(double(s)))
+        for _ in range(12):
+            s = model.step(s, 900.0)
+        assert s.theta_v.dtype == jnp.float32
+        return float(model.compute_total_energy(double(s))) / e0 - 1.0
+    kept, lost = drift(st), drift(st._replace(heat_lo=None))
+    print("ENERGY", kept, lost)
+    assert abs(kept) < 1e-8 < 2e-8 < abs(lost), (kept, lost)
+
+
+def test_owed_heat_follows_its_mass(setup):
+    """``heat_lo`` is per kg: a cell whose density changes in the substep still
+    returns ``rho heat_lo`` of the old density (an unscaled 1 kJ/kg: 1e-9)."""
+    g, _, m = setup
     st = ic.jablonowski_williamson(g, m, perturbed=True)
+    owed = 1e3 * jnp.asarray(np.random.default_rng(3).standard_normal(st.rho.shape))
+    st = st._replace(heat_lo=owed)
     model = nh.ICONNonhydrostaticModel(g, m)
-    for _ in range(3):
-        st = model.step(st, 900.0)
-    E = lambda s: float(nh.total_energy(s, g, m))  # noqa: E731
-    on = nh.ICONNHConfig(dissipative_heating=True, apply_zdiffusion_t=False)
-    # no temperature diffusion at all: isolate the momentum diffusion + its heat
-    st_flatT = st
-    vn, w, th, ex = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0, on)
-    vn0, w0, th0, ex0 = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
-                                           on._replace(dissipative_heating=False))
-    # returned state of the production call: its energy change is the open
-    # temperature-diffusion part only (the momentum KE came back as heat)
-    dE_on = E(st._replace(vn=vn, w=w, theta_v=th, exner=ex)) - E(st_flatT)
-    dE_T = E(st._replace(theta_v=th0, exner=ex0)) - E(st_flatT)
-    assert abs(dE_on - dE_T) / E(st) < 1e-14
-    s_open = st._replace(vn=vn, w=w)
-    assert abs(E(s_open) / E(st) - 1.0) > 1e-9          # the closure is not vacuous
-    off_a = model.step(st, 900.0)
-    off_b = nh.ICONNonhydrostaticModel(g, m, nh.ICONNHConfig(dissipative_heating=False)).step(
-        st, 900.0)
-    np.testing.assert_array_equal(np.asarray(off_a.theta_v), np.asarray(off_b.theta_v))
+    out = model.step(st, 900.0)
+    assert float(jnp.max(jnp.abs(out.heat_lo))) < 1e-6      # fp64 holds all of it
+    e0, e1 = (float(model.compute_total_energy(s)) for s in (st, out))
+    assert abs(e1 / e0 - 1.0) < 2e-15, e1 / e0 - 1.0
+
+
+def test_diffusion_does_not_round_away_what_is_owed(setup):
+    """1e-5 J/kg beside a kinetic energy of hundreds, in fp32."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    vn, w, th, ex, rho = _single((st.vn, st.w, st.theta_v, st.exner, st.rho))
+
+    def heat(owed):
+        _, _, th1, ex1, left = nh.apply_diffusion(
+            vn, w, th, ex, _single(g), _single(m), 900.0, nh.ICONNHConfig(), rho,
+            jnp.full_like(rho, owed))
+        assert left.dtype == jnp.float32
+        th1, ex1, left = (np.asarray(x, float) for x in (th1, ex1, left))
+        return constants.c_vd * th1 * ex1 + left
+    windy = np.asarray(nh.cell_kinetic_energy_h(st.vn, g)) > 100.0
+    gained = (heat(1e-5) - heat(0.0))[windy]
+    assert windy.sum() > 1000 and abs(gained.mean() / 1e-5 - 1.0) < 0.05, gained.mean()
+
+
+def test_momentum_changes_by_the_mountain_torque_alone(setup):
+    """legoESM addition ``conserve_momentum``: over steep terrain the axial
+    angular momentum follows the push of the mountain, the total energy stays
+    exact; reference ICON (flag off) loses it."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    turn = op.rotation_wind(g)[:, None]
+
+    def momentum(s, absolute=1.0):
+        mass = g.cell_area[:, None] * m.ddqz_z_full * s.rho
+        return float(column_angular_momentum(
+            lambda u: jnp.sum(mass * nh.cell_kinetic_energy_h(u, g), axis=1),
+            absolute * s.vn, turn, g.omega * g.radius if absolute else 1.0).sum())
+    arm = momentum(st, 0.0)
+
+    def run(on):
+        model = nh.ICONNonhydrostaticModel(g, m, nh.ICONNHConfig(conserve_momentum=on))
+        s, left, e0 = st, [], float(model.compute_total_energy(st))
+        for _ in range(3):
+            new = model.step(s, 900.0)
+            push = 450.0 * float((nh.mountain_push(s, g, m) + nh.mountain_push(new, g, m)).sum())
+            left.append(abs(momentum(new) - momentum(s) - push) / arm)
+            s = new
+        return np.max(left), abs(float(model.compute_total_energy(s)) / e0 - 1.0), abs(push) / arm
+    left, energy, push = run(True)
+    assert left < 1e-9 and energy < 5e-15, (left, energy)        # [m/s] of mean wind
+    assert run(False)[0] > 1e-5 and push > 1e-5
+
+
+def test_mountain_push(setup):
+    """No torque in total on an isothermal atmosphere at rest; the torque of
+    a pressure pattern of known answer, ``dp = P x`` over ``h = H y``:
+    ``-P H a 4 pi / 3``; the unit rotation wind has no divergence."""
+    g, _, m = setup
+    rest = nh.mountain_push(ic.isothermal_rest(g, m), g, m)
+    assert float(jnp.abs(rest).max()) > 1e9
+    assert abs(float(rest.sum())) < 1e-13 * float(jnp.abs(rest).sum())
+    x, y = g.cell_xyz[:, 0], g.cell_xyz[:, 1]
+    st = ic.isothermal_rest(g, m)
+    level = m._replace(ddqz_z_full=0.0 * m.ddqz_z_full, topography=1e2 * y)
+    p = 1e5 + 100.0 * x
+    st = st._replace(exner=jnp.broadcast_to(
+        ((p / constants.p_ref) ** constants.kappa)[:, None], st.exner.shape))
+    np.testing.assert_allclose(float(nh.mountain_push(st, g, level).sum()),
+                               -100.0 * 1e2 * g.radius * 4.0 * np.pi / 3.0, rtol=0.02)
+    turn = op.rotation_wind(g)
+    np.testing.assert_allclose(np.asarray(turn), np.asarray(
+        g.primal_normal_v1 * jnp.cos(g.edge_lat)), atol=5e-3)
+    assert float(jnp.abs(op.divergence(turn[:, None], g)).max()) * g.radius < 1e-12
+
+
+def test_diffusion_does_not_drain_a_thin_cell(setup):
+    """An exchange takes the harmonic mean of the two heat capacities: a cell
+    a million times lighter than its neighbours ends between their
+    temperatures, on the z-level mixing of steep slopes too."""
+    g, _, m = setup
+    st = ic.jablonowski_williamson(g, m, perturbed=True)
+    c, k = np.argwhere(np.asarray(m.zd_diffcoef) > 0.0)[0]
+    donor = int(g.c2e2c[c, 0])
+    level = int(m.zd_vertidx[c, 0, k])
+    rho = st.rho.at[donor, level].multiply(1e-6)
+    _, _, th, *_ = nh.apply_diffusion(st.vn, st.w, st.theta_v, st.exner, g, m, 900.0,
+                                     nh.ICONNHConfig(), rho)
+    # what the donor exchanges with: its neighbours at its level, and those
+    # whose z-level mixing reads the donor at this level
+    around = np.asarray(g.c2e2c[donor])
+    theta = np.asarray(st.theta_v)
+    lo = np.asarray(m.zd_vertidx)[around]                # (3, 3, nlev)
+    reads = ((np.asarray(g.c2e2c)[around] == donor)[..., None]
+             & ((lo == level) | (lo == level - 1))
+             & (np.asarray(m.zd_diffcoef)[around] > 0.0)[:, None]).any(axis=1)
+    assert reads.any()
+    near = np.concatenate([theta[around, level], theta[around][reads], theta[donor, [level]]])
+    got = float(th[donor, level])
+    assert near.min() < got < near.max(), (near.min(), got, near.max())
 
 
 def test_dcmip31_background_is_constant_n_from_the_specified_surface_temperature():

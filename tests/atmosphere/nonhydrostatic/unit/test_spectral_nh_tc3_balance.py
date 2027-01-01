@@ -74,8 +74,8 @@ def _no_bubble_wmax(balanced, nsteps=20):
 
 def test_balanced_tc3_stays_near_rest_without_bubbles():
     """No bubble, no physics, 60 s at T21: the balanced IC keeps |w| tiny;
-    the unbalanced one (control) does not -- measured 4 min: 0.019 vs
-    3.27 m/s."""
+    the unbalanced one (control) does not.  The sounding is moist: with the
+    vapour left out of the balance the "balanced" state drives 0.65 m/s."""
     w_bal = _no_bubble_wmax(True)
     w_unbal = _no_bubble_wmax(False)
     assert w_unbal > 0.3, w_unbal          # the control really is unbalanced

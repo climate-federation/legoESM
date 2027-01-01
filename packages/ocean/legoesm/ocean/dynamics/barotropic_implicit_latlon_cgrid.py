@@ -71,7 +71,11 @@ from legoesm.grids.latlon import LatLonGrid
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.state import LatLonCGridOceanState, LatLonCGridOceanConfig
 from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+    N_CORIOLIS_PASSES,
     coriolis_cgrid_energy_conserving,
+    coriolis_pair_coefficients,
+    coriolis_pair_u,
+    coriolis_pair_v,
     fold_is_local,
     north_fold_mask,
     apply_north_fold,
@@ -80,6 +84,8 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     gradient_x_cgrid,
     gradient_y_cgrid,
     is_tripolar,
+    min_cell_to_uface,
+    min_cell_to_vface,
     reads_stored_vface_metric,
     pad_ns_zero,
     vface_zonal_cos_lat,
@@ -1600,6 +1606,25 @@ def barotropic_implicit_latlon_cgrid(
         V_pred = (
             V_old + dt_t * (-g * grad_y_eta_old + cor_v.astype(eta_dtype) + F_slow_v)
         ) * v_mask
+    elif (config.barotropic.barotropic_coriolis == "energy_conserving"
+          and config.coriolis_scheme != "explicit_ab2"):
+        # The same pairs as the 3-D rotation, and like it centred on the step
+        # by fixed-point iteration ("trapezoidal_step", the default) or
+        # forward-backward, which borrows up to |f| dt / 2 of the energy.
+        pair = coriolis_pair_coefficients(
+            grid, min_cell_to_uface(h_k_old) * u_mask[..., None],
+            min_cell_to_vface(h_k_old, grid) * v_mask[..., None], eta_dtype, depth_sum=True)
+        U_star = U_old + dt_t * (-g * grad_x_eta_old + F_slow_u)
+        V_star = V_old + dt_t * (-g * grad_y_eta_old + F_slow_v)
+        if config.coriolis_time_scheme == "trapezoidal_step":
+            U_pred, V_pred = jax.lax.fori_loop(
+                0, N_CORIOLIS_PASSES, lambda _, q: (
+                    (U_star + dt_t * coriolis_pair_u(pair, 0.5 * (V_old + q[1]))) * u_mask,
+                    (V_star + dt_t * coriolis_pair_v(pair, 0.5 * (U_old + q[0]), grid)) * v_mask),
+                (U_star * u_mask, V_star * v_mask))
+        else:
+            U_pred = (U_star + dt_t * coriolis_pair_u(pair, V_old)) * u_mask
+            V_pred = (V_star + dt_t * coriolis_pair_v(pair, U_pred, grid)) * v_mask
     else:
         # Forward-backward face-f Coriolis on the barotropic mode — UNLESS
         # coriolis_scheme="explicit_ab2", where the planetary Coriolis already

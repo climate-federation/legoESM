@@ -317,10 +317,12 @@ def _rain_into_dry_air(ic, q_r=2e-2):
 #: KNOWN DIFFERENCE between the lanes (issue 3251): largest
 #: |column - closed| / peak after one step on ``_rain_into_dry_air``
 #: columns, each lane on its own layer means (x64, 2026-12-29).
+#: The energy closure changes the one-step states compared here.
+#: With ``conserve_energy=False``, all six gaps return to their previous values.
 KESSLER_LANE_GAP = {
-    "T": 6.165071355191507e-05, "delp": 2.1406793947827575e-05,
-    "p_s": 2.8390725783137777e-06, "q_v": 0.00030741961384471683,
-    "q_c": 0.019270947314658917, "q_r": 0.001026581431796201}
+    "T": 6.165054856080367e-05, "delp": 2.140678141734251e-05,
+    "p_s": 2.8390645395180088e-06, "q_v": 0.0003074193506248288,
+    "q_c": 0.019269115555505756, "q_r": 0.0010265785020037524}
 
 
 def test_kessler_lanes_differ_by_their_layer_means(moist):

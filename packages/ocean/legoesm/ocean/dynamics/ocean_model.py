@@ -30,18 +30,30 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm import constants
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.ocean.vertical import (
     OceanZStarCoordinate, compute_layer_thickness,
+    layer_depth,
+    rest_cell_depth,
 )
 from legoesm.ocean.state import OceanState, OceanConfig
 from legoesm.core.field import Field
 from legoesm.core.precision import cast, cast_pytree, resolve_dtype
+from legoesm.timestepping.pytree_ops import pytree_increment
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
+from legoesm.ocean.dynamics.ocean_tendency_common import column_pressure_excess
+from legoesm.ocean.dynamics.tracer_transport_cdgrid import (
+    energy_released_by_volumes, transport_tracers_cdgrid,
+)
 from legoesm.ocean.eos import make_eos_fn
 from legoesm.ocean.dynamics.barotropic_duo import (
-    DuoBarotropicCore, barotropic_substeps_fv3duo, flush_heat_residual,
+    DuoBarotropicCore, barotropic_substeps_fv3duo,
+)
+from legoesm.ocean.frictional_heat import (
+    column_heat_capacity, face_friction_loss, flush_heat_residual, potential_energy_of_mixing,
 )
 from legoesm.ocean.conservation import (
     ocean_conservation_fixer, ocean_global_sum,
@@ -128,6 +140,12 @@ class OceanModel:
         self.config = config or OceanConfig()
         self.discretization = "cdgrid"  # Only C-D grid supported
         self._validate_config(self.config)
+        if not jax.config.jax_enable_x64:
+            import warnings
+            warnings.warn(
+                "the cubed-sphere ocean without 64-bit sums (JAX_ENABLE_X64=1) loses "
+                "3e-7 of its volume and 1.7 W/m2 of its energy in 40 steps, by rounding: "
+                "single precision needs x64 on here", RuntimeWarning, stacklevel=2)
 
         # Build C-D grid.  For single-face panels, pass a pre-built cdgrid
         # via create_cubed_sphere_panel(return_cdgrid=True).
@@ -373,6 +391,31 @@ class OceanModel:
             diffusion_dt=diffusion_dt,
         )
 
+    def _centre_shear_rotation(self, state, u_exp, v_exp, dt):
+        """Replace the forward-Euler planetary rotation of the shear in
+        ``(u_exp, v_exp)`` by the time-centred one.
+
+        Forward Euler multiplies the energy of the shear by ``1 + (f dt)^2``
+        every step (0.5 % in 40 minutes at dt = 600 s).  Centred,
+        ``u' = u'_exp + (f dt/2) k-rotation of (u'_new - u'_old)``, a 2x2 solve
+        per cell, the rotation changes no energy.  The depth mean, which the
+        barotropic solver rotates, is untouched.
+        """
+        h = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+        H = jnp.maximum(jnp.sum(h, axis=-1, keepdims=True), 1.0e-10)
+
+        def mean(q):
+            return jnp.sum(h * q, axis=-1, keepdims=True) / H
+
+        b = 0.5 * dt * self.grid.f[..., None] * state.land_mask.data[..., None]
+        u0, v0 = (q - mean(q) for q in (state.u.data, state.v.data))
+        u_bar, v_bar = mean(u_exp), mean(v_exp)
+        x, y = u_exp - u_bar - b * v0, v_exp - v_bar + b * u0
+        det = 1.0 + b * b
+        return u_bar + (x + b * y) / det, v_bar + (y - b * x) / det
+
     def step(self, state: OceanState, dt: float,
              surface_forcing=None) -> OceanState:
         """Advance one time step (see :meth:`_step`).  A concrete ``dt`` is also
@@ -390,7 +433,8 @@ class OceanModel:
         1. Compute baroclinic (slow) tendencies at current state.
         2. Update T, S with slow tendency (forward Euler).
         3. Update 3D u, v with slow tendency (forward Euler).
-        4. Run barotropic substeps to update eta and reconcile u, v.
+        4. Run barotropic substeps to update eta and reconcile u, v; then
+           transport T, S in flux form with the volumes these moved.
         5. Apply conservation fixers.
 
         Parameters
@@ -427,40 +471,64 @@ class OceanModel:
                     S=st.S.replace(data=st.S.data + a * dt * k.dS_dt.data),
                 )
 
-            def _comb(sa, sb, wa, wb):  # wa*sa + wb*sb per field
-                return sa._replace(
-                    u=sa.u.replace(data=wa * sa.u.data + wb * sb.u.data),
-                    v=sa.v.replace(data=wa * sa.v.data + wb * sb.v.data),
-                    T=sa.T.replace(data=wa * sa.T.data + wb * sb.T.data),
-                    S=sa.S.replace(data=wa * sa.S.data + wb * sb.S.data),
-                )
+            def _comb(sa, sb, b):
+                # (1-b)*sa + b*sb per field, in increment form: the weights
+                # sum to one exactly, so heat and salt are not rescaled
+                return sa._replace(**{
+                    n: pytree_increment(getattr(sa, n), getattr(sb, n), b)
+                    for n in ("u", "v", "T", "S")})
 
-            s1 = _upd(state, _bc(state), 1.0)
-            s2 = _comb(state, _upd(s1, _bc(s1), 1.0), 0.75, 0.25)
+            k1 = _bc(state)
+            s1 = _upd(state, k1, 1.0)
+            k2 = _bc(s1)
+            s2 = _comb(state, _upd(s1, k2, 1.0), 0.25)
             # state_mid = state + dt*(k1/6 + k2/6 + 2*k3/3)
             rk3_stages = ((state, 1.0 / 6.0), (s1, 1.0 / 6.0),
                           (s2, 2.0 / 3.0))
-            state_mid = _comb(state, _upd(s2, _bc(s2), 1.0),
-                              1.0 / 3.0, 2.0 / 3.0)
+            k3 = _bc(s2)
+            state_mid = _comb(state, _upd(s2, k3, 1.0), 2.0 / 3.0)
+            tends = ((k1, 1.0 / 6.0), (k2, 1.0 / 6.0), (k3, 2.0 / 3.0))
         else:
             # --- 1. Baroclinic tendencies ---
             tend = self._compute_tendencies(state, surface_forcing, dt, diffusion_dt)
 
             # --- 2. Update tracers (forward Euler) ---
-            T_new = state.T.data + dt * tend.dT_dt.data
-            S_new = state.S.data + dt * tend.dS_dt.data
+            state_mid = tracer_remainder.step(
+                state, dt * tend.dT_dt.data, dt * tend.dS_dt.data)
 
             # --- 3. Update 3D velocity with slow tendency ---
-            u_new = state.u.data + dt * tend.du_dt.data
-            v_new = state.v.data + dt * tend.dv_dt.data
+            u_new, v_new = self._centre_shear_rotation(
+                state, state.u.data + dt * tend.du_dt.data,
+                state.v.data + dt * tend.dv_dt.data, dt)
 
             rk3_stages = ((state, 1.0),)
-            state_mid = state._replace(
+            tends = ((tend, 1.0),)
+            state_mid = state_mid._replace(
                 u=state.u.replace(data=u_new),
                 v=state.v.replace(data=v_new),
-                T=state.T.replace(data=T_new),
-                S=state.S.replace(data=S_new),
             )
+
+        # --- 3b. Friction's exact share of the kinetic energy change, as heat ---
+        # (viscosity and drag; the barotropic solver adds its own losses),
+        h_old = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+        loss = sum(face_friction_loss(
+            getattr(state, x).data, getattr(state_mid, x).data,
+            dt * sum(b * getattr(k, f"d{x}_friction") for k, b in tends), h_old)
+            for x in ("u", "v"))
+        # ... less the potential energy mixing raised
+        rest_depth = rest_cell_depth(state.H_bathy.data, self.z_coord)
+        loss = loss - potential_energy_of_mixing(
+            state.T.data, state.S.data, *(dt * h_old * sum(
+                b * getattr(k, f"d{x}_mixing") for k, b in tends) for x in ("T", "S")),
+            h_old, layer_depth(h_old, state.eta.data), make_eos_fn(self.config.eos, self.config.eos_linear),
+            self.config.rho_0, self.config.g)
+        slot = (state.heat_residual if state.heat_residual is not None
+                else state.eta.replace(data=jnp.zeros_like(state.eta.data),
+                                       name="heat_residual", units="K m"))
+        state_mid = state_mid._replace(heat_residual=slot.replace(
+            data=slot.data + loss * state.land_mask.data / constants.c_sw))
 
         # --- 4. Barotropic substeps ---
         # eta is updated ONLY by the barotropic solver's continuity equation.
@@ -468,10 +536,62 @@ class OceanModel:
         # the same depth-integrated flux divergence, so pre-applying would
         # double-count the eta tendency.
         # Slow u/v tendency is already included in state_mid.
-        state_new = barotropic_substeps_fv3duo(
+        state_new, vol_bt = barotropic_substeps_fv3duo(
             state_mid, dt, self.config.n_barotropic_substeps,
             self.grid, self.z_coord, self.config, self._duo_baro,
+            return_transport=True,
         )
+
+        # --- 4b. Heat and salt, in flux form with the solver's volumes ---
+        # replaces the transport part of the update above, which knows
+        # neither the new thickness nor the volumes (RULE 0)
+        if self.config.tracer_advection_constant_preserving:
+            mid = tracer_remainder.step(state, *(
+                dt * sum(b * getattr(k, nm) for k, b in tends)
+                for nm in ("dT_source", "dS_source")))
+            q_mid = jnp.stack([mid.T.data, mid.S.data], axis=-1)
+            change, mixing, volumes = transport_tracers_cdgrid(
+                q_mid, state_new.u.data, state_new.v.data, state.eta.data,
+                state_new.eta.data, state.H_bathy.data, state.land_mask.data,
+                vol_bt, dt, self.grid, self.z_coord, self._cdgrid,
+                self.config.min_water_column_m,
+                rk3=getattr(self.config, "baroclinic_rk3", False), return_change=True)
+            # Two exchanges with potential energy the flow has no part in, as
+            # heat.  The limiters' mixing lifts water, and changes the density of
+            # what it blends.  And the water releases surface and interior
+            # potential energy through the faces, while the flow gained the work
+            # of the pressure force, averaged from the corners, in the explicit
+            # step and what the free-surface solve added: the difference holds
+            # that solve's damping and its A-D-A round trip too, so it replaces
+            # the part of them the solver returned.
+            rho_0, g = self.config.rho_0, self.config.g
+            eos_fn = make_eos_fn(self.config.eos, self.config.eos_linear)
+            rho_prime, p_prime = column_pressure_excess(
+                state.T.data, state.S.data, compute_layer_thickness(
+                    jnp.zeros_like(state.eta.data), state.H_bathy.data, self.z_coord),
+                eos_fn, rho_0, g, return_anomalies=True)
+            p_surface = 0.5 * rho_0 * g * (state.eta.data + state_new.eta.data)
+            missed = energy_released_by_volumes(
+                volumes, rho_prime, p_prime + p_surface[..., None], rest_depth, g,
+                self._cdgrid) / (rho_0 * self.grid.area)
+            for x in ("u", "v"):
+                old, mid_u, new = (getattr(q, x).data for q in (state, state_mid, state_new))
+                work = dt * sum(b * getattr(k, f"d{x}_pressure") for k, b in tends)
+                missed = missed - 0.5 * jnp.sum(h_old * (
+                    work * (old + mid_u) + (new - mid_u) * (new + mid_u)), axis=-1)
+            lifted = potential_energy_of_mixing(
+                q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old,
+                layer_depth(h_old, state.eta.data), eos_fn, rho_0, g)
+            h_new = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
+            moved = tracer_remainder.step(
+                mid, change[..., 0], change[..., 1], h=(h_old, h_new))
+            state_new = state_new._replace(
+                T=moved.T, S=moved.S, T_lo=moved.T_lo, S_lo=moved.S_lo,
+                heat_residual=state_new.heat_residual.replace(
+                    data=state_mid.heat_residual.data
+                    + (missed - lifted) * state.land_mask.data / constants.c_sw))
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
@@ -484,7 +604,8 @@ class OceanModel:
             # ``stored``: same values as ``state`` in the dtype that is kept, so
             # the budgets close in that dtype and the last cast is exact.
             state_new = ocean_conservation_fixer(
-                state_new, stored, self.grid, self.z_coord, self.config,
+                tracer_remainder.whole(state_new), tracer_remainder.whole(stored),
+                self.grid, self.z_coord, self.config,
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
             )
@@ -500,17 +621,48 @@ class OceanModel:
         # (docs/ocean/experiments/cubed_sphere_pgf_stability.md: clipping prevents NaN).
         if self.config.velocity_ceiling > 0.0:
             vmax = self.config.velocity_ceiling
-            state_new = state_new._replace(
-                u=state_new.u.replace(
-                    data=jnp.clip(state_new.u.data, -vmax, vmax)),
-                v=state_new.v.replace(
-                    data=jnp.clip(state_new.v.data, -vmax, vmax)),
-            )
+            h = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
 
+            def ceiling(q):
+                """RULE 0: the slower layers of the column take the momentum, each
+                by its distance to the ceiling.  A column whose depth mean is above
+                the ceiling moves at its depth mean."""
+                kept = jnp.clip(q, -vmax, vmax)
+                over = jnp.sum(h * (q - kept), axis=-1, keepdims=True)
+                room = jnp.where(over > 0.0, vmax - kept, vmax + kept)
+                space = jnp.sum(h * room, axis=-1, keepdims=True)
+                taken = jnp.clip(over, -space, space)
+                return (kept + room * taken / jnp.where(space > 0.0, space, 1.0)
+                        + (over - taken) / jnp.sum(h, axis=-1, keepdims=True))
+
+            u, v = ceiling(state_new.u.data), ceiling(state_new.v.data)
+            # the kinetic energy this takes away is heat of the column
+            clipped = 0.5 * jnp.sum(h * (
+                state_new.u.data ** 2 - u ** 2 + state_new.v.data ** 2 - v ** 2), axis=-1)
+            state_new = state_new._replace(
+                u=state_new.u.replace(data=u), v=state_new.v.replace(data=v),
+                heat_residual=state_new.heat_residual.replace(
+                    data=state_new.heat_residual.data
+                    + clipped * state.land_mask.data / constants.c_sw))
+
+        # The losses above were divided by c_sw; warmer water also stands higher
+        h_new = compute_layer_thickness(
+            state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+        capacity = column_heat_capacity(
+            state_new.T.data, state_new.S.data, h_new, layer_depth(h_new, state_new.eta.data),
+            make_eos_fn(self.config.eos, self.config.eos_linear),
+            self.config.rho_0, self.config.g)
+        state_new = state_new._replace(heat_residual=state_new.heat_residual.replace(
+            data=slot.data + (state_new.heat_residual.data - slot.data)
+            * constants.c_sw / capacity))
         # RULE 0: frictional heat the storage dtype cannot yet resolve stays
         # in heat_residual instead of being rounded away by the cast below
         state_new = flush_heat_residual(state_new, self.z_coord, self.config,
                                         resolve_dtype(None, "storage"))
+        state_new = tracer_remainder.settle(state_new, resolve_dtype(None, "storage"))
 
         # ``allow_downcast=True`` is required here so the output state
         # matches the user-provided input dtype.  Without it the

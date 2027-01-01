@@ -68,6 +68,7 @@ def _perturbed_state(grid, z_coord):
     n_lat, n_lon = grid.n_lat, grid.n_lon
     nlev = z_coord.n_levels
     u = 0.02 * rng.standard_normal((n_lat, n_lon + 1, nlev))
+    u[:, -1] = u[:, 0]                      # one face at the date line, one velocity
     v = 0.02 * rng.standard_normal((n_lat + 1, n_lon, nlev))
     eta = 0.005 * rng.standard_normal((n_lat, n_lon))
     T = (5.0 + 15.0 * np.exp(np.linspace(0, -4, nlev))[None, None, :]
@@ -132,7 +133,8 @@ def test_gm_redi_beside_the_implicit_polar_rows_on_latitude_bands(scheme, varyin
                     reason="needs >=4 devices (XLA_FLAGS host device count)")
 @pytest.mark.skipif(not _have_sharded_step(),
                     reason="sharded_ocean_step module not present")
-def test_latlon_ocean_spmd_matches_single_device():
+@pytest.mark.parametrize("polar_filter", [False, True])
+def test_latlon_ocean_spmd_matches_single_device(polar_filter):
     from legoesm.parallel.mesh import create_latlon_mesh
     from legoesm.ocean.dynamics.sharded_ocean_step import (
         make_sharded_ocean_step,
@@ -143,7 +145,7 @@ def test_latlon_ocean_spmd_matches_single_device():
     n_lat, n_lon, nlev = 48, 96, 10
     grid = create_latlon_grid(n_lat=n_lat, n_lon=n_lon)
     z_coord = create_ocean_z_star(n_levels=nlev, H_max=4000.0)
-    cfg = LatLonCGridOceanConfig.from_flat()
+    cfg = LatLonCGridOceanConfig.from_flat(use_polar_filter=polar_filter)
     model = LatLonCGridOceanModel(grid, z_coord, cfg)
     state0 = _perturbed_state(grid, z_coord)
     dt, n_steps = 600.0, 3
@@ -192,6 +194,50 @@ def test_latlon_ocean_spmd_matches_single_device():
         b = np.asarray(getattr(ss, nm).data)
         np.testing.assert_allclose(b, a, atol=_ATOL, rtol=_RTOL,
                                    err_msg=f"SPMD {nm} mismatch")
+
+
+@pytest.mark.skipif(jax.device_count() < 4,
+                    reason="needs >=4 devices (XLA_FLAGS host device count)")
+def test_single_precision_keeps_the_salt_on_devices():
+    """The rounding of a cell (``S_lo``) stays with the device that owns it."""
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
+    from legoesm.ocean.dynamics.sharded_ocean_step import (
+        gather_state_latlon, make_sharded_ocean_step, shard_state_latlon)
+    from legoesm.ocean.state import LatLonCGridOceanConfig
+    from legoesm.ocean.tracer_remainder import seeded, whole
+    from legoesm.ocean.vertical import compute_layer_thickness, create_ocean_z_star
+    from legoesm.parallel.mesh import create_latlon_mesh
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    try:
+        grid = create_latlon_grid(n_lat=48, n_lon=96)
+        z = create_ocean_z_star(n_levels=10, H_max=4000.0)
+        model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat())
+        s0 = _perturbed_state(grid, z)       # its salinity is uniform: nothing to round
+        s0 = s0._replace(S=s0.S.replace(data=s0.S.data + 0.1 * s0.T.data))
+        s0 = seeded(jax.tree.map(
+            lambda x: x.astype(jnp.float32) if x.dtype == jnp.float64 else x, s0))
+        model._ensure_vertex_mask(s0)
+        dev = create_latlon_mesh(n_devices=4)
+        step = make_sharded_ocean_step(model, dev.mesh)
+        s = shard_state_latlon(s0, dev.mesh)
+        for _ in range(3):
+            s = step(s, 600.0)
+        s = gather_state_latlon(s, dev.mesh)
+    finally:
+        set_policy(old)
+
+    def salt(s):
+        h = compute_layer_thickness(*(jnp.asarray(x.data, jnp.float64) for x in (s.eta, s.H_bathy)),
+                                    z, min_water_column_m=model.config.min_water_column_m)
+        return float(jnp.sum(jnp.asarray(grid.area, jnp.float64)[..., None]
+                             * s.land_mask.data[..., None] * h * whole(s).S.data))
+
+    assert s.S.data.dtype == np.float32 and np.any(np.asarray(s.S_lo.data) != 0.0)
+    lost = salt(s._replace(S_lo=s.S_lo.replace(data=0 * s.S_lo.data))) / salt(s0) - 1.0
+    assert abs(salt(s) / salt(s0) - 1.0) < 1e-13 < 1e-11 < abs(lost), lost
 
 
 def _omip_like_forcing(grid, z_coord):

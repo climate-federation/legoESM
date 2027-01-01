@@ -74,14 +74,11 @@ def test_smagorinsky_stability_length_dosmagor():
     assert np.any(ks[m] < kd[m] * 0.99)
 
 
-@pytest.mark.parametrize("halo", [False, True])
-def test_stability_length_gradient_is_finite_at_rest(halo):
+def test_stability_length_gradient_is_finite_at_rest():
     """The stable mixing length is a square root of K_m, and K_m is exactly zero on stable
     levels at rest: its infinite slope made the whole gradient NaN (#3456)."""
     from legoesm.atmosphere.dynamics.les.compressible_euler_plane import (
         _compute_smagorinsky_K_m_plane)
-    from legoesm.atmosphere.dynamics.les.compressible_euler_plane_halo import (
-        _compute_smagorinsky_K_m_plane_halo)
     grid, hc, _ = _setup(nx=8, ny=8, nlev=20, dx=2000.0, LZ=20000.0)
     rng = np.random.default_rng(3)
     moving = jnp.arange(20) >= 10                                  # upper half at rest
@@ -89,11 +86,8 @@ def test_stability_length_gradient_is_finite_at_rest(halo):
     w, n2 = jnp.zeros((8, 8, 21)), jnp.full((8, 8, 20), 5.0e-6)
 
     def loss(u, n2):
-        opts = dict(n2_sgs=n2, wall_damping=False, stability_length=True)
-        if halo:
-            pad = [jnp.pad(x, ((1, 1), (1, 1), (0, 0)), mode="wrap") for x in (u, v, w)]
-            return jnp.sum(_compute_smagorinsky_K_m_plane_halo(*pad, grid, hc, 0.19, **opts))
-        return jnp.sum(_compute_smagorinsky_K_m_plane(u, v, w, grid, hc, 0.19, **opts))
+        return jnp.sum(_compute_smagorinsky_K_m_plane(
+            u, v, w, grid, hc, 0.19, n2_sgs=n2, wall_damping=False, stability_length=True))
 
     for g in jax.grad(loss, argnums=(0, 1))(u, n2):
         assert np.all(np.isfinite(g))
@@ -168,8 +162,10 @@ def test_dns_molecular_matches_analytical_viscous_decay():
     ky = 2 * np.pi / (ny * dx)
     state = _shear_y_state(grid, hc, A, ky)
     a0 = float(jnp.max(jnp.abs(state.u.data)))   # discrete peak (< A: grid misses π/2)
+    # 12 sound steps: at 50 m and 1 s the default 6 exceed the sound CFL limit
+    # (harmless only while nothing at all excites a sound wave).
     cfg = _cfg(turbulence_closure="molecular", molecular_viscosity=NU,
-               sgs_vertical_diffusion=False)
+               sgs_vertical_diffusion=False, n_acoustic_substeps=12)
     model = PlaneCompressibleEulerModel(grid, hc, tm, cfg)
     for _ in range(M):
         state = model.step(state, dt=dt)
@@ -178,9 +174,10 @@ def test_dns_molecular_matches_analytical_viscous_decay():
     expected = a0 * np.exp(-NU * k2 * M * dt)
     got = float(jnp.max(jnp.abs(state.u.data)))
     assert got == pytest.approx(expected, rel=5e-3), (got, expected)
-    # the pure shear must not have excited vertical motion or spurious v
-    assert float(jnp.max(jnp.abs(state.w.data))) < 1e-6
-    assert float(jnp.max(jnp.abs(state.v.data))) < 1e-6
+    # No spurious flow: only the friction heat, up to nu ky^2 A^2 M dt = 0.2
+    # J/kg or 2e-4 K, lifts the air (g T'/T M dt = 2e-4 m/s at most).
+    assert float(jnp.max(jnp.abs(state.w.data))) < 1e-4
+    assert float(jnp.max(jnp.abs(state.v.data))) < 1e-5
 
 
 def test_closure_none_leaves_shear_undamped():

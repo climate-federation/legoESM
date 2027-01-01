@@ -13,7 +13,7 @@ It was not free. Measured on this case at 70 km:
   * implied diffusivity ``alpha*areaCell/dt_ref`` = 3.5e6 m^2/s, against
     1e2-1e3 m^2/s for ocean lateral diffusivity;
   * the filter moved 42.7x more water than the actual flow (9.1x at the model
-    default 0.01);
+    default of the time, 0.01; off by default since 2026-12-26);
   * it was the DOMINANT destabiliser, monotone over four points --
     alpha 0.10 -> day 61.5, 0.05 -> day 67.4, 0.025 -> day 82.3, 0.0 -> day 122.9;
   * with it on, the time-averaged transport that advects thickness and tracers

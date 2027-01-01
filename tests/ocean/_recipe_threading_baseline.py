@@ -412,13 +412,6 @@ HARNESS_ONLY: dict[str, str] = {
 # clean on the pair that actually matters. Only the entries below survive, each
 # verified individually as a legitimate asymmetry rather than a threading gap.
 SIBLING_PARITY_BASELINE: tuple[tuple[str, str, str], ...] = (
-    # LEGITIMATE: the barotropic solver takes the free-surface gravity-wave
-    # speed `g` as an explicit parameter (the barotropic mode IS the fast
-    # gravity-wave system); the 3-D PE path receives gravity through the
-    # config/constants read path rather than as a bare kwarg on the same
-    # function. Different plumbing for the same constant -- and whether the
-    # VALUE agrees across surfaces is invariant A's job, not C's.
-    ("barotropic_latlon_cgrid", "ocean_pe_latlon_cgrid", "g"),
     # LEGITIMATE: the two paths have SEPARATE, deliberately independent card
     # selectors. The 3-D path dispatches on `vorticity_scheme`
     # ("al81"/"ene"/"ene_total"/"een_total", ocean_pe_latlon_cgrid.py:1974,
@@ -483,8 +476,6 @@ CALL_SITE_BASELINE: tuple[tuple[str, str, str, int], ...] = (
     ("packages/ocean/legoesm/ocean/dynamics/barotropic_implicit_latlon_cgrid.py", "_make_multigrid_preconditioner_banded", "omega", 0),
     ("packages/ocean/legoesm/ocean/dynamics/barotropic_implicit_latlon_cgrid.py", "_make_multigrid_preconditioner", "omega", 0),
     ("packages/ocean/legoesm/ocean/dynamics/ocean_model_mpas.py", "compute_ocean_rho", "eos_depth", 0),
-    ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_cdgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
-    ("packages/ocean/legoesm/ocean/dynamics/ocean_pe_mpas.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     # NOT a resolver false positive: `compute_ocean_rho_and_pressure` takes no
     # `eos_depth`, so its call of `compute_ocean_rho` always uses "insitu",
     # while nemo_paper and the two kamm cards select "geometric". It is reached
@@ -499,7 +490,6 @@ CALL_SITE_BASELINE: tuple[tuple[str, str, str, int], ...] = (
     ("packages/ocean/legoesm/ocean/fidelity/nemo_recipe.py", "build_eady_uniform_setup", "ke_gradient_scheme", 0),
     ("packages/ocean/legoesm/ocean/fidelity/nemo_recipe.py", "build_eady_uniform_setup", "momentum_advection", 0),
     ("packages/ocean/legoesm/ocean/fidelity/nemo_recipe.py", "build_eady_uniform_setup", "tracer_advection", 0),
-    ("packages/ocean/legoesm/ocean/init_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/physics/combined.py", "make_eos_fn", "eos", 0),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 0),
     ("packages/ocean/legoesm/ocean/physics/lateral_mixing/gm_redi_latlon_cgrid.py", "iterate_eos_and_pressure_anomaly", "eos_depth", 1),

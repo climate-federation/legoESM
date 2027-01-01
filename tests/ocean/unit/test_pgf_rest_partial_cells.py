@@ -2,20 +2,21 @@
 
 Horizontally uniform T(z), S(z), no forcing, Wright in-situ EOS.  Neighbouring
 partial bottom cells have centres at different depths; the default
-pgf_scheme="adcroft" shifts their pressures to a common depth linearly, which is
-not exact for an in-situ density that is curved in z, and the error spins up
-bottom currents of metres per second in two days (measured 4.0 m/s in this
-ridge box).  The density Jacobian of Shchepetkin and McWilliams (2003),
-pgf_scheme="smc03" (CROCO's pressure gradient), leaves 3.2 cm/s.  The bounds
-(1 m/s, 5 cm/s) only separate the two schemes; they are not an accuracy claim.
+pgf_scheme="adcroft" shifts their pressures to a common depth with the two-cell
+mean density, exact for a density linear in depth.  What curvature leaves is
+3.1 cm/s after two days in this ridge box (4.0 m/s before the pressure was
+integrated between the actual cell centres), the same as the density Jacobian
+of Shchepetkin and McWilliams (2003), pgf_scheme="smc03": 3.2 cm/s.
 """
 import numpy as np
+import pytest
 
 import jax
 
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 
+from legoesm import constants  # noqa: E402
 from legoesm.core.precision import PrecisionPolicy, set_policy  # noqa: E402
 from legoesm.grids.factory import create_regional_grid  # noqa: E402
 from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel  # noqa: E402
@@ -61,9 +62,20 @@ def _rest_max_speed(pgf_scheme):
     return float(max(jnp.abs(st.u.data).max(), jnp.abs(st.v.data).max()))
 
 
-def test_adcroft_pgf_spins_up_a_resting_ocean():
-    assert _rest_max_speed("adcroft") > 1.0
+@pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
+def test_a_resting_ocean_stays_at_rest(pgf_scheme):
+    assert _rest_max_speed(pgf_scheme) < 0.05
 
 
-def test_smc03_pgf_keeps_a_resting_ocean_at_rest():
-    assert _rest_max_speed("smc03") < 0.05
+def test_a_column_without_water_has_no_pressure_anomaly():
+    """Zero thickness: 0/0 in the extrapolation to the surface, once."""
+    from legoesm.ocean.dynamics.ocean_tendency_common import iterate_eos_and_pressure_anomaly
+    from legoesm.ocean.eos import make_eos_fn
+    h = jnp.array([[0.0, 0.0, 0.0], [10.0, 20.0, 30.0]])
+    T = jnp.array([[0.0, 0.0, 0.0], [10.0, 8.0, 5.0]])
+    f = lambda t: iterate_eos_and_pressure_anomaly(  # noqa: E731
+        t, 35.0 * (h > 0.0), jnp.ones(2), lambda q: q, make_eos_fn("wright"),
+        h[1], constants.rho_ocean, constants.g, is_active_3d=h > 0.0, h_actual=h,
+        quadrature="trapezoid")[2]
+    assert np.all(np.isfinite(f(T))) and np.any(np.asarray(f(T))[1] != 0.0)
+    assert np.all(np.isfinite(jax.grad(lambda t: jnp.sum(f(t)[1]))(T)))

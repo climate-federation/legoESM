@@ -8,6 +8,7 @@ flux at the seafloor interface was kept, so a column whose boundary layer reache
 cell gained heat (the nest worker's residual, ENSO-project notes (iadicarlo/legoESM-enso) 89 5.10a of the ENSO project).
 """
 import numpy as np
+import pytest
 
 import jax
 
@@ -48,16 +49,10 @@ def _column_budget(with_live_thickness):
     return hT.sum(-1), np.abs(hT).sum(-1), hS.sum(-1), np.abs(hS).sum(-1)
 
 
-def test_nonlocal_flux_conserves_column_heat_and_salt_with_partial_cells():
-    netT, grossT, netS, grossS = _column_budget(True)
+@pytest.mark.parametrize("with_live_thickness", [True, False])
+def test_nonlocal_flux_conserves_column_heat_and_salt_with_partial_cells(with_live_thickness):
+    """Without the live thicknesses KPP takes the coordinate's own, partial cells included."""
+    netT, grossT, netS, grossS = _column_budget(with_live_thickness)
     assert (grossT > 0).all() and (grossS > 0).all()            # the non-local term acts in every column
     assert np.all(np.abs(netT) <= 1e-13 * grossT), (netT, grossT)
     assert np.all(np.abs(netS) <= 1e-13 * grossS), (netS, grossS)
-
-
-def test_reference_thickness_divisor_creates_heat_over_partial_cells():
-    """Without the live thicknesses (the former form) the columns whose boundary layer reaches a
-    partial bottom cell (5 m in the 95 m column, 3 m in the 63 m column) do not conserve."""
-    netT, grossT, _, _ = _column_budget(False)
-    for column in (0, 2):
-        assert np.abs(netT[0, column]) > 1e-6 * grossT[0, column], (netT, grossT)

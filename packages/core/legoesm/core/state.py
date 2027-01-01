@@ -837,6 +837,14 @@ class MPASOceanState(NamedTuple):
     # ratio is set; None otherwise (no change to any other run's carry).
     accel_heat: Field | None = None
     accel_salt: Field | None = None
+    # Frictional heat not yet registered in ``T`` [K m], Field (nCells,): what
+    # the storage precision cannot resolve waits here (RULE 0; same slot as
+    # the cube ocean).  None: the heat is rounded with ``T`` instead.
+    heat_residual: Field | None = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: Field | None = None
+    S_lo: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):
@@ -851,6 +859,17 @@ class MPASOceanTendencies(NamedTuple):
     dS_dt: Field
     deta_dt: Field
     F_slow_u: Field | None = None
+    # The friction part of the full momentum tendency (lateral and explicit
+    # vertical viscosity, bottom drag, the upwind part of the vertical
+    # momentum transport): its work comes back as heat.
+    du_dt_friction: Field | None = None
+    # -grad(p'/rho_0) of the full momentum tendency: the step compares its work
+    # with the potential energy the tracer transport releases.
+    du_dt_pressure: Field | None = None
+    # share of dT_dt / dS_dt exchanged within the ocean (all mixing); the water it
+    # lifts is paid with heat
+    dT_mixing: object = None
+    dS_mixing: object = None
 
 
 def with_dyn_tendencies(phys_state, state_before, state_after, dt):

@@ -1,8 +1,6 @@
 """ICON-NH gate probe: the FULL frozen deck (fp64, steps the model class,
-every prognostic moves), judged against its frozen budget: mass to round-off
-(1e-12) and energy within the registered pending-improvement budget 1.8e-6.
-The gate's 1e-8 target for new cores is NOT met (measured 1.381e-6,
-docs/icon_nh.md); the probe reports the target verdict truthfully."""
+every prognostic moves), judged against its frozen budget: mass and energy to
+round-off (1e-12)."""
 
 import importlib.util
 import sys
@@ -30,19 +28,14 @@ def test_probe_full_deck_within_frozen_budget():
     assert r["solver"] == "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel"
     assert r["state_changed"] and r["status"] == "OK", r
     assert r["mass_rel_max"] <= 1e-12
-    assert r["energy_rel_max"] <= mod.PROBE_BUDGET["energy_rel_max"] == 1.8e-6
-    # the target verdict is reported truthfully (measured 1.381e-6 on
-    # 2026-12-02, target 1e-8: unmet, recorded in docs/icon_nh.md); an
-    # improvement must lower PROBE_BUDGET in the same change
-    assert r["energy_target_met"] == (r["energy_rel_max"] <= mod.ENERGY_TARGET == 1e-8)
-    print("nh_icon energy_rel_max", r["energy_rel_max"], "target met:",
-          r["energy_target_met"])
+    assert r["energy_rel_max"] <= mod.PROBE_BUDGET["energy_rel_max"] == 1e-12
+    assert r["energy_target_met"] and mod.ENERGY_TARGET == 1e-8
 
 
 def test_probe_fails_above_the_budget(monkeypatch):
-    """The probe's verdict can fail: the same deck against a budget below the
-    measured drift is FAIL (and main() exits non-zero)."""
+    """The probe's verdict can fail on the energy alone (and main() exits
+    non-zero).  Below zero, for the deck can end on its first energy exactly."""
     mod = _probe()
-    monkeypatch.setitem(mod.PROBE_BUDGET, "energy_rel_max", 1e-7)
+    monkeypatch.setitem(mod.PROBE_BUDGET, "energy_rel_max", -1.0)
     r = mod.probe_nh_icon()
     assert r["status"] == "FAIL" and not r["within_budget"]

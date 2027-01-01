@@ -193,6 +193,10 @@ class OceanState(NamedTuple):
     H_bathy: Field
     land_mask: Field
     heat_residual: Field | None = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: Field | None = None
+    S_lo: Field | None = None
 
 
 class OceanTendencies(NamedTuple):
@@ -215,6 +219,22 @@ class OceanTendencies(NamedTuple):
     dland_mask_dt: Field
     K_v: object = None   # tracer diffusivity at interfaces [m²/s]
     A_v: object = None   # momentum viscosity at interfaces [m²/s]
+    # the part of dT_dt / dS_dt that is not transport by the resolved flow
+    # (mixing + physics), for a step that transports tracers in flux form
+    dT_source: object = None
+    dS_source: object = None
+    # Friction part of du_dt / dv_dt (all of it but the surface stress): its
+    # work comes back as heat.
+    du_friction: object = None
+    dv_friction: object = None
+    # Baroclinic pressure force: the step compares its work with the potential
+    # energy the tracer transport releases.
+    du_pressure: object = None
+    dv_pressure: object = None
+    # share of dT_dt / dS_dt [K/s, psu/s] exchanged within the ocean (all mixing);
+    # the water it lifts is paid with heat
+    dT_mixing: object = None
+    dS_mixing: object = None
 
 
 class OceanSurfaceForcing(NamedTuple):
@@ -477,12 +497,14 @@ class OceanConfig(NamedTuple):
     # Per-step velocity ceiling [m/s] (0 = off). Pragmatic stabiliser for the
     # quasi-uniform cube: sub-grid marginal-sea fronts spin up uncarriable jets;
     # clipping |u|,|v| bounds them (open ocean untouched) for a caveated comparison.
+    # The momentum it cuts goes to the slower layers of the column, the kinetic energy
+    # warms it.  It cannot slow the depth mean: above the ceiling the column moves at it.
     velocity_ceiling: float = 0.0
     eos: str = "wright"    # "wright" or "linear"
     eos_linear: object = None  # LinearEOSConfig when eos="linear"
     # Partial-cell horizontal pressure-gradient scheme on the cd-grid AL
-    # corners (only active with an OceanPartialCellCoordinate; pure-z* runs
-    # ignore it and stay bit-exact).  ``"adcroft"``: Adcroft & Campin 2004
+    # corners (only active with an OceanPartialCellCoordinate; pure z* runs
+    # always use the along-level gradient + ``-g rho' grad(depth)``).  ``"adcroft"``: Adcroft & Campin 2004
     # LINEAR depth-shift correction added to the plain AL gradient of p'.
     # ``"smc03"``: full Shchepetkin & McWilliams 2003 density-Jacobian PGF
     # (harmonic-mean monotonized slope reconstruction).  The linear Adcroft
@@ -504,11 +526,12 @@ class OceanConfig(NamedTuple):
     barotropic_duo_nord: int = 2         # divergence-damping order (FV3 nord)
     barotropic_duo_beta: float = 0.4     # PG off-centering (FV3 beta; CUBE_PGRAD_BETA)
     barotropic_duo_d_ext: float = 0.0    # external-mode damping (FV3 d_ext)
-    # cd-grid tracer advection: add q*div_h(u) to the FCT tendency and close
-    # coastal C-faces for tracer fluxes on z*, so a uniform tracer stays uniform
-    # (flux-form horizontal + advective vertical left -q div_h u, and open
-    # coastal faces carried land tracer into wet cells).  False = old operator
-    # (uniform 35 psu drifted ~3e-2 psu in 10 x 300 s on C8).
+    # cd-grid tracer transport: heat and salt move in flux form with the
+    # volumes the free-surface solver moved (ocean.dynamics.
+    # tracer_transport_cdgrid): content conserved to round-off, a uniform
+    # tracer stays uniform.  False = old operator, neither (a 3 K wave gained
+    # 3.5e-6 of the heat in 20 x 600 s, ~50 W/m2; uniform 35 psu drifted
+    # ~3e-2 psu in 10 x 300 s on C8).
     tracer_advection_constant_preserving: bool = True
     # cd-grid horizontal tracer diffusion: C-grid compact, thickness-weighted
     # Laplacian with land/seafloor faces closed (no flux), so basins split by a
@@ -555,6 +578,10 @@ class SpectralOceanState(NamedTuple):
     eta_hat: Field
     H_bathy_hat: Field
     land_mask_grid: Field
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): T_hat + T_hat_lo.
+    T_hat_lo: Field | None = None
+    S_hat_lo: Field | None = None
 
 
 class SpectralOceanConfig(NamedTuple):
@@ -581,6 +608,9 @@ class SpectralOceanConfig(NamedTuple):
     time_integrator: str = "ssp_rk3"
     eos: str = "wright"
     eos_linear: object = None
+    # Kinetic energy removed by friction, and surface-height energy removed by
+    # eta_hyperdiff, warm the water column they left (energy conservation).
+    frictional_heating: bool = True
 
 
 # ==============================================================================
@@ -930,6 +960,14 @@ class LatLonCGridOceanState(NamedTuple):
     # temperature content h*T (a dict of arrays, see
     # LatLonCGridOceanConfig.store_tracer_budget); None otherwise.
     tbudget: object = None
+    # Frictional heat not yet registered in ``T`` [K m], Field (n_lat, n_lon):
+    # what the storage precision cannot resolve waits here (RULE 0; same slot
+    # as the cube ocean).  None: the heat is rounded with ``T`` instead.
+    heat_residual: object = None
+    # What the storage precision of T and S dropped, cell by cell (fp32 only,
+    # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
+    T_lo: object = None
+    S_lo: object = None
 
 
 class SurfaceTracerForcing(NamedTuple):
@@ -1054,6 +1092,21 @@ class LatLonCGridOceanTendencies(NamedTuple):
     # a dict of (lat, lon, level) rates [degC/s] ("pre", "physics",
     # "surface", "sponge"), masked like dT_dt; None otherwise.
     dT_budget: object = None
+    # Friction part of the full momentum tendency (lateral and explicit
+    # vertical viscosity, bottom drag, the upwind part of the vertical momentum
+    # transport): its work comes back as heat.  None when frictional heating is
+    # off (LatLonCGridOceanConfig.frictional_heating).
+    du_friction: object = None
+    dv_friction: object = None
+    # Baroclinic pressure force: the step compares its work with the potential
+    # energy the tracer transport releases.  None with the friction parts.
+    du_pressure: object = None
+    dv_pressure: object = None
+    # share of dT_dt / dS_dt [K/s, psu/s] exchanged within the ocean (all mixing);
+    # the water it lifts is paid with heat
+    dT_mixing: object = None
+    dS_mixing: object = None
+
 
 
 class MomentumTendencyDiagnostics(NamedTuple):
@@ -1243,7 +1296,14 @@ class BarotropicConfig(NamedTuple):
     """
 
     n_barotropic_substeps: int = 30
-    barotropic_diffusion_alpha: float = 0.01
+    # Off since 2026-12-26: diffusing the free surface moves water down its
+    # slope also where that slope balances the density field or the Coriolis
+    # force, i.e. against the total pressure -- it CREATES energy (7 % of the
+    # energy a 3 K wave exchanges on a 900 km mesh; +50 % kinetic energy and
+    # half the sea-surface signal in a half-year wind-driven basin at ico4),
+    # with the grid noise unchanged.  barotropic_div_damp damps noise without
+    # touching balanced flow.
+    barotropic_diffusion_alpha: float = 0.0
     barotropic_diffusion_dt_ref: float = 60.0
     # True: the eta damping's volume flux is booked into the time-averaged
     # transport the tracers are advected with, so tracer continuity closes.
@@ -1254,8 +1314,12 @@ class BarotropicConfig(NamedTuple):
     bebt: float = 0.2               # Semi-implicit barotropic PGF [0,1]. 0=forward-backward, 0.2=MOM6 default.
     maxvel_barotropic: float = 0.0  # Velocity clipping [m/s]. 0=disabled. MOM6 uses 6.0.
     barotropic_time_filter: str = "cosine"  # "box", "cosine", "power_law" (SM2005 extended window), "nemo_boxcar_centred"/"nemo_boxcar_ab3" (centred nn_bt_flt=2), "nemo_boxcar1_ab3" (forward nn_bt_flt=1), or "nemo_ab3am4" (nn_bt_flt=3)
-    # In-substep barotropic Coriolis discretization (node 16, DINO deep-eq jet).
-    # "avg" (DEFAULT, bit-identical legacy): plain 4-point V->u / U->v average,
+    # Barotropic Coriolis discretization (node 16, DINO deep-eq jet), of the
+    # explicit substep, implicit_cn and rigid_lid solvers.
+    # "energy_conserving" (DEFAULT since 2026-12-27): the depth-summed pairs of
+    #   coriolis_baroclinic_operator="energy_conserving"; no net work.
+    # "avg" (the former default): plain 4-point V->u / U->v average with f at
+    #   the face,
     #   which ANNIHILATES the 2dx zonal checkerboard (the C-grid barotropic
     #   Coriolis rotational null mode) -> spurious deep-equatorial jet.
     # "een": NEMO dyn_spg_ts::dyn_cor_2D enstrophy-conserving EEN (ln_dynvor_een)
@@ -1273,7 +1337,7 @@ class BarotropicConfig(NamedTuple):
     #   runaway (a free-surface mode via the barotropic PGF/continuity coupling,
     #   not the Coriolis V->u averaging) -- it is a fidelity refinement, not that
     #   fix.
-    barotropic_coriolis: str = "avg"
+    barotropic_coriolis: str = "energy_conserving"
     # C-grid face depth used by the substep continuity flux AND the drag/update
     # depth (dynspg_ts.F90:568-592 zhup2_e/zhvp2_e; :658-666,771-778 zsshu_a/
     # hu_e — same spatial rule, different ssh time-level).  "min_rule" (DEFAULT,
@@ -1982,6 +2046,8 @@ class PolarFilterConfig(NamedTuple):
     # one instead, in flux form (``_mix_tracers_in_narrow_rows``).
     # Land faces are filled with the zonal mean of the row's wet faces before the
     # FFT and restored afterward, and that mean is kept.
+    # The energy the filter takes from the currents is heat of the row
+    # (``frictional_heating``).
     # Off by default (bit-exact for tripole/regression configs).  NOTE: even
     # mask-aware, a lat-lon grid cannot be fully faithful in the land-locked
     # Arctic (basins still couple weakly across the pole) — that is why the
@@ -2453,18 +2519,22 @@ class LatLonCGridOceanConfig(NamedTuple):
     # reconstruction — closes the BH partial-cell gap by avoiding the
     # single-level z-spike that the Adcroft correction produces and that
     # drives the 2Δz computational mode.  See
-    # docs/ocean/experiments/density_jacobian_pgf_plan.md.  Pure-z*
-    # runs ignore this field (the existing path is identical).
+    # docs/ocean/experiments/density_jacobian_pgf_plan.md.  Pure z*:
+    # ``"adcroft"`` = gradient along the levels + ``-g rho' grad(depth)``.
     pgf_scheme: str = "adcroft"
     # Vertical quadrature of the baroclinic pressure anomaly p'.
-    # "cell_integral" (default, bit-identical legacy): half-cell cumsum
-    # using the cell-centre ρ' over each cell.  "nemo_trapezoid": the
-    # NEMO dynhpg recurrence — trapezoid between cell centres on the
-    # w-spacing e3w(k) = (dz(k)+dz(k-1))/2 with surface e3w(1)=dz(1)
-    # (DINO L1 exactness; the two agree on uniform grids and differ by
-    # (g/4)·Δdz·Δρ' per interface on stretched levels).
-    pgf_quadrature: str = "cell_integral"
-    # Depth the EOS pressure term sees.  "insitu" (default, bit-identical):
+    # "trapezoid" (default): between the centres of the actual (squeezed or
+    # cut) cells; with pgf_scheme="adcroft" the exact partner of centred tracer
+    # fluxes in the energy exchange, and no force at rest for a density linear
+    # in depth.  "nemo_trapezoid": the same recurrence (NEMO dynhpg) on the
+    # coordinate's own T-depth ladder.  "cell_integral": half-cell cumsum of
+    # the cell value, with the Adcroft & Campin (2004) one-sided shift on cut
+    # cells; differs by (g/4)·Δdz·Δρ' per interface, and creates or destroys
+    # energy (1.5-3 % of the exchange over an uneven floor).
+    pgf_quadrature: str = "trapezoid"
+    # Depth the EOS pressure term sees.  With pgf_quadrature="trapezoid" the
+    # pressure force always takes rho_0 g depth, as the energy does; for the
+    # other quadratures and for GM/Redi, "insitu" (default):
     # the in-situ hydrostatic pressure integral p=g·Σρ·dz — recovers depth
     # ~(ρ̄/ρ0)·gdept (a ~0.5% stretch).  "geometric": feed p=ρ0·g·gdept from
     # the coordinate's geometric T-depth ladder (z_coord.t_depth_ref, NEMO
@@ -3662,20 +3732,33 @@ class LatLonCGridOceanConfig(NamedTuple):
     #   Steady balance L u = -T is exact in both directions.
     coriolis_time_scheme: str = "trapezoidal_step"
     # Spatial operator of that rotation.
-    # "four_point" (default, bit-identical): f at the face times the 4-point
-    #   average of the other component.  Not exactly energy neutral on the
+    # "four_point" (the default until 2026-12-27): f at the face times the
+    #   4-point average of the other component.  Not energy neutral on the
     #   sphere or at partial cells (f_u differs from f_v, face areas and
-    #   thicknesses differ): the residual rate does not vanish as dt -> 0.
-    # "energy_conserving": the cell-centre pair form of CROCO's rhs3d.F
-    #   (_coriolis_pair_operator), equal and opposite coefficients for every
+    #   thicknesses differ): the residual rate does not vanish as dt -> 0, and
+    #   a density front across the equator runs away (2 m/s after 3 days, NaN
+    #   after 12, having released 1 % of the kinetic energy it gained).
+    # "energy_conserving" (default): the cell-centre pair form of CROCO's
+    #   rhs3d.F (coriolis_pair_coefficients), equal and opposite coefficients for every
     #   u face / v face pair, energy neutral to round-off for any flow; with
     #   coriolis_time_scheme="trapezoidal" the whole rotation is.
-    coriolis_baroclinic_operator: str = "four_point"
+    coriolis_baroclinic_operator: str = "energy_conserving"
     # RULE 5 smoothing width (dimensionless) of the open-boundary radiation
     # switches (inflow/outflow, upstream pick, cy clip, rx cap; see
     # open_boundary_latlon._orlanski).  0 = CROCO/MOM6's hard switches.
     # Read only when SpongeForcing.open_boundary is given.
     open_boundary_smooth_width: float = 0.01
+
+    # Kinetic energy removed by friction warms the water column it left (energy
+    # conservation).  None: on with the model's own time steppers (forward-Euler
+    # outer step, "euler" or "rk3" momentum), off with the steppers that
+    # reproduce another model, which does not heat (NEMO rk3_ws / leapfrog / MLF,
+    # Veros AB2, SWE RK3; see frictional_heat.resolve_frictional_heating).  True
+    # raises there.  The work of the pressure force that no water gave and the
+    # energy the polar filter takes go the same way, so False leaves them out too.
+    # NOT returned: the dissipation inside WENO / flux-form horizontal momentum
+    # transport.
+    frictional_heating: bool | None = None
 
     @classmethod
     def from_flat(cls, **flat) -> "LatLonCGridOceanConfig":

@@ -382,9 +382,9 @@ def test_spectral_lane_runs_the_small_planet(mm, monkeypatch, tmp_path):
     spm = importlib.import_module(_SPEC)
     real_hd, hd_calls = spm.spectral_hyperdiffusion_3d, []
 
-    def hd_spy(g, c, nu, order=2):
+    def hd_spy(g, c, nu, order=2, **kw):
         hd_calls.append((g, nu, order))
-        return real_hd(g, c, nu, order)
+        return real_hd(g, c, nu, order, **kw)
 
     monkeypatch.setattr(spm, "spectral_hyperdiffusion_3d", hd_spy)
     out = s["step_fn"](s["state"], s["dt"])

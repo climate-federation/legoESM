@@ -27,7 +27,9 @@ def load(bank):
     """``(grid, {case: (inputs, settings, oracle outputs)})``."""
     bank = pathlib.Path(bank)
     z = np.load(bank / "grid.npz")
-    grid = ICONGrid(**{k: (z[k].item() if z[k].ndim == 0 else jnp.asarray(z[k])) for k in ICONGrid._fields})
+    # omega is newer than the bank; the mixing does not use it
+    grid = ICONGrid(omega=None, **{k: (z[k].item() if z[k].ndim == 0 else jnp.asarray(z[k]))
+                                   for k in ICONGrid._fields if k != "omega"})
     cases = {}
     for f in sorted(bank.glob("*.npz")):
         if f.stem == "grid":

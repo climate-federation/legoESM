@@ -15,6 +15,8 @@ the moist EOS is ``p = rho R_d T_rho``: ``pi`` from ``rho theta_rho``, PGF
 """
 from __future__ import annotations
 
+import contextlib
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -73,9 +75,13 @@ def _dyn(s):
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("si", [False, True])
 def test_zero_water_and_passive_tracers_are_dry(si, split):
-    """Bit for bit with the pressure force held over the stage.  Stepped in the
-    sound loop, XLA fuses the moist and dry branches differently: round-off,
-    measured 9e-14 of the largest value (a vorticity of 6e-15 1/s)."""
+    """Bit for bit op by op with the pressure force held over the stage.  Compiled,
+    XLA fuses the moist and dry branches differently: round-off, measured 9e-14 of
+    the largest value (a vorticity of 6e-15 1/s) with the force in the sound loop."""
+    def step(m, s):
+        with contextlib.nullcontext() if split else jax.disable_jit():
+            return m.step(s, 5.0)
+
     def same(x_all, y_all):
         for x, y in zip(_dyn(x_all), _dyn(y_all)):
             tol = 1e-12 * np.max(np.abs(x)) if split else 0.0
@@ -83,12 +89,12 @@ def test_zero_water_and_passive_tracers_are_dry(si, split):
 
     kw = dict(semi_implicit_acoustic=si, substep_horizontal_acoustic=split)
     grid, hc, tm, m = _model(**kw)
-    a = m.step(_state(grid, hc, 0), 5.0)               # one zero slot
-    same(a, m.step(_state(grid, hc, 3), 5.0))          # q_v, q_c, q_r all zero
+    a = step(m, _state(grid, hc, 0))                   # one zero slot
+    same(a, step(m, _state(grid, hc, 3)))              # q_v, q_c, q_r all zero
     _, _, _, mp = _model(water_vapour_slot=None, **kw)
-    same(a, mp.step(_state(grid, hc, 1, q_amp=1e-2), 5.0))  # passive dye
+    same(a, step(mp, _state(grid, hc, 1, q_amp=1e-2)))      # passive dye
     # and the same dye declared vapour (default layout) is NOT passive
-    d = m.step(_state(grid, hc, 1, q_amp=1e-2), 5.0)
+    d = step(m, _state(grid, hc, 1, q_amp=1e-2))
     assert max(float(np.max(np.abs(x - y)) / np.max(np.abs(x)))
                for x, y in zip(_dyn(a), _dyn(d))) > 1e-9
 

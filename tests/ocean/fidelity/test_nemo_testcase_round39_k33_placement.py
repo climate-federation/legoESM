@@ -242,7 +242,7 @@ def _ws_guard(text: str) -> str:
     """The WS-RK3 before-state assignment, lifted from the running module."""
     head = "        _T_gm_in = T_mid if _ldf_state is None else _ldf_state[0]"
     start = text.index(head)
-    end = text.index("            _eta_gm_in = state.eta.data", start)
+    end = text.index("            _eta_gm_in = step_sea_level(", start)
     block = text[start:end]
     return block[block.index("if ("):]
 

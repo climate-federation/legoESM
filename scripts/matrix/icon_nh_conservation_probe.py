@@ -34,11 +34,9 @@ PROBE_DT = 900.0
 
 #: frozen budget of THIS deck (default variant only), enforced by the probe
 #: (status FAIL above it) and by tests/matrix/test_icon_nh_conservation_probe.py.
-#: Mass: round-off.  Energy: the measured reference-ICON drift 1.381e-6
-#: (dissipative_heating off) x1.3 -- a PENDING-IMPROVEMENT budget, NOT the
-#: gate's 1e-8 target for new cores, which this core does not meet (reported
-#: as ``energy_target_met``; see docs/icon_nh.md "Dynamics energy drift").
-PROBE_BUDGET = dict(mass_rel_max=1e-12, energy_rel_max=1.8e-6)
+#: Both round-off: ``conserve_energy`` (the default) keeps a flux-form budget
+#: of total energy in every cell.  Reference ICON (off) drifts 1.4e-6 here.
+PROBE_BUDGET = dict(mass_rel_max=1e-12, energy_rel_max=1e-12)
 ENERGY_TARGET = 1e-8
 
 
@@ -49,21 +47,22 @@ def solver_id(obj) -> str:
 
 
 def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
-                dissipative_heating: bool = False):
-    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain.
-    ``dissipative_heating`` (legoESM addition) is OFF for the gate probe:
-    reference ICON (user decision 2026-12-01, second round: the closure is
-    exact per operator but raised the measured total drift)."""
+                conserve_energy: bool = True, mountain: bool = True):
+    """(model, initial state): perturbed JW wave over a 2 km Gaussian mountain
+    (``mountain=False``: over the wave's own zonally symmetric surface).
+    ``conserve_energy=False``: reference ICON (its momentum too)."""
     from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
     from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
     from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
         ICONMetricsConfig, ICONVerticalConfig, build_icon_metrics)
     from legoesm.atmosphere.idealized.topography import gaussian_mountain
-    from legoesm.grids.icon_grid import create_icon_grid
+    from legoesm.grids.icon_grid import build_icon_grid
+    from scripts.matrix.conservation_probes import probe_mesh
 
-    grid = create_icon_grid(PROBE_LEVEL)
+    grid = build_icon_grid(probe_mesh(PROBE_LEVEL))
     topo = np.asarray(gaussian_mountain(np.asarray(grid.cell_lon), np.asarray(grid.cell_lat),
-                                        grid.radius))
+                                        grid.radius)
+                      if mountain else ic.jablonowski_williamson_topography(grid))
     vcfg = ICONVerticalConfig(num_levels=PROBE_NLEV, model_top_height=PROBE_TOP,
                               rayleigh_damping_height=0.75 * PROBE_TOP)
     mcfg = ICONMetricsConfig() if divdamp else ICONMetricsConfig(
@@ -71,7 +70,8 @@ def build_probe(*, apply_diffusion: bool = True, divdamp: bool = True,
     metrics = build_icon_metrics(grid, vcfg, topography=topo, mcfg=mcfg)
     model = nh.ICONNonhydrostaticModel(grid, metrics,
                                        nh.ICONNHConfig(apply_diffusion=apply_diffusion,
-                                                     dissipative_heating=dissipative_heating))
+                                                     conserve_energy=conserve_energy,
+                                                     conserve_momentum=conserve_energy))
     return model, ic.jablonowski_williamson(grid, metrics, perturbed=True)
 
 

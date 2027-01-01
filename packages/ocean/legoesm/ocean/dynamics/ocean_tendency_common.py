@@ -37,15 +37,19 @@ from __future__ import annotations
 import os
 from typing import Callable, Optional, Tuple
 
+import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.conservation import conservation_accumulator
+from legoesm.core.precision import round_to
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.ocean.eos import compute_hydrostatic_pressure
 from legoesm.ocean.freshwater import (
     virtual_salt_flux,
     normalized_virtual_salt_flux,
 )
+from legoesm.ocean.vertical import compute_layer_thickness, layer_thickness_change
 
 
 def _baroclinic_f32_enabled(dtype) -> bool:
@@ -62,6 +66,90 @@ def _baroclinic_f32_enabled(dtype) -> bool:
     OFF.  Requires a ``make_eos_fn``-built eos_fn (accepts ``compute_dtype``)."""
     return (dtype == jnp.float64
             and os.environ.get("LEGOESM_BAROCLINIC_F32", "0") == "1")
+
+
+def trapezoid_pressure_anomaly(rho_prime, e3w_1, e3w_int, g):
+    """``p'(1) = g/2 e3w_1 rho'(1)``, ``p'(k) = p'(k-1) + g/2 e3w(k) (rho'(k) +
+    rho'(k-1))`` at the cell centres: the work of its gradient is the potential
+    energy released by vertical fluxes that carry the two-cell mean density."""
+    pair = rho_prime[..., 1:] + rho_prime[..., :-1]
+    inc = jnp.concatenate([e3w_1 * rho_prime[..., :1],
+                           jnp.broadcast_to(e3w_int, pair.shape) * pair], axis=-1)
+    return (0.5 * g) * jnp.cumsum(inc, axis=-1)
+
+
+def boussinesq_density(T, S, h, eos_fn, rho_0, g, eta=0.0, **eos_kw):
+    """Density of the layers ``h`` [m] and its increase with depth [kg/m^4] at the
+    layer's own ``T``, ``S``.  Pressure in the equation of state is ``rho_0 g``
+    times the depth below z = 0: the potential energy of a Boussinesq ocean
+    (Young 2010) exists for that pressure only.  The true pressure, 0.5-1 % more,
+    created 1-2 % of the energy exchanged by a front."""
+    h = jnp.broadcast_to(h, T.shape).astype(T.dtype)
+    depth = jnp.cumsum(h, axis=-1) - 0.5 * h - jnp.asarray(eta, h.dtype)
+    return jax.jvp(lambda d: eos_fn(T, S, rho_0 * g * d, **eos_kw),
+                   (depth,), (jnp.ones_like(depth),))
+
+
+def balanced_pressure_anomaly(rho_prime, h, g, is_active_3d=None):
+    """:func:`trapezoid_pressure_anomaly` of the cells ``h``, with the density
+    linear, not uniform, above the first centre too (the line of the first two
+    cells): no force at rest for a density linear in depth, on any floor.  The
+    shift is the same at every level; the depth-mean flow does work on it when it
+    moves the sea level, see :func:`column_pressure_excess`."""
+    h = jnp.broadcast_to(h, rho_prime.shape)
+    top, gap = h[..., :1], 0.5 * (h[..., 1:] + h[..., :-1])
+    p_prime = trapezoid_pressure_anomaly(rho_prime, top, gap, g)
+    if rho_prime.shape[-1] == 1:
+        return p_prime
+    d_rho = rho_prime[..., 1:2] - rho_prime[..., :1]
+    if is_active_3d is not None:       # single-layer columns: no slope
+        d_rho = jnp.where(is_active_3d[..., 1:2], d_rho, 0.0)
+    gap = gap[..., :1]                 # 0 in columns without water
+    return p_prime - 0.125 * g * top**2 * d_rho / jnp.where(gap > 0.0, gap, 1.0)
+
+
+def column_pressure_excess(T, S, h, eos_fn, rho_0, g, return_anomalies=False):
+    """Depth mean [Pa] of the balanced pressure anomaly less that of the layers the
+    energy counts, which are uniform in T and S.
+
+    ``O(h^2)``, and only the depth-mean flow feels it: raising the sea level it
+    gains ``excess * d eta`` that no water gave (3-4 % of the energy a surface
+    front releases on 10 layers).  The step takes that work from the column's heat.
+    ``g compression h^2 / 8`` of a layer is the pressure at its centre short of
+    ``g rho' h / 2``: the upper half of a layer is lighter than its centre.  It is
+    the centre's pressure that counts, not the layer's mean (1/12): two columns of
+    one water but unequal layers release nothing when they exchange volume, and the
+    slope term takes the density at the centres.  With 1/8 the work on any volumes
+    between any two columns is the potential energy they release, to round-off, if
+    the compression is the same (``tests/ocean/unit/test_column_pressure_excess.py``).
+    Taken at the resting sea level: ``g compression eta^2 / 2`` off, 0.02 Pa at 1 m.
+
+    ``return_anomalies``: ``(rho', p')`` instead, ``p'`` less the excess: the
+    pressure whose work on the layers' volumes is the energy the water releases."""
+    wet = h > 0.0                      # what rock holds is not read
+    rho, compression = boussinesq_density(
+        jnp.where(wet, T, 0.0), jnp.where(wet, S, 0.0), h, eos_fn, rho_0, g)
+    compression = jnp.where(wet, compression, 0.0)
+    rho_prime = jnp.where(wet, rho - rho_0, 0.0)
+    layers = g * (jnp.cumsum(rho_prime * h, axis=-1) - 0.5 * rho_prime * h)
+    p_prime = balanced_pressure_anomaly(rho_prime, h, g, wet)
+    column = jnp.sum(h, axis=-1)
+    excess = jnp.sum(h * (p_prime - layers) + 0.125 * g * compression * h**3,
+                     axis=-1) / jnp.where(column > 0.0, column, 1.0)
+    return (rho_prime, p_prime - excess[..., None]) if return_anomalies else excess
+
+
+def tracer_change_by_transport(tracer, gain, eta_old, eta_new, H_bathy, z_coord,
+                               min_water_column_m):
+    """``(h_old tracer + gain) / h_new - tracer`` of the flux-form update, ``gain``
+    [tracer m] the content each layer received.  In the budget's precision and from
+    the sea level as it is stored; the change of the layer from the change of the
+    sea level, or fp32 without 64 bits loses 0.06 W/m2."""
+    acc = conservation_accumulator(tracer)
+    old, new, H = (x.astype(acc) for x in (eta_old, round_to(eta_new, eta_old.dtype), H_bathy))
+    h_new = compute_layer_thickness(new, H, z_coord, min_water_column_m=min_water_column_m)
+    dh = layer_thickness_change(old, new, H, z_coord, min_water_column_m)
+    return (gain - dh * tracer) / jnp.maximum(h_new, 1e-10)
 
 
 def iterate_eos_and_pressure_anomaly(
@@ -81,7 +169,7 @@ def iterate_eos_and_pressure_anomaly(
     is_active_3d: jnp.ndarray | None = None,
     rho_ref_z_static: jnp.ndarray | None = None,
     allow_baroclinic_f32: bool = False,
-    quadrature: str = "cell_integral",
+    quadrature: str = "trapezoid",
     trapezoid_t_depth_1d: jnp.ndarray | None = None,
     eos_depth: str = "insitu",
     eos_geometric_depth_1d: jnp.ndarray | None = None,
@@ -103,7 +191,12 @@ def iterate_eos_and_pressure_anomaly(
     3. Build the layer-centred baroclinic pressure anomaly (see
        ``quadrature``):
 
-       - ``"cell_integral"`` (legacy default, bit-identical):
+       - ``"trapezoid"`` (default): trapezoid between the centres of the
+         actual cells (:func:`balanced_pressure_anomaly`).  With the
+         mean-density slope term it is the exact partner of centred tracer
+         fluxes in the energy exchange, but for :func:`column_pressure_excess`,
+         and leaves no force at rest for a density linear in depth on any floor.
+       - ``"cell_integral"``:
          ``p'(k) = g · Σ_{j<k} ρ'(j) · dz(j) + 0.5 · g · ρ'(k) · dz(k)``
          — the half-cell cumulative integral of ``g·ρ'`` to the layer
          mid-point using the CELL value over each cell.
@@ -167,6 +260,9 @@ def iterate_eos_and_pressure_anomaly(
         *eos_fn* must be built with the SAME ``rho_0`` (``make_eos_fn(rho0=
         rho_0)``) so the value cancels.  Only affects the density fed to the
         EOS; the p' baroclinic anomaly (the PGF) is still the rho' integral.
+        ``"boussinesq"``: the energy-conserving form of the ocean cores.  Density
+        at ``rho_0 g`` times the depth of the layer centres (``h_actual``), and
+        its increase within a layer counted in the ``"cell_integral"`` rule.
     eos_geometric_depth_1d : array or None
         Geometric T-depth ladder (positive down, shape ``(nlev,)``; NEMO
         ``gdept_1d``).  Required when ``eos_depth="geometric"``.
@@ -215,10 +311,14 @@ def iterate_eos_and_pressure_anomaly(
     eos_kw = ({"compute_dtype": jnp.float32}
               if (allow_baroclinic_f32 and _baroclinic_f32_enabled(T.dtype))
               else {})
-    if eos_depth not in ("insitu", "geometric"):
-        raise ValueError(
-            f"Unknown eos_depth {eos_depth!r}; expected 'insitu' or 'geometric'")
-    if eos_depth == "geometric":
+    if eos_depth not in ("insitu", "geometric", "boussinesq"):
+        raise ValueError(f"Unknown eos_depth {eos_depth!r}; expected "
+                         "'insitu', 'geometric' or 'boussinesq'")
+    if eos_depth == "boussinesq":
+        rho, compression = boussinesq_density(
+            T_filled, S_filled, dz_ref if h_actual is None else h_actual,
+            eos_fn, rho_0, g, **eos_kw)
+    elif eos_depth == "geometric":
         # NEMO eos_insitu: feed p = rho_0*g*gdept so the EOS depth term
         # reconstructs the GEOMETRIC gdept exactly (no in-situ stretch).  The
         # depth no longer depends on rho, so a single evaluation suffices.
@@ -295,12 +395,12 @@ def iterate_eos_and_pressure_anomaly(
     else:
         h_for_cumsum = h_actual
 
-    if quadrature not in ("cell_integral", "nemo_trapezoid"):
+    if quadrature not in ("trapezoid", "cell_integral", "nemo_trapezoid"):
         raise ValueError(
             f"Unknown p' quadrature {quadrature!r}; expected "
-            "'cell_integral' or 'nemo_trapezoid'")
+            "'trapezoid', 'cell_integral' or 'nemo_trapezoid'")
 
-    if quadrature == "nemo_trapezoid":
+    if quadrature != "cell_integral":
         # NEMO dynhpg recurrence (see docstring).  Mask ρ' below the
         # seafloor first — NEMO's rhd is masked, so a column's cumsum
         # stays constant past its own bottom (h may still be the full
@@ -313,22 +413,18 @@ def iterate_eos_and_pressure_anomaly(
             h_q = jnp.asarray(h_for_cumsum)
         if is_active_3d is not None:
             rho_q = jnp.where(is_active_3d, rho_q, jnp.zeros_like(rho_q))
-        pair = rho_q[..., 1:] + rho_q[..., :-1]          # (..., nlev-1)
         if trapezoid_t_depth_1d is not None:
             t_q = jnp.asarray(trapezoid_t_depth_1d,
                               dtype=jnp.float64 if hi_precision_pressure
                               else None)
-            e3w_int = t_q[1:] - t_q[:-1]                 # (nlev-1,)
-            e3w_1 = 2.0 * t_q[:1]                        # NEMO depth_to_e3
-            inc = jnp.concatenate(
-                [e3w_1 * rho_q[..., :1],
-                 jnp.broadcast_to(e3w_int, pair.shape) * pair], axis=-1)
+            # NEMO depth_to_e3: e3w(1) = 2 gdept(1), e3w(k) = gdept(k) - gdept(k-1)
+            e3w_1, e3w_int = 2.0 * t_q[..., :1], t_q[..., 1:] - t_q[..., :-1]
         else:
             h_b = jnp.broadcast_to(h_q, rho_q.shape)
-            e3w_int = 0.5 * (h_b[..., 1:] + h_b[..., :-1])
-            inc = jnp.concatenate(
-                [h_b[..., :1] * rho_q[..., :1], e3w_int * pair], axis=-1)
-        p_prime = (0.5 * g) * jnp.cumsum(inc, axis=-1)
+            e3w_1, e3w_int = h_b[..., :1], 0.5 * (h_b[..., 1:] + h_b[..., :-1])
+        p_prime = (balanced_pressure_anomaly(rho_q, h_q, g, is_active_3d)
+                   if quadrature == "trapezoid" and trapezoid_t_depth_1d is None
+                   else trapezoid_pressure_anomaly(rho_q, e3w_1, e3w_int, g))
         if return_density_anomaly_ratio:
             if ratio is None:
                 raise ValueError(
@@ -346,6 +442,9 @@ def iterate_eos_and_pressure_anomaly(
 
     p_prime = jnp.cumsum(dp_layer, axis=-1) - dp_layer
     p_prime = p_prime + 0.5 * dp_layer
+    if eos_depth == "boussinesq":
+        # the upper half of a layer is lighter than its centre
+        p_prime = p_prime - 0.125 * g * compression * h_for_cumsum**2
 
     if return_density_anomaly_ratio:
         if ratio is None:

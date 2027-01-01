@@ -12,7 +12,7 @@ Canonical state of CRM rollout — built, broken, next. Each iteration appends d
 |---|---|---|
 | Plane non-hydrostatic CRM dycore | `src/legoesm/atmosphere/dynamics/compressible_euler_plane.py` | Built. **Production-stable at dt=5 s** on clean Wing IC (F8/F10/iter-12); F10 lifted the dt=1 s ladder constraint without R9 |
 | Plane CRM halo-aware slow tendency | `src/legoesm/atmosphere/dynamics/compressible_euler_plane_halo.py` | Built. Smag ✓ (iter-3 R4), vertical-θ-diff ✓ (iter-3 R5), WENO5 ✓ (iter-7 R6); KW78 obsolete (F10) |
-| Plane CRM acoustic substeps (SI) | `compressible_euler.py:acoustic_substeps_semi_implicit`, `compressible_euler_plane.py:plane_acoustic_substeps_semi_implicit` | Built. Substep KW78 placement algebraically correct but inert (F2); R9 outer-step variant no longer on critical path (F10 + iter-12 dt=5 s PASS) |
+| Plane CRM acoustic substeps (SI) | `compressible_euler.py:acoustic_substeps_semi_implicit`, `compressible_euler_plane.py:plane_acoustic_substeps` | Built. Substep KW78 placement algebraically correct but inert (F2); R9 outer-step variant no longer on critical path (F10 + iter-12 dt=5 s PASS) |
 | 2-D pencil MPI layout + halo exchange | `src/legoesm/parallel/plane_mpi.py` | Built, AD-safe (iter-4 + iter-5) |
 | MPI-aware reductions for RCE | `src/legoesm/atmosphere/dynamics/rce_mpi.py` | Built (iter-4 R7 — full DD mass fixer) |
 | 30-day production driver | `scripts/run/run_rce_mpi_long.py`, `scripts/run/run_rce_30day.sh` | DD path wired via ``--use-dd`` (iter-5); legacy rank-0-broadcast retained as F8-stable default. Real MPI scaling F9-platform-blocked on macOS Python 3.13 |
@@ -68,6 +68,8 @@ Measured by `diag_bare_dycore_stability.py` with same Wing 2018 IC production dr
 | 2.0 | 48 | 180 m/s | Blows up by step 70 |
 
 **Per-step amplification ratio at dt=2 s** ≈ 1.30 (constant step 50 to 100). Mode period ≈ Brunt-Väisälä N⁻¹ ≈ 70 s. Saturates ~180 m/s independent of initial bubble amplitude (tested 0.05 K vs 0.5 K) — classic numerical mode saturation, not physical growth.
+
+**Update 2026-12-28.** The table describes the core before 2026-12-26. The flux-form, energy-conserving core is stable in this deck, still with the legacy split (`substep_horizontal_acoustic=False`), at 1.5, 2 and 3 s (max|w| at step 100: 1.2, 1.5 and 2.1 x 10⁻² m/s) and blows up at 4 s (NaN by step 70). The full split, the default, is stable at 4 s. Pinned in `test_plane_crm_dt_stability.py`.
 
 ### F2. KW78 implicit buoyancy at *substep* level too small to help
 

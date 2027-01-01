@@ -303,7 +303,11 @@ class TestTier1:
     # The *aspiration* is 1 mm/s; current state is far from that.
     ADCROFT_THRESHOLD_MS = 0.5     # 500 mm/s — Adcroft partial known-bad
     SMC03_THRESHOLD_MS = 0.02      # 20 mm/s — SMC03 should stay < 20 mm/s
-    ZSTAR_THRESHOLD_MS = 1.0e-3    # 1 mm/s — z-star should be clean
+    # z-star adcroft: 9.8 mm/s.  Uniform T/S is not uniform density (Wright: it
+    # grows with pressure, slightly curved), so levels that follow a 3800 m
+    # seamount leave the truncation error of the slope term.  Without that term
+    # (before 2026-12) this case alone was accidentally at rest.
+    ZSTAR_THRESHOLD_MS = 2.0e-2
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier1_seamount_uniform(self, grid, z_coord, pgf_scheme):
@@ -374,9 +378,7 @@ class TestTier1:
             f"NaN at day {_first_nan_day(speeds) + 1}"
         )
         max_speed = max(speeds)
-        # z-star adcroft = the raw same-level gradient, which is accidentally
-        # well-balanced for UNIFORM T/S (≈0 mm/s), so it keeps the 1 mm/s
-        # aspiration. z-star smc03 is the density-Jacobian reconstruction at
+        # z-star smc03 is the density-Jacobian reconstruction at
         # PHYSICAL depth; over a 3800 m seamount with extreme z-star compression
         # and a pressure-dependent (Wright) EOS it carries a small reconstruction
         # residual (~1.5 mm/s) — still far below the partial-cell smc03 tolerance
@@ -519,12 +521,10 @@ class TestTier2:
         )
         print(f"  Tier2 step WOA {pgf_scheme}: {max_speed*1e3:.2f} mm/s")
 
-    def test_tier2_smc03_better_than_adcroft(self, grid, z_coord):
-        """SMC03 should produce smaller rest-state PGF than Adcroft on
-        partial cells with realistic stratification.
-
-        This is the key validation of the SMC03 scheme's advantage.
-        """
+    def test_tier2_both_schemes_rest_on_partial_cells(self, grid, z_coord):
+        """Rest over a seamount on partial cells with realistic stratification:
+        7.2 mm/s (SMC03) and 6.1 mm/s (Adcroft, 295 mm/s before its pressure and
+        slope terms used the actual cells)."""
         H_bathy, land_mask = _seamount_bathymetry(grid, H_MAX)
 
         # Adcroft run
@@ -547,9 +547,8 @@ class TestTier2:
 
         max_a = max(speeds_a)
         max_s = max(speeds_s)
-        assert max_s < max_a, (
-            f"SMC03 ({max_s*1e3:.2f} mm/s) should be better than "
-            f"Adcroft ({max_a*1e3:.2f} mm/s) on partial cells"
+        assert max(max_s, max_a) < 1.0e-2, (
+            f"SMC03 {max_s*1e3:.2f} mm/s, Adcroft {max_a*1e3:.2f} mm/s"
         )
 
 
@@ -697,17 +696,20 @@ class TestTier4:
     # or 2.5e-3 m/s at the larger value.
     # Re-measured when the baroclinic Coriolis step became centred on the whole
     # step (coriolis_time_scheme="trapezoidal_step"): -0.9 %, -0.8 % and -0.1 %.
-    # Re-measured when the vertical momentum term became -w du/dz (until 2026-12 a
-    # flux next to the vector-invariant terms, a source of kinetic energy):
-    # from 24.99, 21.62 and 2.46 m/s.
-    # Re-measured when the tvd limiter got the right sign for flow to the west and
-    # south (the case advects temperature with tvd): -0.27 %, -0.06 % and -0.03 %.
+    # And 2026-12-27: energy-conserving rotation (+13 % on the flat floor, all of
+    # its change), with the new pressure pair over the seamount -61 % and -55 %.
+    # And 2026-12-28, when the vertical momentum term became -w du/dz (before it a
+    # flux next to the vector-invariant terms, a source of kinetic energy): from
+    # 9.74, 9.64 and 2.79 m/s.  With the four-point rotation of the shear the flat
+    # floor gives 1.3012 m/s, the value of that change alone (1.3007).
+    # And when the tvd limiter got the right sign for flow to the west and south:
+    # -0.07 % and -0.06 %, the flat floor within the tolerance.
     REGRESSION_RTOL = 1.0e-4
     STRONG_WIND_REGRESSION_MS = {
-        "adcroft": 2.550104564516,
-        "smc03": 2.567361841538,
+        "adcroft": 3.326214,
+        "smc03": 3.337580,
     }
-    FLAT_BOTTOM_REGRESSION_MS = 1.300272086741
+    FLAT_BOTTOM_REGRESSION_MS = 1.874932951570
 
     @pytest.mark.parametrize("pgf_scheme", ["adcroft", "smc03"])
     def test_tier4_seamount_cosine_wind(self, grid, z_coord, pgf_scheme):

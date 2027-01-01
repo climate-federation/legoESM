@@ -401,9 +401,9 @@ def test_substep_stage_bisect(ctx, jctx, state_np, jstate):
             f6 = [n_dsw[t][_nm][:, :, k] for t in range(6)]
             npac._pad_scalars_6(f6, ctx, N, NG,
                                 npgs.exchange_agrid_scalar_halos)
-    j_dsw = {**j_dsw, "delp": jac._exchange_scalar_stack(
+    j_dsw = {**j_dsw, "delp": jac.exchange_scalar_stack(
         j_dsw["delp"], jctx.tab, KM),
-        "pt": jac._exchange_scalar_stack(j_dsw["pt"], jctx.tab, KM)}
+        "pt": jac.exchange_scalar_stack(j_dsw["pt"], jctx.tab, KM)}
     for nm in ("delp", "pt"):
         want = np.stack([np.asarray(n_dsw[t][nm]) for t in range(6)])
         cmp_fields(j_dsw[nm], want, f"stage post-d_sw exchange {nm}",
@@ -464,8 +464,8 @@ def test_substep_equals_its_own_stage_chain(ctx, jctx, state_np, jstate):
            "divg_d": dsw["divg_d"]}
     tail = dsw_tail_phase_3d(jctx, jst, csw, dsw, dt, KM)
     dsw = {**dsw,
-           "delp": jac._exchange_scalar_stack(dsw["delp"], jctx.tab, KM),
-           "pt": jac._exchange_scalar_stack(dsw["pt"], jctx.tab, KM)}
+           "delp": jac.exchange_scalar_stack(dsw["delp"], jctx.tab, KM),
+           "pt": jac.exchange_scalar_stack(dsw["pt"], jctx.tab, KM)}
     prs = dgrid_pressure_phase_3d(jctx, dsw, tail, KM, dt=dt, ptop=PTOP,
                                   akap=AKAP, cp_air=CP_AIR)
 

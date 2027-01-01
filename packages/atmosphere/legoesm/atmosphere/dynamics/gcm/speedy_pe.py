@@ -78,6 +78,7 @@ import numpy as np
 from legoesm import constants
 from legoesm.core.conservation import CONDENSATE_TRACERS
 from legoesm.core.field import Field
+from legoesm.core.precision import match_leaf_dtypes
 from legoesm.grids.gaussian import (
     GaussianGrid,
     create_gaussian_grid,
@@ -91,7 +92,15 @@ from legoesm.grids.gaussian import (
     vordiv_from_uv_3d,
 )
 from legoesm.grids.vertical import HybridSigmaPressureCoordinate, SigmaCoordinate
-from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralHydrostaticState
+from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+    SpectralHydrostaticState,
+    integrals,
+    mountain_torque,
+    return_damping_loss,
+    with_integrals,
+    lnps_with_mass as speedy_lnps_with_mass,
+    quadrature_mass as _quadrature_mass,
+)
 from legoesm.atmosphere.dynamics.gcm.gaussian_fv_transport import gaussian_fv_metrics
 from legoesm.timestepping.time_filters import raw_filter_sequential
 
@@ -181,6 +190,16 @@ class SpeedyDycoreConfig(NamedTuple):
     mass_diagnostic_lnps_mean: bool | None = None
     # Scheme-declared condensate mass (P3 q_s / q_g are auxiliary rime).
     condensate_species: tuple = CONDENSATE_TRACERS
+    # Energy and axial angular momentum are conserved (legoESM departure,
+    # docs/speedy_dycore.md "Exact energy and momentum"): the diffusion and
+    # the top drag give back what they take from a layer
+    # (``return_damping_loss``), the leapfrog carries the global integrals
+    # beside the state as it carries the mass (``with_integrals``), and the
+    # adiabatic heating takes the same T_rho as the pressure force.  False =
+    # SPEEDY, which loses 7e-5 of its energy and 0.16 m/s of mean wind in 20
+    # days.  Off with ``speedy_mean_lnps_invariant`` (faithful SPEEDY) or
+    # without the diagnosed mass: energy cannot close without mass.
+    conserve_energy_and_momentum: bool = True
 
     # None = SPEEDY's own del^(2 npowhd) (``thd``, ``thdd``).  Otherwise
     # ``(step_s, hyperdiff_coeff, hyperdiff_order, filter_strength,
@@ -205,6 +224,10 @@ class SpeedyDycoreConfig(NamedTuple):
                 "speedy_mean_lnps_invariant=True: the n = 0 ln p_s mode can "
                 "conserve the mass or int ln p_s, not both")
         return bool(self.mass_diagnostic_lnps_mean)
+
+    @property
+    def closes_budgets(self) -> bool:
+        return bool(self.conserve_energy_and_momentum) and self.mass_diagnostic_n0
 
     @property
     def time_integrator(self) -> str:
@@ -249,12 +272,14 @@ def speedy_sigma_coordinate(n_levels: int = 8) -> SigmaCoordinate:
 
 def create_speedy_grid(n_max: int = 30, *, n_lat: int | None = None,
                        radius: float = SPEEDY_REARTH,
-                       omega: float = SPEEDY_OMEGA) -> GaussianGrid:
+                       omega: float = SPEEDY_OMEGA,
+                       run_dtype=jnp.float64) -> GaussianGrid:
     """SPEEDY's transform grid: T30 on 96 x 48 (``n_lat`` default 48 at T30,
     else the legoESM quadratic rule), SPEEDY's radius and rotation rate."""
     if n_lat is None and n_max == 30:
         n_lat = SPEEDY_T30_NLAT
-    return create_gaussian_grid(n_max, radius=radius, omega=omega, n_lat=n_lat)
+    return create_gaussian_grid(n_max, radius=radius, omega=omega, n_lat=n_lat,
+                                run_dtype=run_dtype)
 
 
 class SpeedyOperators(NamedTuple):
@@ -370,7 +395,8 @@ def pe_smoothing_rate(grid: GaussianGrid, smoothing) -> np.ndarray:
 
 def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
                      cfg: SpeedyDycoreConfig) -> SpeedyOperators:
-    """Precompute SPEEDY's static operators (all fp64)."""
+    """Precompute SPEEDY's static operators: computed in fp64, returned in the
+    precision of the transforms (the finite-volume tracer metrics stay fp64)."""
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         raise ValueError("the SPEEDY dycore runs on sigma levels only")
     # Validate the coordinate in ITS storage dtype before promoting it.
@@ -425,7 +451,7 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
         dmpd = elap ** cfg.npowhd / (cfg.thdd * 3600.0)
     else:
         dmp = dmpd = pe_smoothing_rate(grid, cfg.pe_smoothing)
-    return base._replace(
+    ops = base._replace(
         XD=XD,
         dmp=f64(dmp),
         dmpd=f64(dmpd),
@@ -433,10 +459,19 @@ def speedy_operators(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
         eig=f64(ls * (ls + 1.0) / a ** 2),
         eig_l=f64(l_all * (l_all + 1.0) / a ** 2),
         zonal=f64(np.asarray(grid.ms) == 0),
-        ls=jnp.asarray(ls),
-        sdrag=1.0 / (cfg.tdrs * 3600.0),
-        sigma=sigma_coord,
-        fv=gaussian_fv_metrics(grid, cfg.tracer_cell_width))
+        ls=jnp.asarray(ls))
+    run = grid.Pnm.dtype
+    return jax.tree.map(
+        lambda x: x.astype(run) if jnp.issubdtype(x.dtype, jnp.floating) else x,
+        ops._replace(sdrag=None))._replace(
+            sdrag=1.0 / (cfg.tdrs * 3600.0),
+            sigma=sigma_coord,
+            fv=gaussian_fv_metrics(grid, cfg.tracer_cell_width))
+
+
+#: ``a @ b`` in full precision: GPUs from Ampere on compute a plain fp32 product
+#: in TF32 (10-bit mantissa)
+_product = partial(jnp.matmul, precision="highest")
 
 
 def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
@@ -446,9 +481,9 @@ def speedy_implicit_matrices(ops: SpeedyOperators, cfg: SpeedyDycoreConfig,
     ``dt/2``, ``dt`` in the startup, ``2 dt`` in the leapfrog)."""
     xi = cfg.alph * dt
     kx = ops.fsg.shape[0]
-    G = cfg.rgas * jnp.outer(ops.tref, ops.dhs) - ops.XD @ ops.C
+    G = cfg.rgas * jnp.outer(ops.tref, ops.dhs) - _product(ops.XD, ops.C)
     A = (jnp.eye(kx)[None] + (xi * xi) * ops.eig_l[:, None, None] * G[None])
-    return jnp.linalg.inv(A)
+    return jnp.linalg.inv(A).astype(ops.fsg.dtype)
 
 
 def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
@@ -460,12 +495,13 @@ def speedy_implicit_terms(divdt, tdt, psdt, ops: SpeedyOperators,
     xi = cfg.alph * dt
     if Ainv is None:
         Ainv = speedy_implicit_matrices(ops, cfg, dt)
-    ye = tdt @ ops.XD.T + (cfg.rgas * ops.tref)[None, :] * psdt[:, None]
+    ye = _product(tdt, ops.XD.T) + (cfg.rgas * ops.tref)[None, :] * psdt[:, None]
     yf = divdt + (xi * ops.eig)[:, None] * ye
-    div_new = jnp.einsum("sij,sj->si", Ainv[ops.ls].astype(yf.dtype), yf)
+    div_new = jnp.einsum("sij,sj->si", Ainv[ops.ls].astype(yf.dtype), yf,
+                         precision="highest")
     div_new = jnp.where((ops.ls == 0)[:, None], 0.0, div_new)
-    psdt = psdt - xi * (div_new @ ops.dhs)
-    tdt = tdt + xi * (div_new @ ops.C.T)
+    psdt = psdt - xi * _product(div_new, ops.dhs)
+    tdt = tdt + xi * _product(div_new, ops.C.T)
     return div_new, tdt, psdt
 
 
@@ -495,41 +531,24 @@ def speedy_density_temperature_increment(T, tracers, condensate=None):
     return moist_density_temperature(T, tracers, condensate) - T
 
 
-def speedy_lnps_with_mass(lnps_hat, mass, grid):
-    """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
-    and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
-    ``c_0 = ln(mass / sum(grid_area exp(L'))) / Y_00``, ``L'`` the synthesis
-    of the n > 0 modes and ``Y_00`` the transform's OWN synthesis of a unit
-    l = 0 coefficient (1/sqrt(4 pi) analytically; dividing by the value the
-    synthesis multiplies with).  The incoming n = 0 coefficient is not read;
-    the n > 0 modes are returned unchanged.
-
-    One refinement step follows, against the mass of the ACTUAL synthesis
-    of the result: the first estimate's rounding (the ``ln`` of an O(1e5)
-    ratio, and ``synthesis(L' + c_0 e_0) != L' + c_0 Y_00`` bitwise) is
-    nearly the same every step on a slowly varying state, so without it the
-    mass drifted SYSTEMATICALLY (-6e-16 per step, 2.7e-13 in 12 d of
-    Held-Suarez).  The correction is ``ln`` of a ratio near 1 (precise),
-    leaving the final rounding of the coefficient (~1e-15 of the mass, not
-    sign-biased: 2e-14 in 12 d)."""
-    shape = lnps_hat.at[0].set(0.0)
-    y = sh_synthesis(grid, shape)
-    y00 = sh_synthesis(grid, jnp.zeros_like(lnps_hat).at[0].set(1.0))[0, 0]
-    c = jnp.log(mass / jnp.sum(grid.grid_area * jnp.exp(y))) / y00
-    first = shape.at[0].set(c.astype(lnps_hat.dtype))
-    r = jnp.log(mass / jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, first)))) / y00
-    return first.at[0].add(r.astype(lnps_hat.dtype))
-
-
-def _quadrature_mass(state, grid):
-    return jnp.sum(grid.grid_area * _surface_pressure(state, grid))
-
-
 def _with_mass(mass, grid, *states):
     """Each state with its n = 0 ln p_s coefficient diagnosed from ``mass``."""
     return tuple(st._replace(lnps_hat=st.lnps_hat.replace(
         data=speedy_lnps_with_mass(st.lnps_hat.data, mass, grid)))
         for st in states)
+
+
+def _forced_integrals(state, new, grid, ops, cfg, dt):
+    """The :func:`integrals` one ``dt`` after ``state`` (level n with its physics),
+    where the integrator arrived at ``new`` (before the time filter, whose second
+    half pulls a steadily growing wind back): the dynamics keep mass and energy,
+    and the mountain torque ``-int p_s dphi_s/dlon dA`` turns the air, at the mean
+    of its rates at both ends."""
+    mass, energy, spin = integrals(state, grid, ops.sigma, cfg.rgas / cfg.akap)
+    for s in (state, new):
+        spin = spin + 0.5 * dt * mountain_torque(
+            s.phis_hat.data, _surface_pressure(s, grid), grid)
+    return mass, energy, spin
 
 
 def _physics_mass_gain(S, grid, ops, dt):
@@ -656,6 +675,9 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
              + fsgr * Tp * (sigdt[..., 1:] + sigdt[..., :-1])
              + fsgr * tref * (sigm[..., 1:] + sigm[..., :-1])
              + akap * (T * puv - Tp * dmean[..., None]))
+    if dT_rho is not None and cfg.closes_budgets:
+        ttend = ttend + dT_rho * (fsgr * (sigdt[..., 1:] + sigdt[..., :-1])
+                                  + akap * (puv - dmean[..., None]))
     # --- to spectral ---
     vordt, divdt = vordiv_from_uv_3d(grid, utend, vtend)
     ke = 0.5 * (u * u + v * v)
@@ -667,7 +689,7 @@ def speedy_explicit_tendencies(state_nl: SpectralHydrostaticState,
     psdt = sh_analysis(grid, psdt_g)
     # --- linear terms at level n-1 ---
     div_l = state_lin.div_hat.data
-    dmeanc = div_l @ dhs
+    dmeanc = _product(div_l, dhs)
     psdt = psdt - dmeanc
     if cfg.speedy_mean_lnps_invariant:   # faithful SPEEDY: psdt(1,1) = 0
         psdt = jnp.where(ops.ls == 0, 0.0, psdt)
@@ -740,7 +762,15 @@ def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt) -> _Tend:
     if cfg.alph > 0:
         div, tdt, psdt = speedy_implicit_terms(t.div, t.T, t.lnps, ops, cfg, dt)
         t = _Tend(t.vor, div, tdt, psdt)
-    return speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
+    damped = speedy_diffuse(t, state_lin, ops, cfg, dt, grid)
+    if not cfg.closes_budgets:
+        return damped
+    end = _advance(state_lin, damped, dt)
+    kept = return_damping_loss(_advance(state_lin, t, dt), end, grid, ops.sigma,
+                               cfg.rgas / cfg.akap)
+    return damped._replace(
+        vor=damped.vor + (kept.vor_hat.data - end.vor_hat.data) / dt,
+        T=damped.T + (kept.T_hat.data - end.T_hat.data) / dt)
 
 
 def _advance(state_lin, tend: _Tend, dt, grid=None):
@@ -1059,7 +1089,7 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     ph0 = (physics_tend if physics_tend is not None
            else _physics(physics_fn, state0, grid, sigma_coord))
     W0 = speedy_tracer_mass(state0, grid, ops.dhs)
-    mass = _quadrature_mass(state0, grid) if cfg.mass_diagnostic_n0 else None
+    mass = _quadrature_mass(state0.lnps_hat.data, grid) if cfg.mass_diagnostic_n0 else None
     prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
         _, prev, mass, air_def = _physics_first(ph0, state0, state0, mass, grid,
@@ -1071,10 +1101,14 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
         (half,) = _with_mass(mass, grid, half)
     x1 = _advance(prev, speedy_step_tendency(
         half, prev, grid, ops, cfg, dt), dt)
-    if mass is not None:
+    if cfg.closes_budgets:
+        x1 = with_integrals(x1, _forced_integrals(prev, x1, grid, ops, cfg, dt),
+                            grid, ops.sigma, cfg.rgas / cfg.akap)
+    elif mass is not None:
         (x1,) = _with_mass(mass, grid, x1)
     W1, x1, need, R, deficit = speedy_tracer_step(prev, W0, x1, grid, ops,
                                                   cfg, dt, ph0, state0)
+    prev, x1 = (match_leaf_dtypes(s, state0) for s in (prev, x1))
     return SpeedyCarry(prev=prev, curr=x1, w_prev=W0, w_curr=W1,
                        tracer_substeps_needed=jnp.asarray(need, jnp.float64),
                        reservoir=R,
@@ -1098,21 +1132,27 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
           else _physics(physics_fn, curr, grid, sigma_coord))
     # the conserved mass of level n: both stored levels carry it (their
     # integrated / filtered n = 0 coefficients are not read)
-    mass = _quadrature_mass(curr, grid) if cfg.mass_diagnostic_n0 else None
+    mass = _quadrature_mass(curr.lnps_hat.data, grid) if cfg.mass_diagnostic_n0 else None
     seen, air_def = curr, jnp.zeros(())      # level n, paired with w_curr
     if ph is not None:
         prev, curr, mass, air_def = _physics_first(ph, prev, curr, mass, grid,
                                                    ops, cfg, dt)
     new = _advance(prev, speedy_step_tendency(
         curr, prev, grid, ops, cfg, 2.0 * dt), 2.0 * dt)
-    curr_f = curr
+    curr_f, arrived = curr, new
     if cfg.rob > 0:
         f_n, f_np1 = raw_filter_sequential(
             _prognostic(prev), _prognostic(curr), _prognostic(new),
             cfg.rob, cfg.wil)
         curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
         new = _with_prognostic(new, f_np1)
-    if mass is not None:
+    if cfg.closes_budgets:       # mass, energy and angular momentum of level n
+        c_p = cfg.rgas / cfg.akap
+        curr_f = with_integrals(curr_f, integrals(curr, grid, ops.sigma, c_p),
+                                grid, ops.sigma, c_p)
+        new = with_integrals(new, _forced_integrals(curr, arrived, grid, ops, cfg, dt),
+                             grid, ops.sigma, c_p)
+    elif mass is not None:
         curr_f, new = _with_mass(mass, grid, curr_f, new)
     # tracers: from level n to the FINAL n+1 (filtered), so the air change
     # includes the filter and exactly dt S of the physics (the tracer's source)
@@ -1121,6 +1161,8 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
     res = carry.reservoir if carry.reservoir else {
         k: jnp.zeros_like(v) for k, v in R.items()}
     f64 = partial(jnp.asarray, dtype=jnp.float64)
+    # the fp64 operators promote an fp32 state; the tracer masses stay fp64
+    curr_f, new = (match_leaf_dtypes(s, seen) for s in (curr_f, new))
     return SpeedyCarry(
         prev=curr_f, curr=new, w_prev=w_curr, w_curr=w_new,
         tracer_substeps_needed=jnp.maximum(f64(carry.tracer_substeps_needed),
@@ -1424,14 +1466,15 @@ def speedy_rest_state(grid: GaussianGrid, sigma_coord: SigmaCoordinate,
     else:
         lnps = (jnp.log(_SPEEDY_REST_P_SEA) + (1.0 / rgam) * jnp.log(1.0 - gam2 * phis_grid))
     lnps_hat = sh_analysis(grid, lnps)
-    zeros = jnp.zeros((grid.n_sh, kx), jnp.complex128)
+    cdt = jnp.result_type(grid.Pnm.dtype, jnp.complex64)   # the grid's precision
+    zeros = jnp.zeros((grid.n_sh, kx), cdt)
     return SpectralHydrostaticState(
         vor_hat=Field(data=zeros, name="vor_hat", dims=("spectral", "level"), units="1/s"),
         div_hat=Field(data=zeros, name="div_hat", dims=("spectral", "level"), units="1/s"),
-        T_hat=Field(data=T_hat.astype(jnp.complex128), name="T_hat",
+        T_hat=Field(data=T_hat.astype(cdt), name="T_hat",
                     dims=("spectral", "level"), units="K"),
-        lnps_hat=Field(data=lnps_hat.astype(jnp.complex128), name="lnps_hat",
+        lnps_hat=Field(data=lnps_hat.astype(cdt), name="lnps_hat",
                        dims=("spectral",), units=""),
-        phis_hat=Field(data=phis_hat.astype(jnp.complex128), name="phis_hat",
+        phis_hat=Field(data=phis_hat.astype(cdt), name="phis_hat",
                        dims=("spectral",), units="m^2/s^2"),
         tracers=None)

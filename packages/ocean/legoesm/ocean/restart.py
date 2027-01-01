@@ -231,8 +231,12 @@ _RUN_METADATA_REQUIRED: tuple[str, ...] = (
 #    Converting an old one needs the thickness before the parent's last step, which
 #    no archive holds. Older history is refused unless the supplied configuration
 #    uses the unchanged unsplit or rigid-lid scheme (or never reads AB2 history).
-_RUN_RESTART_FORMAT: int = 7
-_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6, 7))
+# 8: heat_residual on the lat-lon and MPAS oceans too (the cube had it): friction
+#    heat T's storage precision cannot resolve yet; and T_lo, S_lo, what fp32
+#    rounding dropped per cell.  An older archive has none pending, so it loads
+#    with the fresh state's zero.
+_RUN_RESTART_FORMAT: int = 8
+_READABLE_RUN_RESTART_FORMATS: frozenset[int] = frozenset((3, 4, 5, 6, 7, 8))
 # Upper bound on a tuple-valued carry's element count.  The manifest's `n`
 # drives key-name expansion BEFORE any array is read, so a hand-edited archive
 # with a huge n would otherwise allocate that many strings.  bt_hist (6) is the
@@ -288,8 +292,11 @@ _SLOT_POLICY: dict[str, str] = {
     # --- ocean prognostics -------------------------------------------------
     "u": _SLOT_PROGNOSTIC, "v": _SLOT_PROGNOSTIC,
     "T": _SLOT_PROGNOSTIC, "S": _SLOT_PROGNOSTIC, "eta": _SLOT_PROGNOSTIC,
-    # Cube frictional heat not yet resolved by T's storage dtype [K m].
+    # Frictional heat not yet resolved by T's storage dtype [K m].
     "heat_residual": _SLOT_PROGNOSTIC,
+    # What fp32 rounding dropped from T [K] and S [psu], cell by cell.
+    "T_lo": _SLOT_PROGNOSTIC, "S_lo": _SLOT_PROGNOSTIC,
+    "T_hat_lo": _SLOT_PROGNOSTIC, "S_hat_lo": _SLOT_PROGNOSTIC,
     # NEMO key_RK3's separately prognostic depth-mean velocity (restart.F90:
     # 175-182 writes Kbb uu_n/vv_n; :304-314 reads it).  This is live input to
     # the next external-mode window and S-21 transport, never diagnostic.
@@ -1542,12 +1549,11 @@ def _validate_run_layout(template, kinds: dict, inventory, saved_class,
             f"{what} inventory ({inventory!r}); without it the exact-layout "
             "checks cannot run and a carry could resume cold-started.")
     declared = set(_iter_state_fields(template))
-    if migrate_absent and declared - set(inventory) == set(migrate_absent):
-        # A slot this build declares that the writing build did not have.  The
-        # loader restores it as absent, which for eta_rk3_after is NEMO's own
-        # documented no-previous-step value (restart.F90:370) and is exactly
-        # what every card does today, so an older archive keeps loading.
-        declared = declared - set(migrate_absent)
+    # A slot this build declares that the writing build did not have.  The
+    # loader keeps the fresh state's value: absent, which for eta_rk3_after is
+    # NEMO's own documented no-previous-step value (restart.F90:370), and zero
+    # pending heat for heat_residual, T_lo and S_lo.  So an older archive keeps loading.
+    declared -= set(migrate_absent) - set(inventory)
     if set(inventory) != declared:
         raise ValueError(
             f"load_run_restart: {in_path} records {what} slots "
@@ -1805,7 +1811,10 @@ def load_run_restart(path: str | Path, template_state, *,
                              migrate_absent=(
                                  (("eta_rk3_after",) if meta["format"] < 5 else ())
                                  + (("fixer_forcing_prev",)
-                                    if meta["format"] < 6 else ())))
+                                    if meta["format"] < 6 else ())
+                                 + (("heat_residual", "T_lo", "S_lo",
+                                     "T_hat_lo", "S_hat_lo")
+                                    if meta["format"] < 8 else ())))
         # Header-only guard: do not decompress a multi-GB incompatible archive.
         # The digest alone cannot identify the solver, and can be unchanged across
         # the carry-semantics change. Require the actual config for an exemption.

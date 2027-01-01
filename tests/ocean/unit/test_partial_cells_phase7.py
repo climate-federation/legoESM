@@ -296,6 +296,7 @@ class TestTracerMassConservation:
             A_h=0.0, B_h=0.0, A_v=0.0,
             C_smag=0.0,
             bottom_drag_r=0.0,
+            frictional_heating=False,   # else the heat pays for the water it lifts
             physics=None,
         )
 
@@ -328,6 +329,7 @@ class TestTracerMassConservation:
             K_v=1.0e-3, A_v=0.0,
             implicit_vertical_mixing=True,
             use_conservation_fixer=False,
+            frictional_heating=False,   # else the heat pays for the water it lifts
             physics=None,
         )
 

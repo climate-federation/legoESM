@@ -20,6 +20,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.smooth import min_rel, positive_part_rel, stable_div, step_rel
+
 
 def ratio_grad_floor(dtype) -> float:
     """Denominator floor below which a guarded ratio's GRADIENT is cut.
@@ -153,3 +155,95 @@ def van_leer_face_values(f_im1, f_i, f_ip1, f_ip2, eps: float = 1e-30):
     )
     phi_neg = f_ip1 + 0.5 * van_leer_limiter(r_neg) * delta_neg
     return phi_pos, phi_neg
+
+
+# --- Zalesak flux-corrected transport: the grid-free pieces -------------------
+
+# Largest fct_smoothing_width keeping every limiter factor >= 0: the relative
+# min of (1, R) stays >= 0 for every R >= 0 iff width <= sqrt(5) - 1 (GLM
+# derivation; codex reproduced reversed antidiffusive fluxes at width 8).
+FCT_MAX_SMOOTHING_WIDTH = 5.0 ** 0.5 - 1.0
+
+
+def fct_in_out_sums(out, width):
+    """FCT antidiffusive in/out sums over a cell's edges (axis 0; ``out > 0``
+    leaves the cell) as a C1 positive part from ABOVE: ``(x + W)^2 / 4W`` on
+    ``|x| < W``, exact ``max(x, 0)`` outside, ``W = width`` times the L2 norm of
+    the cell's ``out`` (smooth away from all-zero, where an L1 sum ``|out|``
+    kinks as one flux reverses).  ``width = 0`` is the hard sum.  Computed on
+    the cell's fluxes over a power of two near their largest: exact, and no
+    square underflows at trace amounts (fp32: below 1e-19 / width)."""
+    top = jax.lax.stop_gradient(jnp.max(jnp.abs(out), axis=0))
+    some = top > 0.0
+    unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1), 1.0)
+    out = out / unit
+    band = width * jnp.sqrt(jnp.where(some, jnp.sum(out * out, axis=0), 1.0))
+
+    def part_up(x):
+        inside = some & (jnp.abs(x) < band)
+        wb = jnp.where(inside, band, 1.0)
+        return jnp.where(inside, (x + wb) ** 2 / (4.0 * wb), jnp.maximum(x, 0.0))
+
+    return unit * jnp.sum(part_up(-out), axis=0), unit * jnp.sum(part_up(out), axis=0)
+
+
+def fct_cell_factors(room_in, p_in, room_out, p_out, width, mpas_eps=None):
+    """Zalesak cell factors ``(R+, R-)``: ``R+ = min(1, room_in / p_in)``,
+    ``R- = min(1, room_out / p_out)`` (1 where no antidiffusive inflow /
+    outflow).  With ``mpas_eps`` the factor is MPAS
+    ``atm_advance_scalars_mono``'s ``min(1, max(0, room / (p + eps)))``
+    instead (no switch on ``p``; the max as a C1 positive part).  Smooth
+    forms (RULE 5, ``width``) as documented on the MPAS consumer
+    ``tracer_transport_mpas.tracer_horizontal_flux_fct``; ``width = 0`` is
+    the hard limiter."""
+    def ratio(room, p):
+        if mpas_eps is not None:
+            # stable_div: no (p + eps)**-2 in the derivative (fp32 NaN at p = 0)
+            r = positive_part_rel(stable_div(room, p + mpas_eps), 1.0, width)
+            return min_rel(1.0, r, width)
+        # grad_safe_ratio: same value, no room * p**-2 in the derivative
+        # (fp32 NaN where a nearly uniform tracer has p ~ 1e-20)
+        r = grad_safe_ratio(room, jnp.where(p > 0, p, 1.0),
+                            p > ratio_grad_floor(jnp.result_type(p)))
+        return jnp.where(p > 0, min_rel(1.0, r, width), 1.0)
+
+    return ratio(room_in, p_in), ratio(room_out, p_out)
+
+
+def fct_pair_factor(anti, a, q1, q2, r_plus_1, r_minus_1, r_plus_2, r_minus_2, width):
+    """Limiting factor of an antidiffusive flux ``anti`` between a cell pair
+    (positive 1 -> 2): ``min(R-_1, R+_2)`` for ``anti > 0`` and ``min(R+_1,
+    R-_2)`` for ``anti < 0``; ``a`` the flux's smooth magnitude scale and
+    ``q1, q2`` the pair's values (the RULE 5 direction blend)."""
+    # donor/acceptor pair by the flux direction: 1 -> 2 for anti > 0.  Each
+    # direction's factor only ramps in on its own side of anti = 0 above the
+    # common lower bound, so the factor never exceeds the bound of the side
+    # the flux actually takes.
+    fwd = min_rel(r_minus_1, r_plus_2, width)
+    bwd = min_rel(r_plus_1, r_minus_2, width)
+    if width == 0:
+        return jnp.where(anti >= 0, fwd, bwd)
+    se = 0.5 * a * (jnp.abs(q1) + jnp.abs(q2))
+    both = min_rel(fwd, bwd, width)
+    return (both + step_rel(anti, se, width) * (fwd - both)
+            + step_rel(-anti, se, width) * (bwd - both))
+
+
+def fct_bound_toward(s, n, sign, width):
+    """Running FCT bound folded toward ``n`` (``sign`` +1: max, -1: min),
+    from INSIDE the hard interval.  ``width = 0`` is the hard max/min (a kink
+    at every tie); for ``width > 0`` it is C1 except where ``|s| + |n| = 0`` (both
+    operands exactly zero: the band collapses and the hard max/min is taken,
+    e.g. ``max(s, 0)`` at an empty-cell tie) and, for widths > 1, where an
+    operand crosses zero inside the ramp (the ``|.|`` of the scale): ``s + sign pp(sign (n - s))`` with
+    ``pp`` the C1 positive part from below (:func:`positive_part_rel`, band
+    relative to ``|s| + |n|``), so the result lies between ``s`` and the
+    hard ``max/min(s, n)``; outside the band (and at ``width = 0``) the
+    winning endpoint is selected directly, never rebuilt as ``s + (n - s)``
+    (round-off could leave the interval).  Outside-smoothed bounds
+    (``max_rel``/``min_rel``) let a 0/1 plateau creep up step after step
+    (measured on DCMIP 1-3 q3, 12 d: max 1.0188 vs 1.0 hard)."""
+    if width == 0:
+        return jnp.maximum(s, n) if sign > 0 else jnp.minimum(s, n)
+    x, scale = sign * (n - s), jnp.abs(s) + jnp.abs(n)
+    return jnp.where(x >= width * scale, n, s + sign * positive_part_rel(x, scale, width))

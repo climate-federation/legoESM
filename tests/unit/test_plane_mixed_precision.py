@@ -43,9 +43,11 @@ TRACER_STEPS = 50
 DRY_MASS_TOL = 1e-12          # mixed 1.8e-13; fp32 fixer sums 6.6e-12 (voted 3-0)
 WATER_VS_FP64_TOL = 1.5e-7    # mixed 3.0e-8 on the #2641 transport
 MICRO_WATER_TOL = 1e-12        # mixed 4.2e-16; fp32 tracer inputs 3.2e-6 (pre-fix)
-# Tracer mass, 50 steps: mixed max 2.4e-8 (van_leer); tracers rounded to fp32
-# every stage with fp32 stage arithmetic 4.1e-7 on the fixer case (voted 3-0).
+# Tracer mass after 50 steps: a random walk of storage rounding, up to 1.4e-8.
 MIXED_TRACER_MASS_TOL = 1e-7
+# Its rms change per step: mixed 1.6e-9; tracers rounded to fp32 every stage
+# with fp32 stage arithmetic 4.4e-9.
+TRACER_MASS_STEP_TOL = 2.5e-9
 _FIXER_CASE = {"fix_mass": True, "anchor_mass_to_initial": True,
                "hyperdiff_rho_coeff": 1.0e7, "sponge_coeff": 0.01}
 MICRO_FP32_TOL = 1e-7           # fp32 inputs after the satadj fix 5.7e-9; before it 3.2e-6 (voted 3-0)
@@ -176,13 +178,19 @@ def _fp64_masses(model, state):
 
 
 def _tracer_mass_drift(overrides=None, steps=TRACER_STEPS):
+    """Largest relative tracer-mass drift at the end, that of the air, and the
+    rms tracer-mass change of one step (rounding is a random walk: the change
+    per step measures it, the end point is one draw)."""
     model, state = _mixed_transport_case(**(overrides or {}))
-    d0, m0 = _fp64_masses(model, state)
+    masses = [_fp64_masses(model, state)]
     for _ in range(steps):
         state = model.step(state, dt=2.0)
+        masses.append(_fp64_masses(model, state))
     assert state.tracers.data.dtype == jnp.float32
-    d1, m1 = _fp64_masses(model, state)
-    return float(np.max(np.abs(m1 - m0) / m0)), abs(d1 - d0) / d0
+    d, m = (np.array(x) for x in zip(*masses))
+    return (float(np.max(np.abs(m[-1] - m[0]) / m[0])), abs(d[-1] - d[0]) / d[0],
+            float(np.max(np.sqrt(np.mean(np.diff(m, axis=0) ** 2, axis=0))
+                         / m[0])))
 
 
 def _fp32_stage_tracers(monkeypatch):
@@ -196,17 +204,20 @@ def _fp32_stage_tracers(monkeypatch):
         tdt = state.tracers.data.dtype
         tm = tracer_mass
 
-        def finish(base, ev, slow, out, tend, dte):
-            if not isinstance(out, cep.PlaneNonHydrostaticState):
-                out = (out[0], jax.tree.map(lambda a: a.astype(tdt), out[1]))
-            r = tm.finish_stage(base, ev, slow, out, tend, dte)
-            return r._replace(tracers=r.tracers.replace(
-                data=r.tracers.data.astype(tdt)))
+        def fp32(finish_stage):
+            def finish(base, ev, slow, out, tend, dte):
+                if not isinstance(out, cep.PlaneNonHydrostaticState):
+                    out = (out[0], jax.tree.map(
+                        lambda a: a.astype(tdt), out[1]))
+                r = finish_stage(base, ev, slow, out, tend, dte)
+                return r._replace(tracers=r.tracers.replace(
+                    data=r.tracers.data.astype(tdt)))
+            return finish
 
         hooks = tm._replace(
-            with_tracers=lambda s, q: s._replace(
-                tracers=s.tracers.replace(data=q.astype(tdt))),
-            finish_stage=finish)
+            with_tracers=lambda s, q: tm.with_tracers(s, q.astype(tdt)),
+            finish_stage=fp32(tm.finish_stage),
+            finish_last_stage=fp32(tm.finish_last_stage))
         return _se(state, lambda x: cep._cast_like(slow_fn(x), x),
                    cep._acoustic_fp64(ac_fn), dt, se_config, tracer_mass=hooks)
 
@@ -221,17 +232,17 @@ def _fp32_stage_tracers(monkeypatch):
 def test_mixed_tracer_mass_conserved(overrides):
     """RULE 0: tracer mass sum(rho q dV) of the fp32-stored state (summed in
     fp64) holds to fp32 storage round-off over the steps."""
-    rel, _ = _tracer_mass_drift(overrides)
+    rel, _, step = _tracer_mass_drift(overrides)
     assert rel <= MIXED_TRACER_MASS_TOL, rel
+    assert step <= TRACER_MASS_STEP_TOL, step
 
 
 def test_mixed_tracer_mass_needs_fp64_stage_tracers(monkeypatch):
     """Non-vacuity: with tracers rounded to fp32 at every stage and fp32
-    stage arithmetic (the fix reverted), the fixer case fails the budget.
-    Without the fixer both forms sit at fp32 storage round-off (~1e-8)."""
+    stage arithmetic (the fix reverted), the budget of a step fails."""
     _fp32_stage_tracers(monkeypatch)
-    rel, _ = _tracer_mass_drift(_FIXER_CASE)
-    assert rel > MIXED_TRACER_MASS_TOL, rel
+    step = _tracer_mass_drift(_FIXER_CASE)[2]
+    assert step > TRACER_MASS_STEP_TOL, step
 
 
 def _micro_water_tendency(precision, fp64_inputs):
@@ -271,7 +282,7 @@ def test_microphysics_water_closure_with_fp32_inputs_after_satadj_fix():
     assert abs(fp32_in - ref) <= MICRO_FP32_TOL * scale, ((fp32_in - ref) / scale)
 
 
-def test_rounding_safe_rk3_equals_plain_in_fp64():
+def test_mixed_precision_switch_changes_nothing_in_fp64():
     a, grid, hc, tm, cfg, state, physics, _ = _build("float64")
     plain = PlaneCompressibleEulerModel(grid, hc, tm, cfg).step(
         state, dt=a.dt, physics_fn=physics)
@@ -284,19 +295,13 @@ def test_rounding_safe_rk3_equals_plain_in_fp64():
         np.testing.assert_allclose(y, x, rtol=1e-11, atol=1e-12 * np.abs(x).max())
 
 
-def test_rounding_safe_combinations_reject_other_integrators():
-    a, grid, hc, tm, cfg, state, _, _ = _build("float64")
-    with pytest.raises(ValueError, match="ssp_rk3 only"):
-        split_explicit_step(
-            state, lambda s: s, lambda s, *_: s, a.dt,
-            SplitExplicitConfig(outer_integrator="ssp_rk54",
-                                rounding_safe_combinations=True))
-
-
 def test_mixed_step_gradient_flows_and_matches_fp64():
     """jax.grad through one mixed dynamics step (with its fp64 fixer sums) is
     finite, nonzero and close to fp64. Dynamics only: reverse mode through
-    Morrison at this size does not fit a compile budget."""
+    Morrison at this size does not fit a compile budget.
+
+    XLA's CPU fusion pass blows up on the backward slow tendency (13 min and
+    15 to over 22 GB); without it the program compiles in 20 s and 1.5 GB."""
     grads = {}
     for precision in ("float64", "mixed"):
         a, grid, hc, tm, cfg, state, _, _ = _build(precision, nx=8, nlev=16)
@@ -308,8 +313,9 @@ def test_mixed_step_gradient_flows_and_matches_fp64():
             out = model.step(s, dt=a.dt)
             return jnp.sum(out.theta_prime.data.astype(jnp.float64) ** 2)
 
-        grads[precision] = np.asarray(
-            jax.grad(loss)(state.theta_prime.data), np.float64)
+        theta = state.theta_prime.data
+        grads[precision] = np.asarray(jax.jit(jax.grad(loss)).lower(theta).compile(
+            compiler_options={"xla_disable_hlo_passes": "fusion"})(theta), np.float64)
     g32, g64 = grads["mixed"], grads["float64"]
     assert np.all(np.isfinite(g32)) and np.abs(g32).max() > 0.0
     rel = np.linalg.norm(g32 - g64) / np.linalg.norm(g64)

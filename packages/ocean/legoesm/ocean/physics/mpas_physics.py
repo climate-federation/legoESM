@@ -266,6 +266,8 @@ def make_mpas_ocean_physics(
         mask = state.land_mask.data  # (nCells,)
 
         du_dt = jnp.zeros_like(u_3d)
+        du_friction = None      # wind stress is outside work, not friction
+        mixed = []              # (dT, dS) of the vertical exchanges
         dT_dt = jnp.zeros_like(T_3d)
         dS_dt = jnp.zeros_like(T_3d)
         deta_dt = jnp.zeros_like(eta)
@@ -576,8 +578,7 @@ def make_mpas_ocean_physics(
                     seos_cfg=_seos,
                     g=config.constants.g, rho_ref=config.constants.rho_0,
                 )
-            dT_dt = dT_dt + c_out.dT_dt * mask[:, None]
-            dS_dt = dS_dt + c_out.dS_dt * mask[:, None]
+            mixed.append((c_out.dT_dt * mask[:, None], c_out.dS_dt * mask[:, None]))
 
         # ---- KPP vertical mixing ----
         # Returns tendencies for u (edge-normal) and T, S (cell-centered).
@@ -590,8 +591,10 @@ def make_mpas_ocean_physics(
                 state, mesh, z_coord, surface_forcing,
             )
             du_dt = du_dt + kpp_du
-            dT_dt = dT_dt + kpp_dT * mask[:, None]
-            dS_dt = dS_dt + kpp_dS * mask[:, None]
+            du_friction = kpp_du
+            mixed.append((kpp_dT * mask[:, None], kpp_dS * mask[:, None]))
+        for dT_mix, dS_mix in mixed:
+            dT_dt, dS_dt = dT_dt + dT_mix, dS_dt + dS_mix
 
         return MPASOceanTendencies(
             du_dt=Field(data=du_dt, name="du_dt",
@@ -602,6 +605,11 @@ def make_mpas_ocean_physics(
                         dims=("nCells", "nlev"), units="PSU/s"),
             deta_dt=Field(data=deta_dt, name="deta_dt",
                           dims=("nCells",), units="m/s"),
+            du_dt_friction=(None if du_friction is None else
+                            Field(data=du_friction, name="du_dt_friction",
+                                  dims=("nEdges", "nlev"), units="m/s²")),
+            dT_mixing=sum(m[0] for m in mixed) if mixed else None,
+            dS_mixing=sum(m[1] for m in mixed) if mixed else None,
         )
 
     return physics_fn

@@ -110,11 +110,11 @@ def compute_tau_matrix(
     divergence coupling is the adiabatic term:
 
         dT'_k/dt = kappa * T_ref * (omega/p)_k,
-        (omega/p)_k = d(ln p_s)/dt + sigma_dot_k / sigma_k,
 
-    where ``d(ln p_s)/dt`` and ``sigma_dot`` are diagnosed from the
-    divergence ``D`` by the SAME shared operators the model integrates with
-    (continuity + :func:`compute_sigma_dot` + :func:`compute_pressure_velocity`).
+    with ``omega/p`` the Simmons-Burridge (1981) conversion the model
+    integrates with (:func:`~legoesm.grids.vertical.sb81_omega_over_p_dyn` and
+    its sigma form), diagnosed from the divergence ``D``.
+
     Note the surface pressure ``p_s`` cancels in ``omega/p``, so ``tau`` is
     independent of the reference pressure.  Because this ``tau`` is the exact
     linearization of the model's own thermodynamics, the gravity-wave
@@ -133,8 +133,7 @@ def compute_tau_matrix(
     ----------
     sigma_coord : SigmaCoordinate or HybridSigmaPressureCoordinate
         Vertical coordinate.  Hybrid coordinates are linearized at
-        ``p_s = p_ref`` via their sigma-compatibility views (``sigma_full``,
-        ``dsigma``, ``fractional_sigma``).
+        ``p_s = p_ref``.
     T_ref : float
         Reference temperature [K].
 
@@ -142,37 +141,33 @@ def compute_tau_matrix(
     -------
     tau : jax.Array, shape (nlev, nlev)
     """
-    # Reuse the model's shared vertical operators — never re-derive sigma_dot
-    # or omega here (CLAUDE.md: reuse shared numerics).  Function-scope import
-    # avoids a core->grids top-level cycle.
-    from legoesm.grids.vertical import compute_sigma_dot, compute_pressure_velocity
+    # Reuse the model's shared vertical operators (CLAUDE.md: reuse shared
+    # numerics).  Function-scope import avoids a core->grids top-level cycle.
+    from legoesm.grids.vertical import (
+        sb81_omega_over_p_dyn,
+        sb81_omega_over_p_dyn_sigma,
+    )
 
     kappa = constants.kappa
     nlev = sigma_coord.n_levels
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
-
     _dt = _si_dtype(sigma_coord.dsigma_eff if _hybrid else sigma_coord.dsigma)
-    if _hybrid:
-        dsigma = jnp.asarray(sigma_coord.dsigma_eff, dtype=_dt)
-        sigma_range = jnp.asarray(sigma_coord.B_range, dtype=_dt)
-    else:
-        dsigma = jnp.asarray(sigma_coord.dsigma, dtype=_dt)
-        sigma_top = jnp.asarray(sigma_coord.sigma_half[0], dtype=_dt)
-        sigma_range = 1.0 - sigma_top
-
-    sigma_full = jnp.asarray(sigma_coord.sigma_full, dtype=_dt)
-    p_ref = jnp.asarray(constants.p_ref, dtype=_dt)
-    p_full = sigma_full * p_ref  # reference full-level pressure (p_ref cancels)
+    sigma_coord = jax.tree.map(
+        lambda x: x.astype(_dt) if hasattr(x, "dtype") else x, sigma_coord)
+    p_ref = jnp.asarray(getattr(sigma_coord, "p_ref", 1.0), dtype=_dt)
 
     def adiabatic_of_D(D: jax.Array) -> jax.Array:
         # Continuity: d(ln p_s)/dt = -D_total / sigma_range.
-        D_total = jnp.sum(D * dsigma)
-        dlnps_dt = -D_total / sigma_range
-        dp_s_dt = p_ref * dlnps_dt
-        # sigma_dot and omega from the shared discrete operators.
-        sigma_dot = compute_sigma_dot(D, sigma_coord)
-        omega = compute_pressure_velocity(sigma_dot, p_ref, dp_s_dt, sigma_coord)
-        return kappa * T_ref * omega / p_full  # = adiabatic dT'/dt
+        if _hybrid:
+            cumsum = jnp.cumsum(D * sigma_coord.dsigma_eff) * p_ref
+            omega_over_p = sb81_omega_over_p_dyn(
+                cumsum, sigma_coord, p_ref, -cumsum[-1] / sigma_coord.B_range)
+        else:
+            cumsum = jnp.cumsum(D * sigma_coord.dsigma)
+            omega_over_p = sb81_omega_over_p_dyn_sigma(
+                cumsum, sigma_coord,
+                -cumsum[-1] / (1.0 - sigma_coord.sigma_half[0]))
+        return kappa * T_ref * omega_over_p  # = adiabatic dT'/dt
 
     # ``adiabatic_of_D`` is EXACTLY linear in D, so its Jacobian is the
     # operator matrix; dT'/dt = -tau @ D  =>  tau = -d(adiabatic)/dD.
@@ -467,7 +462,8 @@ def si_correction(
 
     # M * D_old = (matrices - I) * D_old  (M = alpha^2*dt^2*eigenvalue*Gamma)
     I_nlev = jnp.eye(matrices.shape[-1], dtype=matrices.dtype)
-    M_times_D_old = jnp.einsum('...ij,...j->...i', matrices - I_nlev, div_hat_old)
+    M_times_D_old = jnp.einsum('...ij,...j->...i', matrices - I_nlev, div_hat_old,
+                               precision="highest")      # no TF32 on GPUs
 
     # Build RHS with the centering that matches the predictor (see docstring).
     # ``predictor`` is a static Python str (feature gate) -> a plain ``if`` is
@@ -496,7 +492,7 @@ def si_correction(
     # delta_div is (n_sh, nlev); (tau @ delta_div)[n,k] = sum_j tau[k,j]*delta_div[n,j]
     # = (delta_div @ tau^T)[n,k].  Reduces to the old -alpha*dt*T_ref*delta_div
     # only when tau = T_ref*I (the previous diagonal approximation, #960).
-    tau_delta_div = delta_div @ tau.T  # (n_sh, nlev)
+    tau_delta_div = jnp.matmul(delta_div, tau.T, precision="highest")  # (n_sh, nlev)
     T_hat_corrected = state_explicit.T_hat.data - alpha * dt * tau_delta_div
 
     # Surface pressure (lnps) correction:
@@ -520,6 +516,8 @@ def ssp_rk3_step_si(
     dt: float,
     si_data: SemiImplicitData,
     grid: GaussianGrid,
+    mass=None,
+    mass_rate=None,
 ):
     """SSP-RK3 step with semi-implicit gravity wave correction.
 
@@ -540,43 +538,51 @@ def ssp_rk3_step_si(
         Precomputed matrices.
     grid : GaussianGrid
         Gaussian grid.
+    mass, mass_rate : optional
+        A conserved integral (or a pytree of them) and its rate
+        ``mass_rate(state, tendency)``, integrated with the state's own stage
+        weights; the return value is then ``(state, mass)``.
 
     Returns
     -------
     SpectralHydrostaticState
         State after one time step.
     """
-    # Stage s: y <- a_s * state + b_s * SI(y + dt * F(y)), with
-    # (a, b) = (0, 1), (3/4, 1/4), (1/3, 2/3).  One scan body instead of three
-    # inlined copies of tendency_fn (all physics), so the compiled program holds
-    # it once.  Stage 1 passes k1 through untouched (0 * inf would be NaN).
-    def _stage(y, ab):
-        a, b = ab
+    if mass_rate is None:
+        def mass_rate(y, tend):
+            return 0.0
+    start = (state, jnp.zeros(()) if mass is None else mass)
+
+    # Stage s: y <- state + b_s * (SI(y + dt * F(y)) - state), b = 1, 1/4, 2/3
+    # (increment form of a * state + b * SI with a = 1 - b: the weights sum to
+    # one exactly, so conserved integrals do not drift).  One scan body instead
+    # of three inlined copies of tendency_fn (all physics), so the compiled
+    # program holds it once.  Stage 1 passes k1 through untouched (0 * inf would be NaN).
+    def _stage(ym, b):
+        y, m = ym
         tend = tendency_fn(y)
-        y_step = si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt)
+        y_step = (si_correction(_pytree_axpy(y, tend, dt), y, si_data, grid, dt),
+                  jax.tree.map(lambda a, r: a + dt * r, m, mass_rate(y, tend)))
         return jax.tree.map(
             lambda xi, yi: jnp.where(
-                a == 0.0, yi,
-                a.astype(jnp.real(xi).dtype) * xi
-                + b.astype(jnp.real(yi).dtype) * yi),
-            state, y_step), None
+                b == 1.0, yi,
+                xi + b.astype(jnp.real(yi).dtype) * (yi - xi)),
+            start, y_step), None
 
     _dt = _si_dtype(si_data.Gamma)
-    weights = (jnp.asarray([0.0, 0.75, 1.0 / 3.0], dtype=_dt),
-               jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt))
+    weights = jnp.asarray([1.0, 0.25, 2.0 / 3.0], dtype=_dt)
     # scan needs a type-stable carry; a lane whose SI matrices promote the
     # state (complex64 state, float64 matrices) keeps the unrolled stages.
-    out = jax.eval_shape(lambda y: _stage(y, (weights[0][1], weights[1][1]))[0],
-                         state)
-    if jax.tree.structure(out) == jax.tree.structure(state) and all(
+    out = jax.eval_shape(lambda y: _stage(y, weights[1])[0], start)
+    if jax.tree.structure(out) == jax.tree.structure(start) and all(
             o.dtype == jnp.result_type(x) for o, x in
-            zip(jax.tree.leaves(out), jax.tree.leaves(state))):
-        k3, _ = jax.lax.scan(_stage, state, weights)
-        return k3
-    y = state
-    for i in range(3):
-        y, _ = _stage(y, (weights[0][i], weights[1][i]))
-    return y
+            zip(jax.tree.leaves(out), jax.tree.leaves(start))):
+        y, _ = jax.lax.scan(_stage, start, weights)
+    else:
+        y = start
+        for i in range(3):
+            y, _ = _stage(y, weights[i])
+    return y[0] if mass is None else y
 
 
 def euler_si_step(

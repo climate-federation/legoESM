@@ -447,16 +447,7 @@ exception, not a pass of the target.
 
 `tests/dycore_gate/budgets.json` (`kind: "target"`; deck = probe constants):
 
-```json
-"nh_icon": {
-  "kind": "target",
-  "pending_improvement": true,
-  "mass_rel_max": 1e-12,
-  "energy_rel_max": 1.8e-06,
-  "energy_diagnostic": "exact",
-  "source_sink": "Scheme-specific budget, PENDING IMPROVEMENT (above the 1e-8 target). Reference ICON-NH (dissipative_heating off), probe icon3L20 (JW + 2 km mountain, 12 x 900 s): measured max |dE/E| 1.38e-6 (x1.25 -> 1.8e-6). Signed attribution per 3 h: dynamics alone (no diffusion, no divergence damping) -8.0e-7, unchanged with off-centring 0, Exner extrapolation 0, rho/theta and velocity off-centring 0 and half dt (spatial discretization of the triangular C-grid); divergence damping net +5.1e-7; horizontal diffusion -1.09e-6 (temperature diffusion about -3e-8 per call, momentum diffusion the rest)."
-}
-```
+The frozen limits live in that file only.
 
 ## Tracer transport (`icon_nh_tracers.py`)
 
@@ -614,17 +605,61 @@ where two levels tie for the maximum (measured jump 5.2e-6 in a remote
 level's derivative); a smooth homogeneous norm would change every smoothing
 band and the recorded RULE 5 gaps.
 
-## Dissipative heating (legoESM addition, `ICONNHConfig.dissipative_heating`)
+## Energy conservation (legoESM addition, `ICONNHConfig.conserve_energy`)
 
-Default False = reference ICON.  On: the KE removed by vn / w diffusion,
-4th-order divergence damping and Rayleigh damping of w returns as heat at
-fixed density (exact for the ICON equation of state).  OFF in the gate probe
-and the matrix (user decision 2026-12-01, second round): measured on the
-probe it raised the total drift from -1.38e-6 to -2.29e-6 (gravity-wave case
-2.4e-7 -> 1.76e-5, measured with the pre-fix DCMIP 3-1 IC) because the divergence damping's net energy effect is
-positive (+5.1e-7 per 3 h).  Exact per operator; it does not
-bring the total drift to 1e-8: the core's dynamics drift (-8.0e-7 per 3 h in
-the probe, independent of off-centring, Exner extrapolation and dt) dominates.
+Default True; False = reference ICON. Every cell keeps a budget of total energy
+in flux form, so the fluxes cancel in the global sum:
+
+- **Dynamics substep** (`close_energy`): `d(rho (c_v T + K + g z)) dz =
+  -dt div(F H)`, `H = c_p theta_v exner + K + g z`, with ICON's own mass and
+  theta_v fluxes. The part ICON's wind equations do not pay back (vector-invariant
+  advection, flux averaging, divergence and Rayleigh damping) becomes heat, or
+  is taken from it, in the cell where it arises. Wind, density and mass fluxes
+  of the substep are ICON's.
+- **Diffusion** (`diffused_heat`): the kinetic energy taken by the `vn` and `w`
+  diffusion returns as heat, and the theta_v diffusion becomes an exchange of
+  enthalpy that one cell loses and the other gains; ICON's increments carry no
+  mass weight. On steep slopes each pair of cells shares the z-level exchange
+  half and half.
+
+Measured (JW wave, level 3, 20 levels, dt 900 s, fp64):
+
+| | reference ICON | `conserve_energy` |
+|---|---|---|
+| total energy, 24 h, flat | -6.6e-6 | 2e-16 |
+| total energy, 24 h, 2 km mountain | -9.6e-6 | < 1e-15 |
+| temperature difference after 24 h, flat | | 0.03 K rms, 0.15 K at most |
+| same, mountain | | 0.05 K rms, 1.2 K at most (steep slope, lowest level) |
+
+The difference does not grow after 6 h.
+This replaces `dissipative_heating` (2026-12-01, off by default), which returned
+only the damped kinetic energy and left the larger dynamics part open.
+
+## Angular momentum (legoESM addition, `ICONNHConfig.conserve_momentum`)
+
+Default True; False = reference ICON, whose vector-invariant wind equation
+does not conserve axial angular momentum (a truncation error of the scheme).
+After the step, what was lost or made beyond the mountain torque returns as a
+uniform rotation (`close_momentum`; FV3's `consv_am`), and the kinetic energy
+it costs comes out of the heat of the same cell. The momentum is the
+derivative of ICON's own cell kinetic energy along the wind of a unit
+rotation, so no second wind reconstruction enters. The torque is the push of
+the surface pressure on the edges of the terrain with the logarithmic mean
+pressure: none on level ground, none in total for an isothermal atmosphere at
+rest. The global sums are independent of the order of the cells
+(`order_free_sum`), so the sharded step stays bitwise equal to the global one.
+
+Mean zonal wind made or lost in two days (JW wave, level 3, 20 levels, dt
+900 s, fp64):
+
+| | reference ICON | `conserve_momentum` |
+|---|---|---|
+| flat | -2.4e-2 m/s | 8e-14 m/s |
+| 2 km mountain, torque taken out | -2.8e-2 m/s | 5e-8 m/s |
+| at rest over the mountain, torque taken out | -9e-6 m/s | 3e-14 m/s |
+
+Over the mountain the closure's own heat moves the surface pressure a little
+after the torque was read, hence 5e-8.
 
 ## Dynamics energy drift investigation (2026-12-01, time-boxed)
 
@@ -654,11 +689,5 @@ the averaging toggle moves the drift by under 5e-8 (either KE definition):
 the gate drift is dominated by horizontal diffusion (-1.09e-6) and divergence
 damping (+5.1e-7), i.e. by dissipation, not by the dynamics' discretization.
 
-Decision (vote codex A / author A): keep reference ICON (`divavg_cntrwgt
-0.5`), no code change; `nh_icon` energy budget stays 1.8e-6, pending
-improvement.  Reaching the 1e-8 target needs a dissipation closure (the
-`dissipative_heating` flag, off by user decision) or an energy-consistent
-discretization proven by a closed discrete budget under a stated KE
-definition -- not attempted in this time box.  Codex caveat recorded: the
-`divavg_cntrwgt = 1.0` run is not an upper bound on what an energy-consistent
-variant could achieve.
+Superseded 2026-12-26: `conserve_energy` closes the budget (section above); the
+table describes reference ICON.

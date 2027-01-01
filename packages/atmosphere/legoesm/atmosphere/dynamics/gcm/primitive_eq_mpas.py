@@ -49,7 +49,9 @@ from legoesm.core.conservation import (
     dry_surface_pressure,
     is_borrow_eligible_tracer,
     shift_ps_keep_tracer_mass,
+    planet_rotation,
     voronoi_energy_fixer_dT,
+    voronoi_hydrostatic_momentum_return,
 )
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import (
@@ -251,12 +253,12 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # POSITIONAL CONSTRUCTION by existing callers.
     nu_div4: float = 0.0
     # CAM-style global total-energy fixer (``check_energy_fix``): the energy
-    # the dynamics window loses -- the KE removed by the del2 sponge / del4 /
-    # div4 damping and any numerical dissipation -- is returned each step as a
-    # uniform heating (``core.conservation.voronoi_energy_fixer_dT``), before
+    # the dynamics window loses is returned each step as a uniform heating
+    # (``core.conservation.voronoi_energy_fixer_dT``), before
     # physics.  False on the raw dycore (idealized dycore tests unchanged); the
     # driver sets it from ``DycoreConfig.energy_fixer`` (default True, review
-    # 2026-10-10 F15).
+    # 2026-10-10 F15).  The damping needs no fixer: its KE heats the cells it
+    # is taken from (:func:`mpas_damping_with_heat`; not in the legacy body).
     energy_fixer: bool = False
     # (appended last: positional ABI)
     # Tracer names whose vertical del4 filter uses the mass-weighted FLUX form
@@ -269,10 +271,11 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # ``vert4_flux_form_tracers``.  Empty = unused (bit-identical).
     vert4_log_form_tracers: tuple = ()
     # Shared PE core vertical form (``primitive_eq_generic.VERTICAL_FORMS``).
-    # "legacy" (default) runs :func:`mpas_legacy_pe_tendencies`, this lane's
-    # pre-core body, unchanged; the driver fills it from
-    # ``DycoreConfig.vertical_form``.  Appended at the tuple END.
-    vertical_form: str = "legacy"
+    # "as83" (default, as the driver and the lat-lon core): kinetic and
+    # potential energy exchange exactly.  "legacy" is this lane's pre-core
+    # body :func:`mpas_legacy_pe_tendencies`, whose pressure work does not
+    # balance (energy drift 9e-8 in 6000 s, whatever the time step).
+    vertical_form: str = "as83"
     # ASKED(user), 2026-11-15: smooth hybrid tracer reconstruction.
     tracer_van_leer_width: float = 1e-10  # Mixing-ratio increments [kg/kg]
     tracer_van_leer_flux_width: float = 1e-6  # Mass flux [Pa/s]
@@ -297,8 +300,9 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # selection's speed scale [m/s]; both 0 = the hard Zalesak limiter.
     fct_smoothing_width: float = 1.0e-4
     fct_upwind_width_ms: float = 1.0e-3
-    # K_h temperature diffusion on pressure surfaces, leading term (CAM3,
-    # Collins et al. 2004, eq. 3.84): lap_p T = lap T - (dT/dp) B lap(p_s).
+    # K_h temperature diffusion on pressure surfaces: the flux follows
+    # grad_p T = grad T - (dT/dp) B grad(p_s) (CAM3, Collins et al. 2004,
+    # eq. 3.84, takes the leading term of its divergence).
     K_h_pressure_surfaces: bool = False
     # Per-edge damping on a variable-resolution mesh: every horizontal damping
     # coefficient is the finest cells' value times f_p = rho_e**(-p/4) on each
@@ -349,6 +353,12 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     # pressure force (closes the column energy, damps nothing); "mpas3" = MPAS-A's
     # third-order edge value.  Model steps require energy_fixer=True with it.
     theta_horizontal_scheme: Literal["form", "mpas3"] = "form"
+    # The axial angular momentum the dynamics lost or made beyond the mountain
+    # torque comes back as a uniform rotation, its kinetic energy out of the
+    # heat of the same cell (``core.conservation.voronoi_momentum_return``;
+    # FV3's ``consv_am``).  1e-4 m/s a day at icosahedral level 4 on a
+    # baroclinic wave.
+    conserve_momentum: bool = True
 
 
 # ============================================================================
@@ -699,6 +709,21 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
     if config.nu_div4 > 0:
         du_dt_3d = du_dt_3d - config.nu_div4 * _s4(div_damp_del4_3d(u_3d, mesh))
     return du_dt_3d
+
+
+def mpas_damping_with_heat(u_3d, mesh, config, scales=None):
+    """``(du, heat)`` of :func:`mpas_momentum_dissipation`: its wind tendency
+    [m/s^2] and the kinetic energy it takes from each cell's air [J/kg/s], which
+    the caller adds to that cell's heat, so for any layer mass nothing is lost.
+    Signed: a biharmonic damping can add kinetic energy locally.  ``(None,
+    None)`` when no damping is on."""
+    still = jnp.zeros_like(u_3d)
+    du = mpas_momentum_dissipation(still, u_3d, mesh, config, scales)
+    if du is still:
+        return None, None
+    # a float64 mesh promotes the tendency of a float32 wind
+    return du, -jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh),
+                        (u_3d.astype(du.dtype),), (du,))[1]
 
 
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
@@ -1407,6 +1432,10 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             getattr(sigma_coord, "n_levels", 0),
             where="MPASPrimitiveEquationModel")
         self.config = config or MPASPrimitiveEquationConfig()
+        if self.config.vertical_form == "legacy" and not self.config.energy_fixer:
+            warnings.warn("MPAS vertical_form='legacy' loses energy: its pressure work does "
+                          "not balance and its damping returns no heat; it is kept for "
+                          "comparison, the default 'as83' conserves", stacklevel=2)
         if self.config.sponge_del2_base > 0 and not self.config.energy_fixer:
             raise ValueError("sponge_del2_base > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
@@ -1444,6 +1473,11 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             mpas_advection_coefficients(mesh, partial=True)
             if self.config.tracer_horizontal_scheme == "flux_fct3"
             or self.config.theta_horizontal_scheme == "mpas3" else None)
+        #: ``(axis, Omega a)`` of the planet, for ``conserve_momentum``.
+        self.planet = None
+        if self.config.conserve_momentum:
+            axis, omega = planet_rotation(mesh.lonEdge, mesh.latEdge, mesh.fEdge)
+            self.planet = (axis, omega * float(mesh.radius))
         # iter-11: lazy fp64 mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
         # Operator-split physics carry (prognostic TKE / convection state).
@@ -1645,6 +1679,12 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
         state_new = dispatch_integrator(
             state, dyn_tendency_fn, dt, self.config.time_integrator,
         )._replace(phis=state.phis)  # static terrain (#2704)
+        if self.config.conserve_momentum:
+            u, T = voronoi_hydrostatic_momentum_return(
+                state, state_new, self.mesh, self.sigma_coord,
+                self.mesh.areaCell, dt, self.planet)
+            state_new = state_new._replace(u=state_new.u.replace(data=u),
+                                           T=state_new.T.replace(data=T))
         if self.config.energy_fixer:
             # --- 1b. Dycore energy fixer (CAM check_energy_fix, F15): the
             # energy the dynamics window lost (damping KE, numerics) comes

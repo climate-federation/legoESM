@@ -51,6 +51,7 @@ from legoesm.core.conservation import (
     shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
+from legoesm.core.precision import match_leaf_dtypes, round_to
 from legoesm.core.sponge import sigma_sponge_taper
 from legoesm.core.state import HOST_OMEGA_FORCING_KEY, HydrostaticState
 from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
@@ -64,6 +65,7 @@ from legoesm.grids.gaussian import (
     sh_analysis_oc2_3d,
     sh_analysis_oc2_dmu_3d,
     sh_synthesis,
+    sh_wind_laplacian_eigenvalue,
     sh_synthesis_3d,
     sh_synthesis_H,
     spectral_gradient_3d,
@@ -87,6 +89,8 @@ from legoesm.grids.vertical import (
     local_quadratic_dT_dp,
     pressure_from_hybrid,
     sb81_full_level_ln_p,
+    sb81_omega_over_p_dyn,
+    sb81_omega_over_p_dyn_sigma,
     vertical_advection,
     vertical_advection_hybrid,
     vertical_advection_hybrid_sb,
@@ -410,8 +414,6 @@ class SpectralPEConfig(NamedTuple):
     # hyperdiffusion which is unstable with leapfrog time integration.
     # Set implicit_hyperdiff=True to use this instead of explicit.
     implicit_hyperdiff: bool = False
-    # Pressure floor for adiabatic heating (limits 1/p at model top)
-    p_floor: float = 10.0           # Pa; adiabatic uses max(p, p_floor) to prevent omega/p overflow
     # Robert-Asselin-Williams filter for leapfrog (controls computational mode)
     robert_asselin_coeff: float = 0.05  # Filter coefficient γ (0 = off, 0.05-0.1 typical)
     # Williams 2009 α parameter.  0.53 is conditionally stable and is
@@ -445,10 +447,10 @@ class SpectralPEConfig(NamedTuple):
     # Selecting "upwind" emits a RuntimeWarning at tendency-build time.
     # Tracers select their continuity-paired reconstruction independently.
     vertical_advection_scheme: str = "sb_centered"
-    # Return the KE removed by explicit vor/div hyperdiffusion as local
-    # frictional heating (standard GCM practice, ~0.5-2 W/m^2 at T63; the
-    # post-step filter's KE removal is a documented omission). DEFAULT ON —
-    # disabling it leaves the total-energy budget open, and warns.
+    # Return the KE removed by the vor/div hyperdiffusion, the sponge and the
+    # spectral filter as local frictional heating (standard GCM practice,
+    # ~0.5-2 W/m^2 at T63). DEFAULT ON — disabling it leaves the total-energy
+    # budget open, and warns.
     frictional_heating: bool = True
     # main's T24a tracer fields first, then this branch's additions: keeps main's positional order.
     # Appended after existing fields to preserve positional construction.
@@ -597,7 +599,7 @@ def _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord):
     total = cumsum_dp[..., -1:]
     mass_flux = compute_mass_flux_from_cumsum(cumsum_dp, total, sigma_coord)
     dlnps_dt = -total[..., 0] / (p_s * sigma_coord.B_range)
-    return mass_flux, dlnps_dt
+    return mass_flux, dlnps_dt, cumsum_dp
 
 
 def _lnps_gradients(grid, lnps_hat, dfdlon_lnps):
@@ -619,7 +621,7 @@ def spectral_host_omega(state, grid, sigma_coord, fields):
     dx, dy = _lnps_gradients(grid, lnps_hat, dlon)
     v_grad_lnps = fields["u"] * dx[..., None] + fields["v"] * dy[..., None]
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-        mass_flux, dlnps_dt = _hybrid_continuity(
+        mass_flux, dlnps_dt, _ = _hybrid_continuity(
             fields["div"], dp_from_hybrid(sigma_coord, p_s), p_s, v_grad_lnps, sigma_coord)
         return (compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
                 + sigma_coord.B_full * p_s[..., None] * v_grad_lnps)
@@ -839,10 +841,7 @@ def spectral_pe_tendencies(
     # --- 3. Pressure ---
     p_s = jnp.exp(lnps)
     if _hybrid:
-        p_full = pressure_from_hybrid(sigma_coord, p_s)
         dp = dp_from_hybrid(sigma_coord, p_s)  # (n_lat, n_lon, nlev)
-    else:
-        p_full = p_s[..., None] * sigma_coord.sigma_full  # (n_lat, n_lon, nlev)
 
     # --- 4. Geopotential ---
     # Moisture enters buoyancy (CAM-EUL, with the user rule's condensate
@@ -884,7 +883,8 @@ def spectral_pe_tendencies(
         # both the mass flux (shared boundary closure) and, via the last
         # entry, the surface-pressure tendency in step 8 — one cross-level
         # collective per RK3 stage under level-sharding, as before.
-        mass_flux, dlnps_dt_grid = _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord)
+        mass_flux, dlnps_dt_grid, _cumsum_dp = _hybrid_continuity(
+            div, dp, p_s, v_grad_lnps, sigma_coord)
         sigma_dot = None   # hybrid path uses ``mass_flux`` instead
         _D_total_sigma_full = None
     else:
@@ -1053,16 +1053,23 @@ def spectral_pe_tendencies(
     else:
         vert_adv_T = _vadv_sigma(T, sigma_dot, sigma_coord)
 
-    # Adiabatic heating: kappa * T * omega / p
+    # Adiabatic heating kappa * T_v * omega / p.  omega/p takes the
+    # Simmons-Burridge (1981) weights of the hydrostatic integral above, so
+    # the column's conversion equals the work of the pressure gradient force
+    # and total energy is conserved; the arithmetic mean omega / p used until
+    # 2026-12-26 was another discretization and leaked (docs/dycore_acceptance).
+    # Moist: alpha = R_d T_v / p pairs with the T_v PGF and geopotential
+    # (c_p dry, CAM-EUL).
     if _hybrid:
-        omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt_grid, sigma_coord)
+        omega_over_p = sb81_omega_over_p_dyn(
+            _cumsum_dp, sigma_coord, p_s, dp_s_dt_grid)
     else:
-        omega = _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt_grid, sigma_coord)
-    p_adiab = jnp.maximum(p_full, config.p_floor) if config.p_floor > 0 else p_full
-    # omega*alpha with the moist specific volume alpha = R_d T_v / p: the
-    # conversion that pairs with the T_v PGF + geopotential (SB81 energy
-    # identity unchanged with T -> T_v in all three; c_p dry, CAM-EUL).
-    adiabatic = kappa * Tv * omega / p_adiab
+        # cumsum((D + v.grad ln p_s) dsigma), read back from sigma-dot (no
+        # second cross-level collective).
+        omega_over_p = sb81_omega_over_p_dyn_sigma(
+            sigma_coord.fractional_sigma * _D_total_sigma_full - sigma_dot[..., 1:],
+            sigma_coord, dlnps_dt_grid)
+    adiabatic = kappa * Tv * omega_over_p
 
     # Material derivative correction: kappa * T * v . grad_eta(ln p)
     # Sigma reuses the v·∇lnps hoisted to step 7; hybrid uses the SB81 ∇ln p_k.
@@ -1096,7 +1103,9 @@ def spectral_pe_tendencies(
     _Tphi_hat = _Tphi_lnps_hat[:, : nlev_T * 2].reshape(-1, nlev_T, 2)
     _dT_grid_hat = _Tphi_hat[..., 0]
     _Phi_hat = _Tphi_hat[..., 1]
-    _dlnps_hat_pre = _Tphi_lnps_hat[:, nlev_T * 2]
+    _dlnps_hat_pre = without_mass_source(
+        state.lnps_hat.data, _Tphi_lnps_hat[:, nlev_T * 2]
+        if _dealias is None else _Tphi_lnps_hat[:, nlev_T * 2] * _dealias, grid)
     dT_hat = -flux_T_div + _dT_grid_hat
     # Apply the deferred ``-∇²(Φ)`` contribution to the divergence
     # tendency now that ``Phi_hat`` is available from the batch.
@@ -1140,28 +1149,27 @@ def spectral_pe_tendencies(
     # it instead of issuing a standalone 2D ``sh_analysis``.
     dlnps_hat = _dlnps_hat_pre
 
+    # --- The kept modes make no energy and no momentum ---
+    if _dealias_3d is not None:
+        dvor_hat, ddiv_hat, dT_hat = (
+            x * _dealias_3d for x in (dvor_hat, ddiv_hat, dT_hat))
+    dvor_hat, dT_hat = _without_sources(
+        state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat, u_cos, v_cos, T, p_s,
+        grid, sigma_coord)
+
     # --- 16. Spectral hyperdiffusion ---
     hyperdiff_coeff = config.hyperdiff_coeff
     if config.semi_implicit and config.si_hyperdiff_boost != 1.0:
         hyperdiff_coeff = hyperdiff_coeff * config.si_hyperdiff_boost
 
     if hyperdiff_coeff > 0 and not config.implicit_hyperdiff:
-        # Batch the three pointwise spectral hyperdiffusions (vor, div,
-        # T) into one call by stacking the spectral coefficients along
-        # a trailing axis.  ``spectral_hyperdiffusion_3d`` is just
-        # ``damping[:, None] * coeffs`` — element-wise multiplication
-        # with the trailing axis as a passive batch — so 3 separate
-        # kernel launches collapse to 1 fused multiply on the thicker
-        # tensor.  Same-axis pattern as Loops 93 / 97 for the SH
-        # transforms above.
-        n_sh_h, nlev_h = state.vor_hat.data.shape
-        _vdT_hat = jnp.stack(
-            [state.vor_hat.data, state.div_hat.data, state.T_hat.data], axis=-1,
-        )  # (n_sh, nlev, 3)
-        base_diff_stack = spectral_hyperdiffusion_3d(
-            grid, _vdT_hat.reshape(n_sh_h, nlev_h * 3),
-            hyperdiff_coeff, config.hyperdiff_order,
-        ).reshape(n_sh_h, nlev_h, 3)
+        def _hd(c, **kw):
+            return spectral_hyperdiffusion_3d(
+                grid, c, hyperdiff_coeff, config.hyperdiff_order, **kw)
+        base_diff_stack = jnp.stack(
+            [_hd(state.vor_hat.data, wind=True),
+             _hd(state.div_hat.data, wind=True),
+             _hd(state.T_hat.data)], axis=-1)  # (n_sh, nlev, 3)
 
         if config.hyperdiff_pscale > 0:
             # Level-dependent scaling: (p_ref/p_k)^exponent
@@ -1175,9 +1183,7 @@ def spectral_pe_tendencies(
             # Apply scale on the level axis once for the stacked tensor.
             base_diff_stack = base_diff_stack * scale[None, :, None]
 
-        dvor_hat = dvor_hat + base_diff_stack[..., 0]
-        ddiv_hat = ddiv_hat + base_diff_stack[..., 1]
-        dT_hat = dT_hat + base_diff_stack[..., 2]
+        _hd_T = base_diff_stack[..., 2]
         if config.T_damping_pressure_surfaces:
             # Pressure-surface correction of the T hyperdiffusion (CAM3
             # eq. 3.84 + curvature term): the same operator (coefficient,
@@ -1188,8 +1194,25 @@ def spectral_pe_tendencies(
                     grid, c, hyperdiff_coeff, config.hyperdiff_order))
             if config.hyperdiff_pscale > 0:
                 _corr_hd = _corr_hd * scale[None, :]
-            dT_hat = dT_hat + _corr_hd
+            _hd_T = _hd_T + _corr_hd
 
+        # The diffusion moves momentum and heat inside a layer and makes
+        # none: the mean over the layer's MASS stays, as an l = 0 shift of T
+        # and a solid-body rotation (over a mountain the plain mean of sigma
+        # diffusion is zero, not this one: -4e-6 of the energy per day).
+        # The delivered tendencies are dealiased below, so the means are
+        # taken over the kept modes (codex).
+        _hd_vor = base_diff_stack[..., 0]
+        _hd_div = base_diff_stack[..., 1]
+        if _dealias_3d is not None:
+            _hd_vor, _hd_div, _hd_T = (
+                x * _dealias_3d for x in (_hd_vor, _hd_div, _hd_T))
+        _hd_u_cos, _hd_v_cos = uv_from_vordiv_3d(grid, _hd_vor, _hd_div)
+        _w_hd = grid.grid_area[..., None] * sigma_coord.layer_thickness_dp(p_s)
+        _turn = -(jnp.sum(_w_hd * _hd_u_cos, axis=(0, 1))
+                  / jnp.sum(_w_hd * grid.radius * cos_lat_3d ** 2, axis=(0, 1)))
+        _hd_vor = _with_rotation(_hd_vor, _turn, grid)
+        _hd_u_cos = _hd_u_cos + _turn * grid.radius * cos_lat_3d ** 2
         if config.frictional_heating:
             # Return the KE removed by the vor/div hyperdiffusion as LOCAL
             # heating: dT_fric = -(u*du_hd + v*dv_hd)/c_p, with (du_hd,
@@ -1199,21 +1222,23 @@ def spectral_pe_tendencies(
             # equals the KE sink by construction (locked by
             # tests/atmosphere/hydrostatic/test_spectral_pe_energy_conserving
             # .py::test_frictional_heating_returns_exactly_the_hyperdiff_KE).
-            # Heat from the DELIVERED tendencies: the returned vor/div are
-            # dealiased below, so super-cutoff modes lose no KE — computing
-            # heat from the unmasked stack would manufacture energy (codex).
-            _hd_vor = base_diff_stack[..., 0]
-            _hd_div = base_diff_stack[..., 1]
-            if _dealias_3d is not None:
-                _hd_vor = _hd_vor * _dealias_3d
-                _hd_div = _hd_div * _dealias_3d
-            _hd_u_cos, _hd_v_cos = uv_from_vordiv_3d(grid, _hd_vor, _hd_div)
             _fric_cos2 = -(u_cos * _hd_u_cos + v_cos * _hd_v_cos)
             # (u*du + v*dv) built from cos-weighted fields carries cos^2:
             # divide once (clipped like the velocity synthesis above).
             _fric_heat = _fric_cos2 / (
                 constants.c_pd * cos_lat_3d * cos_lat_3d)
-            dT_hat = dT_hat + sh_analysis_3d(grid, _fric_heat)
+            _fric_hat = sh_analysis_3d(grid, _fric_heat)
+            if _dealias_3d is not None:
+                _fric_hat = _fric_hat * _dealias_3d
+            _hd_T = _hd_T + _fric_hat
+        else:
+            _fric_heat = 0.0
+        _mean = (jnp.sum(_w_hd * _fric_heat, axis=(0, 1)) - _layer_sums(
+            _hd_T, _w_hd, grid)) / jnp.sum(_w_hd, axis=(0, 1))
+        dvor_hat = dvor_hat + _hd_vor
+        ddiv_hat = ddiv_hat + _hd_div
+        dT_hat = dT_hat + _hd_T.at[0].add(
+            (_mean * math.sqrt(4.0 * math.pi)).astype(_hd_T.dtype))
 
     # --- 17. Add physics tendencies if provided ---
     if physics_tendency is not None:
@@ -1313,10 +1338,8 @@ def spectral_pe_tendencies(
         _w_tr = grid.grid_area.astype(_acc)[..., None]
         _dp_tr = sigma_coord.layer_thickness_dp(p_s).astype(_acc)
         _b_tr = (sigma_coord.dB if is_hybrid else sigma_coord.dsigma)
-        _dlnps_dyn = (_dlnps_hat_pre if _dealias is None
-                      else _dlnps_hat_pre * _dealias)
         _dps_dt = (p_s.astype(_acc)
-                   * sh_synthesis(grid, _dlnps_dyn).astype(_acc))
+                   * sh_synthesis(grid, _dlnps_hat_pre).astype(_acc))
         if config.fix_mass and config.anchor_mass_to_initial:
             _ps_acc = p_s.astype(_acc)
             _dps_dt = _dps_dt - _ps_acc * (
@@ -1403,6 +1426,48 @@ def compute_sponge_factor(sigma_full, sponge_sigma, sponge_tau, dt):
     """
     damping_rate = sigma_sponge_taper(sigma_full, sponge_sigma) / sponge_tau
     return jnp.exp(-damping_rate * dt)
+
+
+def implicit_hyperdiff_filters(grid, config, dt):
+    """``(T, vor, div)`` factors ``exp(-nu eig dt)`` of the implicit
+    hyperdiffusion over one step (2 dt for a leapfrog).  The winds take the
+    vector Laplacian (solid-body rotation undamped); divergence gets twice
+    the damping, against the gravity-wave noise of baroclinic breakdown
+    (standard practice in operational GCMs)."""
+    nu, order = config.hyperdiff_coeff, config.hyperdiff_order
+    eig = (grid.ls * (grid.ls + 1) / grid.radius ** 2) ** order
+    dt_eff = 2.0 * dt if 'leapfrog' in config.time_integrator.lower() else dt
+    f_T = jnp.exp(-nu * eig * dt_eff)
+    f_vor = jnp.exp(-nu * sh_wind_laplacian_eigenvalue(grid) ** order * dt_eff
+                    ).astype(f_T.dtype)
+    return f_T, f_vor, f_vor ** 2
+
+
+def apply_implicit_hyperdiff(state, filters):
+    """``state`` times :func:`implicit_hyperdiff_filters`; ln p_s and phi_s
+    are not diffused."""
+    f_T, f_vor, f_div = (f[:, None] for f in filters)
+    return state._replace(
+        vor_hat=state.vor_hat.replace(data=state.vor_hat.data * f_vor),
+        div_hat=state.div_hat.replace(data=state.div_hat.data * f_div),
+        T_hat=state.T_hat.replace(data=state.T_hat.data * f_T))
+
+
+def truncate_state(state, mask, grid, sigma_coord):
+    """vor, div, T and ln p_s times the 0/1 band ``mask``; mass, energy and
+    angular momentum are kept (:func:`with_integrals`)."""
+    out = state._replace(**{
+        f: getattr(state, f).replace(data=getattr(state, f).data * m)
+        for f, m in (("vor_hat", mask[:, None]), ("div_hat", mask[:, None]),
+                     ("T_hat", mask[:, None]), ("lnps_hat", mask))})
+    return with_integrals(out, integrals(state, grid, sigma_coord), grid,
+                          sigma_coord)
+
+
+def sponge_factor_for_T(sponge_factor, grid):
+    """``(n_sh, nlev)`` sponge factor of T: 1 for m = 0, the level's factor
+    elsewhere."""
+    return jnp.where((grid.ms == 0)[:, None], 1.0, sponge_factor[None, :])
 
 
 def apply_sponge_filter(state, sponge_factor, sponge_factor_T):
@@ -1772,6 +1837,273 @@ def apply_filter_to_tracers(tracers, multiplicative_filter, grid):
 # The math lives here once; the class methods below delegate.
 # =============================================================================
 
+def layer_mass(state, grid, sigma_coord):
+    """Pressure thickness ``dp >= 0`` [Pa] of every layer on the grid."""
+    p_s = jnp.exp(sh_synthesis(grid, state.lnps_hat.data))
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        return jnp.maximum(dp_from_hybrid(sigma_coord, p_s), 0.0)
+    return p_s[..., None] * sigma_coord.dsigma.astype(p_s.dtype)
+
+
+def return_damping_loss(pre, post, grid, sigma_coord, c_p=constants.c_pd,
+                        heating: bool = True):
+    """``post``, the state a damping (filter, sponge, diffusion, drag) made of
+    ``pre``, with what the damping took from each layer given back:
+
+    - its kinetic energy, as heat ``-dK / c_p`` where the wind lost it
+      (``heating``);
+    - its axial angular momentum, the component the primitive equations keep
+      on a rotating planet, as a solid-body rotation: a damping acts on shear,
+      and a rotating atmosphere at rest has none;
+    - its mass-weighted mean temperature: a damping acts on differences, but
+      the coefficients that keep the plain mean do not keep the one weighted
+      with the layer's mass.
+
+    The means are taken over the energy ``c_p T + K`` after the truncation of
+    the heat, so each layer keeps its energy and angular momentum to
+    rounding.  Over a rough surface pressure a filter of the coefficients can
+    raise the mass-weighted kinetic energy of a layer: that heat is negative
+    and the budget still closes.  The 2/3 state truncation, applied after
+    this, keeps the global integrals, not those of each layer."""
+    acc = conservation_accumulator(post.T_hat.data)
+    n = post.T_hat.data.shape[-1]
+    pair = [jnp.concatenate([getattr(s, f).data for s in (pre, post)], axis=-1)
+            for f in ("vor_hat", "div_hat", "T_hat")]
+    cos = grid.cos_lat[:, None, None]
+    u, v = (x / cos for x in uv_from_vordiv_3d(grid, *pair[:2]))
+    T = sh_synthesis_3d(grid, pair[2])
+    air = [layer_mass(s, grid, sigma_coord) for s in (pre, post)]
+    w0, w1 = (grid.grid_area[..., None].astype(acc) * dp.astype(acc) for dp in air)
+
+    def total(x):
+        return jnp.sum(x, axis=(0, 1))
+    arm = grid.radius * cos
+    spin = (total(w0 * arm * u[..., :n]) - total(w1 * arm * u[..., n:])) / total(
+        w1 * arm ** 2)
+    K0 = 0.5 * (u[..., :n] ** 2 + v[..., :n] ** 2)
+    K1 = 0.5 * ((u[..., n:] + spin * arm) ** 2 + v[..., n:] ** 2)
+    T_hat, T1 = post.T_hat.data, T[..., n:]
+    if heating:
+        heat = sh_analysis_3d(grid, (air[0] / air[1] * K0 - K1) / c_p)
+        T_hat, T1 = T_hat + heat, T1 + sh_synthesis_3d(grid, heat)
+    else:
+        K0 = K1 = 0.0
+    mean = (total(w0 * (T[..., :n] + K0 / c_p)) - total(w1 * (T1 + K1 / c_p))) / total(w1)
+    return post._replace(
+        vor_hat=post.vor_hat.replace(
+            data=_with_rotation(post.vor_hat.data, spin, grid)),
+        T_hat=post.T_hat.replace(data=T_hat.at[0].add(
+            (mean * math.sqrt(4.0 * math.pi)).astype(T_hat.dtype)).astype(
+                post.T_hat.data.dtype)))
+
+
+def integrals(state, grid, sigma_coord, c_p=constants.c_pd):
+    """``(mass, energy, spin)``, in fp64: the integrals over the sphere of
+    ``p_s``, of the total energy ``sum_k dp_k (c_p T + K) + phi_s p_s`` and of
+    the absolute axial angular momentum ``sum_k dp_k (r u + Omega r^2)``, less
+    that of ``p_ref`` of air at rest: the planet turns at 465 m/s, and the last
+    digits of its share hid the wind's (1e-12 m/s in 20 steps)."""
+    return _sums(state, grid, sigma_coord, c_p)[:3]
+
+
+def _sums(state, grid, sigma_coord, c_p):
+    """:func:`integrals`, then of each level the angular momentum of its wind,
+    its moment of inertia and its air."""
+    wide = jax.tree.map(lambda x: x.astype(jnp.complex128),
+                        state._replace(tracers=None))
+    cos = grid.cos_lat[:, None, None]
+    u, v = (x / cos for x in uv_from_vordiv_3d(
+        grid, wide.vor_hat.data, wide.div_hat.data))
+    T = sh_synthesis_3d(grid, wide.T_hat.data)
+    p_s = jnp.exp(sh_synthesis(grid, wide.lnps_hat.data))
+    dp = layer_mass(wide, grid, sigma_coord)
+    arm = grid.radius * cos
+    energy = (jnp.sum(dp * (c_p * T + 0.5 * (u * u + v * v)), axis=-1)
+              + sh_synthesis(grid, wide.phis_hat.data) * p_s)
+    planet = grid.omega * arm[..., 0] ** 2 * (jnp.sum(dp, axis=-1) - constants.p_ref)
+    air = grid.grid_area[..., None] * dp
+    wind, inertia, air = (jnp.sum(x, axis=(0, 1))
+                          for x in (air * arm * u, air * arm ** 2, air))
+    mass, energy, planet = (jnp.sum(grid.grid_area * x) for x in (p_s, energy, planet))
+    return mass, energy, jnp.sum(wind) + planet, wind, inertia, air
+
+
+def integral_rates(state, tend, grid, sigma_coord, c_p=constants.c_pd):
+    """Rates of :func:`integrals` under the tendency ``tend`` at ``state``:
+    what the physics and the surface give or take; the dynamics' own share is
+    its truncation error."""
+    fields = ("vor_hat", "div_hat", "T_hat", "lnps_hat")
+
+    def of(parts):
+        return integrals(state._replace(**dict(zip(fields, parts))), grid,
+                         sigma_coord, c_p)
+    at = tuple(getattr(state, f) for f in fields)
+    # a coupled run hands over fp32 states with fp64 tendencies
+    along = match_leaf_dtypes(tuple(getattr(tend, f) for f in fields), at)
+    return jax.jvp(of, (at,), (along,))[1]
+
+
+def advance_with_integrals(state, tendency_fn, dt, grid, sigma_coord,
+                           integrator, si_data=None, si_substeps: int = 1,
+                           forced: bool = True, remat: bool = False):
+    """One step of the hydrostatic core, the integrator alone (explicit, or
+    semi-implicit RK3 over ``si_substeps`` with ``si_data``).
+
+    ``tendency_fn(state)`` returns ``(tendency, extra)``; the result is
+    ``(state, extra integrated over dt)``, the latter ``None`` with
+    ``si_data``.  ``forced=False`` says the tendency is the dynamics' alone,
+    its friction returned as heat.
+    ``remat`` checkpoints each semi-implicit substep.
+
+    Mass, energy and angular momentum are integrated beside the state with
+    the state's own stage weights, and the global means of ln p_s and T and
+    the solid-body rotation follow from them: a Runge-Kutta combination of
+    ln p_s, T and wind levels does not keep their products (mass 2e-11 in 20
+    steps; energy -7e-8 per day after an unbalanced start)."""
+    def rates(s, tend):
+        if forced:
+            return integral_rates(s, tend, grid, sigma_coord)
+        # :func:`without_mass_source` and :func:`_without_sources`: known
+        # without a transform of the tendency
+        p_s = jnp.exp(sh_synthesis(grid, s.lnps_hat.data))
+        return (jnp.zeros(()), jnp.zeros(()),
+                mountain_torque(s.phis_hat.data, p_s, grid))
+
+    totals = integrals(state, grid, sigma_coord)
+    if si_data is not None:
+        def substep(pair, _):
+            new = ssp_rk3_step_si(
+                pair[0], lambda s: tendency_fn(s)[0], dt / si_substeps,
+                si_data, grid, mass=pair[1], mass_rate=rates)
+            # fp64 matrices must not promote an fp32 state
+            return jax.tree.map(lambda x, old: x.astype(old.dtype), new, pair), None
+        # Without ``remat`` the backward pass holds every substep's tendency
+        # intermediates at once: 202 GiB for 3 substeps at T63/L32.
+        body = jax.checkpoint(substep) if remat and si_substeps > 1 else substep
+        pair, _ = jax.lax.scan(body, (state, totals), None, length=si_substeps)
+        return with_integrals(*pair, grid, sigma_coord), None
+
+    def pair_fn(pair):
+        tend, extra = tendency_fn(pair[0])
+        return tend, (rates(pair[0], tend), extra)
+
+    zero = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype),
+                        jax.eval_shape(lambda s: tendency_fn(s)[1], state))
+    result, (totals, acc) = dispatch_integrator(
+        (state, (totals, zero)), pair_fn, dt, integrator)
+    return with_integrals(result, totals, grid, sigma_coord), acc
+
+
+def mountain_torque(phis_hat, p_s, grid):
+    """Axial torque of the surface on the air, ``-int p_s dphi_s/dlon dA`` [the
+    unit of ``spin`` in :func:`integrals`, per second]."""
+    slope = spectral_gradient_3d(grid, phis_hat[:, None])[0][..., 0]
+    return -grid.radius * jnp.sum(
+        grid.grid_area * grid.cos_lat[:, None] * p_s * slope)
+
+
+def with_integrals(state, target, grid, sigma_coord, c_p=constants.c_pd):
+    """``state`` with the three coefficients that hold the global
+    :func:`integrals` diagnosed from ``target = (mass, energy, spin)``: the
+    mean of ln p_s, of T, and the solid-body rotation; every other mode is
+    unchanged.  A time step that treats gravity waves implicitly combines time
+    levels of ln p_s, T and the wind linearly; mass, energy and momentum are
+    products of them and do not follow."""
+    mass, energy, spin = target
+    state = with_mass(state, mass, grid)
+    _, e, now, wind, inertia, air = _sums(state, grid, sigma_coord, c_p)
+    old = state.vor_hat.data
+    vor_hat = _with_rotation(old, (spin - now) / jnp.sum(inertia), grid, inertia)
+    # the energy of that rotation, as stored: no second pass over the grid
+    turn = jnp.sum(vor_hat.real.astype(e.dtype) - old.real, axis=0) / _VOR_HAT_OF_TURN
+    e = e + jnp.sum(turn * (wind + 0.5 * turn * inertia))
+    warm = (energy - e) / (c_p * jnp.sum(air))
+    return state._replace(
+        vor_hat=state.vor_hat.replace(data=vor_hat),
+        T_hat=state.T_hat.replace(data=_add_to_levels(
+            state.T_hat.data, 0, warm * math.sqrt(4.0 * math.pi), air)))
+
+
+def _add_to_levels(x_hat, mode, change, weight):
+    """``x_hat`` plus the real ``change`` of the coefficient ``mode`` on every
+    level, keeping ``sum_k weight_k x_k``: an fp32 coefficient (the mean
+    temperature, 250 K) rounds each level on its own, 1e-8 of the energy a step.
+    What the storage drops of a level goes to the next, from the ground up; lost
+    is what the top level drops."""
+    if jnp.finfo(x_hat.dtype).dtype == jnp.finfo(change.dtype).dtype:
+        return x_hat.at[mode].add(change)
+
+    def store(dropped, level):
+        x, w = level
+        x = x + dropped / w
+        kept = round_to(x, x_hat.real.dtype)
+        return (x - kept) * w, kept
+    wide = x_hat[mode].real.astype(change.dtype) + change
+    kept = jax.lax.scan(store, jnp.zeros((), change.dtype),
+                        (wide, weight.astype(change.dtype)), reverse=True,
+                        unroll=wide.shape[0])[1]
+    return x_hat.at[mode].set(kept.astype(x_hat.dtype))
+
+
+def _without_sources(state, dvor_hat, ddiv_hat, dT_hat, dlnps_hat,
+                     u_cos, v_cos, T, p_s, grid, sigma_coord):
+    """``(dvor_hat, dT_hat)`` of the dynamics with the solid-body and the mean
+    part that leave the global energy unchanged and the angular momentum to
+    the mountain torque ``-int p_s dphi_s/dlon dA`` alone (:func:`integrals`).
+    The products of the equations keep both, their truncation to the resolved
+    modes does not: over a 2.5 km mountain at T42 it made 4e-7 of the energy
+    and 1e-3 m/s of mean wind per day.  This is a projection of the truncated
+    tendency with global sums, not a local identity: its size is the
+    truncation error, and falls with the resolution (-4e-6 of the energy per
+    day at T21, -4e-7 at T42).  The twin of :func:`without_mass_source`."""
+    c_p, cos = constants.c_pd, grid.cos_lat[:, None, None]
+    area, arm = grid.grid_area[..., None], grid.radius * cos
+    w = area * sigma_coord.layer_thickness_dp(p_s)
+    dps = p_s * sh_synthesis(grid, dlnps_hat)
+    b = (sigma_coord.dB if isinstance(sigma_coord, HybridSigmaPressureCoordinate)
+         else sigma_coord.dsigma)
+    dw = area * b * dps[..., None]
+    du_cos, dv_cos = uv_from_vordiv_3d(grid, dvor_hat, ddiv_hat)
+    spin = jnp.sum(grid.radius * (dw * (u_cos + grid.omega * arm * cos) + w * du_cos)
+                   ) - mountain_torque(state.phis_hat.data, p_s, grid)
+    turn = -spin / jnp.sum(w * arm ** 2)
+    du_cos = du_cos + turn * arm * cos
+    energy = (
+        jnp.sum(dw * (c_p * T + 0.5 * (u_cos ** 2 + v_cos ** 2) / cos ** 2)
+                + w * (u_cos * du_cos + v_cos * dv_cos) / cos ** 2)
+        + c_p * jnp.sum(_layer_sums(dT_hat, w, grid))
+        + jnp.sum(grid.grid_area * dps * sh_synthesis(grid, state.phis_hat.data)))
+    warm = -energy / (c_p * jnp.sum(w))
+    return _with_rotation(dvor_hat, turn, grid), dT_hat.at[0].add(
+        (warm * math.sqrt(4.0 * math.pi)).astype(dT_hat.dtype))
+
+
+def _layer_sums(x_hat, weight, grid):
+    """``sum_ij weight_ijk x_ijk`` per layer from the coefficients of ``x``:
+    the transform is its own transpose up to the quadrature weights, so the
+    sum over the sphere is an inner product of coefficients (one analysis
+    of ``weight / area``, no synthesis of ``x``)."""
+    w_hat = sh_analysis_3d(grid, weight / grid.grid_area[..., None])
+    twice = jnp.where(grid.ms == 0, 1.0, 2.0)[:, None]
+    return grid.radius ** 2 * jnp.sum(twice * jnp.real(jnp.conj(w_hat) * x_hat), axis=0)
+
+
+# Vorticity of a solid-body rotation: 2 turn sin(lat), and sin(lat) is the coefficient
+# sqrt(4 pi / 3) of the mode (1, 0).
+_VOR_HAT_OF_TURN = 2.0 * math.sqrt(4.0 * math.pi / 3.0)
+
+
+def _with_rotation(vor_hat, turn, grid, inertia=None):
+    """``vor_hat`` plus a solid-body rotation at the rate ``turn`` [1/s] (per
+    layer or one for all), :data:`_VOR_HAT_OF_TURN`.  With the ``inertia``
+    of the layers their momentum outlives the storage (:func:`_add_to_levels`)."""
+    axis = jnp.nonzero((grid.ls == 1) & (grid.ms == 0), size=1)[0][0]
+    change = turn * _VOR_HAT_OF_TURN
+    if inertia is not None:
+        return _add_to_levels(vor_hat, axis, change, inertia)
+    return vor_hat.at[axis].add(change.astype(vor_hat.dtype))
+
+
 def global_dry_mass(grid, lnps_hat) -> jnp.ndarray:
     """Area integral ``∫ p_s dA`` [Pa m^2] from spectral ``lnps``.
 
@@ -1817,6 +2149,65 @@ def spectral_dry_mass(grid, sigma_coord, state, *, water_names=None) -> jnp.ndar
     _w = {} if water_names is None else {"water_names": water_names}
     dry = dry_surface_pressure(p_s, state.tracers, sigma_coord, **_w)
     return jnp.sum(dry * grid.grid_area.astype(acc))
+
+
+def lnps_with_mass(lnps_hat, mass, grid):
+    """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
+    and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
+    ``c_0 = ln(mass / sum(grid_area exp(L'))) / Y_00``, ``L'`` the synthesis
+    of the n > 0 modes and ``Y_00`` the transform's OWN synthesis of a unit
+    l = 0 coefficient (1/sqrt(4 pi) analytically; dividing by the value the
+    synthesis multiplies with).  The incoming n = 0 coefficient is not read;
+    the n > 0 modes are returned unchanged.
+
+    One refinement step follows, against the mass of the ACTUAL synthesis
+    of the result: the first estimate's rounding (the ``ln`` of an O(1e5)
+    ratio, and ``synthesis(L' + c_0 e_0) != L' + c_0 Y_00`` bitwise) is
+    nearly the same every step on a slowly varying state, so without it the
+    mass drifted SYSTEMATICALLY (-6e-16 per step, 2.7e-13 in 12 d of
+    Held-Suarez).  The correction is ``ln`` of a ratio near 1 (precise),
+    leaving the final rounding of the coefficient (~1e-15 of the mass, not
+    sign-biased: 2e-14 in 12 d; fp32: up to 5e-7).  The global sums are fp64
+    in an fp32 run too: in fp32 they lost 9e-6 of the mass in 20 steps."""
+    shape = lnps_hat.at[0].set(0.0)
+    y00 = sh_synthesis(grid, jnp.zeros_like(lnps_hat).at[0].set(1.0))[0, 0]
+    c = jnp.log(mass / quadrature_mass(shape, grid)) / y00
+    first = shape.at[0].set(c.astype(lnps_hat.dtype))
+    r = jnp.log(mass / quadrature_mass(first, grid)) / y00
+    return first.at[0].add(r.astype(lnps_hat.dtype))
+
+
+def quadrature_mass(lnps_hat, grid):
+    """``sum(grid_area exp(ln p_s))`` [Pa m^2], in fp64 at any run precision."""
+    return jnp.sum(grid.grid_area * jnp.exp(
+        sh_synthesis(grid, lnps_hat.astype(jnp.complex128))))
+
+
+def lnps_mass_rate(lnps_hat, dlnps_hat, grid):
+    """Rate of :func:`quadrature_mass` [Pa m^2 / s], in fp64."""
+    wide = jnp.complex128
+    return jnp.sum(grid.grid_area
+                   * jnp.exp(sh_synthesis(grid, lnps_hat.astype(wide)))
+                   * sh_synthesis(grid, dlnps_hat.astype(wide)))
+
+
+def without_mass_source(lnps_hat, dlnps_hat, grid):
+    """``dlnps_hat`` with the n = 0 rate at which ``lnps_hat`` keeps its
+    :func:`quadrature_mass`. Continuity gives d(p_s)/dt with zero global mean,
+    but the truncation to the resolved modes keeps the plain mean of
+    d(ln p_s)/dt, not the p_s-weighted one that is the mass: a rough p_s
+    gained 1e-8 of the air in 2000 s."""
+    c = (lnps_mass_rate(lnps_hat, dlnps_hat, grid)
+         / quadrature_mass(lnps_hat, grid))
+    return dlnps_hat.at[0].add(
+        (-c * math.sqrt(4.0 * math.pi)).astype(dlnps_hat.dtype))
+
+
+def with_mass(state, mass, grid):
+    """``state`` with the global mean of ln p_s diagnosed from ``mass``
+    (:func:`lnps_with_mass`); every other mode is unchanged."""
+    return state._replace(lnps_hat=state.lnps_hat.replace(
+        data=lnps_with_mass(state.lnps_hat.data, mass, grid)))
 
 
 def anchor_lnps_to_dry_mass(grid, sigma_coord, state, target_dry_mass, *,
@@ -2051,11 +2442,8 @@ class SpectralPrimitiveEquationModel:
             self._sponge_factor = compute_sponge_factor(
                 sigma_full, self.config.sponge_sigma, self.config.sponge_tau, dt,
             )
-            # Per-(n_sh, nlev) factor for T: 1.0 at m=0, sf elsewhere.
-            _is_zonal = (self.grid.ms == 0)[:, None]  # (n_sh, 1) bool
-            self._sponge_factor_T = jnp.where(
-                _is_zonal, 1.0, self._sponge_factor[None, :],
-            )  # (n_sh, nlev)
+            self._sponge_factor_T = sponge_factor_for_T(
+                self._sponge_factor, self.grid)
         else:
             self._sponge_factor = jnp.ones(nlev)
             self._sponge_factor_T = jnp.ones((self.grid.ls.shape[0], nlev))
@@ -2090,38 +2478,19 @@ class SpectralPrimitiveEquationModel:
             return
         if self._hyperdiff_filter is not None and self._hyperdiff_filter_dt == dt:
             return
-        nu = self.config.hyperdiff_coeff
-        order = self.config.hyperdiff_order
-        # Eigenvalue: -[n(n+1)/a^2]^order
-        eig = (self.grid.ls * (self.grid.ls + 1) / self.grid.radius ** 2) ** order
-        # For leapfrog, effective dt is 2*dt
-        integrator = self.config.time_integrator.lower()
-        dt_eff = 2.0 * dt if 'leapfrog' in integrator else dt
-        # Multiplicative filter: exp(-nu * eig * dt_eff)
-        self._hyperdiff_filter = jnp.exp(-nu * eig * dt_eff)
-        # Iter-69: precompute the squared variant used for divergence
-        # (``div`` gets 2× stronger damping than ``vor`` / ``T``).
-        # Avoids the per-step ``hf ** 2`` op and broadcasts cleanly.
-        self._hyperdiff_filter_div = self._hyperdiff_filter ** 2
+        (self._hyperdiff_filter, self._hyperdiff_filter_vor,
+         self._hyperdiff_filter_div) = implicit_hyperdiff_filters(
+            self.grid, self.config, dt)
         self._hyperdiff_filter_dt = dt
 
     def _apply_implicit_hyperdiff(self, state):
-        """Apply implicit (multiplicative) hyperdiffusion filter.
-
-        Divergence gets 2x stronger damping than vorticity and temperature
-        to preferentially suppress gravity wave noise from nonlinear
-        baroclinic eddy breakdown (standard practice in operational GCMs).
-        """
+        """Implicit (multiplicative) hyperdiffusion, with the optional
+        pressure-surface term for T."""
         if self._hyperdiff_filter is None:
             return state
-        hf_3d = self._hyperdiff_filter[:, None]  # (n_sh, 1) for 3D fields
-        hf_div_3d = self._hyperdiff_filter_div[:, None]
-        out = state._replace(
-            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * hf_3d),
-            div_hat=state.div_hat.replace(data=state.div_hat.data * hf_div_3d),
-            T_hat=state.T_hat.replace(data=state.T_hat.data * hf_3d),
-            # lnps and phis are NOT diffused (mass conservation)
-        )
+        out = apply_implicit_hyperdiff(state, (
+            self._hyperdiff_filter, self._hyperdiff_filter_vor,
+            self._hyperdiff_filter_div))
         return self._correct_T_damping(state, out, self._hyperdiff_filter)
 
     def _correct_T_damping(self, pre, post, factor):
@@ -2239,11 +2608,7 @@ class SpectralPrimitiveEquationModel:
         positive-weight contract ``max(dp, 0)`` on hybrid levels.  On pure
         sigma the per-column p_s cancels in the borrow rescale, but real dp is
         correct on hybrid too."""
-        coord = self.sigma_coord
-        p_s = jnp.exp(sh_synthesis(self.grid, state.lnps_hat.data))
-        if isinstance(coord, HybridSigmaPressureCoordinate):
-            return jnp.maximum(dp_from_hybrid(coord, p_s), 0.0)
-        return p_s[..., None] * coord.dsigma.astype(p_s.dtype)
+        return layer_mass(state, self.grid, self.sigma_coord)
 
     def _apply_tracer_positivity(self, state, dp=None):
         """Shared tracer positivity for the spectral lane (borrow / plain).
@@ -2307,13 +2672,6 @@ class SpectralPrimitiveEquationModel:
         # the semi-implicit RK3's) move a zero-tendency leaf by ULPs, so every
         # stage sees, and the step returns, the input terrain bytes.
         phis_in = state.phis_hat
-        _tend_fn = tendency_fn
-        if sfc:
-            def tendency_fn(pair):
-                return _tend_fn((pair[0]._replace(phis_hat=phis_in), pair[1]))
-        else:
-            def tendency_fn(s):
-                return _tend_fn(s._replace(phis_hat=phis_in))
 
         # ``sfc`` (#2277): ``tendency_fn`` is the pair closure of
         # ``_make_sfc_tendency_fn``; returns ``(state, surface precip rate)``.
@@ -2321,50 +2679,33 @@ class SpectralPrimitiveEquationModel:
         # state's own stage weights, so ``accumulator / dt`` is the step-mean
         # rate the column water actually lost.  The semi-implicit RK applies
         # its correction to a spectral state only: no precip there (None).
-        sfc_rate = None
-        if sfc and self.config.semi_implicit:
-            _pair_fn = tendency_fn
+        def pair_fn(s):
+            s = s._replace(phis_hat=phis_in)
+            return tendency_fn((s, None)) if sfc else (tendency_fn(s), None)
 
-            def tendency_fn(s):
-                return _pair_fn((s, None))[0]
-
-        if self.config.semi_implicit:
-            n_substeps = int(self.config.si_substeps)
-            dt_si = dt / float(n_substeps)
-
-            if n_substeps == 1:
-                result = ssp_rk3_step_si(
-                    state, tendency_fn, dt_si, si_data, self.grid,
-                )
-            else:
-                def si_substep(_, s):
-                    return ssp_rk3_step_si(
-                        s, tendency_fn, dt_si, si_data, self.grid,
-                    )
-                result = jax.lax.fori_loop(0, n_substeps, si_substep, state)
-        elif sfc:
-            _acc0 = jax.tree.map(
-                lambda x: jnp.zeros(x.shape, x.dtype),
-                jax.eval_shape(lambda s: tendency_fn((s, None))[1], state))
-            result, _acc = dispatch_integrator(
-                (state, _acc0), tendency_fn, dt, self.config.time_integrator)
-            sfc_rate = jax.tree.map(lambda a: a / dt, _acc)
-        else:
-            result = dispatch_integrator(
-                state, tendency_fn, dt, self.config.time_integrator,
-            )
+        si = self.config.semi_implicit
+        result, acc = advance_with_integrals(
+            state, pair_fn, dt, self.grid, self.sigma_coord,
+            self.config.time_integrator, si_data=si_data if si else None,
+            si_substeps=int(self.config.si_substeps),
+            forced=(getattr(tendency_fn, "forced", True)
+                    or not self.config.frictional_heating))
+        sfc_rate = (jax.tree.map(lambda a: a / dt, acc)
+                    if sfc and not si else None)
         return result._replace(phis_hat=phis_in), sfc_rate
 
     def _post_step(self, result, target_mass=None):
-        """Sponge, spectral filter, 2/3 state truncation, implicit
-        hyperdiffusion, tracer filter + positivity, anchored mass fixer: the
+        """Sponge, spectral filter, implicit hyperdiffusion, 2/3 state
+        truncation, tracer filter + positivity, anchored mass fixer: the
         second half of :meth:`_do_step`, in that order."""
         return self._post_step_tracers_and_mass(
             self._post_step_dynamics(result), target_mass)
 
     def _post_step_dynamics(self, result):
-        """Sponge, spectral filter, 2/3 state truncation, implicit
-        hyperdiffusion: the dissipative operators on the spectral state."""
+        """Sponge, spectral filter, implicit hyperdiffusion: the dissipative
+        operators on the spectral state.  What they take from each layer comes
+        back (:func:`return_damping_loss`).  Then the 2/3 state truncation."""
+        pre = result
         # Apply implicit sponge filter (unconditionally stable)
         if self._sponge_factor is not None:
             result = apply_sponge_filter(result, self._sponge_factor, self._sponge_factor_T)
@@ -2372,10 +2713,6 @@ class SpectralPrimitiveEquationModel:
         # Apply spectral filter (damps highest wavenumbers)
         if self._spectral_filter is not None:
             result = self._apply_spectral_filter(result)
-
-        # 2/3-rule STATE truncation (masked tendencies alone freeze, not
-        # remove, pre-existing upper-third modes — see __init__ note).
-        result = self._apply_state_truncation(result)
 
         # Implicit hyperdiffusion for the non-leapfrog integrators.
         # ``implicit_hyperdiff=True`` disables the explicit tendency term,
@@ -2391,7 +2728,15 @@ class SpectralPrimitiveEquationModel:
         # Apply combined spectral-filter + implicit-hyperdiff to tracers
         # via one SH round-trip per tracer (no-op when neither knob is
         # active or ``state.tracers is None``).
-        return result
+        if (self._sponge_factor is not None or self._spectral_filter is not None
+                or self._hyperdiff_filter is not None):
+            result = return_damping_loss(
+                pre, result, self.grid, self.sigma_coord,
+                heating=self.config.frictional_heating)
+        # 2/3-rule STATE truncation (masked tendencies alone freeze, not
+        # remove, pre-existing upper-third modes — see __init__ note), last:
+        # the returned heat is truncated too.
+        return self._apply_state_truncation(result)
 
     def _post_step_tracers_and_mass(self, result, target_mass=None):
         """Tracer filter + positivity, then the anchored mass fixer."""
@@ -2416,20 +2761,15 @@ class SpectralPrimitiveEquationModel:
 
         Multiplies vor/div/T (3D) and lnps (2D) by the 0/1 dealiasing
         mask — the SAME fields whose tendencies are masked in
-        ``spectral_pe_tendencies``.  ``phis_hat`` is static forcing and
-        is never truncated; grid-space tracers are handled by the tracer
-        filter.  No-op when ``dealiasing_fraction == 0``.
+        ``spectral_pe_tendencies``.  Mass, energy and angular momentum are
+        kept (:func:`with_integrals`).  ``phis_hat`` is static forcing and is
+        never truncated; grid-space tracers are handled by the tracer
+        filter.  No-op without a mask below ``n_max``.
         """
-        if self._dealias_state is None:
+        if self._dealias_state is None or self.config.dealiasing_fraction >= 1.0:
             return state
-        m2 = self._dealias_state
-        m3 = m2[:, None]
-        return state._replace(
-            vor_hat=state.vor_hat.replace(data=state.vor_hat.data * m3),
-            div_hat=state.div_hat.replace(data=state.div_hat.data * m3),
-            T_hat=state.T_hat.replace(data=state.T_hat.data * m3),
-            lnps_hat=state.lnps_hat.replace(data=state.lnps_hat.data * m2),
-        )
+        return truncate_state(
+            state, self._dealias_state, self.grid, self.sigma_coord)
 
     def _apply_mass_fixer(self, state, target_mass=None):
         """Rescale ``lnps_hat[0]`` so the global integral matches ``_target_mass``.
@@ -2719,9 +3059,10 @@ class SpectralPrimitiveEquationModel:
         self._phys_state = phys_state
         self._sfc_precip = None
 
+        # fp64 physics tendencies promote an fp32 state inside the step
         if _is_leapfrog:
-            return self._leapfrog_step(
-                state, dt, physics_fn, forcing_data, phys_state)
+            return match_leaf_dtypes(self._leapfrog_step(
+                state, dt, physics_fn, forcing_data, phys_state), state)
 
         self._ensure_si_data(dt)
         self._ensure_sponge_factor(dt)
@@ -2736,7 +3077,7 @@ class SpectralPrimitiveEquationModel:
         if _emits_sfc_precip(physics_fn):
             result, sfc = result
             self._publish_sfc_precip(sfc)
-        return result
+        return match_leaf_dtypes(result, state)
 
     def _publish_sfc_precip(self, sfc):
         """Stash the step's surface precip on ``self._sfc_precip`` -- eager
@@ -2932,15 +3273,7 @@ class SpectralPrimitiveEquationModel:
             if not _stateful and _emits_sfc_precip(physics_fn):
                 result, _sfc = result
                 self._publish_sfc_precip(_sfc)
-            # Apply sponge and spectral filter
-            if self._sponge_factor is not None:
-                result = apply_sponge_filter(result, self._sponge_factor, self._sponge_factor_T)
-            if self._spectral_filter is not None:
-                result = self._apply_spectral_filter(result)
-            # 2/3-rule state truncation (see _apply_state_truncation)
-            result = self._apply_state_truncation(result)
-            # Implicit hyperdiffusion (unconditionally stable)
-            result = self._apply_implicit_hyperdiff(result)
+            result = self._post_step_dynamics(result)
             # Same combined filter applied to grid-space tracers
             result = self._apply_tracer_filter(result)
             # Iter-3: anchored mass fixer (leapfrog Euler-startup branch).
@@ -2972,26 +3305,23 @@ class SpectralPrimitiveEquationModel:
             if not _stateful and _emits_sfc_precip(physics_fn):
                 state_np1, _sfc = state_np1
                 self._publish_sfc_precip(_sfc)
-            # Apply sponge and spectral filter
-            if self._sponge_factor is not None:
-                state_np1 = apply_sponge_filter(
-                    state_np1, self._sponge_factor, self._sponge_factor_T,
-                )
-            if self._spectral_filter is not None:
-                state_np1 = self._apply_spectral_filter(state_np1)
-            # 2/3-rule state truncation (see _apply_state_truncation)
-            state_np1 = self._apply_state_truncation(state_np1)
-            # Implicit hyperdiffusion (unconditionally stable with leapfrog)
-            state_np1 = self._apply_implicit_hyperdiff(state_np1)
+            state_np1 = self._post_step_dynamics(state_np1)
             # Same combined filter applied to grid-space tracers
             state_np1 = self._apply_tracer_filter(state_np1)
             # Robert-Asselin-Williams filter on time-n / time-(n+1) states.
             gamma = self.config.robert_asselin_coeff
             alpha = self.config.robert_asselin_alpha
             if gamma > 0:
-                state_n_filtered, state_np1_filtered = robert_asselin_filter(
-                    self._state_prev, state, state_np1, gamma, alpha=alpha,
-                )
+                # the filter mixes the levels' global integrals, which do not
+                # follow from its mix of ln p_s, T and wind
+                levels = (self._state_prev, state, state_np1)
+                state_n_filtered, state_np1_filtered = (
+                    with_integrals(st, m, self.grid, self.sigma_coord)
+                    for st, m in zip(
+                        robert_asselin_filter(*levels, gamma, alpha=alpha),
+                        robert_asselin_filter(
+                            *(integrals(x, self.grid, self.sigma_coord)
+                              for x in levels), gamma, alpha=alpha)))
                 # The RA mix re-injects O(γ) upper-third power from the
                 # time-n / time-(n-1) states into BOTH outputs — truncate
                 # them so the band-limit is exact on the returned state
@@ -3047,6 +3377,7 @@ class SpectralPrimitiveEquationModel:
             return spectral_pe_tendencies(
                 s, self.grid, self.sigma_coord, self.config, phys,
             )
+        tendency_fn.forced = physics_fn is not None
         return tendency_fn
 
     def _make_sfc_tendency_fn(self, physics_fn, forcing_data=_NO_FORCING):
@@ -3107,6 +3438,34 @@ class SpectralPrimitiveEquationModel:
         # ``sfc``: the lagged physics' surface precip (#2277), or None.
         return tendency_fn, sfc
 
+    def _with_integrals_step(self, step_fn, tendency_fn, start, dt_eff):
+        """``step_fn(tendency_fn)``, which evaluates the tendency once and
+        advances ``start`` over ``dt_eff``, with the global integrals advanced
+        by the same tendency (:func:`integral_rates`)."""
+        rate = []
+
+        def recorded(s):
+            tend = tendency_fn(s)
+            rate.append(integral_rates(s, tend, self.grid, self.sigma_coord))
+            return tend
+        out = step_fn(recorded)
+        (rates,) = rate
+        return with_integrals(out, tuple(
+            a + dt_eff * r for a, r in zip(
+                integrals(start, self.grid, self.sigma_coord), rates)),
+            self.grid, self.sigma_coord)
+
+    def _euler_si(self, state, tendency_fn, dt):
+        return self._with_integrals_step(
+            lambda f: euler_si_step(state, f, dt, self._si_data, self.grid),
+            tendency_fn, state, dt)
+
+    def _leapfrog_si(self, state_n, state_nm1, tendency_fn, dt):
+        return self._with_integrals_step(
+            lambda f: leapfrog_si_step(
+                state_n, state_nm1, f, dt, self._si_data_lf, self.grid),
+            tendency_fn, state_nm1, 2.0 * dt)
+
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _euler_si_jit(self, state, dt, physics_fn=None):
         """JIT-compiled Euler + SI step (leapfrog startup), optionally with physics.
@@ -3122,10 +3481,9 @@ class SpectralPrimitiveEquationModel:
             # physics evaluated here, so its precip is the applied one.
             tendency_fn, sfc = self._make_fixed_physics_tendency_fn(
                 physics_fn, state)
-            return euler_si_step(
-                state, tendency_fn, dt, self._si_data, self.grid), sfc
+            return self._euler_si(state, tendency_fn, dt), sfc
         tendency_fn = self._make_tendency_fn(physics_fn)
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _euler_si_with_forcing_jit(self, state, dt, physics_fn, forcing_data):
@@ -3138,10 +3496,9 @@ class SpectralPrimitiveEquationModel:
         if _emits_sfc_precip(physics_fn):
             tendency_fn, sfc = self._make_fixed_physics_tendency_fn(
                 physics_fn, state, forcing_data)
-            return euler_si_step(
-                state, tendency_fn, dt, self._si_data, self.grid), sfc
+            return self._euler_si(state, tendency_fn, dt), sfc
         tendency_fn = self._make_tendency_fn(physics_fn, forcing_data)
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 3, 4))
     def _leapfrog_si_jit(self, state_n, state_nm1, dt, physics_fn=None):
@@ -3155,9 +3512,7 @@ class SpectralPrimitiveEquationModel:
         """
         tendency_fn, sfc = self._make_leapfrog_tendency_fn(
             physics_fn, state_nm1)
-        out = leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        out = self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
         return (out, sfc) if _emits_sfc_precip(physics_fn) else out
 
     @partial(jax.jit, static_argnums=(0, 3, 4))
@@ -3174,9 +3529,7 @@ class SpectralPrimitiveEquationModel:
         """
         tendency_fn, sfc = self._make_leapfrog_tendency_fn(
             physics_fn, state_nm1, forcing_data)
-        out = leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        out = self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
         return (out, sfc) if _emits_sfc_precip(physics_fn) else out
 
     @partial(jax.jit, static_argnums=(0, 2))
@@ -3193,7 +3546,7 @@ class SpectralPrimitiveEquationModel:
             return spectral_pe_tendencies(
                 s, self.grid, self.sigma_coord, self.config, phys_tend,
             )
-        return euler_si_step(state, tendency_fn, dt, self._si_data, self.grid)
+        return self._euler_si(state, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0,))
     def _dyn_tendency_grid_jit(self, state):
@@ -3213,9 +3566,7 @@ class SpectralPrimitiveEquationModel:
             return spectral_pe_tendencies(
                 s, self.grid, self.sigma_coord, self.config, phys_tend,
             )
-        return leapfrog_si_step(
-            state_n, state_nm1, tendency_fn, dt, self._si_data_lf, self.grid,
-        )
+        return self._leapfrog_si(state_n, state_nm1, tendency_fn, dt)
 
     @partial(jax.jit, static_argnums=(0, 2, 3))
     def _step_jit(
@@ -3494,6 +3845,11 @@ def isothermal_rest_state_spectral(
 
     # Topography in spectral space
     phis_hat_data = sh_analysis(grid, phis_grid)
+
+    # an fp32 grid runs an fp32 state (it is built in the accumulator dtype)
+    cdt = jnp.complex64 if grid.Pnm.dtype == jnp.float32 else _cdt
+    vor_hat, div_hat, T_hat, lnps_hat, phis_hat_data = (
+        x.astype(cdt) for x in (vor_hat, div_hat, T_hat, lnps_hat, phis_hat_data))
 
     return SpectralHydrostaticState(
         vor_hat=Field(data=vor_hat, name="vor_hat", dims=dims_3d, units="1/s"),

@@ -60,7 +60,7 @@ def _latlon_box(book):
     T0 = (4.0 + 22.0 * np.exp(-zmid / 200.0))[None, None, :] * mask3
     st = st._replace(T=st.T.replace(data=jnp.asarray(T0)),
                      S=st.S.replace(data=jnp.asarray(35.0 * mask3)))
-    cfg = LatLonCGridOceanConfig.from_flat(store_mass_flux=True, physics=OceanPhysicsConfig(
+    cfg = LatLonCGridOceanConfig.from_flat(store_mass_flux=True, barotropic_diffusion_alpha=0.01, physics=OceanPhysicsConfig(
         vertical_mixing=VerticalMixingConfig(scheme="kpp"), lateral_mixing=LateralMixingConfig(scheme="none")),
         **({} if book is None else {"barotropic_diffusion_book_transport": book}))
     assert cfg.barotropic.barotropic_diffusion_alpha > 0.0          # the damping under test is on
@@ -109,7 +109,7 @@ def _mpas_setup(book):
     st = st._replace(eta=st.eta.replace(data=jnp.asarray(bump)))
     kw = {} if book is None else {"barotropic_diffusion_book_transport": book}
     cfg = MPASOceanConfig(A_h=1.0e3, K_h=1.0e2, A_v=1.0e-3, K_v=1.0e-4,
-                          n_barotropic_substeps=5, **kw)
+                          n_barotropic_substeps=5, barotropic_diffusion_alpha=0.01, **kw)
     assert cfg.barotropic_solver == "explicit_substep"
     assert cfg.barotropic_diffusion_alpha > 0.0
     return mesh, zc, st, cfg, mask

@@ -1,15 +1,15 @@
 """Harmonic (Laplacian) lateral mixing.
 
-Wraps the existing laplacian_viscosity_3d from mixing.py.
-Velocity is masked (no-slip BC), tracers unmasked.
+Velocity: ``laplacian_viscosity_3d``, zero on land (no slip).  Tracers:
+``content_diffusion_3d``, closed at coasts.
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
+from legoesm.core.operators_3d import content_diffusion_3d
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d
 from legoesm.ocean.physics.lateral_mixing.config import HarmonicConfig
 from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
@@ -17,8 +17,7 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 __physics_contract__ = {
     "summary": (
         "Harmonic (Laplacian) lateral mixing: A_h*grad^2(u,v) with no-slip "
-        "coastal masking and K_h*grad^2(T,S) with a Neumann (no-flux) coastal "
-        "fill."
+        "coastal masking and K_h*grad^2(T,S) closed at coasts and rock."
     ),
     "inputs": {
         "u": "m/s", "v": "m/s", "T": "degC", "S": "psu",
@@ -29,8 +28,8 @@ __physics_contract__ = {
     },
     "sign_convention": (
         "A_h, K_h >= 0; down-gradient Laplacian in divergence form (variance-"
-        "dissipative); tracer diffusion uses a no-flux Neumann coastal fill so "
-        "the area-integrated heat/salt are conserved; momentum diffusion is "
+        "dissipative); tracers move as fluxes between layers, none into land, so "
+        "the volume integrals of heat and salt are conserved; momentum diffusion is "
         "divergence-form with no-slip coastal masking (a boundary stress sink, "
         "like drag); horizontal operator only, no vertical flux."
     ),
@@ -59,6 +58,7 @@ def harmonic_lateral_mixing(
     mask: jnp.ndarray,
     grid: CubedSphereGrid,
     cfg: HarmonicConfig,
+    h: jnp.ndarray | None = None,
 ) -> LateralMixingOutput:
     """Apply Laplacian lateral mixing.
 
@@ -69,6 +69,8 @@ def harmonic_lateral_mixing(
     mask : array (6, n, n) — land mask (1=ocean)
     grid : CubedSphereGrid
     cfg : HarmonicConfig
+    h : array (6, n, n, nlev), optional
+        Layer thickness [m], zero below the sea floor; default: equal layers.
 
     Returns
     -------
@@ -120,42 +122,19 @@ def harmonic_lateral_mixing(
     du_dt = vel_lap[..., 0]
     dv_dt = vel_lap[..., 1]
 
-    # Tracers: Neumann fill at coastlines BEFORE the Laplacian, then
-    # mask the output.  The fill replicates the ocean value at land
-    # neighbours so the stencil sees zero gradient across the land-
-    # ocean boundary (no-flux BC).  An output mask alone allows the
-    # Laplacian INPUT to see whatever land-cell sentinel is in T / S
-    # and propagate spurious gradients one stencil-cell into the
-    # ocean before being zeroed.  ``fill_land_cells`` is JIT-friendly
-    # and uses the cubed-sphere Neumann fill already in production for
-    # pressure-anomaly handling.  Codex finding (iter-25) plus
-    # deferred no-flux BC item.
-    #
-    # ``n_passes=2`` matches the stencil reach of the legoESM Laplacian.
-    # ``laplacian_viscosity_3d`` uses ``div(grad(f))`` with the centred
-    # FD ``(f[i+1] - f[i-1]) / dx`` (dx = distance between i±1).  The
-    # resulting wide-stencil Laplacian at cell i samples cells
-    # ``{i-2, i, i+2}`` — so land cells TWO steps from ocean must be
-    # filled for the stencil to see correct gradients at coastlines.
-    # ``n_passes=1`` (the iter-53 setting) under-counted the reach and
-    # left a one-cell strip of unfilled land within the operator's view.
-    # ``n_passes=2`` bridges land barriers up to 2 cells wide — wider
-    # barriers no longer leak.  Codex iter-53 stop-time review.
-    # Computed unconditionally for the same AD reason as the velocity branch
-    # above (``K_h`` is also a registered trainable; ``K_h == 0`` gives an
-    # identical zero result).  Land cells are zeroed via ``jnp.where`` before
-    # ``fill_land_cells`` so a land-cell NaN/sentinel cannot poison the
-    # neighbour-average sum as ``NaN * 0``; for finite ocean values the result
-    # is unchanged (land values only ever enter the fill weighted by mask = 0,
-    # and ocean output cells are returned untouched).
-    T_filled = fill_land_cells(jnp.where(mask_3d > 0.5, T, 0.0), mask, grid, n_passes=2)
-    S_filled = fill_land_cells(jnp.where(mask_3d > 0.5, S, 0.0), mask, grid, n_passes=2)
-    tr_stack = jnp.stack([T_filled, S_filled], axis=-1)  # (6, n, n, nlev, 2)
+    # Tracers: differences of the two cells of a face, closed beside land and
+    # rock.  No heat or salt crosses the coast (a fill plus an output mask, the
+    # older form, let 0.1-0.7 W/m2 global mean through on C8), and no cell passes
+    # its neighbours' extremes, on layers of any thickness (averaged centred
+    # gradients do).  Computed unconditionally for the same AD reason as the
+    # velocity branch above; ``jnp.where`` keeps NaN sentinels on land out.
+    h_wet = jnp.where(mask_3d > 0.5, jnp.ones_like(T) if h is None else h, 0.0)
+    tr_stack = jnp.stack([jnp.where(h_wet > 0.0, q, 0.0) for q in (T, S)], axis=-1)
     n_face, n_i, n_j, nlev_t, n_pair = tr_stack.shape
     tr_flat = tr_stack.reshape(n_face, n_i, n_j, nlev_t * n_pair)
-    tr_lap_flat = laplacian_viscosity_3d(tr_flat, grid, K_h_eff)
-    tr_lap = tr_lap_flat.reshape(n_face, n_i, n_j, nlev_t, n_pair)
-    dT_dt = tr_lap[..., 0] * mask_3d
-    dS_dt = tr_lap[..., 1] * mask_3d
+    tr_lap = content_diffusion_3d(
+        tr_flat, K_h_eff, jnp.repeat(h_wet, n_pair, axis=-1), grid, compact=True,
+    ).reshape(n_face, n_i, n_j, nlev_t, n_pair)
+    dT_dt, dS_dt = tr_lap[..., 0], tr_lap[..., 1]
 
     return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt)

@@ -434,7 +434,8 @@ def main():
                         "and is REQUIRED for the AC face correction to "
                         "cancel the step-edge artifact (without it, AC "
                         "over-corrects 260×).  Default True; pass --no-"
-                        "use-h-actual-pgf to revert to dz_ref.")
+                        "use-h-actual-pgf to revert to dz_ref (refused with "
+                        "--pgf-scheme adcroft on cut cells).")
     args = p.parse_args()
     run(args)
 

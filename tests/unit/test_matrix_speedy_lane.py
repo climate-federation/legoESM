@@ -74,7 +74,7 @@ def test_tracer_transport_probe_smoke(tmp_path):
     mod = _load("scripts/validate/speedy_tracer_transport_probe.py", "_speedy_tr_probe")
     mod.main(["--days", "1", "--every", "1", "--out", str(tmp_path)])
     r = json.loads((tmp_path / "speedy_tracer_transport.json").read_text())["rows"][-1]
-    assert r["one_err"] < 1e-12 and r["qv_min"] >= 0 and 0 <= r["band_min"] <= r["band_max"] <= 1 + 1e-12
+    assert r["one_err"] < 1e-12 and r["qv_min"] >= 0 and 0 <= r["band_min"] <= r["band_max"] <= 1 + 1e-14
     # the air is conserved to round-off by default: compare at its level
     assert abs(r["air_rel"]) < 1e-13
     np.testing.assert_allclose(r["tracer_rel"]["one"], r["air_rel"], rtol=1e-6, atol=1e-14)

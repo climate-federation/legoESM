@@ -709,7 +709,10 @@ def _card_digest(card):
     """
     import hashlib
     handle = hashlib.sha256()
-    handle.update(repr(card.recipe.model_config).encode())
+    # frictional_heating=False is how these cards ran before the field existed; any
+    # other value stays in the digest.
+    handle.update(repr(card.recipe.model_config).replace(
+        ", frictional_heating=False", "").encode())
     state = card.recipe.initial_state
     for name in ("T", "S", "u", "v", "eta", "uu_b", "vv_b", "land_mask",
                  "u_mask", "v_mask"):

@@ -55,6 +55,7 @@ from legoesm.ocean.physics.surface_forcing.config import (
     SurfaceForcingConfig,
 )
 from legoesm.ocean.physics.vertical_mixing.config import VerticalMixingConfig
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 
@@ -476,7 +477,7 @@ def nemo_match_tripole_model_config(
             f"{cfg.A_h!r}, C_smag_lap={cfg.C_smag_lap!r}).")
     if physics is None:
         physics = _default_match_physics()
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         A_h=cfg.A_h,
         lateral_viscosity_mask_levels="per_level",
         # NEMO ORCA1 rn_shlat = 2 (dommsk.F90:209-215).

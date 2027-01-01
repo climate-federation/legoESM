@@ -1,0 +1,333 @@
+# Dycore acceptance gate (docs/dycore_acceptance.md).  CODEOWNERS-protected.
+#
+# Tier 1 `dycore-gate`: ALWAYS runs (every PR, merge queue, push to main,
+#   nightly) -- registry exhaustiveness + fp64 conservation probes against
+#   committed budgets + the tier-2 validator's planted-failure tests, in
+#   parallel parts, none of which accepts a skipped probe.  `dycore-gate`
+#   itself is the always-present verdict over them, so it can be a REQUIRED
+#   check.
+# Tier 2 `dycore-gate-matrix (<grid>)`: the full --quick atmosphere matrix per
+#   grid, strictly validated (scripts/matrix/dycore_gate.py).  Nightly,
+#   workflow_dispatch, EVERY merge group, push to main, and PRs whose
+#   changed paths need it (fail-closed classifier: only prose/images skip).
+# `dycore-gate-matrix-verdict`: ALWAYS runs; fails unless the classifier
+#   succeeded AND (tier 2 was not needed OR every grid job succeeded).  Make
+#   it (not the per-grid jobs, which report "skipped" = passing) the required
+#   tier-2 check.
+#
+# RUNNER CAPACITY IS NOT VERIFIED: the quick matrix takes 1-3 h per grid on a
+# 16-core workstation (2026-11-30: spectral 0.85 h, cube 2.3 h, latlon 1.4-2.5 h,
+# ico 3.0 h).  A GitHub-hosted public runner has 4 vCPU / 16 GB and a 6 h job
+# limit, so the slower grids may not fit.  Set the repository variable
+# DYCORE_GATE_RUNNER to a larger or self-hosted runner label before relying on
+# tier 2 as a required check.
+name: Dycore gate
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group: {}
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 1 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: dycore-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Parts, each in its own process and well below 60 minutes on a 4-vCPU runner
+  # (55 minutes in one, 2026-12-27; every probe AND factory build in one session
+  # peaks at ~6.5 GB).  `rest` runs whatever the others do not name.
+  dycore-gate-part:
+    name: dycore-gate-part (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # every part says itself that it passed: the result of a matrix job has been
+    # "success" although one leg never got a runner (github community 211624)
+    outputs:
+      conservation: ${{ steps.probes.outputs.conservation }}
+      momentum: ${{ steps.probes.outputs.momentum }}
+      moist: ${{ steps.probes.outputs.moist }}
+      sponge: ${{ steps.probes.outputs.sponge }}
+      rest: ${{ steps.probes.outputs.rest }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: conservation
+            files: test_conservation_budgets.py test_dycore_swap.py
+          - part: momentum
+            files: test_momentum_precision.py
+          - part: moist
+            files: test_moist_buoyancy.py
+          - part: sponge
+            files: test_sponge_energy.py test_factory_products.py
+          - part: rest
+            files: ""
+            ignore: >-
+              test_conservation_budgets.py test_dycore_swap.py
+              test_momentum_precision.py test_moist_buoyancy.py
+              test_sponge_energy.py test_factory_products.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
+      - name: Tier 1 (registry, fp64 conservation probes, gate self-tests)
+        id: probes
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: "cpu"
+          # the ratchet test compares budgets/manifest against this commit
+          # (nightly and manual runs have no base: themselves).  A PR is checked
+          # out merged into main: its first parent is that main, base.sha an
+          # older one whenever main moved since the PR's last event
+          DYCORE_GATE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before || github.sha }}
+          PART: ${{ matrix.part }}
+          FILES: ${{ matrix.files }}
+          IGNORE: ${{ matrix.ignore }}
+        run: |
+          # by name: a collection rule of the repository cannot leave one out
+          paths=(); for f in $FILES; do paths+=("tests/dycore_gate/$f"); done
+          if [ -z "$FILES" ]; then
+            while IFS= read -r p; do
+              [[ " $IGNORE " == *" ${p#tests/dycore_gate/} "* ]] || paths+=("$p")
+            done < <(find tests/dycore_gate -name 'test_*.py' | sort)
+          fi
+          # addopts: the repository's default leaves tests marked slow out;
+          # python_*: nor may a repository setting narrow what counts as a test
+          # nor turn an empty list of cases into an expected failure, or add to the report
+          mkdir -p results/dycore_gate; set -o pipefail
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
+            -o python_functions=test -o python_classes=Test \
+            -o empty_parameter_set_mark=fail_at_collect -o junit_logging=no "${paths[@]}" --timeout=1800 --tb=short -q \
+            --junitxml=results/dycore_gate/part.xml | tee results/dycore_gate/part.log
+          # a probe that skips or is not there has not passed; a baseline file
+          # that the base does not hold yet has nothing to be compared with
+          .venv/bin/python - "${paths[@]}" <<'PY'
+          import json, os, re, sys
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("results/dycore_gate/part.xml").findall(".//testcase")
+          # (class, name) of every passed case; a property or output is no verdict
+          names = {(c.get("classname"), c.get("name")) for c in cases
+                   if not {e.tag for e in c} & {"failure", "error", "skipped"}}
+          # the report does not know what a hook left out; pytest's summary counts it
+          said = open("results/dycore_gate/part.log").read()
+          counts = re.findall(r"^=* ?((?:\d+ \w+, )*\d+ \w+) in [\d.]+s", said, re.M)
+          assert " passed" in str(counts) and "deselected" not in str(counts), said[-2000:]
+          for path in sys.argv[1:]:
+              module = path[:-len(".py")].replace("/", ".") + "."
+              assert any((c + ".").startswith(module) for c, _ in names), f"nothing passed in {path}"
+          # a renamed test is neither skipped nor deselected: every committed run by name
+          def committed(file, key):
+              return json.load(open(f"tests/dycore_gate/{file}"))[key]
+          probes = {"test_conservation_budgets": [
+              f"test_probe_within_budget[{n}]" for n in committed("budgets.json", "probes")],
+              "test_momentum_precision": [
+              f"test_drift_within_limits[{n}]" for n in committed("momentum_budgets.json", "runs")
+              if not n.endswith(".fp64")]}
+          for module, wanted in probes.items():
+              if f"tests/dycore_gate/{module}.py" in sys.argv:
+                  absent = [n for n in wanted if (f"tests.dycore_gate.{module}", n) not in names]
+                  assert wanted and not absent, f"did not run: {absent}"
+          here = "tests.dycore_gate."
+          ratchets = {(here + "test_ratchet", f"test_no_loosening_against_base[{f}]"): f
+                      for f in ("budgets.json", "momentum_budgets.json", "matrix_manifest.json")}
+          ratchets[here + "test_moist_buoyancy",
+                   "test_moist_pending_only_shrinks_against_base"] = "moist_pending.json"
+          for case in cases:
+              module, name = case.get("classname"), case.get("name")
+              file = ratchets.get((module, name))
+              # moist_pending.json, which only shrinks, lists the expected failures
+              pending = module == here + "test_moist_buoyancy" and name.split("[")[0] in (
+                  "test_moist_probe", "test_driver_initialized_state_carries_and_keeps_moisture")
+              for skip in case.findall("skipped"):
+                  why = skip.get("type"), skip.get("message")
+                  assert pending and why[0] == "pytest.xfail" or file and why == (
+                      "pytest.skip", f"{file} not on {os.environ['DYCORE_GATE_BASE_REF']} "
+                      "yet (introducing commit)"), (case.attrib, why)
+          PY
+          echo "$PART=passed" >> "$GITHUB_OUTPUT"
+
+  dycore-gate-two-device:
+    name: dycore-gate-two-device
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
+      - name: Two-device driver regressions (no skips)
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: "cpu"
+          XLA_FLAGS: "--xla_force_host_platform_device_count=2"
+        run: |
+          paths=(tests/parallel/test_latlon_spmd_moisture.py
+                 tests/parallel/test_latlon_dry_default_digests.py
+                 tests/parallel/test_icon_nh_spmd_parity.py)
+          mkdir -p results/dycore_gate; set -o pipefail
+          PYTEST_ADDOPTS= .venv/bin/python -m pytest -o addopts= \
+            -o python_functions=test -o python_classes=Test \
+            -o empty_parameter_set_mark=fail_at_collect -o junit_logging=no "${paths[@]}" \
+            --timeout=1800 --tb=short -q \
+            --junitxml=results/dycore_gate/parallel.xml | tee results/dycore_gate/parallel.log
+          .venv/bin/python - "${paths[@]}" <<'PY'
+          import re, sys
+          from xml.etree import ElementTree
+          report = ElementTree.parse("results/dycore_gate/parallel.xml")
+          ran = [c.get("classname") + "." for c in report.findall(".//testcase")]
+          said = open("results/dycore_gate/parallel.log").read()
+          counts = re.findall(r"^=* ?((?:\d+ \w+, )*\d+ \w+) in [\d.]+s", said, re.M)
+          assert " passed" in str(counts) and "deselected" not in str(counts), said[-2000:]
+          for path in sys.argv[1:]:
+              module = path[:-len(".py")].replace("/", ".") + "."
+              assert any(c.startswith(module) for c in ran), f"{path} collected no tests"
+          assert not report.findall(".//skipped"), "two-device driver regressions skipped tests"
+          PY
+
+  # The one required check: always present, green only if every part is
+  dycore-gate:
+    name: dycore-gate
+    needs: [dycore-gate-part, dycore-gate-two-device]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verdict
+        shell: python
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          import json, os
+          needs = json.loads(os.environ["NEEDS"])
+          print(json.dumps(needs, indent=1))
+          assert {n["result"] for n in needs.values()} == {"success"}
+          assert needs["dycore-gate-part"]["outputs"] == dict.fromkeys(
+              ("conservation", "momentum", "moist", "sponge", "rest"), "passed")
+
+  classify:
+    name: dycore-gate tier-2 path classifier
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.c.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - id: c
+        shell: bash
+        run: |
+          set -uo pipefail
+          # only a PR may skip tier 2; merge groups, pushes, cron, dispatch run
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          base="HEAD^1"      # the main it is merged into, as in tier 1
+          # the checked-out candidate (the PR merge commit), both rename ends
+          if ! files=$(git diff --no-renames --name-only "$base" HEAD); then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0      # fail-closed
+          fi
+          echo "$files"
+          # classify with the BASE revision's classifier, never the
+          # candidate's: a PR cannot weaken the rule that decides whether
+          # its own tier 2 runs.  No classifier on the base -> run.
+          if ! git show "$base:scripts/matrix/dycore_gate.py" \
+                > "$RUNNER_TEMP/base_dycore_gate.py" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          run=$(printf '%s\n' "$files" | \
+                python -I "$RUNNER_TEMP/base_dycore_gate.py" --classify) || run=true
+          [ "$run" = "false" ] || run=true
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  dycore-gate-matrix:
+    name: dycore-gate-matrix (${{ matrix.grid }})
+    needs: classify
+    if: needs.classify.outputs.run == 'true'
+    runs-on: ${{ vars.DYCORE_GATE_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 350
+    outputs:      # as in dycore-gate-part
+      cubed_sphere: ${{ steps.grid.outputs.cubed_sphere }}
+      latlon: ${{ steps.grid.outputs.latlon }}
+      icosahedral: ${{ steps.grid.outputs.icosahedral }}
+      spectral: ${{ steps.grid.outputs.spectral }}
+      speedy: ${{ steps.grid.outputs.speedy }}
+      icon: ${{ steps.grid.outputs.icon }}
+    strategy:
+      fail-fast: false
+      matrix:
+        grid: [cubed_sphere, latlon, icosahedral, spectral, speedy, icon]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # the repo's documented workspace install (docs/user-guide/
+      # getting_started.md): a bare `pip install -e ".[dev]"` cannot resolve
+      # the unpublished workspace members (legoesm-core~=1.0.0, ...)
+      - run: python -m pip install uv
+      - run: uv sync --extra dev --python 3.11
+      - name: Tier 2 quick matrix + strict validation
+        id: grid
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: "cpu"
+        # dycore_gate.py's own timeout (330 min) fires before the job's 350
+        run: |
+          .venv/bin/python -m scripts.matrix.dycore_gate --grid ${{ matrix.grid }} \
+            --output results/dycore_gate/${{ matrix.grid }} --timeout-min 330
+          echo "${{ matrix.grid }}=passed" >> "$GITHUB_OUTPUT"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dycore-gate-${{ matrix.grid }}
+          path: |
+            results/dycore_gate/${{ matrix.grid }}/summary.json
+            results/dycore_gate/${{ matrix.grid }}/summary.txt
+            results/dycore_gate/${{ matrix.grid }}/**/conservation_timeseries.csv
+          if-no-files-found: warn
+
+  dycore-gate-matrix-verdict:
+    name: dycore-gate-matrix-verdict
+    needs: [classify, dycore-gate-matrix]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          GRIDS: ${{ toJSON(needs.dycore-gate-matrix.outputs) }}
+        run: |
+          set -u
+          c="${{ needs.classify.result }}"; run="${{ needs.classify.outputs.run }}"
+          m="${{ needs.dycore-gate-matrix.result }}"
+          echo "classifier=$c run=$run matrix=$m"
+          [ "$c" = "success" ] || { echo "classifier did not succeed"; exit 1; }
+          case "$run" in
+            false) [ "$m" = "skipped" ] || { echo "tier 2 not needed but matrix=$m"; exit 1; } ;;
+            true)  [ "$m" = "success" ] || { echo "tier 2 required, matrix=$m"; exit 1; }
+                   for g in cubed_sphere latlon icosahedral spectral speedy icon; do
+                     grep -q "\"$g\": \"passed\"" <<< "$GRIDS" || { echo "$g did not run"; exit 1; }
+                   done ;;
+            *)     echo "malformed classifier output '$run'"; exit 1 ;;
+          esac

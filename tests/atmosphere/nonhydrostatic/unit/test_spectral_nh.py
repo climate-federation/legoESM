@@ -470,23 +470,14 @@ class TestSpectralNHSolverAxis:
         axes = solver_axes("spectral_compressible_euler")
         assert axes == ("nonhydrostatic", "spectral")
 
-    def test_all_six_combinations_resolve(self):
-        """Each equation set has a finite-volume and a spectral solver.  The cube's
-        is fv3_duo since e137cbf996 (one solver for both hydrostatic settings);
-        the retired names are refused, see tests/unit/test_cube_duo_only.py."""
+    def test_spectral_resolves_and_the_retired_name_is_refused(self):
         from legoesm.atmosphere.dynamics import resolve_solver_name
-        expected = {
-            ("shallow_water", "latlon_cgrid"): "latlon_cgrid_shallow_water",
-            ("shallow_water", "spectral"): "spectral_shallow_water",
-            ("hydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
-            ("hydrostatic", "spectral"): "spectral_primitive_equations",
-            ("nonhydrostatic", "fv3_duo"): "fv3_duo_primitive_equations",
-            ("nonhydrostatic", "spectral"): "spectral_compressible_euler",
-        }
-        for (dyn, disc), expected_name in expected.items():
-            name = resolve_solver_name(dynamics=dyn, discretization=disc)
-            assert name == expected_name, \
-                f"({dyn}, {disc}) -> {name}, expected {expected_name}"
+        for dyn, name in (("shallow_water", "spectral_shallow_water"),
+                          ("hydrostatic", "spectral_primitive_equations"),
+                          ("nonhydrostatic", "spectral_compressible_euler")):
+            assert resolve_solver_name(dynamics=dyn, discretization="spectral") == name
+            with pytest.raises(ValueError, match="Retired"):
+                resolve_solver_name(dynamics=dyn, discretization="centered")
 
 
 def test_batched_cpu_step_honors_threaded_target_mass():
@@ -527,7 +518,8 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
     """On a stretched vertical grid the spectral semi-implicit w solve and
     continuity update must equal the shared column kernel's (stretched-grid
     metric; both couplings kept on the diagonal next to the rigid lid).  The
-    θ' update differs only on the top/bottom levels by design (docstring)."""
+    θ' update is in flux form here (the shared kernel's is advective): each
+    column keeps its heat."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         semi_implicit_acoustic_column_kernel,
     )
@@ -551,12 +543,15 @@ def test_semi_implicit_acoustic_matches_shared_kernel_on_stretched_grid():
 
     w_s, th_s, rho_s = _acoustic_substeps_grid_semi_implicit(
         w, theta_p, rho_p, dt_s, 1, hc, tm, cfg)
-    w_k, th_k, rho_k = semi_implicit_acoustic_column_kernel(
+    w_k, _, rho_k = semi_implicit_acoustic_column_kernel(
         w, theta_p, rho_p, hc, tm.jacobian, dt_s, 0.0, cfg.g)
     np.testing.assert_allclose(np.asarray(w_s), np.asarray(w_k), rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(np.asarray(rho_s), np.asarray(rho_k), rtol=1e-12, atol=1e-16)
-    np.testing.assert_allclose(np.asarray(th_s[..., 1:-1]), np.asarray(th_k[..., 1:-1]),
-                               rtol=1e-12, atol=1e-14)
+    def heat(th, rho):
+        return np.asarray(((hc.rho_ref + rho) * (hc.theta_ref + th) * hc.dz).sum(-1))
+
+    assert np.abs(np.asarray(th_s - theta_p)).max() > 1e-3
+    np.testing.assert_allclose(heat(th_s, rho_s), heat(theta_p, rho_p), rtol=1e-14)
 
 
 # T29 (main #2641/#2682) guarantees, ported to the J-weighted tracer
@@ -738,8 +733,8 @@ class TestT29SpectralMass:
             # The tendency's global integral, same quadrature as the mass.
             return np.asarray(model.compute_tracer_mass(tend))
 
-        def build(physics_fn=None):
-            slow, acoustic = original_build(physics_fn)
+        def build(physics_fn=None, ledger=None):
+            slow, acoustic = original_build(physics_fn, ledger)
 
             def observed_slow(s):
                 tend = slow(s)
@@ -774,22 +769,22 @@ class TestT29SpectralMass:
         original_blend = se._blend
         blends = []
 
-        def blend(x, y, a, b, tracer_mass, increment=False):
-            out = original_blend(x, y, a, b, tracer_mass, increment)
+        def blend(x, y, b, tracer_mass):
+            out = original_blend(x, y, b, tracer_mass)
             assert tracer_mass is None            # generic linear blend
             for leaf in ("jrho_prime_hat", "tracers_hat"):
                 np.testing.assert_allclose(
                     getattr(out, leaf).data,
-                    a * getattr(x, leaf).data + b * getattr(y, leaf).data,
+                    (1.0 - b) * getattr(x, leaf).data + b * getattr(y, leaf).data,
                     rtol=0, atol=1e-15 * float(jnp.max(jnp.abs(getattr(x, leaf).data))))
-            blends.append((a, b))
+            blends.append(b)
             return out
 
         monkeypatch.setattr(model, "_build_se_functions", build)
         monkeypatch.setattr(se, "_blend", blend)
         with jax.disable_jit():
             model.step(state, 1.0)
-        assert blends == [(0.75, 0.25), (1.0 / 3.0, 2.0 / 3.0)], blends
+        assert blends == [0.25, 2.0 / 3.0], blends
         assert len(rows["slow"]) == 3 and len(rows["acoustic"]) == 3
         for tr_rate, dry_rate, size in rows["slow"]:
             # tracers advected here (stage-held) or in the acoustic update (split)
@@ -853,3 +848,47 @@ class TestT29SpectralMass:
 
         one = jnp.asarray(1.0, dtype=jnp.float64)
         check_grads(loss, (one, one, one), order=1, modes=["rev"], rtol=1e-3, atol=1e-6)
+
+
+def test_terrain_band_check_uses_the_precision_of_the_given_jacobian():
+    """An fp32 band-limited Jacobian on an fp64 grid carries fp32 rounding and
+    passes; one beyond the active band is refused in either precision."""
+    from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import (
+        compute_terrain_metric, create_height_coordinate)
+    grid = create_gaussian_grid(21, radius=constants.R_earth,
+                                omega=constants.Omega)
+    hc = create_height_coordinate(6, 30000.0)
+    cfg = sn.SpectralNHConfig(dealiasing_fraction=0.667)
+
+    def model(z_s, dtype):
+        tm = compute_terrain_metric(z_s, hc)
+        return sn.SpectralCompressibleEulerModel(
+            grid, hc, tm._replace(jacobian=tm.jacobian.astype(dtype)), cfg)
+    hill = 2000.0 * jnp.exp(-((grid.lon2d - jnp.pi) / 0.4) ** 2
+                            - (grid.lat[:, None] / 0.4) ** 2)
+    smooth = sn.band_limited_orography(grid, hill, 0.667)
+    for dtype in (jnp.float64, jnp.float32):
+        assert model(smooth, dtype).terrain_metric.jacobian.dtype == jnp.float64
+        with pytest.raises(ValueError, match="not band-limited"):
+            model(hill, dtype)
+
+
+def test_batched_cpu_step_keeps_an_fp32_state_on_an_fp64_grid():
+    """``lax.scan`` refuses a step whose output dtypes differ from its input."""
+    from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.grids.vertical import (
+        compute_terrain_metric, create_height_coordinate)
+    grid = create_gaussian_grid(10, radius=constants.R_earth,
+                                omega=constants.Omega)
+    hc = create_height_coordinate(6, 30000.0)
+    state = jax.tree.map(
+        lambda x: x.astype(jnp.complex64), sn.nh_rest_state_spectral(grid, hc))
+    model = sn.SpectralCompressibleEulerModel(
+        grid, hc, compute_terrain_metric(jnp.zeros((grid.n_lat, grid.n_lon)), hc),
+        sn.SpectralNHConfig(dealiasing_fraction=0.667))
+    out, _ = jax.lax.scan(
+        lambda s, _: (model._step_on_cpu(s, 1.0), None), state, None, length=2)
+    assert {x.dtype for x in jax.tree.leaves(out)} == {jnp.dtype(jnp.complex64)}

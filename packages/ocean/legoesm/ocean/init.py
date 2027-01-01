@@ -8,8 +8,9 @@ from legoesm.core.field import Field
 from legoesm.core.precision import get_policy
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.ocean.eos import scale_depth as _SCALE_DEPTH
-from legoesm.ocean.vertical import OceanZStarCoordinate
+from legoesm.ocean.vertical import OceanZStarCoordinate, profile_at_rest
 from legoesm.ocean.state import OceanState
+from legoesm.ocean.tracer_remainder import seeded
 
 
 def idealized_bathymetry(
@@ -64,7 +65,7 @@ def rest_state_ocean(
     T_water_init_C: float = 20.0,
     T_deep: float = 2.0,
     S_uniform: float = 35.0,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     land_lat_threshold: float = 80.0,
 ) -> OceanState:
     """Create a rest-state initial condition with stratification.
@@ -86,8 +87,10 @@ def rest_state_ocean(
         Deep ocean temperature [degC].
     S_uniform : float
         Uniform salinity [PSU].
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     land_lat_threshold : float
         Latitude threshold for land mask [degrees].
 
@@ -95,6 +98,8 @@ def rest_state_ocean(
     -------
     OceanState : Rest state with stratification.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n = grid.n
     nlev = z_coord.n_levels
 
@@ -102,13 +107,10 @@ def rest_state_ocean(
     H_bathy, land_mask = idealized_bathymetry(grid, H_max, land_lat_threshold)
 
     # Temperature: exponential stratification
-    # z_full_ref is negative, scale depth = 1000m
-    T_profile = T_deep + (T_water_init_C - T_deep) * jnp.exp(z_coord.z_full_ref / _SCALE_DEPTH)
     dtype = get_policy().storage
-    T_3d = jnp.broadcast_to(
-        T_profile[jnp.newaxis, jnp.newaxis, jnp.newaxis, :],
-        (6, n, n, nlev),
-    ).astype(dtype)
+    T_3d = profile_at_rest(
+        lambda z: T_deep + (T_water_init_C - T_deep) * jnp.exp(z / _SCALE_DEPTH),
+        H_bathy, z_coord).astype(dtype)
     # Note: T is NOT zeroed on land. Keeping the same profile on land
     # ensures smooth gradients at coastlines, preventing pressure gradient
     # errors. Land tendencies are zeroed by the mask in the dynamics.
@@ -123,7 +125,7 @@ def rest_state_ocean(
     dims_3d = ("face", "x", "y", "level")
     dims_2d = ("face", "x", "y")
 
-    return OceanState(
+    return seeded(OceanState(
         u=Field(data=zeros_3d, name="u", dims=dims_3d, units="m/s"),
         v=Field(data=zeros_3d, name="v", dims=dims_3d, units="m/s"),
         T=Field(data=T_3d, name="T", dims=dims_3d, units="degC"),
@@ -133,13 +135,13 @@ def rest_state_ocean(
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
         heat_residual=Field(data=zeros_2d, name="heat_residual",
                             dims=dims_2d, units="K m"),
-    )
+    ))
 
 
 def wind_driven_gyre_init(
     grid: CubedSphereGrid,
     z_coord: OceanZStarCoordinate,
-    H_max: float = 5500.0,
+    H_max: float | None = None,
     lon_west: float = 0.0,
     lon_east: float = 120.0,
     lat_south: float = 15.0,
@@ -160,8 +162,10 @@ def wind_driven_gyre_init(
         Horizontal grid.
     z_coord : OceanZStarCoordinate
         Vertical coordinate.
-    H_max : float
-        Maximum ocean depth [m].
+    H_max : float or None
+        Ocean depth [m]; ``None`` (default) = the coordinate's own
+        ``z_coord.H_max``.  Any other value squeezes every layer by
+        ``H_max / z_coord.H_max``.
     lon_west, lon_east : float
         Basin longitude bounds [degrees].
     lat_south, lat_north : float
@@ -175,6 +179,8 @@ def wind_driven_gyre_init(
     -------
     OceanState : Initial condition for barotropic gyre experiment.
     """
+    if H_max is None:
+        H_max = float(z_coord.H_max)
     n = grid.n
     nlev = z_coord.n_levels
     dtype = get_policy().storage
@@ -200,7 +206,7 @@ def wind_driven_gyre_init(
     dims_3d = ("face", "x", "y", "level")
     dims_2d = ("face", "x", "y")
 
-    return OceanState(
+    return seeded(OceanState(
         u=Field(data=zeros_3d, name="u", dims=dims_3d, units="m/s"),
         v=Field(data=zeros_3d, name="v", dims=dims_3d, units="m/s"),
         T=Field(data=T_3d, name="T", dims=dims_3d, units="degC"),
@@ -210,4 +216,4 @@ def wind_driven_gyre_init(
         land_mask=Field(data=land_mask, name="land_mask", dims=dims_2d, units=""),
         heat_residual=Field(data=zeros_2d, name="heat_residual",
                             dims=dims_2d, units="K m"),
-    )
+    ))

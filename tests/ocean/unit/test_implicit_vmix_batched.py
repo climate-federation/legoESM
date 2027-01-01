@@ -637,10 +637,12 @@ class TestPairSolveBitFaithful:
     @staticmethod
     def _prebuilt_single(f, K, dz, dz_half, dt):
         from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
-            _build_implicit_tridiag,
+            _build_implicit_tridiag, _implicit_result, _implicit_rhs,
         )
         from legoesm.timestepping.tridiagonal import thomas_solve
-        return thomas_solve(*_build_implicit_tridiag(f, K, dz, dz_half, dt))
+        a, b, c, _ = _build_implicit_tridiag(f, K, dz, dz_half, dt)
+        return _implicit_result(
+            thomas_solve(a, b, c, _implicit_rhs(f, K, dz, dz_half, dt)), f)
 
     def _problem(self, dtype, seed=0, shape=(6, 8), nlev=12):
         rng = np.random.default_rng(seed)
@@ -680,15 +682,12 @@ class TestPairSolveBitFaithful:
     def test_mixed_dtype_falls_back_faithfully(self):
         from legoesm.ocean.physics.vertical_mixing import (
             implicit_vertical_diffusion_ocean,
+            implicit_vertical_diffusion_ocean_pair,
         )
-        from legoesm.timestepping.tridiagonal import thomas_solve_shared
         f1, f2, K, dz, dz_half = self._problem(jnp.float64, seed=3)
         f2_32 = f2.astype(jnp.float32)
-        from legoesm.ocean.physics.vertical_mixing.implicit_solver import (
-            _build_implicit_tridiag,
-        )
-        a, b, c, d1 = _build_implicit_tridiag(f1, K, dz, dz_half, 900.0)
-        x1, x2 = thomas_solve_shared(a, b, c, (d1, f2_32))
+        x1, x2 = implicit_vertical_diffusion_ocean_pair(
+            f1, f2_32, K, dz, dz_half, 900.0)
         np.testing.assert_array_equal(
             np.asarray(x1), np.asarray(self._prebuilt_single(f1, K, dz, dz_half, 900.0)))
         np.testing.assert_array_equal(

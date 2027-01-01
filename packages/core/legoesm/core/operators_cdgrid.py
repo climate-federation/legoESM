@@ -10,6 +10,9 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.flux_limiters import (
+    fct_bound_toward, fct_cell_factors, fct_in_out_sums, fct_pair_factor,
+)
 from legoesm.core.operators import laplacian_compact
 from legoesm.core.operators_3d import laplacian_compact_3d
 from legoesm.grids.halo import (
@@ -902,6 +905,46 @@ def _fct_limiter_ratio_jvp(primals, tangents):
     return r, (d_room - r * d_ad) / ad
 
 
+def _cgrid_clipped_ppm_faces(q_pad, q_pad_h2, u_c, v_c, n):
+    """Upwind PPM face values clipped to the two adjacent cells.
+
+    ``q_pad`` / ``q_pad_h2`` are the halo-1 / halo-2 cell fields and ``u_c`` /
+    ``v_c`` the face velocities (only their sign is used), all with the
+    spatial axes last.  Returns the x- and y-face values.
+    """
+    q_left_x, q_right_x = q_pad[..., :-1, 1:-1], q_pad[..., 1:, 1:-1]
+    q_below_y, q_above_y = q_pad[..., 1:-1, :-1], q_pad[..., 1:-1, 1:]
+
+    # X-direction PPM — strips are taken along the trailing ``(i, j)``
+    # axes regardless of rank.  Use negative axes so the helper acts on
+    # the correct PPM (i) axis whether ``q`` is 3D ``(6, ny, nx)`` or
+    # 4D moved to ``(nlev, 6, ny, nx)``.
+    q_x_strips = q_pad_h2[..., :, 2:-2]                 # (..., n+4, n)
+    q_L_x, q_R_x = _ppm_reconstruct_1d(q_x_strips, axis=-2)
+    q_R_left = q_R_x[..., 1:n+2, :]
+    q_L_right = q_L_x[..., 2:n+3, :]
+    q_face_hi_x = jnp.where(u_c > 0, q_R_left, q_L_right)
+
+    # Clip to local bounds of adjacent cells
+    q_face_min_x = jnp.minimum(q_left_x, q_right_x)
+    q_face_max_x = jnp.maximum(q_left_x, q_right_x)
+    q_face_hi_x = jnp.clip(q_face_hi_x, q_face_min_x, q_face_max_x)
+
+    # Y-direction PPM — strip shape (..., n, n+4) puts the halo-padded
+    # j-axis at axis=-1.
+    q_y_strips = q_pad_h2[..., 2:-2, :]
+    q_L_y, q_R_y = _ppm_reconstruct_1d(q_y_strips, axis=-1)
+    q_R_bottom = q_R_y[..., :, 1:n+2]
+    q_L_top = q_L_y[..., :, 2:n+3]
+    q_face_hi_y = jnp.where(v_c > 0, q_R_bottom, q_L_top)
+
+    # Clip to local bounds of adjacent cells
+    q_face_min_y = jnp.minimum(q_below_y, q_above_y)
+    q_face_max_y = jnp.maximum(q_below_y, q_above_y)
+    q_face_hi_y = jnp.clip(q_face_hi_y, q_face_min_y, q_face_max_y)
+    return q_face_hi_x, q_face_hi_y
+
+
 def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     """FCT-limited tracer fluxes on C-D grid (2-stage monotone transport).
 
@@ -951,42 +994,9 @@ def _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid):
     net_low_y = flux_low_y[..., 1:] - flux_low_y[..., :-1]
     dq_low = -(net_low_x + net_low_y) / area
 
-    # ----------------------------------------------------------------
     # Step 2: PPM face values with face-value clipping
-    # ----------------------------------------------------------------
-    # NOTE: ``q_pad_h2`` was assigned above (and moveaxis'd for 4D
-    # inputs).  Do *not* re-pad here — that would discard the leading
-    # ``nlev`` axis and break the 4D path with a shape mismatch when
-    # the clip step (line ~960) compares against ``q_left_x`` /
-    # ``q_right_x`` (which use the rotated ``q_pad``).
-
-    # X-direction PPM — strips are taken along the trailing ``(i, j)``
-    # axes regardless of rank.  Use negative axes so the helper acts on
-    # the correct PPM (i) axis whether ``q`` is 3D ``(6, ny, nx)`` or
-    # 4D moved to ``(nlev, 6, ny, nx)``.
-    q_x_strips = q_pad_h2[..., :, 2:-2]                 # (..., n+4, n)
-    q_L_x, q_R_x = _ppm_reconstruct_1d(q_x_strips, axis=-2)
-    q_R_left = q_R_x[..., 1:n+2, :]
-    q_L_right = q_L_x[..., 2:n+3, :]
-    q_face_hi_x = jnp.where(u_c_t > 0, q_R_left, q_L_right)
-
-    # Clip to local bounds of adjacent cells
-    q_face_min_x = jnp.minimum(q_left_x, q_right_x)
-    q_face_max_x = jnp.maximum(q_left_x, q_right_x)
-    q_face_hi_x = jnp.clip(q_face_hi_x, q_face_min_x, q_face_max_x)
-
-    # Y-direction PPM — strip shape (..., n, n+4) puts the halo-padded
-    # j-axis at axis=-1.
-    q_y_strips = q_pad_h2[..., 2:-2, :]
-    q_L_y, q_R_y = _ppm_reconstruct_1d(q_y_strips, axis=-1)
-    q_R_bottom = q_R_y[..., :, 1:n+2]
-    q_L_top = q_L_y[..., :, 2:n+3]
-    q_face_hi_y = jnp.where(v_c_t > 0, q_R_bottom, q_L_top)
-
-    # Clip to local bounds of adjacent cells
-    q_face_min_y = jnp.minimum(q_below_y, q_above_y)
-    q_face_max_y = jnp.maximum(q_below_y, q_above_y)
-    q_face_hi_y = jnp.clip(q_face_hi_y, q_face_min_y, q_face_max_y)
+    q_face_hi_x, q_face_hi_y = _cgrid_clipped_ppm_faces(
+        q_pad, q_pad_h2, u_c_t, v_c_t, n)
 
     flux_hi_x = q_face_hi_x * u_c_t * dy
     flux_hi_y = q_face_hi_y * v_c_t * dx
@@ -1081,6 +1091,110 @@ def cgrid_tracer_advection_fct(q, u_c, v_c, cdgrid):
     Zalesak blend binds the derivative is the a.e. derivative of the limiter.
     """
     return _cgrid_fct_fluxes_2d(q, u_c, v_c, cdgrid)
+
+
+def cgrid_centred_transport_gain(q, vol_x, vol_y, cdgrid):
+    """``gain`` of :func:`cgrid_tracer_transport_step` for faces that carry the mean
+    of their two cells: ``-div(V q_face) + q div(V)`` [tracer m]."""
+    p = pad_halo_4d(q)
+    x = 0.5 * vol_x * (p[:, 1:, 1:-1] - p[:, :-1, 1:-1])
+    y = 0.5 * vol_y * (p[:, 1:-1, 1:] - p[:, 1:-1, :-1])
+    return -(x[:, 1:] + x[:, :-1] + y[:, :, 1:] + y[:, :, :-1]) / cdgrid.base.area[..., None]
+
+
+def cgrid_tracer_transport_step(q, h, vol_x, vol_y, open_x, open_y, cdgrid,
+                                q_stencil=None, width=1.0e-4):
+    """One forward-Euler step of flux-form tracer transport by GIVEN volumes.
+
+    ``h1 q1 = h q - div(V q_face)`` with ``h1 = h - div(V)``: the content
+    ``sum(area h q)`` is conserved to round-off (one flux per face, panel
+    seams included), a uniform ``q`` stays bitwise uniform, and ``q1`` stays
+    inside the range of ``q`` over the cell and its open-face neighbours.
+    Evaluated as the increment ``q1 - q`` (only differences of ``q`` enter),
+    so fp32 loses nothing to ``h q`` and the limiter sees exactly zero
+    anti-diffusion on a uniform tracer.  Bounds need each cell's outflow to
+    stay below its content (the advective CFL limit); beyond it, down to an
+    emptied or negative ``h1``, ``q1`` is what flowed in (for the vertical
+    transport that refills the cell to carry), and the content is in ``gain``.
+
+    Donor-cell upwind plus the clipped PPM values of
+    :func:`cgrid_tracer_advection_fct`, limited FACE by face (Zalesak 1979,
+    ``core.flux_limiters``; that operator scales each cell's tendency
+    instead, which is not a flux).  ``width`` smooths the limiter's switches
+    (RULE 5; 0: the hard limiter).  Its bands scale with the local
+    DIFFERENCES of ``q``, not with ``|q|``: 1e-4 of 35 psu would flatten
+    anomalies of 7e-3 psu.  The limited scheme is homogeneous of degree one in
+    the anomaly, so on an exactly uniform tracer only the high-order scheme's
+    derivative is returned (one of its directional slopes).
+
+    Parameters
+    ----------
+    q, h : (6, n, n, m)  tracer, layer thickness [m] (0 in dry cells).
+    vol_x, vol_y : (6, n+1, n, m), (6, n, n+1, m)
+        Volume through each face over the step [m^3], positive along +i / +j,
+        equal at both sides of a panel seam, zero on closed faces.
+    open_x, open_y : 1 on open faces, 0 on closed ones (same shapes).
+    q_stencil : (6, n, n, m), optional
+        ``q`` with dry cells filled, for the PPM stencil only.
+
+    Returns ``(q1, h1, gain)``: the content after the step is ``h1 q + gain``,
+    equal to ``h1 q1`` below the CFL limit.
+    """
+    n, area = cdgrid.n, cdgrid.base.area[..., None]
+
+    def div(fx, fy):
+        return (fx[:, 1:] - fx[:, :-1] + fy[:, :, 1:] - fy[:, :, :-1]) / area
+
+    def faces(c):
+        # nearest-index halo: both panels of a seam name the same two cells
+        p = pad_halo_4d(c)
+        return (p[:, :-1, 1:-1], p[:, 1:, 1:-1], p[:, 1:-1, :-1], p[:, 1:-1, 1:])
+
+    h1 = h - div(vol_x, vol_y)
+    room = jnp.maximum(h1, 0.0)      # an emptied layer takes no high-order part
+    qw, qe, qs, qn = faces(q)
+    # donor cell: each inflow brings its neighbour's difference
+    v_in = (jnp.maximum(vol_x[:, :-1], 0.0), jnp.maximum(-vol_x[:, 1:], 0.0),
+            jnp.maximum(vol_y[:, :, :-1], 0.0), jnp.maximum(-vol_y[:, :, 1:], 0.0))
+    inflow = (v_in[0] * (qw[:, :-1] - q) + v_in[1] * (qe[:, 1:] - q)
+              + v_in[2] * (qs[:, :, :-1] - q) + v_in[3] * (qn[:, :, 1:] - q))
+    # h1 is at least the inflow up to the CFL limit
+    h_mix = jnp.maximum(h1, sum(v_in) / area)
+    wet = h_mix > 0.0
+    h_mix = jnp.where(wet, h_mix, 1.0)
+    q_td = jnp.where(wet, q + inflow / (area * h_mix), q)
+
+    qf = q if q_stencil is None else q_stencil
+    hi_x, hi_y = _cgrid_clipped_ppm_faces(
+        jnp.moveaxis(pad_halo_auto(qf, cdgrid), -1, 0),
+        jnp.moveaxis(_pad_halo_auto_h2(qf, cdgrid), -1, 0),
+        jnp.moveaxis(vol_x, -1, 0), jnp.moveaxis(vol_y, -1, 0), n)
+    # the panels' halo interpolations differ at a seam: one flux for both
+    ad_x, ad_y = synchronize_cgrid_fluxes(
+        vol_x * (jnp.moveaxis(hi_x, 0, -1) - jnp.where(vol_x > 0, qw, qe)),
+        vol_y * (jnp.moveaxis(hi_y, 0, -1) - jnp.where(vol_y > 0, qs, qn)), n)
+
+    # bounds, as deviations from the cell's own value: the donor-cell result
+    # and the old values of the open-face neighbours (one hop)
+    m, d = q.shape[-1], q_td - q
+    d_min = fct_bound_toward(jnp.zeros_like(d), d, -1, width)
+    d_max = fct_bound_toward(jnp.zeros_like(d), d, 1, width)
+    for nb, gate in ((qw[:, :-1], open_x[:, :-1]), (qe[:, 1:], open_x[:, 1:]),
+                     (qs[:, :, :-1], open_y[:, :, :-1]), (qn[:, :, 1:], open_y[:, :, 1:])):
+        d_min = jnp.where(gate > 0, fct_bound_toward(d_min, nb - q, -1, width), d_min)
+        d_max = jnp.where(gate > 0, fct_bound_toward(d_max, nb - q, 1, width), d_max)
+    p_in, p_out = fct_in_out_sums(jnp.stack(
+        [-ad_x[:, :-1], ad_x[:, 1:], -ad_y[:, :, :-1], ad_y[:, :, 1:]]) / area, width)
+    r_plus, r_minus = fct_cell_factors(
+        (d_max - d) * room, p_in, (d - d_min) * room, p_out, width)
+    rw, re, rs, rn = faces(jnp.concatenate([r_plus, r_minus], axis=-1))
+    dq_x, dq_y = qe - qw, qn - qs
+    ad_x = ad_x * fct_pair_factor(ad_x, jnp.abs(vol_x), dq_x, dq_x, rw[..., :m],
+                                  rw[..., m:], re[..., :m], re[..., m:], width)
+    ad_y = ad_y * fct_pair_factor(ad_y, jnp.abs(vol_y), dq_y, dq_y, rs[..., :m],
+                                  rs[..., m:], rn[..., :m], rn[..., m:], width)
+    ad = div(ad_x, ad_y)
+    return jnp.where(wet, q_td - ad / h_mix, q), h1, inflow / area - ad
 
 
 # ==============================================================================

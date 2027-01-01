@@ -5,6 +5,8 @@ as water.  The guard is one whole model step from the same state, once with that
 and once with the coordinate of a bathymetry without depth on land: the wet cells must be
 equal bit for bit, whichever operator is switched on.
 """
+import copy
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -149,16 +151,30 @@ def test_compiled_loop_over_steps(case, primed):
     cfg = config(**CASES[case])
     state = with_eddy_energy(state, cfg)
 
-    def run(z):
-        model = LatLonCGridOceanModel(grid, z, cfg)
-        if primed:
-            model.prime_step_caches(state)
-        first = jax.jit(lambda s: model._step_impl(s, DT))(state)        # the carry of the loop
-        assert (model._rock_coord is not None) == primed
-        return jax.jit(lambda s: jax.lax.scan(
-            lambda c, _: (model._step_impl(c, DT), None), s, None, length=3)[0])(first)
+    models = [LatLonCGridOceanModel(grid, z, cfg) for z in (filled, rock)]
+    if primed:
+        for m in models:
+            m.prime_step_caches(state)
 
-    assert_same_water(run(filled), run(rock), points)
+    # One program for both coordinates, their arrays are its arguments.  As constants they
+    # give two programs, which round the sea level differently (1e-16 m).
+    def arrays(m):
+        return [c and {n: getattr(c, n) for n in ("h_partial", "is_active", "bottom_level")}
+                for c in (m.z_coord, m._rock_coord)]
+
+    def step(s, given):
+        m = copy.copy(models[0])
+        m.z_coord, m._rock_coord = (
+            c and c._replace(**a) for c, a in zip((m.z_coord, m._rock_coord), given))
+        return m._step_impl(s, DT)
+
+    first = jax.jit(step)                       # its result is the carry of the loop
+    loop = jax.jit(lambda s, given: jax.lax.scan(
+        lambda c, _: (step(c, given), None), s, None, length=3)[0])
+    a, b = (loop(first(state, arrays(m)), arrays(m)) for m in models)
+    assert first._cache_size() == loop._cache_size() == 1
+    assert all((m._rock_coord is not None) == primed for m in models)
+    assert_same_water(a, b, points)
 
 
 def test_values_in_the_rock_change_nothing():
@@ -171,9 +187,9 @@ def test_values_in_the_rock_change_nothing():
 
 @pytest.mark.parametrize("case", ["both", "ab2", "ab2 advective", "leapfrog"])
 def test_heat_salt_and_volume_stay_with_depth_on_land(case):
-    """in - out - d(storage) = 0 without forcing, global fixer off."""
+    """in - out - d(storage) = 0 without forcing, global fixer off, friction heat off."""
     grid, filled, _, state, points = ocean()
-    model = LatLonCGridOceanModel(grid, filled, config(**CASES[case]))
+    model = LatLonCGridOceanModel(grid, filled, config(**CASES[case], frictional_heating=False))
     new = model.step(model.step(state, DT), DT)
 
     def content(s):

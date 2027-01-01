@@ -135,7 +135,7 @@ def test_the_buoyancy_sees_the_mixing_ratios_of_the_transported_masses(setup):
     ph = _tendency(state, tracers={"q_c": -0.001 / DT * one}, lnps_hat=sh_analysis(
         grid, jnp.full(grid.lat2d.shape, 0.003 / DT)))
     prev, curr, _, _ = sp._physics_first(
-        ph, wet, wet, sp._quadrature_mass(wet, grid), grid, ops, cfg, DT)
+        ph, wet, wet, sp._quadrature_mass(wet.lnps_hat.data, grid), grid, ops, cfg, DT)
     src, _, local = sp.speedy_physics_air_sources(ph, wet, grid, ops)
     air = jnp.exp(sh_synthesis(grid, curr.lnps_hat.data))[..., None] * ops.dhs
     for k, mass in sp.speedy_tracer_mass(wet, grid, ops.dhs).items():

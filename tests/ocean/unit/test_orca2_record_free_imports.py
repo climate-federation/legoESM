@@ -27,6 +27,7 @@ def test_een_fold_image_row_and_disabled_plant():
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     from legoesm.grids.tripole import create_synthetic_tripole
     from legoesm.ocean.dynamics import ocean_pe_latlon_cgrid as pe
+    from legoesm.ocean.fidelity.reference_config import reference_ocean_config
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     from legoesm.ocean.vertical import create_ocean_z_star
 
@@ -58,7 +59,7 @@ def test_een_fold_image_row_and_disabled_plant():
             ("vector_invariant", "centered", "een_total",
              np.uint64(4505968079483426874), np.uint64(13749306806459503899)),
         ]:
-            cfg_on = LatLonCGridOceanConfig.from_flat(
+            cfg_on = reference_ocean_config(    # the schemes the bits were taken with
                 momentum_advection=adv,
                 momentum_flux_scheme=flux_scheme,
                 vorticity_scheme=vort,

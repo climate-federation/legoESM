@@ -286,10 +286,11 @@ def _parse_args():
     )
     p.add_argument(
         "--barotropic-coriolis",
-        choices=("avg", "een", "een_metric"),
+        choices=("energy_conserving", "avg", "een", "een_metric"),
         default=None,
         help="In-substep barotropic Coriolis discretization "
              "(DINOConfig.barotropic_coriolis; explicit_substep only). "
+             "'energy_conserving' does no work (the ocean model's default). "
              "'avg' (legacy 4-pt average) annihilates the 2Δx zonal "
              "checkerboard — the C-grid barotropic Coriolis null mode that "
              "drives the spurious deep-equatorial jet. 'een' = NEMO "

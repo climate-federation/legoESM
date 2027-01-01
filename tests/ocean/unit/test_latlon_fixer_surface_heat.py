@@ -61,6 +61,7 @@ def basin():
         A_h=0.0, K_h=0.0, A_v=0.0, K_v=0.0, bottom_drag_r=0.0,
         implicit_vertical_mixing=True, use_conservation_fixer=True,
         fix_heat=True, fix_salt=True, fix_volume=False,
+        frictional_heating=False,      # the forcing's heat alone is budgeted here
         enable_runtime_checks=False, physics=physics)
     return grid, zc, cfg, state
 

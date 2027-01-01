@@ -66,9 +66,12 @@ def main(argv=None):
     ra = _load_run_aimip()
     from evaluations.wb_era5_cases import build_forecast_cases
     from legoesm import constants
-    from legoesm.grids.vertical import vertical_advection, vertical_advection_sigma_sb
+    from legoesm.grids.vertical import (
+        sb81_omega_over_p_dyn_sigma,
+        vertical_advection,
+        vertical_advection_sigma_sb,
+    )
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-        _compute_omega_gaussian,
         _compute_sigma_dot_gaussian,
         spectral_pe_tendencies,
     )
@@ -159,7 +162,6 @@ def main(argv=None):
             jnp.asarray(div + v_grad_lnps), sigma)
         sigma_range = 1.0 - float(sigma.sigma_half[0])
         dlnps_dt = -np.asarray(D_total)[..., 0] / sigma_range
-        dps_dt = ps * dlnps_dt
 
         # Dispatch on the CONFIG's scheme — hard-importing the upwind helper
         # here mis-attributed the SB run's budget (the probed 'vertical
@@ -169,12 +171,10 @@ def main(argv=None):
                  "sb_centered": vertical_advection_sigma_sb}[
                      pe_config.vertical_advection_scheme]
         vert = np.asarray(_vadv(jnp.asarray(T), sigma_dot, sigma))
-        omega = np.asarray(_compute_omega_gaussian(
-            sigma_dot, jnp.asarray(ps), jnp.asarray(dps_dt), sigma))
-        p_full = ps[:, :, None] * np.asarray(sigma.sigma_full)
-        if pe_config.p_floor > 0:
-            p_full = np.maximum(p_full, pe_config.p_floor)
-        adiab_omega = kappa * T * omega / p_full
+        # omega/p with the weights of the hydrostatic integral, as the RHS
+        adiab_omega = kappa * T * np.asarray(sb81_omega_over_p_dyn_sigma(
+            sigma.fractional_sigma * D_total - sigma_dot[..., 1:],
+            sigma, jnp.asarray(dlnps_dt)))
         adiab_vgrad = kappa * T * v_grad_lnps
         T_prime_div = (T - pe_config.si_T_ref) * div
 
@@ -192,6 +192,9 @@ def main(argv=None):
         dlnps_dt_rhs = np.asarray(sh_synthesis(grid, tend.lnps_hat.data))
         dps_dt_rhs = ps * dlnps_dt_rhs
 
+        # the horizontal flux, and the uniform warming with which the core closes
+        # its total energy (truncated products, work on a moving top): 0.15 W/m2
+        # of this row's mean in a strongly disturbed wave, sigma_top 0.05
         horiz = dT_total - vert - adiab_omega - adiab_vgrad - T_prime_div - hd
 
         Tm = _mw(ps, T)

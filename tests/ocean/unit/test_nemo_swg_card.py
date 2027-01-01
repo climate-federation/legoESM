@@ -203,13 +203,15 @@ def _card_digest(card):
     The KPP constants ``gamma_T`` and ``gamma_S`` count to 15 digits only: they
     are computed with a cube root, whose last bit depends on the machine's maths
     library (6.327515494514709 or 6.32751549451471).
+    ``frictional_heating=False`` is left out as in test_nemo_vortex_card.
     """
     import hashlib
     import re
 
     handle = hashlib.sha256()
     handle.update(re.sub(r"(?<=\bgamma_[TS]=)\d+\.\d+", lambda m: f"{float(m[0]):.15g}",
-                         repr(card.recipe.model_config)).encode())
+                         repr(card.recipe.model_config).replace(
+                             ", frictional_heating=False", "")).encode())
     state = card.recipe.initial_state
     for name in ("T", "S", "u", "v", "eta", "uu_b", "vv_b", "land_mask",
                  "u_mask", "v_mask"):

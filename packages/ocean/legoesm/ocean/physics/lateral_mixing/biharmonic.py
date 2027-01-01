@@ -1,16 +1,18 @@
 """Biharmonic lateral mixing.
 
-Wraps hyperdiffusion_3d from core/operators_3d.py.
-Velocity is masked (no-slip), tracers unmasked.
+Velocity: ``hyperdiffusion_3d``, zero on land (no slip).  Tracers:
+``content_diffusion_3d`` twice, closed at coasts.
 """
 
 from __future__ import annotations
 
 import jax.numpy as jnp
 
-from legoesm.core.operators_3d import hyperdiffusion_3d
+from legoesm.core.operators_3d import (
+    content_diffusion_3d,
+    hyperdiffusion_3d,
+)
 from legoesm.grids.cubed_sphere import CubedSphereGrid
-from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.lateral_mixing.config import BiharmonicConfig
 from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 
@@ -21,16 +23,12 @@ from legoesm.ocean.physics.lateral_mixing.output import LateralMixingOutput
 # spectral peak to ~4Δx).  The enforce_cfl cap is divided by this factor when
 # ``compact_outer`` is selected so the same ``cfl_safety`` stays sub-stable.
 _COMPACT_OUTER_CFL_TIGHTENING = 32.0
-# Coastal Neumann-fill reach: ∇⁴ = compact(compact) samples cells up to {i±2}
-# (vs {i±3} for the wide div(grad) outer, which reaches one cell further).
-_COMPACT_OUTER_FILL_PASSES = 2
-_WIDE_OUTER_FILL_PASSES = 3
 
 __physics_contract__ = {
     "summary": (
         "Biharmonic (grad^4) scale-selective lateral mixing: -B_h*grad^4(u,v) "
-        "with no-slip coastal masking and -B_h*grad^4(T,S) with a Neumann "
-        "coastal fill, damping grid-scale variance far more strongly than the "
+        "with no-slip coastal masking and -B_h*grad^4(T,S) closed at coasts "
+        "and rock, damping grid-scale variance far more strongly than the "
         "large scales."
     ),
     "inputs": {
@@ -77,6 +75,7 @@ def biharmonic_lateral_mixing(
     grid: CubedSphereGrid,
     cfg: BiharmonicConfig,
     dt: float | None = None,
+    h: jnp.ndarray | None = None,
 ) -> LateralMixingOutput:
     """Apply biharmonic lateral mixing.
 
@@ -89,6 +88,8 @@ def biharmonic_lateral_mixing(
     cfg : BiharmonicConfig
     dt : float, optional
         The run's timestep [s]; required when ``cfg.enforce_cfl``.
+    h : array (6, n, n, nlev), optional
+        Layer thickness [m], zero below the sea floor; default: equal layers.
 
     Returns
     -------
@@ -144,38 +145,20 @@ def biharmonic_lateral_mixing(
         du_dt = vel_hyper[..., 0]
         dv_dt = vel_hyper[..., 1]
 
-    # Tracer biharmonic: Neumann fill at coastlines BEFORE the operator,
-    # then mask the output.  Biharmonic ∇⁴ = ∇²(∇²) has a wider stencil
-    # than the harmonic Laplacian, so the unfilled-input bias propagates
-    # TWO stencil cells into the ocean rather than one — making the
-    # no-flux BC even more important.  See harmonic.py for the
-    # analogous fix.
-    #
-    # Coastal Neumann-fill reach matches the ∇⁴ stencil.  The inner
-    # ``compact_laplacian`` is reach-1 (``f[i±1]``); the WIDE outer
-    # ``div(grad(·))`` is reach-2 (``f[i±2]``) so the full ∇²∇² samples
-    # up to ``{i±3}`` (n_passes=3), while the COMPACT outer is reach-1 so
-    # ∇²∇² samples only ``{i±2}`` (n_passes=2).  Land cells within the
-    # operator's reach must be filled for consistent coastal gradients.
-    # (Wide n_passes=3: Codex iter-53 stop-time review; n_passes=2 from
-    # iter-53 under-counted the wide reach.)
+    # Tracers: both steps move content between layers, none into land or rock,
+    # so heat and salt are conserved and what is stored there is never read.
     dT_dt = z
     dS_dt = z
     if cfg.B_h_tracer > 0:
-        n_passes = (
-            _COMPACT_OUTER_FILL_PASSES if cfg.compact_outer
-            else _WIDE_OUTER_FILL_PASSES
-        )
-        T_filled = fill_land_cells(T, mask, grid, n_passes=n_passes)
-        S_filled = fill_land_cells(S, mask, grid, n_passes=n_passes)
-        tr_stack = jnp.stack([T_filled, S_filled], axis=-1)  # (6, n, n, nlev, 2)
+        h_wet = jnp.where(mask_3d > 0.5, jnp.ones_like(T) if h is None else h, 0.0)
+        tr_stack = jnp.stack([jnp.where(h_wet > 0.0, q, 0.0) for q in (T, S)], axis=-1)
         n_face, n_i, n_j, nlev_t, n_pair = tr_stack.shape
         tr_flat = tr_stack.reshape(n_face, n_i, n_j, nlev_t * n_pair)
-        tr_hyper = hyperdiffusion_3d(
-            tr_flat, grid, B_tr_eff, compact_outer=cfg.compact_outer,
-        )
-        tr_hyper = tr_hyper.reshape(n_face, n_i, n_j, nlev_t, n_pair)
-        dT_dt = tr_hyper[..., 0] * mask_3d
-        dS_dt = tr_hyper[..., 1] * mask_3d
+        h_pair = jnp.repeat(h_wet, n_pair, axis=-1)
+        tr_hyper = content_diffusion_3d(
+            content_diffusion_3d(tr_flat, 1.0, h_pair, grid, compact=True),
+            -B_tr_eff, h_pair, grid, compact=cfg.compact_outer,
+        ).reshape(n_face, n_i, n_j, nlev_t, n_pair)
+        dT_dt, dS_dt = tr_hyper[..., 0], tr_hyper[..., 1]
 
     return LateralMixingOutput(du_dt=du_dt, dv_dt=dv_dt, dT_dt=dT_dt, dS_dt=dS_dt)

@@ -556,10 +556,10 @@ def tidal_acceleration_from_phase(basis: TidalBasis, cos_phase, sin_phase):
     THE HOT PATH: two contractions per component over the constituent axis, no
     Python loop and no trigonometry. ``cos_phase``/``sin_phase`` are ``(n_c,)``.
     """
-    a_x = (jnp.tensordot(cos_phase, basis.ax_cos, axes=1)
-           + jnp.tensordot(sin_phase, basis.ax_sin, axes=1))
-    a_y = (jnp.tensordot(cos_phase, basis.ay_cos, axes=1)
-           + jnp.tensordot(sin_phase, basis.ay_sin, axes=1))
+    a_x = (jnp.tensordot(cos_phase, basis.ax_cos, axes=1, precision="highest")
+           + jnp.tensordot(sin_phase, basis.ax_sin, axes=1, precision="highest"))
+    a_y = (jnp.tensordot(cos_phase, basis.ay_cos, axes=1, precision="highest")
+           + jnp.tensordot(sin_phase, basis.ay_sin, axes=1, precision="highest"))
     return a_x, a_y
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple
 
+import jax
 from jax import lax
 import jax.numpy as jnp
 import numpy as np
@@ -1954,6 +1955,61 @@ def compute_centroid_depth(
     return cum - 0.5 * h
 
 
+def rest_depth_anomaly(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """Cell-centre depth [m] at eta = 0 minus that of a full-depth column,
+    ``(..., nlev)``: same horizontal gradient as the depth, exactly 0 where
+    ``H_bathy = z_coord.H_max`` and in full cells above a cut one."""
+    if isinstance(z_coord, OceanPartialCellCoordinate):
+        def centre(h):
+            return jnp.cumsum(h, axis=-1) - 0.5 * h
+        return centre(z_coord.h_partial) - centre(z_coord.dz_ref)
+
+    def depth(H):
+        return compute_centroid_depth(jnp.zeros_like(H), H, z_coord)
+
+    return depth(H_bathy) - depth(jnp.full_like(H_bathy, z_coord.H_max))
+
+
+def rest_cell_depth(H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """Depth [m, positive] of the cell centres of an ocean at rest, ``(..., nlev)``:
+    exactly ``|z_full_ref|`` in full cells, and on land and below the floor."""
+    wet = compute_layer_thickness(jnp.zeros_like(H_bathy), H_bathy, z_coord) > 0.0
+    return jnp.abs(z_coord.z_full_ref) + jnp.where(
+        wet, rest_depth_anomaly(H_bathy, z_coord), 0.0)
+
+
+def layer_depth(h: jnp.ndarray, eta: jnp.ndarray) -> jnp.ndarray:
+    """Depth [m, positive below z = 0] of the centres of the layers ``h`` [m] under
+    the sea level ``eta`` [m]: where an ocean in motion has its water."""
+    return jnp.cumsum(h, axis=-1) - 0.5 * h - eta[..., None]
+
+
+def profile_at_rest(profile, H_bathy: jnp.ndarray, z_coord) -> jnp.ndarray:
+    """``profile(z)``, ``z`` in m and negative, at :func:`rest_cell_depth`.
+
+    An ocean is at rest where its density depends on height alone.  The profile
+    taken at the reference levels instead tilts it wherever z* levels follow the
+    floor, by the full slope: 0.2 m/s within a day beside a 3500 m step."""
+    return profile(-rest_cell_depth(H_bathy, z_coord))
+
+
+def step_sea_level(eta, H_bathy, mask, min_water_column_m):
+    """``eta`` [m] of the columns the step integrates: raised on the ocean cells
+    where ``eta + H_bathy`` is below the core's floor.  A physics scheme that takes
+    its layers from it exchanges the contents the step has."""
+    return jnp.where(mask > 0.5, jnp.maximum(eta, min_water_column_m - H_bathy), eta)
+
+
+def layer_thickness_from_jacobian(z_coord, jacobian: jnp.ndarray) -> jnp.ndarray:
+    """Layer thickness [m], ``(..., nlev)``, from :func:`compute_ocean_jacobian`:
+    ``h_partial J`` on partial cells (the cut bottom cell; 0 below the sea
+    floor), ``dz_ref J`` otherwise.  A column scheme that takes ``dz_ref J`` on
+    partial cells does not conserve: its fluxes enter the rock."""
+    ref = (z_coord.h_partial if isinstance(z_coord, OceanPartialCellCoordinate)
+           else z_coord.dz_ref)
+    return ref * jacobian[..., jnp.newaxis]
+
+
 def compute_layer_thickness(
     eta: jnp.ndarray,
     H_bathy: jnp.ndarray,
@@ -1999,16 +2055,26 @@ def compute_layer_thickness(
     J = compute_ocean_jacobian(
         eta, H_bathy, z_coord, min_water_column_m=min_water_column_m,
     )
-    if isinstance(z_coord, OceanPartialCellCoordinate):
-        # ONE implementation of NEMO's stretch, not two.  This branch used to
-        # form ``(eta + H_bathy)/H_bathy`` inline, so after the round-40 fix
-        # to compute_ocean_jacobian the model carried TWO different roundings
-        # of the SAME NEMO statement -- and this one feeds the momentum RHS
-        # through _bc_geometry_and_density.  Dry columns are unchanged: the
-        # helper returns J = 1 there and h_partial is already 0.
-        return z_coord.h_partial * J[..., jnp.newaxis]
-    # Pure z\\* path (legacy, unchanged).
-    return z_coord.dz_ref * J[..., jnp.newaxis]
+    # ONE implementation of NEMO's stretch, not two.  The partial-cell branch
+    # used to form ``(eta + H_bathy)/H_bathy`` inline, so after the round-40 fix
+    # to compute_ocean_jacobian the model carried TWO different roundings
+    # of the SAME NEMO statement -- and this one feeds the momentum RHS
+    # through _bc_geometry_and_density.  Dry columns are unchanged: the
+    # helper returns J = 1 there and h_partial is already 0.
+    return layer_thickness_from_jacobian(z_coord, J)
+
+
+def layer_thickness_change(eta_old, eta_new, H_bathy, z_coord,
+                           min_water_column_m=None) -> jnp.ndarray:
+    """:func:`compute_layer_thickness` at ``eta_new`` minus that at ``eta_old`` [m],
+    to the last digits of the difference itself: the thickness is linear in the
+    (floored) sea level, whereas two fp32 thicknesses differ by up to 1e-7 of a
+    layer that did not change."""
+    if min_water_column_m is not None:
+        eta_old, eta_new = (jnp.maximum(e, min_water_column_m - H_bathy)
+                            for e in (eta_old, eta_new))
+    return jax.jvp(lambda eta: compute_layer_thickness(eta, H_bathy, z_coord),
+                   (eta_new,), (eta_new - eta_old,))[1]
 
 
 def compute_ocean_jacobian(
@@ -2197,8 +2263,13 @@ def diagnose_w_from_flux_div(flux_div_k, z_coord=None,
     return w_euler - sigma * deta_dt
 
 
-def vertical_advection_ocean(field, w_half, z_coord, jacobian):
-    """Continuity-paired upwind vertical tracer tendency on z-star layers.
+def vertical_advection_ocean(field, w_half, z_coord, jacobian, face="upwind"):
+    """Continuity-paired vertical tendency on z-star layers.
+
+    ``face`` is the interface value: ``"upwind"``; ``"mean"``, the two-cell mean
+    (conserves ``h u^2``); ``"thickness_mean"``, the thickness-weighted two-cell
+    mean (for density: the energy partner of the cell-integral pressure).  The
+    last two do not mix numerically and are not monotone.
 
     Levels run surface to bottom; w is positive upward. The shared flux
     helper closes surface/bottom faces and gates partial-cell rock faces.
@@ -2214,8 +2285,17 @@ def vertical_advection_ocean(field, w_half, z_coord, jacobian):
         h_ref = z_coord.dz_ref
         active = None
     h = h_ref * jacobian[..., jnp.newaxis]
-    tracer_div = flux_form_vertical_tracer_advection(field, w_half, active)
-    volume_div = flux_form_vertical_tracer_advection(jnp.ones_like(field), w_half, active)
+    if face not in ("upwind", "mean", "thickness_mean"):
+        raise ValueError(f"face must be 'upwind', 'mean' or 'thickness_mean', got {face!r}")
+    flux = (flux_form_vertical_tracer_advection if face == "upwind"
+            else flux_form_vertical_tracer_advection_centered)
+    weight = jnp.ones_like(field)
+    if face == "thickness_mean":    # w (h q)_mean / h_mean; the Jacobian cancels
+        weight = weight * h_ref
+        h_mean = jnp.maximum(0.5 * (h_ref[..., 1:] + h_ref[..., :-1]), 1.0e-10)
+        w_half = w_half.at[..., 1:-1].divide(h_mean)
+    tracer_div = flux(field * weight, w_half, active)
+    volume_div = flux(weight, w_half, active)
     return (-tracer_div + field * volume_div) / jnp.maximum(h, 1.0e-10)
 
 
@@ -2307,9 +2387,27 @@ def upwind_advective_vertical_momentum_advection(
     ``u - u_bar`` give the same answer.  The column sum is not zero: it is the vertical part of
     the depth-mean acceleration.
     """
-    flux = flux_form_vertical_momentum_advection
-    return (flux(u, w_half, h_u, face_active)
-            - u * flux(jnp.ones_like(u), w_half, h_u, face_active))
+    # w is the flux of a uniform 1, whatever the face value
+    w = w_half[..., 1:-1].astype(jnp.result_type(u, w_half))
+    if face_active is not None:
+        w = w * (face_active[..., :-1] * face_active[..., 1:])
+    w = jnp.pad(w, (*((0, 0),) * (w.ndim - 1), (1, 1)))
+    return (flux_form_vertical_momentum_advection(u, w_half, h_u, face_active)
+            + u * ((w[..., :-1] - w[..., 1:]) / jnp.maximum(h_u, 1.0e-10)))
+
+
+def upwind_vertical_momentum_friction(
+    u: jnp.ndarray,
+    w_half: jnp.ndarray,
+    h_u: jnp.ndarray,
+    face_active: jnp.ndarray | None = None,
+) -> jnp.ndarray:
+    """What first-order upwind faces add to centred ones [m/s2]: a diffusive momentum
+    flux, so friction, with no column sum.  It is the same for the flux form and for
+    ``-w du/dz`` (:func:`upwind_advective_vertical_momentum_advection`): the term
+    ``u dw/dz`` between the two does not depend on the face value."""
+    return (flux_form_vertical_momentum_advection(u, w_half, h_u, face_active)
+            - flux_form_vertical_momentum_advection_centered(u, w_half, h_u, face_active))
 
 
 def flux_form_vertical_momentum_advection_centered(

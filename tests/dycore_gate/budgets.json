@@ -1,0 +1,463 @@
+{
+ "policy": "see docs/dycore_acceptance.md; legacy = cores that existed on 2026-12-01 (frozen in test_budget_freeze.py, may only decrease); a new core must be kind='target' (mass <= 1e-12, energy <= 1e-8 with a source_sink statement); nothing above 1e-5.",
+ "probes": {
+  "sw_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 5e-07,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 4.857693596472267e+18,
+    "energy0": [
+     2.359487393810684e+23
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 8.43198509468481e-16,
+    "energy_rel_max": 3.9408379241117085e-07,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
+    "variant": "T21 cfg=279d74188d"
+   },
+   "note": "the wave deck since 2026-12-26 (Rossby-Haurwitz wave 4; the balanced jet moved almost nothing): the energy is what the del-4 damping takes, 3.9e-7 in 3.3 h, which a shallow-water model has no heat to hold; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "sw_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 3.1e-10,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 300.0,
+    "mass0": 1.2053275256487386e+18,
+    "energy0": [
+     1.5435095449521854e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.0194739387027836e-14,
+    "energy_rel_max": 2.400504764206547e-10,
+    "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
+    "variant": "72x144 cfg=d931086142"
+   },
+   "note": "limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "sw_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 9e-07,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 6,
+    "dt": 3600.0,
+    "mass0": 1.2053064316983578e+18,
+    "energy0": [
+     1.5434373005414876e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.123941209201703e-16,
+    "energy_rel_max": 7.147778914771552e-07,
+    "solver": "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
+    "variant": "km=1 C24 cfg=24dea9231d"
+   },
+   "note": "the energy is what FV3's damping takes; a shallow-water model has no heat to hold it; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "sw_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 2.8e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 40,
+    "dt": 300.0,
+    "mass0": 1.2053789441690908e+18,
+    "energy0": [
+     1.5435937857944798e+22
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.1238134384077003e-16,
+    "energy_rel_max": 2.166993331265821e-13,
+    "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
+    "variant": "ico4 cfg=f4b20bf254"
+   },
+   "note": "limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "pe_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 5.201843945109886e+18,
+    "energy0": [
+     1.5521190499002917e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.9685327180232597e-15,
+    "energy_rel_max": 1.2106340632316255e-15,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
+    "variant": "T21L8 cfg=075a5f08a2"
+   },
+   "note": "energy c_p T + K + phi_s p_s: the core returns the work on its moving top as heat, so it is constant; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "pe_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 12,
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": [
+     1.2982010895023112e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.6096006808988932e-16,
+    "energy_rel_max": 1.240649656685666e-15,
+    "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+    "variant": "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=ff399b8cfc"
+   },
+   "note": "energy H = te + p_top Phi_top, what a column under a constant top pressure conserves; closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "pe_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 2.4e-11,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 30.0,
+    "mass0": 5.201843945109937e+18,
+    "energy0": [
+     1.4486688762591292e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.3622392616278883e-15,
+    "energy_rel_max": 1.9063829586445816e-11,
+    "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
+    "variant": "36x72L8 cfg=91736502ca",
+    "energy_raw_rel_max": 1.362514777435263e-10
+   },
+   "note": "the work on the moving top (sigma_top > 0) is subtracted; energy_raw_rel_max bounds the energy without that; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "energy_raw_rel_max": 1.8e-10
+  },
+  "pe_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 2.1e-11,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 300.0,
+    "mass0": 5.201843945109927e+18,
+    "energy0": [
+     1.4486616270928352e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.9685327180232443e-16,
+    "energy_rel_max": 1.6528664960396274e-11,
+    "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
+    "variant": "ico4L8 cfg=4fbdec878b"
+   },
+   "note": "the work on the moving top is subtracted; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "nh_cubed_sphere": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 12,
+    "dt": 1920.0,
+    "mass0": 5.089461067713464e+19,
+    "energy0": [
+     1.298940215370745e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.6096006808988932e-16,
+    "energy_rel_max": 1.6532582659218558e-15,
+    "solver": "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
+    "variant": "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=a7941b4007"
+   },
+   "note": "energy H = te + p_top Phi_top (cv T + g z + w^2/2 + K), closed column by column (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "ocean_cubed_sphere": {
+   "kind": "target",
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 5.6e-08,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.013445149010235e+18,
+    "energy0": [
+     -3.500454139904942e+23,
+     -3.500454139904942e+23,
+     7.047102960156062e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.161469361178946e-15,
+    "energy_rel_max": 4.408856183269109e-08,
+    "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
+    "variant": "C12L8 cfg=4c96cad159",
+    "energy_component_rel_max": [
+     1.6794210840767198e-12,
+     4.408856183269109e-08,
+     2.7899124095619293e-15
+    ]
+   },
+   "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "pending_improvement": true,
+   "source_sink": "Mass, total energy E and salt: round-off to 3e-12. The part M (flow and position) gains 4.4e-8 from background mixing lifting water, paid for in heat; it is why the entry stays above the 1e-8 target.",
+   "energy_component_rel_max": [
+    3e-12,
+    5.6e-08,
+    1e-13
+   ]
+  },
+  "ocean_latlon": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 5.6e-08,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.0094073526240064e+18,
+    "energy0": [
+     -3.4934343091866806e+23,
+     -3.4934343091866806e+23,
+     7.032970608191199e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.5288089774272975e-15,
+    "energy_rel_max": 4.4301831100295395e-08,
+    "solver": "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
+    "variant": "36x72L8 cfg=4f76bba64d",
+    "energy_component_rel_max": [
+     2.172650706051793e-12,
+     4.4301831100295395e-08,
+     2.0966389341690142e-15
+    ]
+   },
+   "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "energy_component_rel_max": [
+    3e-12,
+    5.6e-08,
+    1e-13
+   ]
+  },
+  "ocean_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 5.6e-08,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 1.9951228377554852e+18,
+    "energy0": [
+     -3.468600592600326e+23,
+     -3.468600592600326e+23,
+     6.982974806480906e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.566258028382856e-16,
+    "energy_rel_max": 4.429947450068455e-08,
+    "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
+    "variant": "ico3L8 cfg=5fef4baf2e",
+    "energy_component_rel_max": [
+     9.950436158267973e-13,
+     4.429947450068455e-08,
+     4.6925559533149095e-16
+    ]
+   },
+   "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "energy_component_rel_max": [
+    3e-12,
+    5.6e-08,
+    1e-13
+   ]
+  },
+  "nh_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 6.0,
+    "mass0": 5.276444090093079e+18,
+    "energy0": [
+     1.4088054313534228e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.881401877914853e-15,
+    "energy_rel_max": 3.6202825106233635e-15,
+    "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
+    "variant": "T21L20 cfg=7e87343ea5"
+   },
+   "note": "exact dry total energy, closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "nh_mpas": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 2.689321114384813,
+    "mass0": 5.276444090093085e+18,
+    "energy0": [
+     1.4088053195155042e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 5.822102816872272e-16,
+    "energy_rel_max": 3.810823997915005e-16,
+    "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
+    "variant": "ico4L20 cfg=7d96a693e8"
+   },
+   "note": "exact dry total energy (K + c_v T + g z), closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "ocean_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 5.6e-08,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 600.0,
+    "mass0": 2.0404056830232146e+18,
+    "energy0": [
+     -3.5473251188548476e+23,
+     -3.5473251188548476e+23,
+     7.141464778830569e+19
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 3.1366311382338888e-15,
+    "energy_rel_max": 4.423365082051993e-08,
+    "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
+    "variant": "T21L8 aquaplanet cfg=99dd740a97",
+    "energy_component_rel_max": [
+     8.533981954316239e-13,
+     4.423365082051993e-08,
+     2.179496851421673e-15
+    ]
+   },
+   "note": "components (E, M, salt): E = M + rho_0 c_sw T dV with everything friction, damping and mixing take from the flow returned as heat; M the energy of flow and position alone (|u|^2/2, the core's own EOS, eta^2), which rises by the mixing that lifts water at the cost of heat (K_v = 1e-4: 2.5 mW/m2; lat-lon 4.4e-8 of M, 5e-11 with K_v = 0); salt the content; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "energy_component_rel_max": [
+    3e-12,
+    5.6e-08,
+    1e-13
+   ]
+  },
+  "nh_plane": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": [
+     2636353029738413.5
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 2.046007817962294e-15,
+    "energy_rel_max": 3.034494967008945e-15,
+    "solver": "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
+    "variant": "20x4x20 cfg=b5cc94a0d4"
+   },
+   "note": "exact dry total energy; warm bubble at rest; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "nh_plane_spectral": {
+   "kind": "legacy",
+   "mass_rel_max": 1e-13,
+   "energy_rel_max": 1.9e-10,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 0.5,
+    "mass0": 12118982150.93695,
+    "energy0": [
+     2636353029738413.5
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.7312373844296334e-15,
+    "energy_rel_max": 1.512185566587631e-10,
+    "solver": "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
+    "variant": "20x4x20 cfg=a925e302a6"
+   },
+   "note": "exact dry total energy; warm bubble at rest; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
+  },
+  "pe_speedy": {
+   "kind": "target",
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 2400.0,
+    "mass0": 5.267026605959354e+18,
+    "energy0": [
+     1.3279854979770653e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 1.3609196490273654e-15,
+    "energy_rel_max": 1.0106866995494704e-15,
+    "solver": "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
+    "variant": "T30L8 cfg=819bfd516d"
+   },
+   "note": "energy c_p T + K + phi_s p_s with a top at zero pressure, exact; closed since 2026-12-26, before 5.0e-10 at rest and 1.5e-6 with wind; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "source_sink": "Mass and energy: round-off; their global integrals are carried beside the state and hold the mean of ln p_s and of T. Friction and damping are returned as heat."
+  },
+  "nh_icon": {
+   "kind": "target",
+   "mass_rel_max": 1e-12,
+   "energy_rel_max": 1e-13,
+   "energy_diagnostic": "exact",
+   "deck": {
+    "n_steps": 20,
+    "dt": 900.0,
+    "mass0": 5.098364121029067e+18,
+    "energy0": [
+     1.295622556884999e+24
+    ]
+   },
+   "measured": {
+    "mass_rel_max": 4.0169747616743906e-16,
+    "energy_rel_max": 4.1437292763007467e-16,
+    "solver": "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
+    "variant": "icon3L20 cfg=b98d46e7fe"
+   },
+   "note": "exact total energy; closed cell by cell since 2026-12-26 (conserve_energy; ICON itself does not, 2.1e-6 before); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
+   "source_sink": "Mass: flux-form rho, round-off. Energy: what ICON's wind equations, averaging and damping lose becomes heat in the same cell, round-off."
+  }
+ },
+ "identity_context": {
+  "date": "2026-12-27",
+  "pythons": "3.13 / jax 0.10.0 and jax 0.9.1, both CPU",
+  "scope": "first freeze on main: limits, decks and identities from one measurement"
+ }
+}

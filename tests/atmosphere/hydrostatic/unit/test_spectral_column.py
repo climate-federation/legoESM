@@ -76,7 +76,7 @@ def sigma():
 
 def _cfg(grid, **over):
     base = dict(hyperdiff_coeff=hyperdiff_coeff_for_efold(grid, 0.5 * 3600.0),
-                hyperdiff_order=2, time_integrator="ssp_rk54", p_floor=200.0,
+                hyperdiff_order=2, time_integrator="ssp_rk54",
                 dealiasing_fraction=0.667, fix_mass=False,
                 anchor_mass_to_initial=False)
     base.update(over)
@@ -790,8 +790,8 @@ def test_checkpoint_round_trip_keeps_a_pending_T_edit_bitwise(tmp_path):
 def test_energy_fixer_returns_the_dynamics_loss_as_uniform_heating(grid, sigma):
     """energy_fixer=True: one split step with zero physics conserves the
     global total energy of the synthesised state (enthalpy + KE + phis p_s)
-    to roundoff; off, the hyperdiffusion / truncation sink shows (the
-    planted violation)."""
+    to roundoff; off, the sink of a hyperdiffusion without its heat shows
+    (the planted violation).  With the heat there is nothing to fix."""
     from legoesm.core.conservation import dycore_column_energy
     nat = _native_ic(grid, sigma, tracers=False)
     area = np.asarray(grid.grid_area, dtype=np.float64)
@@ -807,12 +807,15 @@ def test_energy_fixer_returns_the_dynamics_loss_as_uniform_heating(grid, sigma):
     e0 = energy(nat)
     out = {}
     for on in (True, False):
-        _, col = _model(grid, sigma, energy_fixer=on)
+        _, col = _model(grid, sigma, energy_fixer=on, frictional_heating=False)
         out[on] = col.step(col.from_bundle(nat), DT, physics_fn=_zero_physics).native
+    _, col = _model(grid, sigma, energy_fixer=False)
+    closed = col.step(col.from_bundle(nat), DT, physics_fn=_zero_physics).native
+    assert abs(energy(closed) - e0) / abs(e0) < 1e-13
     assert abs(energy(out[True]) - e0) / abs(e0) < 1e-11
     assert abs(energy(out[False]) - e0) / abs(e0) > 1e-9
     # a dynamics-only step (no physics) runs the configured fixer too
-    _, col_on = _model(grid, sigma, energy_fixer=True)
+    _, col_on = _model(grid, sigma, energy_fixer=True, frictional_heating=False)
     no_phys = col_on.step(col_on.from_bundle(nat), DT).native
     _assert_native_equal(no_phys, out[True])
     # the fix is a uniform T shift: every coefficient but n = 0 agrees

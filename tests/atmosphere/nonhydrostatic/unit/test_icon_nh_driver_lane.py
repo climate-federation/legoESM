@@ -117,8 +117,8 @@ def test_physics_pressures_stay_one_ordered_column_under_local_heating(tmp_path)
     drv = _driver(tmp_path)
     col, nat = drv.model, drv.state.native
     k = NLEV // 2
-    th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner,
-                                       jnp.zeros_like(nat.rho).at[:, k].set(constants.c_vd * 20.0))
+    th, ex, _ = add_heat_at_fixed_density(nat.theta_v, nat.exner,
+                                          jnp.zeros_like(nat.rho).at[:, k].set(constants.c_vd * 20.0))
     hot = nat._replace(theta_v=th, exner=ex)
     view = col.column_view(hot)
     coord = col.pressure_coord(hot)
@@ -385,6 +385,30 @@ def test_restart_is_bitwise(tmp_path):
                            "iconcol_grid_digest": np.asarray("0" * 64)})
     with pytest.raises(ValueError, match="digest"):
         drv_x.load_checkpoint(other)
+
+
+def test_restart_without_64_bits(tmp_path):
+    """The heat that fp32 cannot store yet (``heat_lo``) is in the checkpoint;
+    one written before the slot existed starts it at zero."""
+    with jax.enable_x64(False):
+        runs = {}
+        for name, days in (("c", 2.0), ("a", 1.0)):
+            runs[name] = _driver(tmp_path / name, days=days, checkpoint_days=1, precision="fp32")
+            assert runs[name].run() == "COMPLETED"
+        ck = tmp_path / "a" / "checkpoint_day_0001.npz"
+        b = _driver(tmp_path / "b", days=1.0, checkpoint_days=1, precision="fp32")
+        step, day = b.load_checkpoint(ck)
+        assert b.run(start_step=step, start_day=day) == "COMPLETED"
+        for k in ("vn", "w", "rho", "exner", "theta_v", "heat_lo"):
+            x, y = (np.asarray(getattr(r.state.native, k)) for r in (b, runs["c"]))
+            assert x.dtype == np.float32 and np.abs(x).max() > 0.0
+            np.testing.assert_array_equal(x, y, err_msg=k)
+        import shutil
+        shutil.copy(tmp_path / "a" / "run_manifest.json", tmp_path / "run_manifest.json")
+        with np.load(ck) as f:
+            np.savez(tmp_path / "old.npz", **{k: f[k] for k in f.files if k != "iconcol_heat_lo"})
+        b.load_checkpoint(tmp_path / "old.npz")      # b has run: its own is not zero
+        assert not np.any(np.asarray(b.state.native.heat_lo))
 
 
 # --------------------------------------------------------------------------- #

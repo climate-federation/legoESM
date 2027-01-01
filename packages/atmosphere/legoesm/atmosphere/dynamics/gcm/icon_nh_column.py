@@ -14,7 +14,7 @@ lat-lon column lanes:
   hydrostatic half level (``ICONPressureCoord``), ``phis = g z_sfc`` and the tracers
   as a name -> field dict (moisture slots by NAME, the driver's registry);
 * the driver's post-step T edits are written back as ISOCHORIC heat at the
-  native density (``add_heat_at_fixed_density``: exactly nothing for no
+  native density (``_eos_update``: exactly nothing for no
   edit), tracer edits replace the native tracers.
 
 Physics coupling (design vote 2026-12-01, see docs/icon_nh.md): ICON order,
@@ -57,7 +57,7 @@ from legoesm.core.field import Field
 from legoesm.core.tracers import option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 
-from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
+from .icon_nh import (ICONNHState, ICONNonhydrostaticModel,
                       cell_kinetic_energy_h, cell_kinetic_energy_w, make_state)
 
 
@@ -319,10 +319,9 @@ class ICONColumnModel:
         dT = state.T.data - state.T_view.data
         if self.moist:
             return self._native_of_moist(nat, state, dT)
-        # add_heat_at_fixed_density is bitwise the identity at dT = 0 (T/T == 1),
-        # so no equality guard: it would zero the gradient at a zero edit
-        th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner, constants.c_vd * dT)
-        nat = nat._replace(theta_v=th, exner=ex, exner_pr=nat.exner_pr + (ex - nat.exner))
+        # bitwise the identity at dT = 0, so no equality guard: it would zero
+        # the gradient at a zero edit
+        nat = nat._replace(**_eos_update(nat, 1.0, 1.0 + dT / (nat.theta_v * nat.exner)))
         if self.tracer_names:
             if state.tracers is None or set(state.tracers) != set(self.tracer_names):
                 raise ValueError(f"ICONColumnModel: tracers "
@@ -485,10 +484,9 @@ class ICONColumnModel:
         if self.moist:
             return self._apply_moist(nat, dT, tt, dt, d)
         if dT is not None:
-            th, ex = add_heat_at_fixed_density(nat.theta_v, nat.exner,
-                                               constants.c_pd * dT * dt)
-            nat = nat._replace(theta_v=th, exner=ex,
-                               exner_pr=nat.exner_pr + (ex - nat.exner))
+            nat = nat._replace(**_eos_update(
+                nat, 1.0, 1.0 + constants.c_pd / constants.c_vd * dT * dt
+                / (nat.theta_v * nat.exner)))
         extra = set(tt) - set(self.tracer_names)
         if extra:
             raise ValueError(f"ICONColumnModel: tendencies for tracers {sorted(extra)} "

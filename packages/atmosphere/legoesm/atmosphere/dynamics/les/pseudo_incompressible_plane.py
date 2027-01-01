@@ -713,20 +713,22 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
     # Stage 2: y2 = 3/4 y0 + 1/4 (y1 + dt L(y1))
     eu, ev, ew, eth, etr, _ = _euler_then_project(
         u1, v1, w1, th1, tr1, th1, tr1, pi1, dt, g, forcing)
-    a, b = 0.75, 0.25
-    u2 = a * u0 + b * eu; v2 = a * v0 + b * ev
-    w2 = (a * w0 + b * ew).at[..., 0].set(0.0).at[..., -1].set(0.0)
-    th2 = a * th0 + b * eth
-    tr2 = None if tr0 is None else a * tr0 + b * etr
+    # (blends in increment form: the weights sum to one exactly, see
+    # pytree_ops.pytree_increment)
+    b = 0.25
+    u2 = u0 + b * (eu - u0); v2 = v0 + b * (ev - v0)
+    w2 = (w0 + b * (ew - w0)).at[..., 0].set(0.0).at[..., -1].set(0.0)
+    th2 = th0 + b * (eth - th0)
+    tr2 = None if tr0 is None else tr0 + b * (etr - tr0)
     u2, v2, w2, pi2 = project(u2, v2, w2, th2, tr2, pi1, dt, g)
     # Stage 3: y3 = 1/3 y0 + 2/3 (y2 + dt L(y2))
     eu, ev, ew, eth, etr, _ = _euler_then_project(
         u2, v2, w2, th2, tr2, th2, tr2, pi2, dt, g, forcing)
-    a, b = 1.0 / 3.0, 2.0 / 3.0
-    u3 = a * u0 + b * eu; v3 = a * v0 + b * ev
-    w3 = (a * w0 + b * ew).at[..., 0].set(0.0).at[..., -1].set(0.0)
-    th3 = a * th0 + b * eth
-    tr3 = None if tr0 is None else a * tr0 + b * etr
+    b = 2.0 / 3.0
+    u3 = u0 + b * (eu - u0); v3 = v0 + b * (ev - v0)
+    w3 = (w0 + b * (ew - w0)).at[..., 0].set(0.0).at[..., -1].set(0.0)
+    th3 = th0 + b * (eth - th0)
+    tr3 = None if tr0 is None else tr0 + b * (etr - tr0)
     u3, v3, w3, pi3 = project(u3, v3, w3, th3, tr3, pi2, dt, g)
     # CFL-unlimited [1,2,1] de-noiser on VELOCITY — removes the 2Δ grid noise that
     # NON-dissipative (central) momentum generates. The horizontal filter commutes

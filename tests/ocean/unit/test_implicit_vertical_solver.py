@@ -20,6 +20,7 @@ import numpy as np
 
 from legoesm.ocean.physics.vertical_mixing import (
     implicit_vertical_diffusion_ocean,
+    implicit_vertical_exchange,
     build_dz_half,
 )
 
@@ -344,3 +345,45 @@ class TestPublicAPI:
         dzh = build_dz_half(dz)
         assert dzh.shape == (2,)
         assert jnp.allclose(dzh, jnp.array([10.0, 20.0]))
+
+
+def test_exchange_is_the_solves_own_and_survives_single_precision():
+    """Thin over thick layers, 0.05 K apart: in single precision the change of
+    the thick layer is lost in rounding, the interface flux is not.  Interfaces
+    without water exchange nothing."""
+    dz, K, dt = jnp.array([100.0, 1000.0, 0.0]), jnp.array([1e-2, 0.0]), 300.0
+    gap = jnp.array([550.0, 0.0])
+    T = jnp.array([10.05, 10.0, 0.0])
+    moved = {}
+    for dtype in (jnp.float64, jnp.float32):
+        T0, K_, dz_, gap_ = (q.astype(dtype) for q in (T, K, dz, gap))
+        T1 = implicit_vertical_diffusion_ocean(T0, K_, dz_, gap_, dt)
+        moved[dtype] = implicit_vertical_exchange(T1, K_, gap_, dt)
+        assert float(jnp.sum(moved[dtype])) == 0.0
+        if dtype == jnp.float64:
+            np.testing.assert_allclose(moved[dtype], dz * (T1 - T0), rtol=1e-9, atol=1e-15)
+        else:
+            assert float((T1 - T0)[1]) == 0.0      # what the difference would give
+    np.testing.assert_allclose(moved[jnp.float32], moved[jnp.float64], rtol=1e-4)
+
+
+def test_single_precision_keeps_a_uniform_column_and_the_content():
+    """Solving for the field itself rounds a uniform column the same way in every
+    column of the ocean: the salt content drifts.  Stiff to weak mixing, and the
+    three entry points."""
+    from legoesm.ocean.physics.vertical_mixing import (
+        implicit_vertical_diffusion_ocean_batched, implicit_vertical_diffusion_ocean_pair)
+    f32 = jnp.float32
+    dz = jnp.asarray([10., 17., 31., 60., 110., 200., 370., 700.])
+    gap, K, dt = build_dz_half(dz), jnp.asarray([1., 1e-1, 1e-2, 1e-3, 1e-4, 1e-4, 1e-4]), 600.0
+    S = jnp.full((8,), 35.0)
+    T = jnp.asarray([20., 19.9, 18., 12., 7., 4., 2., 1.])
+    exact = implicit_vertical_diffusion_ocean(T, K, dz, gap, dt)
+    T4, S4, K4, dz4, gap4 = (x.astype(f32) for x in (T, S, K, dz, gap))
+    for got in (
+            [implicit_vertical_diffusion_ocean(x, K4, dz4, gap4, dt) for x in (T4, S4)],
+            implicit_vertical_diffusion_ocean_pair(T4, S4, K4, dz4, gap4, dt),
+            implicit_vertical_diffusion_ocean_batched([(x, K4, dz4, gap4, dt) for x in (T4, S4)])):
+        assert got[0].dtype == got[1].dtype == f32
+        np.testing.assert_array_equal(got[1], S4)
+        np.testing.assert_allclose(got[0], exact, rtol=3e-7)

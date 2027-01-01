@@ -26,7 +26,7 @@ from legoesm.ocean.init_mpas import rest_state_mpas_ocean
 from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.sponge import SpongeForcing
 from legoesm.ocean.state import LatLonCGridOceanConfig
-from legoesm.ocean.vertical import create_ocean_z_star
+from legoesm.ocean.vertical import create_ocean_z_star, create_partial_cell_coordinate
 
 TEND_RTOL = 1e-13
 JIT_RTOL = 1e-12
@@ -260,7 +260,9 @@ def test_gradients_and_jit_parity(kind, grid, mesh, z_coord):
     def f(*a):
         return sum(jnp.sum(w * x) for w, x in zip(wts, jax.tree.leaves(tend(*a))))
 
-    check_grads(f, args, order=1, modes=("rev",))
+    # eps: the default 1e-4 m/s steps across the upwind switch of the vertical
+    # momentum transport (error 4e-3 in its friction part, 2e-11 at 1e-5)
+    check_grads(f, args, order=1, modes=("rev",), eps=1e-5)
     jitted = jax.jit(tend)(*args)
     for a, b in zip(jax.tree.leaves(eager), jax.tree.leaves(jitted)):
         _close(b, a, "jit", JIT_RTOL)
@@ -428,6 +430,13 @@ def test_refuses_outside_pilot(grid, mesh, z_coord):
                dict(bottom_drag_scheme="nemo_quadratic")):
         with pytest.raises(ValueError, match="not on the shared core"):
             mp.mpas_ocean_pe_operators(ms, mesh, z_coord, MPASOceanConfig(**kw))
+    # cut cells: their pressure force has its own correction, not the z* slope's
+    cut_ll = create_partial_cell_coordinate(z_coord, 0.7 * state.H_bathy.data)
+    with pytest.raises(ValueError, match="z\\* only"):
+        ll.latlon_ocean_pe_operators(state, grid, cut_ll)
+    cut_mp = create_partial_cell_coordinate(z_coord, 0.7 * ms.H_bathy.data)
+    with pytest.raises(ValueError, match="z\\* only"):
+        mp.mpas_ocean_pe_operators(ms, mesh, cut_mp)
     sponge_mp = _sponge(ms.T.data, ms.S.data, (ms.u.data,), 5)
     full_rank = sponge_mp._replace(gamma=jnp.ones_like(ms.T.data) * 1e-5)
     with pytest.raises(ValueError, match="full-rank"):

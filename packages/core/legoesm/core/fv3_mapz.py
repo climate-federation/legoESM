@@ -133,6 +133,7 @@ from legoesm.core.fv3_native_mapz import (
 )
 from legoesm.core.fv3_phase3d_common import (
     remap_kscan_unroll, require_uniform_float_jax)
+from legoesm.core.precision import divide
 
 __all__ = [
     "CONSV_MIN", "T_MIN", "W_MAX_MAPZ", "W_MIN_MAPZ",
@@ -1042,7 +1043,7 @@ def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None, *,
         # branch that WAS taken.  Masked where discarded (codex #1).
         den_safe = jnp.where(inside | (~found), jnp.ones_like(denom),
                              denom)
-        q_span = qsum / den_safe                         # :1449
+        q_span = divide(qsum, den_safe)                  # :1449
         out = jnp.where(found, jnp.where(inside, q_in, q_span), jnp.nan)
         # k0 advances to l on the contained branch (:1424) and to the
         # terminating m on the spanning branch (:1441); if the m walk

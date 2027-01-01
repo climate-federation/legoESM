@@ -244,20 +244,12 @@ def test_implicit_solver_grad_smoke(state, mesh, z_coord):
         "jax.grad returned exactly zero gradient"
 
 
-def test_implicit_solver_cleaner_than_explicit_substep(state, mesh, z_coord):
-    """Both solvers under identical wind spinup — assert implicit
-    produces strictly lower σ_grid/rms ratio on time-mean u_bar.
+def test_both_solvers_have_the_same_grid_scale_noise(state, mesh, z_coord):
+    """Both solvers under identical wind spinup give the same grid-scale share of
+    the time-mean u_bar to 1 % (0.7534 and 0.7533).
 
-    This catches regressions that would silently revert the implicit-CN
-    benefit on MPAS.  The ico4 5-yr baseline run shows σ/rms ≈ 4 with
-    growth, vs an implicit solver that should keep this ratio bounded.
-    At level 2 (≈3000 km cells) the spread is much smaller than at
-    ico4, so the test only requires implicit < explicit (any
-    improvement) rather than the 3× ratio used in the lat-lon analog.
-    Strong noise on MPAS develops at finer resolution and longer
-    integration than is feasible for a unit test (see
-    scripts/run/global_overturning/diagnose_mpas_baro_noise.py for the
-    resolution-of-record check).
+    Until 2026-12-26 the explicit substep smoothed the free surface by default
+    and was the noisier of the two; this test asserted that order.
     """
     physics = _make_physics(tau_max=0.05)
     common = dict(
@@ -295,12 +287,7 @@ def test_implicit_solver_cleaner_than_explicit_substep(state, mesh, z_coord):
 
     r_imp = ratios["implicit_cn"]
     r_exp = ratios["explicit_substep"]
-    assert r_imp < r_exp, (
-        f"implicit_cn σ_grid/rms = {r_imp:.3e} should be < "
-        f"explicit = {r_exp:.3e} (any improvement is sufficient at "
-        f"level-2 resolution; the 5-yr ico4 run shows the order-of-"
-        f"magnitude difference)"
-    )
+    assert abs(r_imp / r_exp - 1.0) < 0.01, ratios
 
 
 def test_implicit_solver_strong_depth_contrast(state, mesh, z_coord):

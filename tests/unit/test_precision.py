@@ -15,6 +15,7 @@ Covers:
 import pytest
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.precision import (
     PrecisionPolicy,
@@ -886,3 +887,63 @@ def test_kessler_forcing_lane_honours_microphysics_override(monkeypatch):
         clear_module_overrides()
     assert seen == [jnp.float64]
     assert all(o.dtype == jnp.float32 for o in out)
+
+
+@pytest.mark.parametrize("wide", ["float64", "complex128"])
+def test_round_to_measures_its_own_rounding(wide):
+    """Compiled, and on a GPU, where a plain cast leaves a rest of zero."""
+    from legoesm.core.precision import round_to
+    with jax.enable_x64(True):
+        x = jnp.linspace(0.1, 300.0, 99).astype(wide)
+        x = x * (1 + 0.3j) if wide == "complex128" else x
+        narrow = jnp.float32 if wide == "float64" else jnp.complex64
+
+        @jax.jit
+        def split(x):
+            kept = round_to(x, narrow)
+            return kept, x - kept.astype(x.dtype)
+        kept, rest = split(x)
+        assert kept.dtype == narrow and jnp.abs(rest).max() > 0.0
+        assert (kept.astype(wide) + rest == x).all()
+        assert (kept == x.astype(narrow)).all()     # eager: a cast that rounds
+        assert "reduce_precision" not in str(       # fp64 runs: nothing changes
+            jax.make_jaxpr(lambda x: round_to(x, x.dtype))(x))
+        small = jnp.float32(2.0 ** -20)             # an fp16 subnormal: a plain cast
+        assert round_to(small, jnp.float16) == small
+        if wide == "float64":
+            assert "reduce_precision" in str(jax.make_jaxpr(split)(x))
+            assert "reduce_precision" in str(
+                jax.make_jaxpr(lambda x: round_to(x, "float32"))(x))
+            tiny = jnp.array([2.0 ** -126, 2.0 ** -127, 1e-300])    # the last two: all in the rest
+            kept, rest = split(tiny)
+            assert (kept == tiny * jnp.array([1, 0, 0])).all()
+            assert (rest == tiny * jnp.array([0, 1, 1])).all()
+            g = jax.grad(lambda x: round_to(x, narrow).sum().astype(wide))(x)
+            assert (g == 1.0).all()
+
+
+def test_divide_has_no_fp32_bias_on_any_device():
+    """On a GPU plain ``a / b`` fails the first two checks (26 % wrong, mean +3e-9)."""
+    from legoesm.core.precision import divide
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(0)
+        b = jnp.asarray(rng.uniform(1.0, 1.3e4, 400_000), jnp.float32)
+        a = jnp.asarray(np.exp(rng.uniform(-9, -4, b.size)), jnp.float32) * b
+        want = np.asarray(a, "f8") / np.asarray(b, "f8")
+        got = np.asarray(jax.jit(divide)(a, b))
+        assert got.dtype == np.float32
+        assert (got == want.astype("f4")).all()
+        assert abs((got / want - 1).mean()) < 4 * 3.5e-8 / b.size ** 0.5
+        assert divide(jnp.float32(0.0), b[0]) == 0.0
+        assert divide(jnp.float32(11184813), jnp.float32(11184811)) == np.float32(1 + 2**-23)
+        assert divide(jnp.float32(1.0), jnp.int32(2)) == 0.5
+        assert divide(jnp.float32(2e38), jnp.float32(2.0)) == jnp.float32(1e38)
+        for by in (b, b[0]):
+            got, plain = (jax.grad(lambda a, b: (f(a, b) * a[::-1]).sum(), (0, 1))(a, by)
+                          for f in (divide, lambda a, b: a / b))
+            for x, y in zip(got, plain):
+                np.testing.assert_allclose(x, y, rtol=3e-7)
+        assert "reduce_precision" in str(jax.make_jaxpr(divide)(a, b))
+        wide = a.astype("float64"), b.astype("float64")       # fp64: a / b itself
+        assert "reduce_precision" not in str(jax.make_jaxpr(divide)(*wide))
+        assert (divide(*wide) == wide[0] / wide[1]).all()

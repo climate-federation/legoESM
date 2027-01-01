@@ -98,7 +98,8 @@ class OceanPEOperators(NamedTuple):
     cell_to_face: Callable[[jax.Array], Faces]
     kinetic_energy: Callable[[Faces], jax.Array]
     pgf_correction: Callable[[Faces, OceanPEContext], Faces]
-    momentum_terms: Callable[[Faces, OceanPEContext], Faces]
+    # -> (dvel, the part of it that is friction)
+    momentum_terms: Callable[[Faces, OceanPEContext], tuple[Faces, Faces]]
     finalize: Callable[[Faces, OceanPEContext], tuple[Faces, Any]]
     # Physics pipeline / surface forcing / freshwater, after explicit vertical
     # mixing and before the sponge: (dvel, dT, dS, ctx) -> (dvel, dT, dS, info).
@@ -117,6 +118,9 @@ class OceanPETendencies(NamedTuple):
     deta: jax.Array
     extra: Any          # per-grid finalize output (MPAS: F_slow per edge)
     sources_info: Any = None   # what the sources plug-in returned
+    friction: Faces | None = None   # full (not split) friction part of the momentum tendency
+    pressure: Faces | None = None   # -grad(p'/rho_0), corrections included
+    mixing: tuple | None = None     # explicit vertical diffusion's share of (dT, dS)
 
 
 def _as_tuple(x: Any) -> tuple:
@@ -198,18 +202,22 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
 
     # Momentum: -grad(KE + p'/rho_0), per-grid terms, drag, then the grid's
     # returned-tendency convention, then explicit A_v and the sponge.
-    grad = _as_tuple(gops.gradient(ops.kinetic_energy(vel) + p_prime / c.rho_0))
+    ke = ops.kinetic_energy(vel)
+    grad = _as_tuple(gops.gradient(ke + p_prime / c.rho_0))
     grad = ops.pgf_correction(grad, ctx)
-    dvel = ops.momentum_terms(tuple(-g for g in grad), ctx)
+    dvel, friction = ops.momentum_terms(tuple(-g for g in grad), ctx)
     j_face = ops.cell_to_face(jacobian)
     if is_active(c.bottom_drag_r):
         drag = bottom_drag(vel, j_face, ops.dz_ref[-1], c.bottom_drag_r, ops.face_masks_2d)
         dvel = tuple(d + b for d, b in zip(dvel, drag))
+        friction = tuple(f + b for f, b in zip(friction, drag))
     dvel, extra = ops.finalize(dvel, ctx)
     if not c.implicit_vertical_mixing:
-        dvel = tuple(
-            d + vertical_diffusion(up, c.A_v, ops.dz_ref, ops.dz_half_ref, jf[..., None]) * m
-            for d, up, jf, m in zip(dvel, vel_prime, j_face, ops.face_masks))
+        vdiff = tuple(
+            vertical_diffusion(up, c.A_v, ops.dz_ref, ops.dz_half_ref, jf[..., None]) * m
+            for up, jf, m in zip(vel_prime, j_face, ops.face_masks))
+        dvel = tuple(d + v for d, v in zip(dvel, vdiff))
+        friction = tuple(f + v for f, v in zip(friction, vdiff))
 
     # Tracers: horizontal Laplacian / biharmonic on the (T, S) stack.
     tr = jnp.stack([T, S], axis=-1)
@@ -236,12 +244,16 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
             inner = lap1 if ops.refresh_cells is None else ops.refresh_cells(lap1)
             dflat = dflat - c.K_bih * lap(inner)
     dtr = dflat.reshape(tr.shape)
+    mixing = None
     if tracers and not c.implicit_vertical_mixing:
-        dtr = dtr + jax.vmap(
+        vdiff_tr = jax.vmap(
             lambda q: vertical_diffusion(q, c.K_v, ops.dz_ref, ops.dz_half_ref,
                                          jacobian[..., None]),
             in_axes=-1, out_axes=-1)(tr)
+        dtr = dtr + vdiff_tr
     dT, dS = dtr[..., 0], dtr[..., 1]
+    if tracers and (c.K_h > 0 or c.K_bih > 0 or not c.implicit_vertical_mixing):
+        mixing = (dT, dS)
 
     info = None
     if ops.sources is not None:
@@ -260,4 +272,8 @@ def ocean_baroclinic_tendencies(vel: Faces, T: jax.Array, S: jax.Array,
                          for d, u, ref, gf in zip(dvel, vel, sponge_vel_ref, g_face))
 
     dvel = tuple(d * m for d, m in zip(dvel, ops.face_masks))
-    return OceanPETendencies(dvel, dT * cell_mask_3d, dS * cell_mask_3d, deta, extra, info)
+    friction = tuple(f * m for f, m in zip(friction, ops.face_masks))
+    pressure = tuple((k - g) * m for k, g, m in zip(
+        _as_tuple(gops.gradient(ke)), grad, ops.face_masks))
+    return OceanPETendencies(dvel, dT * cell_mask_3d, dS * cell_mask_3d, deta, extra, info,
+                             friction, pressure, mixing)

@@ -105,8 +105,22 @@ PRODUCTION_ROOTS = tuple(
 # modules into the installed package.  52 files import them, so that migration
 # is its own PR, not a rider on a red-main fix.
 GRANDFATHERED_TESTS_IMPORTS_BY_FILE: dict[str, frozenset[str]] = {
-    'scripts/matrix/check_conservation_all.py': frozenset({
+    # Dycore gate (#2750): check_conservation_all.py's williamson_mpas import
+    # moved into conservation_probes.py; the gate scripts read the case
+    # registry that lives beside the gate tests (tests/dycore_gate/).
+    'scripts/matrix/_gate_matrix_shim.py': frozenset({
+        'tests.dycore_gate.registry',
+    }),
+    'scripts/matrix/conservation_probes.py': frozenset({
+        'tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas',
         'tests.atmosphere.shallow_water.test_cases.williamson_mpas',
+    }),
+    'scripts/matrix/dycore_gate.py': frozenset({
+        'tests.dycore_gate.registry',
+        'tests.test_cases.dcmip_transport',
+    }),
+    'scripts/matrix/moist_buoyancy_probes.py': frozenset({
+        'tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas',
     }),
     'scripts/matrix/run_atmosphere_test_matrix.py': frozenset({
         'tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas',

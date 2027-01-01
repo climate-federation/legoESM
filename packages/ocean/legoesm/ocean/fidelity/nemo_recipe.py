@@ -41,6 +41,7 @@ from legoesm.ocean.physics.vertical_mixing.config import (
     TKEConfig,
     VerticalMixingConfig,
 )
+from legoesm.ocean.fidelity.reference_config import reference_ocean_config
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 from legoesm import constants
@@ -460,7 +461,7 @@ def nemo_lat_lon_model_config(
             **_gyre_ldfslp_options,
         )
 
-    return LatLonCGridOceanConfig.from_flat(
+    return reference_ocean_config(
         g=NEMO_CONSTANTS_CONFIG.g,
         rho_0=NEMO_CONSTANTS_CONFIG.rho_0,
         constants=NEMO_CONSTANTS_CONFIG,

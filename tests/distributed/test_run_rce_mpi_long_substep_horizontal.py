@@ -4,9 +4,9 @@ domain-decomposed path, as the serial production runner does.
 Three driver runs on a tiny grid: 1 rank (serial ``step``), 2 ranks with
 ``--use-dd`` (``step_halo``), and 2 ranks with the substep turned off. The
 1- and 2-rank runs must agree; the substep must change the answer (so the
-flag reaches the halo path; measured 2026-11-20: without it the 2 K bubble
-goes non-finite within the 24 steps, with it np1 and np2 agree to 0 ulp of
-the float32 snapshots).
+flag reaches the halo path; measured 2026-12-30: without it the 2 K bubble
+goes non-finite within the 96 steps, with it np1 and np2 agree to 0 ulp of
+the float32 snapshots; after 24 steps the two differ by only 0.001 K).
 
 Spawns ``mpiexec`` itself; run with plain ``pytest`` (not under mpiexec).
 """
@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DRIVER = REPO_ROOT / "scripts" / "run" / "run_rce_mpi_long.py"
 MPIEXEC = os.environ.get("MPIEXEC") or shutil.which("mpiexec") or shutil.which("mpirun")
 DT = 5.0
-N_STEPS = 24
+N_STEPS = 96
 
 pytestmark = pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
 

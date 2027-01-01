@@ -321,7 +321,7 @@ def test_it_agrees_with_the_solver_that_never_had_the_bug():
 #   time, grid fixed ................... 0.99   (FIRST order)
 #   lagged nonlinear thickness ......... refuted -- the error is unchanged to
 #                                        5 digits at 100x smaller amplitude
-#   default lane, dt ~ dx .............. 1.31
+#   default lane, dt ~ dx .............. 1.31 (1.96 since 2026-12: centred rotation)
 #   fully second-order lane, dt ~ dx ... 1.95
 #
 # The three second-order settings are GATED IN A CHAIN --
@@ -395,34 +395,21 @@ def test_the_error_is_linear_so_the_lagged_thickness_is_not_the_cause():
 
 
 def test_the_second_order_lane_actually_reaches_second_order():
-    """The fix, as a measurement: all three chained settings together.
-
-    This is the one that resolves the finding. It also documents the chain --
-    if any single setting is dropped the order falls back to ~1.3.
-    """
+    """The default, whose rotation is centred on the step, and the chain of
+    explicit settings.  Until 2026-12 the default gave order 1.31, L2 0.0140."""
     lane = dict(coriolis="explicit_ab2", outer="ab2", slow_ab2=True)
     c, f = _pair(**lane)
     assert _order(c, f) > 1.7, (
         f"second-order lane gives order {_order(c, f):.2f}, expected ~1.95")
-    # ... and it is genuinely more accurate, not just better-sloped.
+    # ... and genuinely accurate, not just better-sloped.
+    assert f["l2"] < 0.006, f["l2"]
     c0, f0 = _pair()
-    assert f["l2"] < 0.5 * f0["l2"], (
-        f"second-order lane L2 {f['l2']:.5f} vs default {f0['l2']:.5f}")
+    assert _order(c0, f0) > 1.7 and f0["l2"] < 0.008, (_order(c0, f0), f0["l2"])
 
 
-def test_one_setting_alone_does_nothing():
-    """Non-vacuity for the CHAIN claim, and the reason this stayed open.
-
-    Each single knob is a null result. Asserting that explicitly stops the
-    next person from re-running the same one-knob experiment and concluding
-    the setting is irrelevant.
-    """
-    base_c, base_f = _pair()
-    base = _order(base_c, base_f)
-    solo = _order(*_pair(coriolis="explicit_ab2", outer="ab2"))
-    assert abs(solo - base) < 0.15, (
-        f"Coriolis+outer alone moved the order {base:.2f} -> {solo:.2f}; the "
-        f"chain claim needs re-deriving")
+def test_explicit_coriolis_needs_the_slow_forcing_extrapolated_too():
+    """Two of the three explicit settings alone stay first order (1.34)."""
+    assert _order(*_pair(coriolis="explicit_ab2", outer="ab2")) < 1.5
 
 
 def test_the_leftover_period_error_converges_at_second_order():

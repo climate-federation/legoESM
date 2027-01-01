@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from typing import Callable
 
+import jax.numpy as jnp
+
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.eos import compute_ocean_rho as _compute_rho
 from legoesm.ocean.state import OceanState, OceanTendencies
-from legoesm.ocean.vertical import OceanZStarCoordinate, compute_ocean_jacobian
+from legoesm.ocean.vertical import (
+    OceanZStarCoordinate,
+    compute_layer_thickness,
+    compute_ocean_jacobian,
+    extrapolate_below_seafloor,
+)
+from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.physics.lateral_mixing.config import LateralMixingConfig
 from legoesm.ocean.physics.lateral_mixing.harmonic import harmonic_lateral_mixing
 from legoesm.ocean.physics.lateral_mixing.biharmonic import biharmonic_lateral_mixing
@@ -57,6 +65,7 @@ def _make_harmonic(config: LateralMixingConfig) -> Callable:
         out = harmonic_lateral_mixing(
             state.u.data, state.v.data, state.T.data, state.S.data,
             state.land_mask.data, grid, cfg,
+            h=compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord),
         )
         return wrap_ocean_tendencies(out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)
     return physics_fn
@@ -71,6 +80,7 @@ def _make_biharmonic(config: LateralMixingConfig) -> Callable:
         out = biharmonic_lateral_mixing(
             state.u.data, state.v.data, state.T.data, state.S.data,
             state.land_mask.data, grid, cfg, dt=dt,
+            h=compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord),
         )
         return wrap_ocean_tendencies(out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)
     return physics_fn
@@ -103,14 +113,24 @@ def _make_gm_redi(config: LateralMixingConfig,
                 "Lat-lon C-grid uses gm_redi_latlon_cgrid directly "
                 "(see ocean_model_latlon_cgrid.py)."
             )
+        # Slopes beside the coast read the land neighbour: give it the water's
+        # values, not the ones stored on land.
+        wet = state.land_mask.data[..., None] > 0.5
+        T, S = (jnp.where(wet, q, 0.0) for q in (state.T.data, state.S.data))
+        if hasattr(z_coord, "is_active"):      # nor the ones stored in rock
+            T, S = (extrapolate_below_seafloor(q, z_coord) for q in (T, S))
+        T, S = (fill_land_cells(q, state.land_mask.data, grid, n_passes=1) for q in (T, S))
+        state = state._replace(T=state.T.replace(data=T), S=state.S.replace(data=S))
         J = compute_ocean_jacobian(state.eta.data, state.H_bathy.data, z_coord)
+        h = compute_layer_thickness(state.eta.data, state.H_bathy.data, z_coord)
         rho = _compute_rho(state, z_coord, J, g=constants_config.g,
                            rho0=constants_config.rho_0)
         out = gm_redi_lateral_mixing(
-            state.u.data, state.v.data, state.T.data, state.S.data,
-            rho, z_coord, J, grid, cfg,
+            state.u.data, state.v.data, T, S,
+            rho, z_coord, J, grid, cfg, h=jnp.where(wet, h, 0.0),
         )
-        return wrap_ocean_tendencies(out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)
+        return wrap_ocean_tendencies(
+            out.du_dt, out.dv_dt, out.dT_dt, out.dS_dt, state)
     return physics_fn
 
 

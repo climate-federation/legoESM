@@ -401,13 +401,16 @@ class TestAliasingStabilityNH:
                     f"{name}: upper band survived step")
 
         # Every stage stays in the band: the acoustic update's output is
-        # truncated, and an off-band input steps exactly like its truncation.
+        # truncated, and an off-band input steps exactly like its truncation, but for
+        # the closures, which return the energy and momentum the truncation took.
         _, acoustic = model._build_se_functions()
         out = acoustic(cut, None, 0.1, 4, None)
         for name in names:
             assert _energy(getattr(out, name).data, high) == 0.0, name
-        a = model.step(state, 0.5)
-        b = model.step(cut, 0.5)
+        plain = SpectralCompressibleEulerModel(
+            grid, hc, tm, cfg._replace(conserve_energy=False, conserve_momentum=False))
+        a = plain.step(state, 0.5)
+        b = plain.step(cut, 0.5)
         for name in names:
             np.testing.assert_array_equal(np.asarray(getattr(a, name).data),
                                           np.asarray(getattr(b, name).data))

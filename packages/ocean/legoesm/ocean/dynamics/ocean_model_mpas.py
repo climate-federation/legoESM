@@ -15,11 +15,19 @@ import numpy as np
 
 from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.field import Field
-from legoesm.core.operators_voronoi import divergence_cell_3d, tangential_velocity_3d
-from legoesm.core.precision import cast_pytree
+from legoesm.core.operators_voronoi import (
+    apply_edge_weights,
+    centred_coriolis,
+    coriolis_pair_weights,
+    kinetic_energy_cell_3d,
+    divergence_cell_3d,
+    gradient_edge,
+)
+from legoesm.core.precision import cast_pytree, resolve_dtype
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.grids.mpas_fill import fill_land_cells_mpas
 from legoesm.grids.voronoi import VoronoiMesh, compute_upup_cells
+from legoesm.ocean import tracer_remainder
 from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
 from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
@@ -37,10 +45,20 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
 )
 from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
 from legoesm.ocean.dynamics.ocean_tendency_common import (
+    column_pressure_excess,
     masked_background_vmix_coefficient,
+    tracer_change_by_transport,
 )
 from legoesm.ocean.eos import compute_ocean_rho, freezing_point
 from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
+from legoesm.ocean.frictional_heat import (
+    add_heat_to_column,
+    column_heat_capacity,
+    face_friction_loss,
+    free_surface_loss,
+    potential_energy_of_mixing,
+    friction_heat_on_cells,
+)
 from legoesm.ocean.freshwater import (
     FreshwaterForcing,
     fixer_config,
@@ -68,7 +86,9 @@ from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
 from legoesm.ocean.physics.vertical_mixing import (
     build_dz_half,
     implicit_vertical_diffusion_ocean,
+    implicit_vertical_change,
     implicit_vertical_diffusion_ocean_pair,
+    implicit_vertical_exchange,
 )
 from legoesm.ocean.state import physics_with_constants
 from legoesm.ocean.vertical import (
@@ -78,7 +98,10 @@ from legoesm.ocean.vertical import (
     compute_ocean_jacobian,
     diagnose_w_from_flux_div,
     flux_form_vertical_tracer_advection,
+    flux_form_vertical_tracer_advection_centered,
     flux_form_vertical_tracer_advection_tvd,
+    step_sea_level,
+    layer_depth,
 )
 from legoesm.parallel.reductions import (
     global_sum_mpi,
@@ -90,8 +113,9 @@ from legoesm.timestepping.integration import IntegrationMixin
 from legoesm import constants as _consts
 
 
-def _forward_backward_coriolis_mpas_3d(
+def _centred_coriolis_mpas_3d(
     u_3d: jnp.ndarray,
+    u_old_3d: jnp.ndarray,
     dt: float,
     mesh,
     z_coord: OceanZStarCoordinate,
@@ -99,30 +123,25 @@ def _forward_backward_coriolis_mpas_3d(
     mask: jnp.ndarray,
     eta: jnp.ndarray,
     H_bathy: jnp.ndarray,
+    halo_refresh=None,
 ) -> jnp.ndarray:
-    """Apply semi-implicit Coriolis to baroclinic perturbation velocity.
+    """Coriolis force of the baroclinic step, centred over the whole step.
 
-    Uses the same trapezoidal predictor-corrector scheme as the barotropic
-    solver (barotropic_mpas.py), but operates on the perturbation velocity
-    u' = u - u_bar only.  This avoids double-counting with the barotropic
-    solver's Coriolis treatment of the depth-mean flow.
-
-    Matches the latlon C-grid pattern in _forward_backward_coriolis_3d
-    (ocean_model_latlon_cgrid.py).
+    Every part of the force but the depth mean's on itself, which the barotropic
+    solver applies; :func:`centred_coriolis` with :func:`coriolis_pair_weights`,
+    the lat-lon ``coriolis_time_scheme="trapezoidal_step"``.
 
     Parameters
     ----------
-    u_3d : (nEdges, nlev) full 3D velocity
-    dt : time step [s]
-    mesh : VoronoiMesh
-    z_coord : OceanZStarCoordinate
-    config : MPASOceanConfig
-    mask : (nCells,) land mask
-    eta, H_bathy : (nCells,) for layer thickness computation
+    u_3d : (nEdges, nlev) velocity after the other tendencies
+    u_old_3d : (nEdges, nlev) velocity at the start of the step
+    eta, H_bathy : (nCells,) for the layer thickness
+    halo_refresh : MPASOceanHaloRefresh, optional; both velocities arrive with
+        two valid edge rings, refreshed again after every two passes
 
     Returns
     -------
-    u_3d_new : (nEdges, nlev) full velocity with Coriolis applied to perturbation
+    (nEdges, nlev) velocity
     """
     c1 = mesh.cellsOnEdge[0]
     c2 = mesh.cellsOnEdge[1]
@@ -138,36 +157,32 @@ def _forward_backward_coriolis_mpas_3d(
         eta, H_bathy, z_coord,
         min_water_column_m=config.min_water_column_m,
     )
-    if isinstance(z_coord, OceanPartialCellCoordinate):
+    partial_cells = isinstance(z_coord, OceanPartialCellCoordinate)
+    if partial_cells:
         h_e = min_cell_to_edge(h_k, mesh)
     else:
         h_e = 0.5 * (h_k[c1] + h_k[c2])  # (nEdges, nlev)
-    # ``H_e = sum(h_e)`` and ``u_bar`` numerator ``sum(u_3d * h_e)``
-    # share the level axis and h_e weight — fuse into one stacked sum.
-    _u_pair = jnp.sum(
-        jnp.stack([h_e, u_3d * h_e], axis=-1), axis=1, keepdims=True,
-    )
-    H_e = jnp.maximum(_u_pair[..., 0], config.min_water_column_m)
-    u_bar = _u_pair[..., 1] / H_e  # (nEdges, 1)
-    u_bar = u_bar * edge_mask
+    H_e = jnp.maximum(jnp.sum(h_e, axis=1, keepdims=True), config.min_water_column_m)
+    to_mean = h_e / H_e * edge_mask
+    depth_sum = coriolis_pair_weights(h_e, mesh, min_rule=partial_cells, depth_sum=True)
 
-    # Perturbation velocity
-    u_prime = (u_3d - u_bar) * edge_mask  # (nEdges, nlev)
+    if partial_cells:
+        # All of C u but the depth mean's force on the depth mean: shear moves the
+        # depth mean over a step, with the opposite reaction on the shear.
+        def force(u):
+            mean = jnp.sum(u * to_mean, axis=1)
+            return (apply_edge_weights(coriolis_pair_weights(h_e, mesh, min_rule=True), u, mesh)
+                    - apply_edge_weights(depth_sum, mean, mesh)[:, jnp.newaxis])
+    else:
+        # Stretched layers have the thickness ratio of their column, so one weight
+        # per edge pair serves every level and the depth mean decouples.
+        def force(u):
+            u = u - jnp.sum(u * to_mean, axis=1, keepdims=True)
+            return apply_edge_weights(depth_sum[..., jnp.newaxis], u, mesh)
 
-    # Coriolis parameter at edges
-    f_e = mesh.fEdge[:, jnp.newaxis]  # (nEdges, 1)
-
-    # Semi-implicit (trapezoidal predictor-corrector):
-    # 1. Predict with old tangential velocity
-    v_t_old = tangential_velocity_3d(u_prime, mesh)
-    u_prime_star = (u_prime + dt * f_e * v_t_old) * edge_mask
-
-    # 2. Correct with averaged tangential velocity
-    v_t_star = tangential_velocity_3d(u_prime_star, mesh)
-    u_prime_new = (u_prime + dt * f_e * 0.5 * (v_t_old + v_t_star)) * edge_mask
-
-    # Reconstruct full velocity
-    return u_prime_new + u_bar
+    return centred_coriolis(
+        u_3d * edge_mask, u_old_3d * edge_mask, dt, force, edge_mask,
+        None if halo_refresh is None else halo_refresh.edges)
 
 
 class MPASOceanModel(IntegrationMixin):
@@ -712,8 +727,20 @@ class MPASOceanModel(IntegrationMixin):
             acc_S = _extra((dt_tr - dt) * tend.dS_dt.data, _h0)
 
         # 2. Update tracers (forward Euler)
-        T_new = state.T.data + dt_tr * tend.dT_dt.data
-        S_new = state.S.data + dt_tr * tend.dS_dt.data
+        # (T_lo, S_lo: what fp32 drops here and below, see tracer_remainder)
+        T_lo, S_lo = tracer_remainder.remainders(state)
+        T_new, T_lo = tracer_remainder.add(state.T.data, dt_tr * tend.dT_dt.data, T_lo)
+        S_new, S_lo = tracer_remainder.add(state.S.data, dt_tr * tend.dS_dt.data, S_lo)
+        # Potential energy that vertical mixing raises, taken from the heat (10)
+        mixing_work = 0.0
+        if config.frictional_heating and tend.dT_mixing is not None:
+            h_mix = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, z_coord,
+                min_water_column_m=config.min_water_column_m)
+            mixing_work = potential_energy_of_mixing(
+                state.T.data, state.S.data, dt_tr * h_mix * tend.dT_mixing,
+                dt_tr * h_mix * tend.dS_mixing, h_mix,
+                layer_depth(h_mix, state.eta.data), self._eos_fn, config.rho_0, config.g)
 
         # 2a (coefficients). Vertical-mixing coefficients for the implicit
         # tracer solve (after the halo exchange below) and the momentum
@@ -723,13 +750,11 @@ class MPASOceanModel(IntegrationMixin):
         # solver — no explicit CFL constraint on K_conv.  Built from the
         # start-of-step state only.
         A_v_kpp_cells = None  # KPP/TKE scheme viscosity at cells; shared with momentum solve
+        dz_cell = jnp.maximum(compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, z_coord,
+            min_water_column_m=config.min_water_column_m), 1e-10)  # (nCells, nlev)
+        dz_half_cell = build_dz_half(dz_cell)
         if config.implicit_vertical_mixing:
-            h_k_impl = compute_layer_thickness(
-                state.eta.data, state.H_bathy.data, z_coord,
-                min_water_column_m=config.min_water_column_m,
-            )  # (nCells, nlev)
-            dz_cell = jnp.maximum(h_k_impl, 1e-10)
-            dz_half_cell = build_dz_half(dz_cell)
             # Build per-cell K_v that is zero at sub-seafloor interfaces.
             # On partial cells, the bottom_level gives the deepest active
             # full level; interfaces below that must have K=0 to prevent
@@ -869,6 +894,9 @@ class MPASOceanModel(IntegrationMixin):
         # applied via forward-backward Matsuno below. Matches lat-lon
         # pattern (#160).
         u_star = state.u.data + dt * tend.du_dt.data
+        # velocity change friction alone makes this step (explicit part here,
+        # implicit vertical viscosity below); its work returns as heat (6b)
+        du_friction = dt * tend.du_dt_friction.data
 
         # 3a. Implicit vertical viscosity (backward-Euler) on velocity.
         # Applied AFTER the explicit tendency Euler step but BEFORE the
@@ -944,9 +972,11 @@ class MPASOceanModel(IntegrationMixin):
                     A_v_kpp_edge = A_v_kpp_edge * active_half_edge
                 A_v_edge = A_v_edge + A_v_kpp_edge
 
+            u_before_visc = u_star * edge_mask_3d
             u_star = implicit_vertical_diffusion_ocean(
-                u_star * edge_mask_3d, A_v_edge, dz_edge, dz_half_edge, dt,
+                u_before_visc, A_v_edge, dz_edge, dz_half_edge, dt,
             ) * edge_mask_3d
+            du_friction = du_friction + (u_star - u_before_visc)
 
         # [stage-halo R1+R2] ONE message re-arms both rings.  The updated
         # tracers' halo carries the NEIGHBOR rank's tendencies (masked-wrong
@@ -980,24 +1010,41 @@ class MPASOceanModel(IntegrationMixin):
         # stale sub-seafloor values into active cells; land-fill values are
         # preserved via ``jnp.where`` so GM/Redi (which follows) sees smooth
         # coastline values.
+        def solve_column(T, S, T_lo, S_lo, K, dz, dz_half):
+            """Implicit exchange in the column: tracers, remainders, what was added
+            before rounding, energy it raises."""
+            # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
+            # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
+            rows = dz if r_tr is None else dz / r_tr
+            if T_lo is None:
+                T1, S1 = implicit_vertical_diffusion_ocean_pair(T, S, K, rows, dz_half, dt)
+                dT, dS = T1 - T, S1 - S
+            else:
+                dT, dS = (implicit_vertical_change(q, K, rows, dz_half, dt) for q in (T, S))
+                T1, T_lo = tracer_remainder.add(T, dT, T_lo)
+                S1, S_lo = tracer_remainder.add(S, dS, S_lo)
+            work = 0.0
+            if config.frictional_heating:
+                work = potential_energy_of_mixing(
+                    T, S, *(implicit_vertical_exchange(q, K, dz_half, dt) for q in (T1, S1)),
+                    dz, layer_depth(dz, state.eta.data), self._eos_fn, config.rho_0, config.g)
+            return T1, S1, T_lo, S_lo, dT, dS, work
+
         if config.implicit_vertical_mixing:
             # Zero sub-seafloor and land before solve (safe input)
             T_solve = T_new * active_3d
             S_solve = S_new * active_3d
-            # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
-            # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
-            dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
-            T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
-                T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
-            )
+            T_solved, S_solved, T_lo, S_lo, _dT, _dS, _work = solve_column(
+                T_solve, S_solve, T_lo, S_lo, K_v_cell, dz_cell, dz_half_cell)
+            mixing_work = mixing_work + _work
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
             if r_tr is not None:
                 # The dt solve conserves sum dz*T on a closed column, so
                 # the row-scaled solve's whole content change is the
                 # acceleration's own.
-                acc_T = acc_T + _extra(T_solved - T_solve, dz_cell)
-                acc_S = acc_S + _extra(S_solved - S_solve, dz_cell)
+                acc_T = acc_T + _extra(_dT, dz_cell)
+                acc_S = acc_S + _extra(_dS, dz_cell)
             T_new = jnp.where(active_3d > 0.5, T_solved, T_new)
             S_new = jnp.where(active_3d > 0.5, S_solved, S_new)
 
@@ -1015,8 +1062,13 @@ class MPASOceanModel(IntegrationMixin):
                 mask=mask, min_water_column_m=config.min_water_column_m,
                 return_K33=config.gm_redi.implicit_K33,
             )
-            T_new = T_new + dt_tr * dT_gm * active_3d
-            S_new = S_new + dt_tr * dS_gm * active_3d
+            if config.frictional_heating:       # what flattening fronts releases
+                mixing_work = mixing_work + potential_energy_of_mixing(
+                    T_new, S_new, *(
+                        dt_tr * dz_cell * q * active_3d for q in (dT_gm, dS_gm)), dz_cell,
+                    layer_depth(dz_cell, state.eta.data), self._eos_fn, config.rho_0, config.g)
+            T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_gm * active_3d, T_lo)
+            S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_gm * active_3d, S_lo)
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_gm, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_gm, _h0)
@@ -1024,17 +1076,14 @@ class MPASOceanModel(IntegrationMixin):
                 # The vertical diagonal of Redi, backward Euler, with the slopes of the
                 # explicit part.  NEMO (trazdf.F90) solves it together with the vertical
                 # diffusion; here that solve (2a) comes first: splitting error O(dt).
-                _dz = jnp.maximum(compute_layer_thickness(
-                    state.eta.data, state.H_bathy.data, z_coord,
-                    min_water_column_m=config.min_water_column_m), 1e-10)
                 _wet = active_3d > 0.5
                 _T0, _S0 = T_new * active_3d, S_new * active_3d
-                _T1, _S1 = implicit_vertical_diffusion_ocean_pair(
-                    _T0, _S0, _k33[0], _dz if r_tr is None else _dz / r_tr,
-                    build_dz_half(_dz), dt)
+                _T1, _S1, T_lo, S_lo, _dT, _dS, _work = solve_column(
+                    _T0, _S0, T_lo, S_lo, _k33[0], dz_cell, dz_half_cell)
+                mixing_work = mixing_work + _work
                 if r_tr is not None:
-                    acc_T = acc_T + _extra(_T1 - _T0, _dz)
-                    acc_S = acc_S + _extra(_S1 - _S0, _dz)
+                    acc_T = acc_T + _extra(_dT, dz_cell)
+                    acc_S = acc_S + _extra(_dS, dz_cell)
                 T_new = jnp.where(_wet, _T1, T_new)
                 S_new = jnp.where(_wet, _S1, S_new)
 
@@ -1046,24 +1095,28 @@ class MPASOceanModel(IntegrationMixin):
                 mle_tracer_tendency_mpas,
             )
             dT_mle, dS_mle = mle_tracer_tendency_mpas(
-                T_new, S_new, state.eta.data, state.H_bathy.data,
+                T_new, S_new, step_sea_level(state.eta.data, state.H_bathy.data, mask,
+                                             config.min_water_column_m), state.H_bathy.data,
                 mesh, z_coord, config.mle,
                 eos=config.eos, eos_linear=config.eos_linear,
                 mask=mask,
             )
-            T_new = T_new + dt_tr * dT_mle * active_3d
-            S_new = S_new + dt_tr * dS_mle * active_3d
+            if config.frictional_heating:
+                mixing_work = mixing_work + potential_energy_of_mixing(
+                    T_new, S_new, *(
+                        dt_tr * dz_cell * q * active_3d for q in (dT_mle, dS_mle)), dz_cell,
+                    layer_depth(dz_cell, state.eta.data), self._eos_fn, config.rho_0, config.g)
+            T_new, T_lo = tracer_remainder.add(T_new, dt_tr * dT_mle * active_3d, T_lo)
+            S_new, S_lo = tracer_remainder.add(S_new, dt_tr * dS_mle * active_3d, S_lo)
             if r_tr is not None:
                 acc_T = acc_T + _extra((dt_tr - dt) * dT_mle, _h0)
                 acc_S = acc_S + _extra((dt_tr - dt) * dS_mle, _h0)
 
-        # 3b. Forward-backward (trapezoidal predictor-corrector) Coriolis
-        # on the 3D perturbation velocity. Unconditionally stable for
-        # inertial oscillations; mirrors the lat-lon
-        # _forward_backward_coriolis_3d call in ocean_model_latlon_cgrid.py.
-        u_baro = _forward_backward_coriolis_mpas_3d(
-            u_star, dt, mesh, z_coord, config,
+        # 3b. Coriolis on the 3D perturbation velocity, centred on the step.
+        u_baro = _centred_coriolis_mpas_3d(
+            u_star, state.u.data, dt, mesh, z_coord, config,
             mask, state.eta.data, state.H_bathy.data,
+            halo_refresh=halo_refresh,
         )
 
         # 4. Barotropic substeps
@@ -1213,6 +1266,17 @@ class MPASOceanModel(IntegrationMixin):
         u_3d_new = reconcile_3d_velocity(
             u_baro, u_bar_old, u_bar_new, mesh, mask,
         )
+        # 6b. Kinetic energy friction removed from each edge column.  Work of
+        # every force is at the step's mean velocity (also the wind's), the one
+        # the centred Coriolis force above does none at.
+        edge_loss = (face_friction_loss(state.u.data, u_3d_new, du_friction, h_e_k)
+                     * mask[c1] * mask[c2])
+        # Depth mean force of the step: the physics' share (wind) is already in
+        # u_baro, the rest is F_slow_u.
+        u_bar_start = jnp.sum(state.u.data * h_e_k, axis=1) / jnp.maximum(H_e, 1e-10)
+        force = (u_bar_old - u_bar_start) / dt
+        if F_slow_u_data is not None:
+            force = force + F_slow_u_data
         # [stage-halo R3] ONE packed refresh of the post-solve
         # prognostics before the transport/advection block: the
         # w-diagnosis divergence (1 hop on mass_flux), the TVD tracer
@@ -1221,8 +1285,24 @@ class MPASOceanModel(IntegrationMixin):
         # updated since the last refresh.  eta_new rides along so the
         # h_k_new-derived thicknesses agree at the ring.
         if halo_refresh is not None:
-            (u_3d_new, Hu_avg), (T_new, S_new, eta_new) = halo_refresh.both(
-                (u_3d_new, Hu_avg), (T_new, S_new, eta_new))
+            (u_3d_new, Hu_avg, edge_loss, force, u_bar_new), (T_new, S_new, eta_new) = (
+                halo_refresh.both((u_3d_new, Hu_avg, edge_loss, force, u_bar_new),
+                                  (T_new, S_new, eta_new)))
+        if config.frictional_heating:
+            rotation = apply_edge_weights(coriolis_pair_weights(
+                h_e_k, mesh, min_rule=partial_cells, depth_sum=True),
+                0.5 * (u_bar_start + u_bar_new), mesh)
+            edge_loss = edge_loss + mask[c1] * mask[c2] * free_surface_loss(
+                u_bar_start, u_bar_new, force + rotation, Hu_avg, H_e,
+                gradient_edge(0.5 * config.g * (state.eta.data + eta_new), mesh), dt)
+            if config.pgf_scheme == "adcroft" or not partial_cells:
+                # less the work on the pressure that no water gave
+                excess = column_pressure_excess(
+                    state.T.data, state.S.data, compute_layer_thickness(
+                        jnp.zeros_like(state.eta.data), state.H_bathy.data, z_coord),
+                    _make_eos_fn(config.eos, config.eos_linear), config.rho_0, config.g)
+                edge_loss = edge_loss + dt * Hu_avg * gradient_edge(
+                    excess / config.rho_0, mesh)
 
         # 7. Barotropic correction for transport-consistent tracer advection
         #
@@ -1244,6 +1324,12 @@ class MPASOceanModel(IntegrationMixin):
         Hu_3d = _hu_pair[..., 1]    # (nEdges,)
         delta_u = (Hu_avg - Hu_3d) / jnp.maximum(H_e_old, 1e-10)
         u_transport = u_3d_new + delta_u[:, jnp.newaxis]  # (nEdges, nlev)
+        if config.frictional_heating:
+            # The tracers release potential energy at u_transport, the flow
+            # gains it at the step's mean velocity: a first-order time error.
+            edge_loss = edge_loss + dt * jnp.sum(
+                h_e_k * tend.du_dt_pressure.data
+                * (u_transport - 0.5 * (state.u.data + u_3d_new)), axis=1)
 
         # Per-layer mass fluxes with full 3D velocity structure.
         # Preserves baroclinic shear and produces non-zero w from
@@ -1284,6 +1370,7 @@ class MPASOceanModel(IntegrationMixin):
             mass_div = flux_div_3d + flux_form_vertical_tracer_advection(
                 jnp.ones_like(T_new), w)
 
+        limiter_mixing = []
         for tr_name in ['T', 'S']:
             tr = T_new if tr_name == 'T' else S_new
 
@@ -1313,10 +1400,18 @@ class MPASOceanModel(IntegrationMixin):
             else:
                 vert_flux_div = flux_form_vertical_tracer_advection(tr, w)
 
+            # What the limiter (or upwinding) moves beyond the centred flux, the
+            # one the pressure force pairs with: mixing.  Sideways it raises no
+            # water, but blending two waters changes their density.
+            limiter_mixing.append(dt * (
+                flux_form_vertical_tracer_advection_centered(tr, w) - vert_flux_div
+                + divergence_cell_3d(mass_flux * 0.5 * (tr[c1] + tr[c2]), mesh) - div_hut))
+
             # Full flux-form tracer update:
             # h_new * T_new = h_old * T_mid - dt * vert - dt * horiz
-            hT_new = h_k_old * tr - dt * vert_flux_div - dt * div_hut
-            tr_new = hT_new / jnp.maximum(h_k_new, 1e-10)
+            change = tracer_change_by_transport(
+                tr, -dt * vert_flux_div - dt * div_hut, state.eta.data, eta_new * mask,
+                state.H_bathy.data, z_coord, config.min_water_column_m)
             if r_tr is not None:
                 # Accelerate only the transport part, -dt*(F - T*D)/h_new.
                 # The freshwater share of h_new (z-star spreads it over every
@@ -1325,7 +1420,7 @@ class MPASOceanModel(IntegrationMixin):
                 adv_extra = -(r_tr - 1.0) * dt * (
                     vert_flux_div + div_hut - tr * mass_div
                 ) / jnp.maximum(h_k_new, 1e-10)
-                tr_new = tr_new + adv_extra
+                change = change + adv_extra
                 if tr_name == 'T':
                     acc_T = acc_T + _extra(adv_extra, h_k_new)
                 else:
@@ -1339,12 +1434,18 @@ class MPASOceanModel(IntegrationMixin):
             # On partial-cell coordinates ``active_3d`` is per-level
             # and additionally preserves pre-step values in below-
             # seafloor cells (audit 2026-05-04).
-            tr_new = jnp.where(active_3d > 0.5, tr_new, tr)
+            change = jnp.where(active_3d > 0.5, change, 0.0)
 
             if tr_name == 'T':
-                T_corrected = tr_new
+                T_corrected, T_lo = tracer_remainder.add(
+                    tr, change, tracer_remainder.stretch(T_lo, h_k_old, h_k_new))
             else:
-                S_corrected = tr_new
+                S_corrected, S_lo = tracer_remainder.add(
+                    tr, change, tracer_remainder.stretch(S_lo, h_k_old, h_k_new))
+        if config.frictional_heating:
+            mixing_work = mixing_work + potential_energy_of_mixing(
+                T_new, S_new, *limiter_mixing, h_k_old,
+                layer_depth(h_k_old, state.eta.data), self._eos_fn, config.rho_0, config.g)
 
         _fw_gain = (0.0, 0.0)
         if freshwater is not None and F_slow_eta is not None:
@@ -1361,8 +1462,8 @@ class MPASOceanModel(IntegrationMixin):
             _dS_dil, _dT_dil = real_freshwater_dilution_tendencies(
                 F_slow_eta, S_corrected, T_corrected, h_k_new, mask,
                 F_entry=_F_entry, entry_heat=_entry_heat)
-            S_corrected = S_corrected + (dt * _dS_dil).astype(S_corrected.dtype)
-            T_corrected = T_corrected + (dt * _dT_dil).astype(T_corrected.dtype)
+            S_corrected, S_lo = tracer_remainder.add(S_corrected, dt * _dS_dil, S_lo)
+            T_corrected, T_lo = tracer_remainder.add(T_corrected, dt * _dT_dil, T_lo)
             # what the water brought, for the conservation fixer's target
             _fw_gain = (_dT_dil * h_k_new, _dS_dil * h_k_new)
 
@@ -1396,6 +1497,9 @@ class MPASOceanModel(IntegrationMixin):
                         state.accel_heat.replace(data=state.accel_heat.data + acc_T)),
             accel_salt=(state.accel_salt if r_tr is None else
                         state.accel_salt.replace(data=state.accel_salt.data + acc_S)),
+            heat_residual=state.heat_residual,
+            T_lo=None if T_lo is None else state.T_lo.replace(data=T_lo * active_3d),
+            S_lo=None if S_lo is None else state.S_lo.replace(data=S_lo * active_3d),
         )
 
         # 10. Conservation fixers (#166: pass expected forcing so fixer
@@ -1462,12 +1566,24 @@ class MPASOceanModel(IntegrationMixin):
                 expected_dHeat = expected_dHeat_local
                 expected_dSalt = expected_dSalt_local
             state_new = mpas_ocean_conservation_fixer(
-                state_new, state, mesh, z_coord, fixer_config(config, freshwater),
+                tracer_remainder.whole(state_new), tracer_remainder.whole(state),
+                mesh, z_coord, fixer_config(config, freshwater),
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
                 owned_mask=owned_mask,
                 reduce_fn=_gsum,
             )
+
+        if config.frictional_heating:
+            capacity = column_heat_capacity(
+                state_new.T.data, state_new.S.data, h_k_new,
+                layer_depth(h_k_new, state_new.eta.data), self._eos_fn,
+                config.rho_0, config.g)
+            state_new = add_heat_to_column(
+                state_new, mask * (friction_heat_on_cells(
+                    lambda u: kinetic_energy_cell_3d(u, mesh), edge_loss, c_sw=capacity)
+                    - mixing_work / capacity),
+                z_coord, config, state_new.T.data.dtype)
 
         if config.freeze_floor:
             # Sea-ice thermodynamic surrogate (config.freeze_floor): an exposed
@@ -1511,6 +1627,7 @@ class MPASOceanModel(IntegrationMixin):
                 tke=state.tke.replace(
                     data=_tke_new.astype(_tke_in_dtype)))
 
+        state_new = tracer_remainder.settle(state_new, resolve_dtype(None, "storage"))
         return cast_pytree(state_new, None, "storage")
 
     def seed_accel_sink(self, state: MPASOceanState) -> MPASOceanState:

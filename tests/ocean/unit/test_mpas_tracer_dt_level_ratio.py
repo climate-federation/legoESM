@@ -91,11 +91,12 @@ def test_implicit_solve_equals_mitgcm_row_scaled_matrix():
 def test_model_implicit_diffusion_keeps_the_row_scaled_invariant(mesh, z_coord):
     """Stratified rest ocean, only the implicit vertical diffusion acts.  The
     row-scaled solve conserves sum_k dz_k T_k / r_k per column (MITgcm's
-    accelerated system), not sum_k dz_k T_k."""
+    accelerated system), not sum_k dz_k T_k.  Off: the heat that lifts the mixed
+    water."""
     s0 = _state(mesh, z_coord)
     dz = np.asarray(z_coord.dz_ref)
     r = np.asarray(R)
-    m = _model(mesh, z_coord, R, K_v=1e-2)
+    m = _model(mesh, z_coord, R, K_v=1e-2, frictional_heating=False)
     on = m.step(m.seed_accel_sink(s0), 3600.0)
     T0, T1 = np.asarray(s0.T.data), np.asarray(on.T.data)
     assert np.abs(T1 - T0)[:, 2:].max() > 1e-3       # the deep column did mix
@@ -127,8 +128,9 @@ def test_explicit_tendency_advances_with_r_k(mesh, z_coord, monkeypatch, slot):
     def const_tend(T, S, *a, **k):
         return jnp.full_like(T, 1e-6), jnp.zeros_like(S)
     # K_v=0: the ON increment differs by level, and vertical diffusion of
-    # that difference would mix it (the implicit test covers the solve)
-    kw = dict(K_v=0.0)
+    # that difference would mix it (the implicit test covers the solve).  Off:
+    # the heat that lifts the exchanged water
+    kw = dict(K_v=0.0, frictional_heating=False)
     if slot == "gm":
         monkeypatch.setattr(omm, "gm_redi_tracer_tendency_mpas", const_tend)
         kw["gm_redi"] = GMRediConfig()
@@ -206,7 +208,7 @@ def test_advective_increment_is_linear_in_r_minus_1(mesh, z_coord):
     lat = np.asarray(mesh.latCell)[:, None]
     T = np.asarray(_state(mesh, z_coord).T.data) + np.sin(3.0 * lat)
     s0 = s0._replace(T=s0.T.replace(data=jnp.asarray(T)))
-    kw = dict(tracer_advection="upwind", K_v=0.0, A_h=0.0)
+    kw = dict(tracer_advection="upwind", K_v=0.0, A_h=0.0, frictional_heating=False)
     R2 = tuple(2.0 * r - 1.0 for r in R)
     T_off, T_r, T_2 = (np.asarray(m.step(m.seed_accel_sink(s0), 600.0).T.data)
                        for m in (_model(mesh, z_coord, ratio, **kw) for ratio in (None, R, R2)))
@@ -327,7 +329,8 @@ def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
     s0 = _varied_state(mesh, z_coord, 60.0 if variant == "land" else None)
     if variant == "land":
         assert 0 < float(np.mean(np.asarray(s0.land_mask.data))) < 1
-    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    # friction heat is a real source of heat, not part of the acceleration
+    kw = dict(tracer_advection="tvd", K_v=1e-2, frictional_heating=False)
     step_kw = {}
 
     def const_tend(T, S, *a, **k):
@@ -364,7 +367,8 @@ def test_accel_sink_closes_heat_and_salt(mesh, z_coord, monkeypatch, variant):
 
 def test_accel_sink_accumulates_and_is_off_when_ratio_off(mesh, z_coord):
     s0 = _varied_state(mesh, z_coord)
-    kw = dict(tracer_advection="tvd", K_v=1e-2)
+    # friction heat is a real source of heat, not part of the acceleration
+    kw = dict(tracer_advection="tvd", K_v=1e-2, frictional_heating=False)
     off_m = _model(mesh, z_coord, None, **kw)
     assert off_m.seed_accel_sink(s0) is s0             # no carry without the ratio
     assert off_m.step(s0, 600.0).accel_heat is None

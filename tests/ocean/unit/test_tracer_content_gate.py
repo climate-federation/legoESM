@@ -1,7 +1,9 @@
 """Gate: no lateral tracer operator makes heat or salt, on any grid that runs over topography.
 
 One model step without forcing and WITHOUT the global fixers of heat, salt and volume,
-which would hide a leak by a uniform correction.  Rough sea floor with partial bottom cells, a
+which would hide a leak by a uniform correction, and WITHOUT frictional heating, which
+warms the water by the energy it lost (test_friction_heat.py, test_lateral_mixing_budget.py).
+Rough sea floor with partial bottom cells, a
 sloping sea surface, an island, random T and S.  Demands on every option:
 
 * sum(area * live thickness * tracer) is unchanged to round-off, and so is the volume;
@@ -43,6 +45,7 @@ MPAS = {
     "K_h": dict(K_h=1.0e5),
     "K_bih": dict(K_bih=1.0e16),
     "GM/Redi": dict(gm_redi=GMRediConfig(slope_scheme="centered")),
+    "GM/Redi implicit K33": dict(gm_redi=GMRediConfig(slope_scheme="centered", implicit_K33=True)),
 }
 
 
@@ -69,10 +72,11 @@ def _latlon(option, tripole=None, driver=None):
     state = replace_land_mask(state, land if tripole else land.at[-1].set(0.0))
     cfg = LatLonCGridOceanConfig.from_flat(**{**dict(
         use_conservation_fixer=False, fix_eta_drift=False, implicit_vertical_mixing=True, K_v=0.0,
-        barotropic_solver="implicit_cn", enable_runtime_checks=False), **option})
+        barotropic_solver="implicit_cn", enable_runtime_checks=False,
+        frictional_heating=False), **option})
     if driver is not None:      # the whole configuration of a driver, without its fixers
         cfg = driver.replace_flat(use_conservation_fixer=False, fix_eta_drift=False,
-                                  enable_runtime_checks=False, **option)
+                                  enable_runtime_checks=False, frictional_heating=False, **option)
     return lambda zc: LatLonCGridOceanModel(grid, zc, cfg), state, z, grid.area, cfg
 
 
@@ -92,7 +96,7 @@ def _mpas(option):
     mesh, z = create_voronoi_mesh(2), create_ocean_z_star(6, H_max=3000.0)
     state = rest_state_mpas_ocean(mesh, z)
     state = state._replace(land_mask=state.land_mask.replace(data=state.land_mask.data.at[7:9].set(0.0)))
-    cfg = MPASOceanConfig(use_conservation_fixer=False, K_v=0.0)._replace(**option)
+    cfg = MPASOceanConfig(use_conservation_fixer=False, K_v=0.0, frictional_heating=False)._replace(**option)
     return lambda zc: MPASOceanModel(mesh, zc, cfg), state, z, mesh.areaCell, cfg
 
 
@@ -173,6 +177,37 @@ def test_one_step_keeps_heat_and_salt_and_ignores_the_rock(core, name):
         np.testing.assert_allclose(a[w], b[w], rtol=0, atol=1e-11)
 
 
+@pytest.mark.parametrize("ratio", [None, (1.0, 1.0, 2.0, 4.0, 8.0, 16.0)], ids=["", "long deep steps"])
+@pytest.mark.parametrize("option", [MPAS["GM/Redi implicit K33"], dict(K_v=1.0e-5)], ids=["K33", "K_v"])
+def test_single_precision_keeps_heat_and_salt_of_the_implicit_solves(option, ratio):
+    """20 steps on MPAS in fp32.  A solve that drops ``T_lo`` loses 9e-11 of the heat; an
+    account of the longer deep steps without it, 3e-8 (K33) and 2e-7 (K_v)."""
+    set_policy(PrecisionPolicy.fp32())
+    build, state, z, area, cfg = _mpas(dict(tracer_dt_level_ratio=ratio, **option))
+    wet, rng = np.asarray(state.land_mask.data) > 0.5, np.random.default_rng(0)
+
+    def water(field, top, bottom, spread):
+        q = np.linspace(top, bottom, 6) + rng.uniform(-spread, spread, (wet.size, 1))
+        return field.replace(data=jnp.asarray(np.where(wet[:, None], q, 0.0), field.data.dtype))
+    model = build(z)
+    s = s0 = model.seed_accel_sink(state._replace(
+        T=water(state.T, 12.0, 2.0, 2.0), S=water(state.S, 34.0, 35.5, 0.3)))
+    step = jax.jit(lambda s: model.step(s, DT))
+    for _ in range(20):
+        s = step(s)
+    assert s.T.data.dtype == jnp.float32 and float(jnp.abs(s.T.data - s0.T.data).max()) > 1e-3
+
+    def content(s, x):
+        eta, H, q, lo = (np.asarray(getattr(s, f).data, float) for f in ("eta", "H_bathy", x, x + "_lo"))
+        h = compute_layer_thickness(eta, H, z, min_water_column_m=cfg.min_water_column_m)
+        return float(np.sum(np.asarray(area * wet, float)[:, None] * np.asarray(h) * (q + lo)))
+    for x, account in (("T", s.accel_heat), ("S", s.accel_salt)):
+        booked = 0.0 if ratio is None else float(
+            np.sum(np.asarray(area * wet, float) * np.asarray(account.data, float)))
+        assert ratio is None or abs(booked) > 1e-7 * content(s0, x)      # the longer steps do something
+        assert abs(content(s, x) - content(s0, x) - booked) < 1e-11 * content(s0, x), x
+
+
 @pytest.mark.parametrize("floor, slot", [(False, False), (True, False), (True, True)],
                          ids=["z-star", "partial cells", "solve over reference distances"])
 @pytest.mark.parametrize("scheme", ["triads", "centered"])
@@ -238,7 +273,7 @@ def test_heat_does_not_diffuse_through_a_wall_between_two_wet_cells(coef):
     T = jnp.zeros(state.T.data.shape).at[j, i].set(1.0)
     um = state.u_mask.data.at[j, i + 1].set(0.0)      # wall to the eastern neighbour
     h = jnp.broadcast_to(jnp.asarray(z.dz_ref), T.shape)
-    dT, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
+    dT, _, _ = _bc_tracer_tendencies(T, T, cfg, grid, state.land_mask.data, jnp.ones(T.shape[:2]),
                                   z, h, (um, state.v_mask.data), DT)
     assert float(jnp.abs(dT[j, i - 1]).min()) > 0.0
     for closed in (i + 1, int(grid.fold.perm_T[i])):

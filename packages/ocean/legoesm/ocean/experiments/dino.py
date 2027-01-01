@@ -49,6 +49,7 @@ from legoesm.ocean.vertical import (
     OceanZStarCoordinate,
     create_levy_stretched_z_star,
 )
+from legoesm.ocean.tracer_remainder import seeded
 
 
 @dataclass
@@ -845,9 +846,9 @@ class DINOConfig:
     # ------------------------------------------------------------------
     pgf_scheme: str = "adcroft"
     # Vertical p' quadrature (LatLonCGridOceanConfig.pgf_quadrature):
-    # "cell_integral" (legacy) or "nemo_trapezoid" (dynhpg recurrence —
+    # "trapezoid" (conserves energy), "cell_integral" or "nemo_trapezoid" (dynhpg recurrence —
     # the DINO oracle; on DINO's stretched levels the two differ).
-    pgf_quadrature: str = "cell_integral"
+    pgf_quadrature: str = "trapezoid"
     # Vertical coordinate for the lat-lon path: "zstar" (legacy — all 36
     # levels compressed to the local bowl depth, terrain-following) or
     # "masked_zco" (NEMO DINO_R1 ln_zco: FLAT geopotential levels with
@@ -4159,7 +4160,7 @@ def dino_mpas_state(
     nEdges = mesh.nEdges
     dtype = T.dtype
 
-    return MPASOceanState(
+    return seeded(MPASOceanState(
         u=Field(jnp.zeros((nEdges, nlev), dtype=dtype),
                 "u", ("nEdges", "nlev"), "m/s"),
         T=Field(T, "T", ("nCells", "nlev"), "degC"),
@@ -4170,7 +4171,9 @@ def dino_mpas_state(
                 "w", ("nCells", "nlev+1"), "m/s"),
         H_bathy=Field(H_bathy, "H_bathy", ("nCells",), "m"),
         land_mask=Field(land_mask, "land_mask", ("nCells",), "1"),
-    )
+        heat_residual=Field(jnp.zeros(nCells, dtype=dtype),
+                            "heat_residual", ("nCells",), "K m"),
+    ))
 
 
 _MPAS_TRACER_ADVECTION = ("upwind", "tvd", "superbee")

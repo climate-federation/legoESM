@@ -149,6 +149,7 @@ def test_nh_full_steps_budget_control_and_jit(bundle):
         consv_te=0.0,
         consv_te_adiabatic=True,
         consv_te_include_lid=True,
+        conserve_energy=False, conserve_momentum=False,
     )
     off = FV3DuoDynamicsModel(bundle, base, step_face_batched=True)
     on = FV3DuoDynamicsModel(bundle, base._replace(consv_te=1.0), step_face_batched=True)
@@ -397,7 +398,8 @@ def test_binding_sim1_floor_closed_by_existing_fixer(
 
     monkeypatch.setattr(nc, "sim1_solver", forced)
     cfg = FV3DuoConfig(km=KM, n_split=2, k_split=1, hydrostatic=False,
-                       consv_te_adiabatic=True, consv_te_include_lid=True)
+                       consv_te_adiabatic=True, consv_te_include_lid=True,
+                       conserve_energy=False, conserve_momentum=False)
     on = FV3DuoDynamicsModel(bundle, cfg._replace(consv_te=1.0), step_face_batched=True)
     off = FV3DuoDynamicsModel(bundle, cfg._replace(consv_te=0.0), step_face_batched=True)
     start = on.dcmip16_initial_state()

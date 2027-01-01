@@ -211,8 +211,8 @@ def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
     half = 0.5 * dt
     c2e2c = grid.c2e2c
     dq = q[c2e2c] - q[:, None]                                    # (nC, 3, nlev)
-    gx = jnp.einsum("nj,njk->nk", pinv[:, 0], dq)
-    gy = jnp.einsum("nj,njk->nk", pinv[:, 1], dq)
+    gx = jnp.einsum("nj,njk->nk", pinv[:, 0], dq, precision="highest")
+    gy = jnp.einsum("nj,njk->nk", pinv[:, 1], dq, precision="highest")
     vals = []
     for side in (0, 1):
         c = grid.e2c[:, side]

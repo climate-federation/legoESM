@@ -471,10 +471,10 @@ def analysis_injection(x_b: jax.Array, x_a: jax.Array, control_spec, template_st
     provided the next step sees the whole increment (:func:`check_ocean_control`).
 
     Both controls are in the state control space of ``control_spec`` (3D-Var, or the initial state
-    of 4D-Var).  ``inventory_fn(state)`` returns a tuple of global inventories, e.g. ocean heat [J],
+    of 4D-Var).  ``inventory_fn(state)`` returns a tuple of global inventories, e.g. ocean energy [J],
     salt [kg] and volume [m^3] from :func:`legoesm.ocean.budgets.ocean_inventory`; the result is a
-    float64 array of the same length.  Momentum and kinetic energy have no such closure: the ocean
-    step itself exchanges them (Coriolis force, walls, friction).  Host-side, not differentiable,
+    float64 array of the same length.  Heat or kinetic energy alone has no such closure, nor momentum:
+    the ocean step itself exchanges them (friction, mixing, Coriolis force, walls).  Host-side, not differentiable,
     one process.
     """
     after, before = (
@@ -495,7 +495,7 @@ def model_error_injections(model, x: jax.Array, control_spec, template_state, dt
 
     where ``injected_k = inventory_fn(state after q_k) - inventory_fn(state
     before q_k)`` at the start of sub-window k.  ``inventory_fn(state)`` returns
-    a tuple of global inventories (e.g. ocean heat [J], salt [kg], volume [m^3]
+    a tuple of global inventories (e.g. ocean energy [J], salt [kg], volume [m^3]
     from :func:`legoesm.ocean.budgets.ocean_inventory`).
 
     Returns ``(per_subwindow, final_state)``: ``per_subwindow`` is a float64

@@ -727,7 +727,6 @@ def height_vertical_paths(out, rows, provenance, record):
     from legoesm.atmosphere.dynamics.gcm import compressible_euler_mpas as nh
     from legoesm.atmosphere.dynamics.gcm import spectral_nh as sn
     from legoesm.atmosphere.dynamics.les import compressible_euler_plane as plane
-    from legoesm.atmosphere.dynamics.les import compressible_euler_plane_halo as halo
     hc = v.create_height_coordinate(10, 30000.0)
     metric = v.compute_terrain_metric(jnp.zeros(mesh.nCells), hc)
     ns = h["_make_nh_state"](mesh, hc, metric, 10)
@@ -864,8 +863,6 @@ def height_vertical_paths(out, rows, provenance, record):
             (out / "vertical_paths.json").write_text(json.dumps(rows, indent=2))
             assert_height_inventory_conserves(rows, (label,))
 
-    # Native LES local operators are also used on halo columns. Their scope
-    # here is explicitly local, not an MPI horizontal conservation claim.
     model, ns, pg, hc, metric = height_les_fixture(root, q)
     qp, wp = ns.tracers.data[..., 0], ns.w.data
     objects.update(les_grid=pg, les_hc=hc, les_metric=metric, les_initial=ns)
@@ -878,23 +875,18 @@ def height_vertical_paths(out, rows, provenance, record):
     drho = jax.jvp(lambda dt: native_acoustic_plane(dt)[2],
                    (jnp.array(0.0),), (jnp.array(1.0),))[1]
     dm_plane = drho * hc.dz * metric.jacobian[..., None]
-    for mod, label in ((plane, "LES serial"), (halo, "LES halo local")):
-        for name in ("_vertical_advection_plane", "vertical_advection_van_leer_plane"):
-            with observe(mod, name, label, "plane", rp, dm_plane):
-                getattr(mod, name)(qp, wp, hc, metric.jacobian)
+    # The halo path runs the serial functions on a padded slab.
+    for name in ("_vertical_advection_plane", "vertical_advection_van_leer_plane"):
+        with observe(plane, name, "LES serial", "plane", rp, dm_plane):
+            getattr(plane, name)(qp, wp, hc, metric.jacobian)
     record("LES serial/height", "acoustic-only step; tracers unchanged", 1.0, qp,
            native_acoustic_plane(jnp.array(1.0))[2] * hc.dz * metric.jacobian[..., None] * qp, 0.0, "finite product increment")
-    from legoesm.parallel.plane_mpi import make_plane_pencil_layout
-    layout = make_plane_pencil_layout(rank=0, n_ranks=1, n_ranks_y=1, n_ranks_x=1,
-                                      ny_global=pg.ny, nx_global=pg.nx, halo=1)
     for scheme, name in (("centered", "_vertical_advection_plane"),
                          ("van_leer", "vertical_advection_van_leer_plane")):
         cfg = model.config._replace(vertical_tracer_advection=scheme)
         configs["les_slow_" + scheme] = cfg
         with observe(plane, name, "LES serial native caller/" + scheme, "plane", rp, dm_plane, True):
             plane.plane_compressible_euler_slow_tendencies(ns, pg, hc, metric, cfg)
-        with observe(halo, name, "LES halo native caller/" + scheme, "plane", rp, dm_plane, True):
-            halo.plane_compressible_euler_slow_tendencies_halo(ns, pg, hc, metric, cfg, layout)
     nn = model.step(ns, 1.0)
     record("LES serial/height", "full split step", 1.0, qp,
            ((hc.rho_ref + nn.rho_prime.data) * hc.dz * nn.tracers.data[..., 0] - rp * hc.dz * qp) * metric.jacobian[..., None],
@@ -922,11 +914,8 @@ def height_vertical_paths(out, rows, provenance, record):
         ("LES serial", "vertical_advection_van_leer_plane"): 1.7e-3,
         ("LES serial/height", "acoustic-only step; tracers unchanged"): 8.5e-2,
     }
-    for label in ("LES halo local", "LES serial native caller/centered", "LES halo native caller/centered"):
-        expected[label, "_vertical_advection_plane"] = 2.9e-2
-    for label in ("LES serial native caller/van_leer", "LES halo native caller/van_leer"):
-        expected[label, "vertical_advection_van_leer_plane"] = 1.7e-3
-    expected["LES halo local", "vertical_advection_van_leer_plane"] = 1.7e-3
+    expected["LES serial native caller/centered", "_vertical_advection_plane"] = 2.9e-2
+    expected["LES serial native caller/van_leer", "vertical_advection_van_leer_plane"] = 1.7e-3
     legacy = {(r["path"], r["scheme"]): r for r in rows if "max_relative" in r}
     reproduction = []
     for key, target in expected.items():
@@ -982,7 +971,10 @@ def pressure_vertical_paths(out, rows, provenance, record):
             bound.apply_defaults()
             a = list(bound.arguments.values())
             q = a[0]
-            if kind == "hybrid":
+            # The shared core runs a sigma column as a hybrid one: the units
+            # are those of the coordinate received, not of the lane's label.
+            if kind == "hybrid" or (kind == "sigma" and isinstance(
+                    a[2], v.HybridSigmaPressureCoordinate)):
                 if name == "vertical_advection_tracer":
                     F, coord, ps = a[1:4]
                 else:

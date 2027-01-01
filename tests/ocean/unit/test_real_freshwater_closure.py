@@ -162,6 +162,7 @@ class TestSaltMassConservation:
             normalize_freshwater=False,      # anti-vacuity
             use_conservation_fixer=False,    # no fixer masking the budget
             fix_salt=False, fix_volume=False, fix_eta_drift=fix_eta_drift,
+            frictional_heating=False,        # mixing pays for the water it lifts with heat
             enable_runtime_checks=False,
             n_barotropic_substeps=20,
             **flat,

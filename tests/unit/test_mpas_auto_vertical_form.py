@@ -43,7 +43,7 @@ def test_mpas_driver_model_resolves_form_and_executes():
             assert bool(jnp.all(jnp.isfinite(out.T.data)))
 
 
-def test_pressure_work_probe_matches_analytic_and_detects_missing_compensation():
+def test_pressure_work_probe_closes_and_detects_missing_compensation():
     """Directly exercises the production probe on a small synthetic terrain state."""
     from scripts.validate.mpas_pressure_filter_budget import pressure_filter_budget
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import MPASPrimitiveEquationConfig
@@ -63,13 +63,13 @@ def test_pressure_work_probe_matches_analytic_and_detects_missing_compensation()
     rows = pressure_filter_budget(state, mesh, coord, cfg)
     assert rows[0]['energy_W_m2'] == rows[0]['water_kg_m2_s'] == 0
     for row in rows[1:]:
-        np.testing.assert_allclose(row['energy_W_m2'], row['analytic_W_m2'],
-                                   rtol=1e-12, atol=1e-15)
-        assert abs(row['energy_W_m2']) > 1e-12
+        assert abs(row['energy_W_m2']) <= 1e-12 * row['gross_energy_W_m2']
+        # Planted violation: air that leaves its energy behind fails this gate.
+        assert abs(row['uncarried_W_m2']) > 1e-6 * row['gross_energy_W_m2']
         assert abs(row['water_kg_m2_s']) <= 1e-12 * row['gross_water_kg_m2_s']
         # Planted violation: dropping the tracer compensation fails this same gate.
         assert abs(row['uncompensated_water_kg_m2_s']) > 1e-12 * row['gross_water_kg_m2_s']
-    np.testing.assert_allclose(rows[1]['energy_W_m2'], .5 * rows[2]['energy_W_m2'],
+    np.testing.assert_allclose(rows[1]['uncarried_W_m2'], .5 * rows[2]['uncarried_W_m2'],
                                rtol=1e-12, atol=1e-15)
 
 
@@ -87,11 +87,11 @@ def test_budget_plot_renders_both_censuses(tmp_path):
     assert output.read_bytes().startswith(b'\x89PNG')
 
 
-def test_auto_mpas_sigma_deck_uses_existing_as83_refusal():
-    """Historical sigma decks change selection; they do not get a hidden fallback."""
+def test_auto_mpas_sigma_deck_runs_the_form_on_its_hybrid_view():
+    """A sigma deck runs the same form as a hybrid one, not a hidden fallback."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_model_tendencies
     from legoesm.atmosphere.idealized.held_suarez_topo import held_suarez_topo_init_mpas
-    from legoesm.grids.vertical import create_sigma_coordinate
+    from legoesm.grids.vertical import create_sigma_coordinate, hybrid_from_sigma
     mesh = create_voronoi_mesh(1)
     coord = create_sigma_coordinate(10)
     cfg = ExperimentConfig(
@@ -99,5 +99,15 @@ def test_auto_mpas_sigma_deck_uses_existing_as83_refusal():
         dycore=DycoreConfig(discretization='mpas', model_type='hydrostatic', energy_fixer=False))
     model = create_atmosphere_dycore(cfg, mesh, coord)
     state = held_suarez_topo_init_mpas(mesh, coord)
-    with pytest.raises(ValueError, match='needs a hybrid coordinate'):
-        mpas_model_tendencies(state, mesh, coord, model.config)
+    state = state._replace(u=state.u.replace(data=10.0 * jnp.cos(mesh.latEdge)[:, None]
+                                             * jnp.ones(coord.n_levels)))
+    assert model.config.vertical_form == 'as83'
+    sigma, hybrid = (mpas_model_tendencies(state, mesh, c, model.config)
+                     for c in (coord, hybrid_from_sigma(coord)))
+    legacy = mpas_model_tendencies(state, mesh, coord,
+                                   model.config._replace(vertical_form='legacy'))
+    for name in ('du_dt', 'dT_dt', 'dp_s_dt'):
+        a, b, c = (np.asarray(getattr(t, name).data) for t in (sigma, hybrid, legacy))
+        np.testing.assert_allclose(a, b, atol=1e-5 * np.abs(b).max())
+        if name == 'dT_dt':
+            assert np.abs(a - c).max() > 1e-4 * np.abs(b).max()

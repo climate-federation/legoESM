@@ -778,6 +778,27 @@ def _apply_jet_strength_floor(
     return ok, notes
 
 
+# --- Held-Suarez wind ceiling -----------------------------------------------
+# Idealised Held-Suarez-forced rows peak at 15-35 m/s on every grid.  The
+# 1000 m/s blow-up threshold passed a run that reached 731 m/s.
+_HELD_SUAREZ_MAX_WIND_MS = 150.0
+
+
+def _apply_held_suarez_wind_ceiling(
+    ok: bool, notes: str, max_wind_series, radiation: str,
+) -> tuple[bool, str]:
+    """FAIL an idealised Held-Suarez-forced run whose recorded wind exceeds
+    the ceiling at ANY sample.  Reads the ``max_wind`` series, not the time
+    loop's blow-up metric: that metric is a temperature on the spectral grid."""
+    peak = float(np.max(max_wind_series)) if len(max_wind_series) else float("nan")
+    # ``not (<=)`` also catches NaN; the runners force every label but
+    # "rrtmgp" with Held-Suarez
+    if radiation != "rrtmgp" and not (peak <= _HELD_SUAREZ_MAX_WIND_MS):
+        return False, (f"{notes}; WIND CEILING peak max|v|={peak:.1f} > "
+                       f"{_HELD_SUAREZ_MAX_WIND_MS:.0f} m/s")
+    return ok, notes
+
+
 # --- Matrix known-failures (#1029) ------------------------------------------
 # (case, grid, vertical_coord) -> {issue, min_days} for cases whose numerical
 # BLOWUP (status FAIL) is EXPECTED and tracked by an open issue — reported as
@@ -2602,7 +2623,8 @@ def _save_conservation(output_dir: Path, case_name: str, diag: dict,
     axes[1].axhline(0, color="0.3", ls="--", lw=0.8)
     axes[1].set_ylabel(energy_ylabel)
     axes[1].set_xlabel("Time (days)")
-    axes[1].set_title(f"{energy_key} conservation")
+    energy_role = "change detector" if energy_key == "mean_theta_prime" else "conservation"
+    axes[1].set_title(f"{energy_key} {energy_role}")
     axes[1].grid(True, alpha=0.25)
     fig.suptitle(f"{case_name} — conservation diagnostics", fontsize=12)
     fig.tight_layout()
@@ -5279,6 +5301,8 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
     ok, notes = _apply_mass_drift_tolerance(
         ok, notes, mass_drift, HELD_SUAREZ_MASS_DRIFT_TOL,
         n_samples=len(diag.get("mass", [])))
+    ok, notes = _apply_held_suarez_wind_ceiling(
+        ok, notes, diag.get("max_wind", []), radiation)
     # #1028: a full run that never develops a jet is a dead-circulation FAIL,
     # not a PASS. No-op for quick runs and the topo case (see helper).
     ok, notes = _apply_jet_strength_floor(ok, notes, max_wind, tc.case, days)
@@ -5491,6 +5515,45 @@ def _mpas_pe_energy_fn(mesh, sigma):
         ke = kinetic_energy_cell_3d(jnp.asarray(s.u.data, jnp.float64), mesh)
         return _pe_total_energy(s.T.data, ke, s.p_s.data, s.phis.data, sigma,
                                 mesh.areaCell)
+    return energy
+
+
+def _mpas_nh_dry_energy_fn(mesh, hcoord, terrain_metric, base_state):
+    """Dry total energy [J]: native KE + EOS internal + physical potential.
+
+    Reuse compute_nh_energy's rho J dz dA integral. Singleton axes adapt
+    MPAS cells to that diagnostic's cube layout without changing weights.
+    The vertical KE is the mean of the half levels', 0.25 (w_lo^2 + w_hi^2),
+    the one the scheme conserves (the square of the mean w is not).
+    """
+    from legoesm.core.conservation import compute_nh_energy
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation,
+    )
+
+    hc = hcoord if base_state is None else hcoord._replace(
+        rho_ref=base_state.rho, theta_ref=base_state.theta,
+        exner_ref=base_state.exner)
+    grid = SimpleNamespace(area=jnp.asarray(mesh.areaCell)[None, None, :])
+    metric = SimpleNamespace(
+        jacobian=terrain_metric.jacobian[None, None, :])
+
+    def energy(s):
+        # z increases upward; PE is +g*z, using physical terrain heights.
+        theta = hc.theta_ref + s.theta_prime.data
+        exner = hc.exner_ref + compute_exner_perturbation(
+            s.rho_prime.data, s.theta_prime.data, hc)
+        st = SimpleNamespace(**{
+            k: SimpleNamespace(data=getattr(s, k).data[None, None, ...])
+            for k in ("w", "theta_prime", "rho_prime")})
+        return compute_nh_energy(
+            st, grid, hc, metric,
+            temperature=(theta * exner)[None, None, ...],
+            physical_height=terrain_metric.z_full_3d[None, None, ...],
+            horizontal_kinetic_energy=kinetic_energy_cell_3d(
+                s.u.data, mesh)[None, None, ...],
+            w_ke="mean_of_squares")["total_energy"]
     return energy
 
 
@@ -5737,6 +5800,10 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             _m.pi / 2 - grid.dlat / 2)
         _dt_cap = 200.0 if _gw31 is None else 200.0 / _gw31.X_SCALE
         dt = _latlon_dt(_dx_pole, _dt_cap, tc.case)
+        if _rest:
+            # at 200 s the energy drift is time truncation (1.5e-12 per day,
+            # 2.1e-13 at 100 s), above the 1e-12 limit; A_h is unchanged
+            dt *= 0.5
         ah = _latlon_A_h(ah, _dx_pole, dt, _dt_cap)
         # DCMIP 2012 3-1: the shared-core sb81_theta form with the
         # conservative SB theta transport (the ico lane's vertical numerics,
@@ -7079,6 +7146,13 @@ def run_dcmip_transport(tc: TestCase, output_dir: Path, days: float, *,
 # Runner: AMIP
 # ===========================================================================
 
+#: isothermal start [K] of the amip row.  From 280 K the Held-Suarez forcing
+#: makes 23 % of the icosahedral columns convectively unstable by day 12 (no
+#: convection scheme here) and the outcome depended on the noise seed; from
+#: 300 K it is 0.2 %, and four seeds all end day 30 at 15.5 m/s.
+_AMIP_T_INIT_K = 300.0
+
+
 def run_amip(tc: TestCase, output_dir: Path, days: float, *,
              radiation: str = "gray") -> tuple[str, float, str]:
     nlev = DEFAULT_NLEV
@@ -7113,7 +7187,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
             sb81_omega_conversion=True,
         )
         model = CGridLatLonPrimitiveEquationModel(grid, sigma, config, dt=dt)
-        state_cc = held_suarez_init_latlon(grid, sigma, T_init=280.0)
+        state_cc = held_suarez_init_latlon(grid, sigma, T_init=_AMIP_T_INIT_K)
         state = hydrostatic_to_cgrid(state_cc, grid)
 
         # iter-22: route --radiation flag (was: always HS forcing).
@@ -7168,7 +7242,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
         dt = 200.0
         config = _mpas_hydro_config(mesh, sigma)
         model = MPASPrimitiveEquationModel(mesh, sigma, config)
-        state = held_suarez_init_mpas(mesh, sigma, T_init=280.0)
+        state = held_suarez_init_mpas(mesh, sigma, T_init=_AMIP_T_INIT_K)
         grid = mesh
 
         # iter-22: route --radiation flag (was: always HS forcing).
@@ -7232,7 +7306,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
         )
         model = SpectralPrimitiveEquationModel(grid, sigma, pe_config)
         state = isothermal_rest_state_spectral(
-            grid, sigma, T_init=280.0)
+            grid, sigma, T_init=_AMIP_T_INIT_K)
 
         # iter-22: route --radiation flag (was: always HS forcing).
         physics_fn = (_make_rrtmgp_physics("spectral_pe", dt, hs_fn=held_suarez_forcing_spectral)
@@ -7302,6 +7376,8 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
     ok, notes = _apply_mass_drift_tolerance(
         ok, notes, mass_drift, _DYCORE_MASS_DRIFT_TOL,
         n_samples=len(diag.get("mass", [])))
+    ok, notes = _apply_held_suarez_wind_ceiling(
+        ok, notes, diag.get("max_wind", []), radiation)
     if tc.grid_type == "latlon":
         notes = f"{notes}; {_LATLON_A_H_PRESSURE_SURFACES_NOTE}"
 
@@ -7595,6 +7671,48 @@ def _make_kessler_nh_physics_fn(height_coord, dt_phys, tendencies_cls):
 # Runner: Non-Hydrostatic (DCMIP-2025)
 # ===========================================================================
 
+def mpas_nh_matrix_config(test_case: str, dx_mean: float, dt: float):
+    """The MPAS NH core's configuration for the matrix DCMIP rows (``tc1``,
+    ``tc2a``, ``dcmip2025_gap_flow``, ``tc3``; ``dx_mean`` [m] the mean cell
+    spacing, ``dt`` [s] the time step): sponge,
+    acoustic substeps, del-4 and the anchored MASS fixer (on in every row).
+    Energy closes cell by cell (``conserve_energy``, the core's default)."""
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+        MPASCompressibleEulerConfig)
+    # Sponge config per test case
+    if test_case == "tc2a":
+        _sponge_w, _sponge_c = 15000.0, 1.0 / (0.1 * 86400.0)
+    elif test_case == "dcmip2025_gap_flow":
+        _sponge_w, _sponge_c = 10000.0, 0.0   # published damping instead
+    elif test_case == "tc3":
+        _sponge_w, _sponge_c = 12000.0, 0.3
+    else:
+        _sponge_w, _sponge_c = 10000.0, 0.05
+    # TC2/TC3 need more acoustic substeps and stronger diffusion
+    # than TC1 due to mountain-generated and convective instabilities.
+    if test_case == "tc2a":
+        _n_acoustic = 24
+        _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
+    elif test_case == "dcmip2025_gap_flow":
+        # Explicit vertical sound waves in 92 m layers: 0.2 s substeps.
+        _n_acoustic = 6 * int(np.ceil(dt / 1.2))
+        _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)
+    elif test_case == "tc3":
+        _n_acoustic = 30
+        _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
+    else:
+        _n_acoustic = 12
+        _nu_del4 = dx_mean ** 4 / (48.0 * 3600.0)
+    nh_config = MPASCompressibleEulerConfig(
+        n_acoustic_substeps=_n_acoustic, sponge_width=_sponge_w,
+        sponge_coeff=_sponge_c,
+        nu_del4=_nu_del4,
+        # iter-8: opt into anchored mass fixer (same on/off semantics
+        # as the cubed-sphere NH config in iter-7).
+        fix_mass=True, anchor_mass_to_initial=True)
+    return nh_config
+
+
 def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                        radiation: str = "gray") -> tuple[str, float, str]:
     test_case = tc.run_kwargs["test_case"]
@@ -7645,39 +7763,11 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         _dt_scale = 6.0
         _dt_cap = 0.5 if test_case == "tc3" else 6.0
         dt = min(max(0.2, _dt_scale * (200.0 / (dx_mean / 1000.0))), _dt_cap)
-        # Sponge config per test case
-        if test_case == "tc2a":
-            _sponge_w, _sponge_c = 15000.0, 1.0 / (0.1 * 86400.0)
-        elif test_case == "dcmip2025_gap_flow":
-            _sponge_w, _sponge_c = 10000.0, 0.0   # published damping instead
-        elif test_case == "tc3":
-            _sponge_w, _sponge_c = 12000.0, 0.3
-        else:
-            _sponge_w, _sponge_c = 10000.0, 0.05
-        # TC2/TC3 need more acoustic substeps and stronger diffusion
-        # than TC1 due to mountain-generated and convective instabilities.
-        if test_case == "tc2a":
-            _n_acoustic = 24
-            _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
-        elif test_case == "dcmip2025_gap_flow":
-            # Explicit vertical sound waves in 92 m layers: 0.2 s substeps.
-            _n_acoustic = 6 * int(np.ceil(dt / 1.2))
-            _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)
-        elif test_case == "tc3":
-            _n_acoustic = 30
-            _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
-        else:
-            _n_acoustic = 12
-            _nu_del4 = dx_mean ** 4 / (48.0 * 3600.0)
-        nh_config = MPASCompressibleEulerConfig(
-            n_acoustic_substeps=_n_acoustic, sponge_width=_sponge_w,
-            sponge_coeff=_sponge_c,
-            nu_del4=_nu_del4,
-            # iter-8: opt into anchored mass fixer (same on/off semantics
-            # as the cubed-sphere NH config in iter-7).
-            fix_mass=True, anchor_mass_to_initial=True)
+        nh_config = mpas_nh_matrix_config(test_case, dx_mean, dt)
         model = MPASCompressibleEulerModel(
             mesh, hcoord, tmetric, nh_config, base_state=base_state)
+        energy_fn = (_mpas_nh_dry_energy_fn(mesh, hcoord, tmetric, base_state)
+                     if test_case == "tc2a" else None)
 
         lon_cell = np.asarray(mesh.lonCell, dtype=np.float64) * 180 / np.pi
         lat_cell = np.asarray(mesh.latCell, dtype=np.float64) * 180 / np.pi
@@ -7726,6 +7816,8 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                 "mass":             float(compute_nh_dry_mass_mpas(
                     s.rho_prime.data, hcoord, tmetric, mesh)),
             }
+            if energy_fn is not None:
+                out["total_energy"] = float(energy_fn(s))
             if _bubble_mask is not None and _bubble_mask.any():
                 w_col = jnp.max(jnp.abs(s.w.data), axis=-1)   # on device
                 out["max_abs_w_bubble"] = float(jnp.max(
@@ -8061,7 +8153,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         mass_key="mean_rho_prime", energy_key="mean_theta_prime",
         scalar_units={
             "max_abs_w": "m/s", "mean_theta_prime": "K",
-            "mean_rho_prime": "kg/m^3"})
+            "mean_rho_prime": "kg/m^3", "total_energy": "J"})
 
     return "PASS" if ok else "FAIL", wall, notes
 
@@ -8148,8 +8240,7 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
             grid, metrics, T0=T0_MR, u0=20.0,
             p_zonal=lambda la: np.asarray(eq83_zonal_surface_pressure(
                 la, radius, omega=omega, T_0=T0_MR, u_0=20.0)))
-    # reference ICON: dissipative heating (legoESM addition) OFF (user decision)
-    model = nh.ICONNonhydrostaticModel(grid, metrics, nh.ICONNHConfig(dissipative_heating=False))
+    model = nh.ICONNonhydrostaticModel(grid, metrics, nh.ICONNHConfig())
     dt = cs["dt"]
     nlev = metrics.nlev
     area = np.asarray(grid.cell_area)

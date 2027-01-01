@@ -24,6 +24,8 @@ References
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -697,6 +699,131 @@ def coriolis_cgrid_energy_conserving(
         vm = v_mask[..., jnp.newaxis] if is_3d and v_mask.ndim == 2 else v_mask
         cor_v = cor_v * vm
     return cor_u, cor_v
+
+
+class CoriolisPairCoefficients(NamedTuple):
+    """Coefficients of the energy-conserving Coriolis pairs, see
+    :func:`coriolis_pair_coefficients`.  ``k_<u face><v face>`` belong to a cell
+    ``(n_lat, n_lon)``; ``s_*`` / ``n_*`` are those of the cell south / north of
+    each v face ``(n_lat+1, n_lon)``."""
+    k_ws: jnp.ndarray
+    k_wn: jnp.ndarray
+    k_es: jnp.ndarray
+    k_en: jnp.ndarray
+    inv_u: jnp.ndarray
+    s_wn: jnp.ndarray
+    s_en: jnp.ndarray
+    n_ws: jnp.ndarray
+    n_es: jnp.ndarray
+    inv_v: jnp.ndarray
+
+
+def face_kinetic_energy_on_cells(u, v, grid):
+    """Kinetic energy per unit area of a cell: half of each of its four faces'
+    ``1/2 u^2 dx dy``, over the cell area (NEMO's ``nkeg_C2`` with the face
+    areas kept).  Velocities scaled by the square root of the face thickness
+    give ``h KE``.
+
+    ``dx dy`` of the face is the weight in which the work of the pressure
+    gradient and the divergence of the transport cancel, so the global sum is
+    the kinetic energy the C-grid conserves; the plain mean of the squares
+    weighs a v face with the mean area of its two cells, 1e-3 more at 5 degrees.
+    """
+    from legoesm.grids.latlon import ensure_geometry
+    with jax.ensure_compile_time_eval():      # a no-op but for a plain LatLonGrid
+        grid = ensure_geometry(grid)
+    a_u, a_v, a_T = (jnp.asarray(a, u.dtype)[..., None] for a in (
+        grid.dx_u * grid.dy_u, grid.dx_v * grid.dy_v, grid.area_T))
+    e_u, e_v = a_u * u**2, a_v * v**2
+    return 0.25 * (e_u[:, :-1] + e_u[:, 1:] + e_v[:-1] + e_v[1:]) / a_T
+
+
+# Fixed-point passes of the trapezoidal Coriolis rotation (coriolis_time_scheme
+# = "trapezoidal"): the error falls by about |f| dt / 2 per pass, so 12 passes
+# leave about 1e-15 of the increment at |f| dt = 0.13 (30N, dt = 1800 s), the
+# round-off of the energy neutral rotation.
+N_CORIOLIS_PASSES = 12
+
+
+def coriolis_pair_coefficients(grid, h_u, h_v, dtype, *, depth_sum=False):
+    """Energy-conserving C-grid Coriolis: every u face / v face pair of a cell
+    exchanges energy with equal and opposite coefficients
+    ``K = 1/4 f_T A_T min(h_u, h_v)`` (CROCO rhs3d.F, UV_COR)::
+
+        w_u cor_u =  sum over the two cells of the face and their v faces of K v
+        w_v cor_v = -sum over the two cells of the face and their u faces of K u
+
+    with ``w = h A`` the kinetic energy weight of a face, so
+    ``sum w_u u cor_u(v) + sum w_v v cor_v(u) = 0`` for any ``(u, v)``.  In a
+    uniform interior this is f times the four point average, which evaluated with
+    f at each face does net work: a density front across the equator ran away,
+    gaining 100 times the potential energy it released.
+
+    ``h_u``, ``h_v``: masked min-rule face thicknesses ``(..., nlev)``; the pair
+    thickness is the thinner face (the corner min rule of MITgcm's hFacZ), so a
+    dry face couples to nothing.  ``depth_sum``: K and w summed over the levels,
+    the operator of a depth-uniform velocity ``(n_lat, n_lon+1)``.
+
+    Latitude bands exchange one row, here once and in
+    :func:`coriolis_pair_v` per call.  On a tripolar fold the seam row of
+    ``cor_v`` is the fold image of the row below it (:func:`pad_ns_vector_v`),
+    and so is the seam row of ``h_v`` where the pivot row is stored.
+    """
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    from legoesm.grids.latlon import ensure_geometry
+    with jax.ensure_compile_time_eval():      # a no-op but for a plain LatLonGrid
+        grid = ensure_geometry(grid)
+    f_T, A_T = jnp.asarray(grid.f_T, dtype), jnp.asarray(grid.area_T, dtype)
+    A_u = jnp.asarray(grid.dx_u, dtype) * jnp.asarray(grid.dy_u, dtype)
+    A_v = jnp.asarray(grid.dx_v, dtype) * jnp.asarray(grid.dy_v, dtype)
+    c = 0.25 * f_T * A_T
+    nmask = north_fold_mask(grid)
+    if (fold_is_local(grid) or nmask is not None) and grid.fold.pivot_row_stored:
+        h_v = apply_north_fold(h_v, h_v[-2:-1, grid.fold.perm_v], grid, north_mask=nmask)
+
+    def pair(a, b):
+        if depth_sum:
+            return c * jnp.sum(jnp.minimum(a, b), axis=-1)
+        return c[..., jnp.newaxis] * jnp.minimum(a, b)
+
+    def inverse_weight(h, area):
+        w = jnp.sum(h, axis=-1) * area if depth_sum else h * area[..., jnp.newaxis]
+        return jnp.where(w > 0, 1.0 / jnp.where(w > 0, w, 1.0), 0.0)
+
+    hw, he, hs, hn = h_u[:, :-1], h_u[:, 1:], h_v[:-1], h_v[1:]
+    k = (pair(hw, hs), pair(hw, hn), pair(he, hs), pair(he, hn))
+    stacked = pad_with_pole_bc_lat(jnp.stack(k, axis=-1), halo=1,
+                                   south_value=0.0, north_value=0.0)
+    south, north = stacked[:-1], stacked[1:]
+    return CoriolisPairCoefficients(
+        *k, inverse_weight(h_u, A_u), south[..., 1], south[..., 3],
+        north[..., 0], north[..., 2], inverse_weight(h_v, A_v))
+
+
+def coriolis_pair_u(pre: CoriolisPairCoefficients, v: jnp.ndarray) -> jnp.ndarray:
+    """``+f v`` at the u faces from :func:`coriolis_pair_coefficients`."""
+    vs, vn = v[:-1], v[1:]
+    f_west = pre.k_ws * vs + pre.k_wn * vn        # to the west face of each cell
+    f_east = pre.k_es * vs + pre.k_en * vn        # to the east face
+    g = f_west + jnp.roll(f_east, 1, axis=1)      # face i: cell i and cell i-1
+    g = jnp.concatenate([g, g[:, 0:1]], axis=1)   # periodic duplicate face
+    return g * pre.inv_u
+
+
+def coriolis_pair_v(pre: CoriolisPairCoefficients, u: jnp.ndarray, grid) -> jnp.ndarray:
+    """``-f u`` at the v faces from :func:`coriolis_pair_coefficients`."""
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    u_pad = pad_with_pole_bc_lat(u, halo=1, south_value=0.0, north_value=0.0)
+    south, north = u_pad[:-1], u_pad[1:]
+    g = (-(pre.s_wn * south[:, :-1] + pre.s_en * south[:, 1:])
+         - (pre.n_ws * north[:, :-1] + pre.n_es * north[:, 1:])) * pre.inv_v
+    nmask = north_fold_mask(grid)
+    if fold_is_local(grid) or nmask is not None:
+        fold = grid.fold
+        g = apply_north_fold(
+            g, fold_row(g[-2:-1], fold.perm_v, fold.vector_sign_v,
+                        fold.perm_v.shape[0]), grid, north_mask=nmask)
+    return g
 
 
 # =============================================================================

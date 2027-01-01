@@ -62,6 +62,7 @@ from legoesm.ocean.eos import (
     rho_0 as _RHO_0,
 )
 from legoesm.ocean.vertical import (
+    compute_layer_thickness,
     nemo_qco_live_face_thicknesses,
     nemo_qco_live_t_thickness,
     nemo_qco_resolved_mesh_operands,
@@ -241,6 +242,9 @@ def _validate_slope_density(slope_density: str) -> None:
 
 def _fill_dry_cells_columnwise(q, z_coord):
     """Fill SUB-SEAFLOOR (dry) cells with the deepest overlying active value.
+
+    Every entry of this module does this to T and S first: slopes and tracer
+    gradients average neighbours, and would read the values stored in rock.
 
     Variable-bathymetry guard for EOS *differentiation*: with a partial-cell
     coordinate the cells below the seafloor carry the IC fill value (T=S=0).
@@ -4567,6 +4571,7 @@ def gm_redi_density_and_jacobian(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     _eos_mk_kw = {"rho0": rho_0} if eos_depth == "geometric" else {}
     eos_fn = make_eos_fn(
@@ -4803,6 +4808,7 @@ def gm_redi_tracer_tendency_latlon(
     redi_rhs_accumulator_override: jnp.ndarray | None = None,
     eos_depth: str = "insitu",
     layer_thickness: jnp.ndarray | None = None,
+    min_water_column_m: float | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Top-level GM/Redi for lat-lon C-grid.  ``kappa_redi_v_override``:
     NEMO's independently-evaluated ahtv (nn_aht_ijk_t=20 static lat-scaling
@@ -4830,7 +4836,8 @@ def gm_redi_tracer_tendency_latlon(
     layer_thickness : (n_lat, n_lon, nlev) or None
         Thickness of the tracer update this tendency is added to, for the
         "triads" and "centered" schemes (:func:`_tracer_storage_geometry`).
-        ``None``: the live thickness at ``eta``.
+        ``None``: the live thickness at ``eta``, with the drying cut-off
+        ``min_water_column_m`` when it is given.
     H_bathy : (n_lat, n_lon)
         Bottom depth (positive).
     grid : LatLonGrid
@@ -4869,6 +4876,7 @@ def gm_redi_tracer_tendency_latlon(
         u_mask = jnp.ones((T.shape[0], T.shape[1] + 1), dtype=T.dtype)
     if v_mask is None:
         v_mask = jnp.ones((T.shape[0] + 1, T.shape[1]), dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
 
     # Jacobian + density via 2-iteration EOS coupling.  Hoistable: when the
     # model step also computes K_33 (implicit_K33), it passes the SAME
@@ -4987,9 +4995,7 @@ def gm_redi_tracer_tendency_latlon(
         _T_vb = _S_vb = _p_vb = _eos_vb = None
         if getattr(cfg.visbeck, "n2_mode", "insitu") == "adiabatic":
             from legoesm.ocean.eos import compute_hydrostatic_pressure
-            from legoesm.ocean.vertical import (
-                OceanPartialCellCoordinate, compute_layer_thickness,
-            )
+            from legoesm.ocean.vertical import OceanPartialCellCoordinate
             _h_actual = None
             if isinstance(z_coord, OceanPartialCellCoordinate):
                 _h_actual = compute_layer_thickness(eta, H_bathy, z_coord)
@@ -5098,6 +5104,10 @@ def gm_redi_tracer_tendency_latlon(
             "Veros-faithful triad options) are only supported by "
             "slope_scheme='triads'.")
     _ddk = kappa_Redi_eff if _double_diag else None
+    if (scheme != "nemo_iso_lap" and layer_thickness is None
+            and min_water_column_m is not None):
+        layer_thickness = compute_layer_thickness(
+            eta, H_bathy, z_coord, min_water_column_m=min_water_column_m)
     if scheme == "triads":
         dT_dt = gm_redi_tracer_tendency_triads_latlon_cgrid(
             T, rho, mask, u_mask, v_mask,
@@ -5295,21 +5305,19 @@ def gm_redi_tracer_tendency_latlon(
                 else redi_flux_eta if redi_flux_eta is not None else eta)
             _divisor_e3t = nemo_qco_live_t_thickness(
                 _divisor_eta, _ht0, z_coord, T.dtype, e3t_0=_e3t0)
-        if (getattr(z_coord, "is_active", None) is not None
-                and _flux_face_mode == "tpoint_jacobian"
-                and _divisor_mode == "reference_jacobian"
-                and _divisor_e3t is None
-                and redi_face_thickness_override is None):
-            # A partial bottom cell is thinner than dz_ref * J.  Dividing by the
-            # thickness the tracer update stores content with keeps heat and salt;
-            # the face takes the thinner of its two cells, as NEMO's e3u and e3v.
+        if _divisor_e3t is None and getattr(z_coord, "is_active", None) is not None:
+            # Divide by the thickness used to store tracer content so the
+            # shared face flux conserves heat and salt in partial cells.
             _divisor_e3t = _tracer_storage_geometry(
                 z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)[0]
-            _h_wet = _divisor_e3t * _active_3d
-            _flux_e3u = min_cell_to_uface(_h_wet)[:, 1:]
-            _flux_e3v = jnp.minimum(
-                _h_wet, north_neighbor_T(_h_wet, grid)
-                if cfg.nemo_slope_north_fold else jnp.roll(_h_wet, -1, axis=0))
+            if (_flux_face_mode == "tpoint_jacobian"
+                    and redi_face_thickness_override is None):
+                # For default faces, use the thinner of the two wet cells.
+                _h_wet = _divisor_e3t * _active_3d
+                _flux_e3u = min_cell_to_uface(_h_wet)[:, 1:]
+                _flux_e3v = jnp.minimum(
+                    _h_wet, north_neighbor_T(_h_wet, grid)
+                    if cfg.nemo_slope_north_fold else jnp.roll(_h_wet, -1, axis=0))
         _closed_bottom_wmask = (
             True if redi_closed_bottom_wmask_override is None
             else redi_closed_bottom_wmask_override)
@@ -5561,6 +5569,7 @@ def compute_isoneutral_K33_latlon(
     # (T,S,eta,H_bathy) (implicit_K33 path), reuse them via density_jacobian
     # so the expensive 3-D EOS coupling is not run twice; None => compute
     # inline, bit-identical (scaling review lever #3).
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     _eos_mk_kw = {"rho0": rho_0} if eos_depth == "geometric" else {}
     eos_fn = make_eos_fn(
         eos, eos_linear, eos_nemo_seos=eos_nemo_seos, **_eos_mk_kw)
@@ -5975,6 +5984,7 @@ def compute_realized_gm_skew_conversion(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)
@@ -6113,6 +6123,7 @@ def compute_realized_signed_conversions(
     g: float = constants.g,
     dt: float | None = None,
     layer_thickness: jnp.ndarray | None = None,
+    min_water_column_m: float | None = None,
 ):
     r"""Realized SIGNED GM-skew (``-P_diss_skew``) and Redi (``-P_diss_iso``) EKE
     sources [m²/s³] at the interior W-faces — the literal Veros energy conversions.
@@ -6157,6 +6168,7 @@ def compute_realized_signed_conversions(
         u_mask = jnp.ones((T.shape[0], T.shape[1] + 1), dtype=T.dtype)
     if v_mask is None:
         v_mask = jnp.ones((T.shape[0] + 1, T.shape[1]), dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)
@@ -6166,6 +6178,9 @@ def compute_realized_signed_conversions(
     rho_filled = neumann_fill_cgrid(rho, mask)
     slope_density = getattr(cfg, "slope_density", "in_situ")
     dz_cell = z_coord.dz_ref * jacobian[:, :, jnp.newaxis]
+    if layer_thickness is None and min_water_column_m is not None:
+        layer_thickness = compute_layer_thickness(
+            eta, H_bathy, z_coord, min_water_column_m=min_water_column_m)
     h_faces = _tracer_storage_geometry(
         z_coord, jacobian, mask, u_mask, v_mask, layer_thickness)[1:3]
 
@@ -6459,6 +6474,7 @@ def _eke_stage1_fields(
     """
     if mask is None:
         mask = jnp.ones(T.shape[:2], dtype=T.dtype)
+    T, S = (_fill_dry_cells_columnwise(q, z_coord) for q in (T, S))
     jacobian = compute_ocean_jacobian(eta, H_bathy, z_coord)
     eos_fn = make_eos_fn(eos, eos_linear)
     fill_fn = lambda field: neumann_fill_cgrid(field, mask)

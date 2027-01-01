@@ -18,6 +18,8 @@ Tests (direct on the leaf ``_apply_polar_filter`` + the ``step`` gate):
   * a high zonal-wavenumber mode poleward of the cutoff is damped, a low one kept;
   * a latitude equatorward of the cutoff is left ~unchanged (full passband);
   * the periodic u-face wrap column is preserved (u[:, n_lon] == u[:, 0]);
+  * the energy the filter and the implicit mixing take is heat of the same row or column
+    (switched off in the tests above, which look at the tracers alone);
   * gating: off by default; a poleward high-k mode of u survives a step with the
     filter off and is damped with it on.
 """
@@ -55,7 +57,7 @@ def _model(use_polar_filter=True, n_lat=24, n_lon=48, cutoff=60.0,
     cfg = LatLonCGridOceanConfig.from_flat(
         A_h=2.0e4, bottom_drag_r=1.0e-3, n_barotropic_substeps=8,
         enable_runtime_checks=False, use_polar_filter=use_polar_filter,
-        polar_filter_cutoff_lat_deg=cutoff, **cfg_kw)
+        polar_filter_cutoff_lat_deg=cutoff, **{"frictional_heating": False, **cfg_kw})
     return grid, state, LatLonCGridOceanModel(grid, z_coord, cfg)
 
 
@@ -116,7 +118,8 @@ def _stepped(floor=True, **cfg):
         state = _with(_with(state, "H_bathy", H), "eta", rng.uniform(-0.5, 0.5, land.shape) * land)
         state = _with(state, "T", np.where(active, rng.uniform(-1.0, 9.0, active.shape), -999.0))
         state = _with(state, "S", np.where(active, rng.uniform(33.0, 36.0, active.shape), 0.0))
-        cfg = LatLonCGridOceanConfig.from_flat(**{**dict(use_polar_filter=True, K_h=2.0e5), **cfg})
+        cfg = LatLonCGridOceanConfig.from_flat(**{**dict(
+            use_polar_filter=True, K_h=2.0e5, frictional_heating=False), **cfg})
         model = LatLonCGridOceanModel(grid, zc, cfg)
         h = np.asarray(compute_layer_thickness(
             state.eta.data, H, zc, min_water_column_m=cfg.min_water_column_m)) * active
@@ -592,6 +595,159 @@ def test_rows_are_chosen_from_grid_step_and_configuration():
     assert seen == [(6000.0, 0.0)]
 
 
+def _uneven(dtype=jnp.float64, **cfg_kw):
+    """Moving stratified ocean with waves the filter cuts, over an uneven floor, with
+    land and a column at the depth floor."""
+    from legoesm.ocean.tracer_remainder import seeded
+    grid, z = create_latlon_grid(24, 48), create_ocean_z_star(n_levels=5, H_max=4000.0)
+    lat, lon = np.meshgrid(np.asarray(grid.lat), np.asarray(grid.lon), indexing="ij")
+    wet = np.where(np.abs(np.rad2deg(lat)) < 84.0, 1.0, 0.0)
+    wet[:, 10:14] = 0.0
+    floor = wet * (2500.0 + 1200.0 * np.sin(3 * lon) + 200.0 * np.cos(17 * lon))
+    floor[-3, 4] = 1.0
+    s = rest_state_latlon_cgrid_ocean(grid, z, land_mask_override=jnp.asarray(wet),
+                                      H_bathy_override=jnp.asarray(floor))
+    rng = np.random.default_rng(3)
+    noise = lambda f, size: size * jnp.asarray(rng.standard_normal(f.data.shape))  # noqa: E731
+    s = _with(s, "T", (jnp.linspace(18.0, 2.0, 5) + noise(s.T, 0.5)) * wet[..., None])
+    s = _with(s, "S", (s.S.data + noise(s.S, 0.1)) * wet[..., None])
+    s = _with(s, "eta", (noise(s.eta, 0.3) * wet).at[-3, 4].set(0.0))
+    u = noise(s.u, 0.2) * s.u_mask.data[..., None]
+    s = _with(_with(s, "u", u.at[:, -1].set(u[:, 0])), "v", noise(s.v, 0.2) * s.v_mask.data[..., None])
+    s = s._replace(T_lo=None, S_lo=None, heat_residual=None)
+    s = seeded(jax.tree.map(
+        lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x, s))
+    cfg = LatLonCGridOceanConfig.from_flat(
+        use_polar_filter=True, enable_runtime_checks=False, **cfg_kw)
+    h = s.land_mask.data[..., None] * compute_layer_thickness(
+        s.eta.data.astype(float), s.H_bathy.data.astype(float), z,
+        min_water_column_m=cfg.min_water_column_m)
+    return LatLonCGridOceanModel(grid, z, cfg), s, h
+
+
+def test_energy_the_filter_takes_from_the_currents_is_heat_of_the_same_row():
+    """Heat against the model's own energy budget, row by row."""
+    from legoesm.ocean.budgets import compute_boussinesq_total_energy
+    from legoesm.ocean.eos import make_eos_fn
+    model, s, h = _uneven()
+    c, wet, area = model.config, s.land_mask.data, np.asarray(model.grid.area)[..., None]
+    out = model._apply_polar_filter(s, 900.0)
+
+    def kinetic(q):
+        return np.array([compute_boussinesq_total_energy(
+            _with(q, "land_mask", wet.at[:j].set(0).at[j + 1:].set(0)), model.z_coord,
+            grid_type="latlon", grid=model.grid, eos_fn=make_eos_fn(c.eos, c.eos_linear),
+            rho_0=float(c.rho_0), g_val=float(c.g), min_water_column_m=c.min_water_column_m,
+            n_quad=3).KE for j in range(wet.shape[0])])
+    heat = [float(c.rho_0) * c.constants.c_sw * np.sum(area * np.asarray(h * x), axis=(1, 2))
+            for x in (s.T.data, out.T.data - s.T.data)]
+    lost = kinetic(s) - kinetic(out)
+    assert np.sum(np.abs(lost) > 1e16) >= 4, "no energy moved"
+    # warm water expands and lifts itself: up to 2e-3 of the heat
+    np.testing.assert_array_less(
+        np.abs(heat[1] - lost), 2e-3 * np.abs(lost) + 1e-13 * np.max(np.abs(heat[0])))
+    for name in ("S", "eta"):
+        np.testing.assert_array_equal(getattr(out, name).data, getattr(s, name).data)
+
+
+def test_gradient_of_the_heat_the_filter_returns():
+    model, s, h = _uneven()
+
+    def heat(a):
+        q = _with(_with(s, "u", a * s.u.data), "v", a * s.v.data)
+        return jnp.sum(h * (model._apply_polar_filter(q, 900.0).T.data - s.T.data))
+    g, fd = jax.grad(heat)(1.0), (heat(1.0 + 1e-5) - heat(1.0 - 1e-5)) / 2e-5
+    assert np.isfinite(g) and abs(g) > 1.0
+    np.testing.assert_allclose(g, fd, rtol=1e-6)
+
+
+def test_what_the_filter_changes_in_the_step_counts_as_friction():
+    """So the step returns its work: over land and an uneven floor it is not zero."""
+    from types import SimpleNamespace
+
+    class Tend(SimpleNamespace):
+        def _replace(self, **kw):
+            return Tend(**{**vars(self), **kw})
+    model, s, _ = _uneven()
+    quarter = [q.replace(data=0.25 * q.data) for q in (s.u, s.v)]
+    tend = Tend(du_dt=s.u, dv_dt=s.v, du_diss=None, dv_diss=None,
+                du_friction=quarter[0], dv_friction=quarter[1])
+    out = model._filter_polar_tendency(tend, s, 900.0)
+    for x in ("u", "v"):
+        change, friction = (getattr(out, n).data - getattr(tend, n).data
+                            for n in (f"d{x}_dt", f"d{x}_friction"))
+        assert float(jnp.max(jnp.abs(change))) > 0.01
+        np.testing.assert_allclose(friction, change, rtol=0, atol=1e-15)
+
+
+def test_implicit_mixing_pays_for_the_water_it_lifts():
+    from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import _make_eos_fn, layer_depth
+    from legoesm.ocean.frictional_heat import column_heat_capacity, potential_energy_of_mixing
+    (free, s, h), (model, *_) = (_uneven(K_h=2.0e7, frictional_heating=x) for x in (False, True))
+    c = model.config
+    mixed, paid = (m._mix_tracers_in_narrow_rows(s, 900.0) for m in (free, model))
+    at = (h, layer_depth(h, s.eta.data), _make_eos_fn(
+        eos=c.eos, eos_linear=c.eos_linear, eos_nemo_seos=c.eos_nemo_seos, rho0=c.rho_0),
+        c.rho_0, c.g)
+    work = potential_energy_of_mixing(
+        s.T.data, s.S.data, *(h * (getattr(mixed, n).data - getattr(s, n).data) for n in "TS"), *at)
+    given = jnp.sum(h * (paid.T.data - mixed.T.data), axis=-1) * column_heat_capacity(
+        mixed.T.data, mixed.S.data, *at, c.constants.c_sw)
+    assert float(jnp.max(jnp.abs(work))) > 1e-3
+    np.testing.assert_allclose(given, -work, rtol=0, atol=1e-6 * float(jnp.max(jnp.abs(work))))
+    np.testing.assert_array_equal(paid.S.data, mixed.S.data)
+
+
+def test_implicit_mixing_moves_the_fp32_remainders_and_keeps_the_rows():
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+        implicit_zonal_mixing, min_cell_to_uface)
+    from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight, implicit_row_number
+    from legoesm.ocean.tracer_remainder import whole
+    model, s, h = _uneven(jnp.float32, K_h=2.0e7, frictional_heating=False)
+    sign = jnp.where(jnp.arange(s.T.data.shape[1]) % 2, -1.0, 1.0)[None, :, None]
+    for n in "TS":      # remainders as a step leaves them: a quarter of the last digit
+        s = _with(s, f"{n}_lo", (0.25 * sign * jnp.spacing(jnp.abs(getattr(s, n).data))
+                                 * s.land_mask.data[..., None]).astype(jnp.float32))
+    weight = explicit_row_weight(model.config, model.grid, 900.0)
+    narrow = np.asarray(weight) == 0.0
+    assert narrow.any() and not narrow.all()
+    out = model._mix_tracers_in_narrow_rows(s, 900.0, weight)
+    before, after = whole(s), whole(out)
+    for n in "TS":
+        a, b = (getattr(q, n).data for q in (before, after))
+        solved = implicit_zonal_mixing(
+            a, h, min_cell_to_uface(h) * s.u_mask.data[..., None],
+            implicit_row_number(model.config, model.grid, 900.0), weight == 0.0)
+        assert float(jnp.max(jnp.abs(b - a))) > 0.01
+        np.testing.assert_allclose(b, solved, rtol=0, atol=1e-11)
+        np.testing.assert_allclose(
+            jnp.sum(h * b, axis=1), jnp.sum(h * a, axis=1), rtol=1e-13)
+        for slot in (n, f"{n}_lo"):
+            assert getattr(out, slot).data.dtype == jnp.float32
+            np.testing.assert_array_equal(
+                getattr(out, slot).data[~narrow], getattr(s, slot).data[~narrow])
+
+
+def test_without_64_bit_numbers_the_solved_values_are_stored():
+    """``T + (T_new - T)`` rounds in fp32: 16 + (0.1 - 16) is not 0.1."""
+    from legoesm.ocean.dynamics.latlon_cgrid_operators import (
+        implicit_zonal_mixing, min_cell_to_uface)
+    from legoesm.ocean.dynamics.narrow_row_mixing import explicit_row_weight, implicit_row_number
+    with jax.enable_x64(False):
+        model, s, h = _uneven(jnp.float32, K_h=2.0e7, frictional_heating=False)
+        wave = jnp.where(jnp.arange(s.T.data.shape[1]) % 3 == 0, 16.0, 0.1)[None, :, None]
+        s = _with(s, "T", (wave * s.land_mask.data[..., None] + 0 * s.T.data).astype(jnp.float32))
+        out = model._mix_tracers_in_narrow_rows(s, 900.0)
+        solved = implicit_zonal_mixing(
+            s.T.data, h, min_cell_to_uface(h) * s.u_mask.data[..., None],
+            implicit_row_number(model.config, model.grid, 900.0),
+            explicit_row_weight(model.config, model.grid, 900.0) == 0.0)
+        assert out.T.data.dtype == jnp.float32
+        assert float(jnp.max(jnp.abs(out.T.data - s.T.data))) > 1.0
+        np.testing.assert_array_equal(out.T.data, solved)
+        np.testing.assert_array_equal(out.T_lo.data, s.T_lo.data)
+
+
 def test_row_mean_of_u_is_kept_and_land_is_unchanged():
     _, state, model = _model()
     wet = np.asarray(state.u_mask.data)[:, :-1] > 0.5
@@ -641,7 +797,7 @@ def test_u_wrap_and_shapes_preserved():
 
 def test_latitude_bands_give_the_rows_of_one_device():
     from legoesm.ocean.dynamics.sharded_ocean_step import build_band_grids
-    model, state, _, _ = _stepped()
+    model, state, _, _ = _stepped(frictional_heating=True)
     one = model._mix_tracers_in_narrow_rows(state, _DT)
     parts = []
     for b, band in enumerate(build_band_grids(model.grid, 4)):
@@ -649,7 +805,8 @@ def test_latitude_bands_give_the_rows_of_one_device():
         zc = model.z_coord._replace(
             **{n: getattr(model.z_coord, n)[cut] for n in ("is_active", "h_partial", "bottom_level")})
         s = state._replace(**{n: getattr(state, n).replace(data=getattr(state, n).data[cut])
-                              for n in ("T", "S", "eta", "H_bathy", "land_mask", "u_mask")})
+                              for n in ("T", "S", "eta", "H_bathy", "land_mask", "u_mask")
+                              + (("heat_residual",) if state.heat_residual is not None else ())})
         parts.append(np.asarray(model._mix_tracers_in_narrow_rows(
             s, _DT, grid=band, z_coord=zc).T.data))
     np.testing.assert_allclose(np.concatenate(parts), one.T.data, rtol=0, atol=1e-12)
