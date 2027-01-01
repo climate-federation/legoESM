@@ -531,7 +531,7 @@ def test_return_damping_loss_integrals_and_batched_sums_parity(filter_lnps):
             np.testing.assert_allclose(np.asarray(g), np.asarray(r), rtol=1e-13, atol=1e-12)
 
     t0, t1 = batch_sums[0][:3], batch_sums[1][:3]
-    out_b = pe._with_integrals_batch((s1, s0), (t0, t1), grid, sigma)
+    out_b = pe.with_integrals_batch((s1, s0), (t0, t1), grid, sigma)
     out_r = (
         pe.with_integrals(s1, t0, grid, sigma),
         pe.with_integrals(s0, t1, grid, sigma),
