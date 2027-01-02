@@ -8144,9 +8144,11 @@ class ModelDriver:
             # this — cubed-sphere uses the per-face N via its own path.
             grid_n=self.config.grid.resolution,
             # float64 land inside a lower-precision run needs x64 on, and so
-            # do the Legendre tables of a Gaussian grid; the rest of the run
-            # keeps its policy dtypes (as in 'mixed').
+            # do the Legendre tables of a Gaussian grid and ICON's continuity
+            # and tracer transport; the rest of the run keeps its policy
+            # dtypes (as in 'mixed').
             x64=(True if self.config.grid.grid_type == "gaussian"
+                 or self.config.dycore.discretization == "icon"
                  or "fp64" in (self.config.land_compute_precision,
                                self.config.microphysics_compute_precision)
                  else None),

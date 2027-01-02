@@ -532,6 +532,19 @@ over the fully swept donors (icon4py's `(sum_j q_j m_j + swept q_int) / dt`
 in exact arithmetic): a uniform tracer moves exactly with the air flux and a
 fully swept donor enters with its own content (codex r8/r9 float32
 counterexamples: q = 1 -> -1, q = [0, 1, 0] -> -1/3, q = 1 -> 0).
+REDUCED PRECISION OF THE WHOLE LANE (2027-01-02): `precision="fp32"` and
+`"mixed"` run the solver, the diffusion and the physics in float32 on rounded
+copies of the grid and metrics; continuity (the step's mean mass fluxes), the
+tracer transport, the water that physics adds to the air and TMX run in float64
+on the originals.  `mixed` stores `rho` and the tracers in float64 and keeps the
+dry air to round-off; `fp32` stores them in float32.  Physics sees the tracers
+rounded; where it takes all of a water species, and by that rounding a little
+too much, the cell's other water pays, so nothing goes negative and the total
+water changes by the sum of the tendencies.  In float32 the solver
+updates `theta_v` by an increment: ICON's product form rounds the same way every
+step and took `theta_v` off the equation of state by 1e-4 in 20 days (now 1e-5).
+The driver turns JAX's x64 on for these runs; without x64 the core still runs dry,
+all in float32.
 FLOAT64 WORKING PRECISION (user decision 2026-12-13, ICON `wp` = double for
 tracer transport even in mixed-precision builds): `advect_tracers` promotes
 tracers, fluxes, air masses and dt to `TRANSPORT_DTYPE` (float64), runs the

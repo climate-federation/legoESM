@@ -1443,9 +1443,17 @@ def create_atmosphere_dycore(
         metrics = build_icon_metrics(icon_native_grid,
                                      ICONVerticalConfig(num_levels=int(nlev)),
                                      topography=icon_topography)
-        _warn_fp64_column_lane(config, "the ICON-NH column lane")
-        model = ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
-                                sigma, grid, T_init=float(config.T_init))
+        # fp32 and mixed: dynamics and physics in float32, continuity and
+        # transport in float64 (with x64 off the whole lane is float32 already)
+        reduced = (jax.config.jax_enable_x64
+                   and config.precision in ("fp32", "float32", "mixed"))
+        if not reduced:
+            _warn_fp64_column_lane(config, "the ICON-NH column lane")
+        model = ICONColumnModel(
+            ICONNonhydrostaticModel(icon_native_grid, metrics,
+                                    work_dtype=jnp.float32 if reduced else None),
+            sigma, grid, T_init=float(config.T_init),
+            wide_mass=reduced and config.precision == "mixed")
         if config.turbulence == "icon_tmx":
             from legoesm.atmosphere.physics.turbulence.integration import materialize_sub_config
             from legoesm.driver.physics_pipeline import turbulence_config_for

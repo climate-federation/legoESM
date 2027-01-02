@@ -11,7 +11,7 @@ All notable changes to legoESM. Format roughly follows
   accepts `mixed` (float32 state, energy sums in float64), and its column lane,
   the one with physics, accepts `fp32` and `mixed`. On a Gaussian grid the
   driver turns JAX's x64 on by itself, so spectral and SPEEDY start in `fp32`.
-  The spectral and ICON column lanes still step in float64 and log a warning.
+  The spectral column lane still steps in float64 and logs a warning.
   fp64 results do not change. `mixed` keeps SPEEDY in float64.
 
 - **`mixed` on the spectral core: float32 work, air mass as in float64.** Only
@@ -30,6 +30,15 @@ All notable changes to legoESM. Format roughly follows
   `legacy` is unchanged. SPEEDY with Kessler runs in `fp32` and `mixed`: its
   tracer masses are float64 and physics sees the mixing ratio they hold. fp64
   results do not change.
+
+- **ICON in `fp32` with rain, and a real `mixed`.** Both step dynamics and
+  physics in float32, continuity and tracer transport in float64 (RTX 5090,
+  81920 cells, 60 levels, dry: 201 to 86 ms per step). `mixed` also stores
+  density and tracers in float64, so the dry air is exact; `fp32` with rain was
+  refused before; ICON now turns JAX's x64 on by itself. Water is added to the
+  air in float64 in both: in float32 a rainy run lost dry air at 5e-10 per step.
+  In float32 `theta_v` is updated by an increment, which keeps it 12 times closer
+  to the equation of state. fp64 results do not change.
 
 - **Lat-lon ocean: friction returned as heat with the outer AB2 (opt-in).**
   `outer_integrator="ab2"` with `frictional_heating=True` now warms the water by

@@ -175,8 +175,10 @@ FROZEN_WRAPPER_SOURCE = {
     # and icon_tmx turbulence after the column physics; delegation unchanged.
     # Main 89a069005e (2026-12-28): icon_tmx is told how much of the surface's
     # water left ice; delegation unchanged.
+    # 2027-01-02: fp32 and mixed: the state is rounded around the one call of
+    # the core, physics' water is added in fp64; delegation unchanged.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "ddd428a5cfc33c15",
+        "f33aebd6b04c1996",
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":

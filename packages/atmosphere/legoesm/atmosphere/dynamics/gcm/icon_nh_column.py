@@ -54,6 +54,7 @@ from legoesm import constants
 from legoesm.core import operators_icon as op
 from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
+from legoesm.core.precision import match_leaf_dtypes, round_to
 from legoesm.core.tracers import option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 
@@ -271,10 +272,15 @@ class ICONColumnModel:
     surface_heat_gain = constants.c_pd / constants.c_vd
 
     def __init__(self, dyn: ICONNonhydrostaticModel, sigma_coord, mesh: ColumnMesh,
-                 tracer_names=(), T_init: float = 300.0):
+                 tracer_names=(), T_init: float = 300.0, wide_mass: bool = False):
         self.dyn = dyn
         self.config = dyn.config
-        self.grid = dyn.grid
+        #: the grid and metrics of the dynamics' working precision; the fp64
+        #: ones of a reduced-precision run are ``dyn.grid`` / ``dyn.metrics``
+        self.grid, self.metrics = dyn.work_grid, dyn.work_metrics
+        #: ``mixed``: ``rho`` and the tracers, the masses, are stored in fp64
+        #: (they change in fp64 in every mode); everything else is fp32
+        self.wide_mass = wide_mass
         self.sigma_coord = sigma_coord
         self.mesh = mesh
         self.tracer_names = tuple(tracer_names)
@@ -294,7 +300,7 @@ class ICONColumnModel:
 
     # ------------------------------------------------------------------ view
     def _view(self, nat: ICONNHState) -> ICONColumnState:
-        g, m = self.grid, self.dyn.metrics
+        g, m = self.grid, self.metrics
         T = nat.theta_v * nat.exner                       # virtual temperature
         if self.moist:
             T = T / tv_factor(nat.tracers, self.tracer_names)
@@ -392,18 +398,40 @@ class ICONColumnModel:
         if cfg.ic == "era5":
             nat = self._era5_ic(driver)
         elif self.moist:
-            nat = self._moist_ic(isothermal_rest(self.grid, self.dyn.metrics,
+            nat = self._moist_ic(isothermal_rest(self.dyn.grid, self.dyn.metrics,
                                                  T0=self.T_init), driver)
         else:
-            nat = isothermal_rest(self.grid, self.dyn.metrics, T0=self.T_init)
+            nat = isothermal_rest(self.dyn.grid, self.dyn.metrics, T0=self.T_init)
             if self.tracer_names:
                 nat = nat._replace(
                     tracers=jnp.zeros(nat.rho.shape + (len(self.tracer_names),),
                                       nat.rho.dtype),
                     marchuk_even=jnp.asarray(0.0, nat.rho.dtype))
-        driver.state = self._view(nat)
+        driver.state = self._view(self._stored(nat))
         driver.tracers = {nm: f.data for nm, f in (driver.state.tracers or {}).items()}
         driver._state_template = driver.state
+
+    def _rounded(self, tree):
+        """``tree`` with its fp64 arrays in the working precision."""
+        return jax.tree.map(lambda x: round_to(x, self.grid.cell_area.dtype)
+                            if getattr(x, "dtype", None) == jnp.float64 else x, tree)
+
+    def _stored(self, nat):
+        """A fresh state in the dtypes the run keeps (fp64 run: unchanged)."""
+        if self.grid is self.dyn.grid:
+            return nat
+        kept = dict(rho=nat.rho, tracers=nat.tracers) if self.wide_mass else {}
+        nat = self._rounded(nat)
+        return nat._replace(heat_lo=jnp.zeros_like(nat.theta_v), **kept)
+
+    def _wide(self, nat):
+        """``nat`` with its masses in fp64, for their change by physics: the
+        fp32 rounding of ``1 + D`` is the same in all cells with the same water
+        source ``D``, and an fp32 run lost dry air by it every step."""
+        if self.grid is self.dyn.grid:
+            return nat
+        return nat._replace(rho=nat.rho.astype(jnp.float64), tracers=None
+                            if nat.tracers is None else nat.tracers.astype(jnp.float64))
 
     def _era5_ic(self, driver):
         """The driver's ERA5 IC on this lane's heights
@@ -412,7 +440,7 @@ class ICONColumnModel:
         :func:`state_from_columns`.  Moist: ``T_v`` from ERA5's vapour (the
         ``q_v`` slot), the other species zero; dry: vapour dropped."""
         from .icon_nh_ic import state_from_columns
-        g, m = self.grid, self.dyn.metrics
+        g, m = self.dyn.grid, self.dyn.metrics
         col = driver._era5_height_columns(g.cell_lat, g.cell_lon, m.topography, m.z_mc,
                                           moist=self.moist)
         trc, T_v = None, col["T"]
@@ -457,7 +485,7 @@ class ICONColumnModel:
                           jnp.asarray(theta_v), m, tracers=trc)
 
     def pressure_coord(self, nat):
-        m = self.dyn.metrics
+        m = self.metrics
         return ICONPressureCoord(self.sigma_coord, *_pressures(nat, m),
                                  column_rho_dz=(nat.rho, m.ddqz_z_full), metrics=m)
 
@@ -520,17 +548,41 @@ class ICONColumnModel:
         q0 = nat.tracers
         T = nat.theta_v * nat.exner / tv_factor(q0, self.tracer_names)
         heat = jnp.zeros_like(T) if dT is None else constants.c_pd * dt * dT   # J/kg
-        dq = [dt * d(tt[nm]) if nm in tt else jnp.zeros_like(q0[:, :, 0])
-              for nm in self.tracer_names]
-        D = sum((dq[i] for i, nm in enumerate(self.tracer_names) if nm in WATER_MASS_SPECIES),
-                jnp.zeros_like(nat.rho))
-        rho = nat.rho * (1.0 + D)
-        q = jnp.stack([(q0[:, :, i] + dq[i]) / (1.0 + D)
-                       for i in range(len(self.tracer_names))], axis=2)
+        rho, q, D = self._mass_update(nat, tt, dt, d)
         # heat at fixed volume with the moist air's isochoric heat capacity
         tv_ratio = _tv_ratio(heat / cv_moist(q0, self.tracer_names), T, q, q0,
                              self.tracer_names)
         return nat._replace(rho=rho, tracers=q, **_eos_update(nat, 1.0 + D, tv_ratio))
+
+    def _mass_update(self, nat, tt, dt, d):
+        """``(rho, tracers, D)`` after the tracer tendencies ``tt`` over ``dt``,
+        in the dtype of ``nat``'s masses: ``D`` the added water fraction of the
+        moist lane (0 on a dry one).  In a reduced-precision run, a tendency
+        that takes all of a water species takes too much by its fp32 rounding:
+        the species becomes 0 and the cell's other water pays, each species by
+        its share.  The water still changes by the sum of ``tt``, and a sink
+        beyond rounding still shows as a negative value."""
+        q0 = nat.tracers
+        # widened first: in fp32 XLA may simplify dt * (x / dt) for one tracer
+        # and not for the other, and opposite changes no longer cancel
+        dq = [dt * d(tt[nm]).astype(q0.dtype) if nm in tt else jnp.zeros_like(q0[:, :, 0])
+              for nm in self.tracer_names]
+        water = [i for i, nm in enumerate(self.tracer_names)
+                 if self.moist and nm in WATER_MASS_SPECIES]
+        D = sum((dq[i] for i in water), jnp.zeros_like(nat.rho))
+        new = [q0[:, :, i] + dq[i] for i in range(len(self.tracer_names))]
+        if water and self.grid is not self.dyn.grid:
+            w = jnp.stack([new[i] for i in water])
+            old = jnp.stack([q0[:, :, i] for i in water])
+            short = jnp.where((w < 0.0) & (w >= -2.0 ** -22 * jnp.abs(old)), w, 0.0)
+            there = jnp.maximum(w, 0.0)
+            total = jnp.sum(there, axis=0)
+            share = jnp.sum(short, axis=0) / jnp.where(total > 0.0, total, 1.0)
+            w = w + jax.lax.stop_gradient(jnp.where(total > 0.0, there * share - short, 0.0))
+            for n, i in enumerate(water):
+                new[i] = w[n]
+        q = jnp.stack([x / (1.0 + D) for x in new], axis=2)
+        return nat.rho * (1.0 + D), q, D
 
     def apply_with_sedimentation(self, nat, du, dv, dT, sed, tt, dt, d):
         """Moist increments when the physics reports its half-level
@@ -569,7 +621,7 @@ class ICONColumnModel:
         ``m Q + L_v d(m q_v)`` (phase / external heating), the source / sink
         terms and the precipitation export ``F_sfc (c_vd T_b + g z_sfc +
         K_b)``."""
-        g, m_ = self.grid, self.dyn.metrics
+        g, m_ = self.grid, self.metrics
         cvd, grav = constants.c_vd, constants.g
         names = self.tracer_names
         q0 = nat.tracers
@@ -577,11 +629,7 @@ class ICONColumnModel:
         m0 = nat.rho * dz
         T0 = nat.theta_v * nat.exner / tv_factor(q0, names)
         Q = jnp.zeros_like(T0) if dT is None else constants.c_pd * dt * dT
-        dq = [dt * d(tt[nm]) if nm in tt else jnp.zeros_like(T0) for nm in names]
-        D = sum((dq[i] for i, nm in enumerate(names) if nm in WATER_MASS_SPECIES),
-                jnp.zeros_like(T0))
-        rho = nat.rho * (1.0 + D)
-        q = jnp.stack([(q0[:, :, i] + dq[i]) / (1.0 + D) for i in range(len(names))], axis=2)
+        rho, q, _ = self._mass_update(nat, tt, dt, d)
         m1 = rho * dz
         falling = [WATER_MASS_SPECIES.index(nm) for nm in names
                    if nm in WATER_MASS_SPECIES and nm != "q_v"]
@@ -664,7 +712,8 @@ class ICONColumnModel:
             sh = sh + latent_enthalpy_correction(lh, evap, SurfaceLayerConfig(
                 prescribed_frozen_evap_kg_m2_s=getattr(ice, "data", ice)))
         # published stress: positive = the surface gains momentum
-        return tmx_step(nat, dt, grid=self.grid, metrics=self.dyn.metrics, tracer_names=self.tracer_names,
+        # moves mass: on the fp64 grid in every mode, as the transport
+        return tmx_step(nat, dt, grid=self.dyn.grid, metrics=self.dyn.metrics, tracer_names=self.tracer_names,
                         cfg=self.tmx, surface=TmxSurfaceFluxes(shflx=sh, evap=evap, tau_x=-tx, tau_y=-ty))
 
     def step(self, state, dt, physics_fn=None, forcing=None, phys_state=None):
@@ -678,15 +727,18 @@ class ICONColumnModel:
         refuse_unthreaded_stateful_physics(physics_fn, phys_state,
                                            where="ICONColumnModel.step()")
         nat = self._native_of(state)
+        if state.native is not None:    # a T view in fp64 would widen it
+            nat = match_leaf_dtypes(nat, state.native)
         key = (physics_fn, float(dt))
         fn = self._fns.get(key)
         if fn is None:
             dt_ = float(dt)
 
             def _step(nat, fo, ps):
-                new = self.dyn._step(nat, jnp.asarray(dt_, nat.rho.dtype))[0]
+                new = match_leaf_dtypes(self.dyn._step(nat, jnp.asarray(dt_, nat.rho.dtype))[0], nat)
                 if physics_fn is None:
                     return self._view(new), ps, None
+                kept, new = self._wide(new), self._rounded(new)
                 from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
 
                 columns = self._view(new)
@@ -694,9 +746,19 @@ class ICONColumnModel:
                 pr = physics_fn(columns, self.mesh, self.pressure_coord(new),
                                 phys_state=ps, forcing=fo)
                 tend, out = (pr[0], pr[1]) if type(pr) is tuple else (pr, ps)
+                if self.grid is not self.dyn.grid:      # some physics answers in fp64
+                    tend = self._rounded(tend)
                 new = self.apply_tendencies(new, tend, dt_)
-                if self.tmx is not None:
+                if kept.rho.dtype != new.rho.dtype:     # the masses, in fp64
+                    tt = getattr(tend, "tracer_tendencies", None) or {}
+                    rho, q = kept.rho, kept.tracers
+                    if tt and q is not None:
+                        rho, q, _ = self._mass_update(
+                            kept, tt, dt_, lambda x: jnp.asarray(getattr(x, "data", x)))
+                    new = new._replace(rho=rho, tracers=q)
+                if self.tmx is not None:    # moves mass too: on the kept masses
                     new = self._apply_tmx(new, tend, dt_)
+                new = match_leaf_dtypes(new, nat)
                 sfc = (getattr(tend, "sw_net_sfc", None), getattr(tend, "lw_net_sfc", None),
                        getattr(tend, "precip", None)) + tuple(
                     getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
@@ -719,8 +781,8 @@ class ICONColumnModel:
         arrays are tied to (checkpoint identity)."""
         import hashlib
         h = hashlib.sha256()
-        for x in (self.grid.cell_xyz, self.grid.edge_xyz, self.grid.e2c, self.grid.c2e,
-                  self.dyn.metrics.z_ifc):
+        g = self.dyn.grid
+        for x in (g.cell_xyz, g.edge_xyz, g.e2c, g.c2e, self.dyn.metrics.z_ifc):
             h.update(np.ascontiguousarray(np.asarray(x)).tobytes())
         return h.hexdigest()
 
@@ -728,8 +790,8 @@ class ICONColumnModel:
         """Dry-air mass ``sum(area dz rho (1 - q_water))`` [kg]: the carried
         water species (specific on total air) taken out, so precipitation is
         not dry-air loss; on a dry run (no water carried) the air mass."""
-        nat = state.native
-        g, m = self.grid, self.dyn.metrics
+        nat = self._wide(state.native)
+        g, m = self.dyn.grid, self.dyn.metrics
         qw = sum((nat.tracers[:, :, i] for i, nm in enumerate(self.tracer_names)
                   if nm in WATER_MASS_SPECIES), jnp.zeros_like(nat.rho))
         return jnp.sum(g.cell_area[:, None] * m.ddqz_z_full * nat.rho * (1.0 - qw))

@@ -1060,7 +1060,7 @@
   },
   "nh_icon.fp64.flow": {
    "deck": {
-    "variant": "icon3L20 cfg=24a1be9f26",
+    "variant": "icon3L20 cfg=dcc4406a39",
     "mass0": 5.12182603815032e+18,
     "energy0": [
      1.2988243518656926e+24
@@ -1100,7 +1100,7 @@
   },
   "nh_icon.fp32.flow": {
    "deck": {
-    "variant": "icon3L20 cfg=2213994e6d",
+    "variant": "icon3L20 cfg=53d83e2c1b",
     "mass0": 5.121826034628488e+18,
     "energy0": [
      1.2988243474511982e+24

@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm.atmosphere.dynamics.gcm.icon_nh_ic import isothermal_rest
 from legoesm.atmosphere.forcing.idealized.kessler_forcing import (
     make_kessler_forcing_spectral)
 from scripts.matrix.conservation_probes import fp64_share
@@ -19,10 +20,10 @@ def driver(tmp_path):
     from legoesm.driver.model_driver import ModelDriver
     prev = get_policy()                 # setup() installs the run's policy
 
-    def make(row, precision, microphysics="none"):
-        cfg = deck_config(row, microphysics)._replace(precision=precision)
+    def make(row, precision, microphysics="none", **over):
+        cfg = deck_config(row, microphysics)._replace(precision=precision, **over)
         cfg = cfg._replace(dycore=cfg.dycore._replace(
-            fix_mass=False, energy_fixer=False))
+            fix_mass=False, energy_fixer=False, column_lane=row[1] == "icon"))
         d = ModelDriver(cfg, output_dir=str(tmp_path))
         d.setup()
         return d
@@ -173,3 +174,138 @@ def test_speedy_still_refuses_a_sink_beyond_the_cell(driver):
             data=-1.001 * q.data / dt)})
     with pytest.raises(RuntimeError, match="physics sink exceeded the mass"):
         d.model.step(s, dt, greedy)
+
+
+@pytest.mark.parametrize("turbulence", ["none", "icon_tmx"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_icon_below_fp64_keeps_its_masses(precision, turbulence, driver):
+    """ICON with rain and radiation through the driver, a cloud evaporating
+    everywhere: the dynamics in fp32 (the transport is fp64), ``mixed`` keeps density and tracers in
+    fp64 and the dry air exact, and physics never takes more cloud water than
+    there is (it took 1e-10 kg/kg too much a step, rounding)."""
+    d = driver(("nonhydrostatic", "icon", "mpas"), precision, "kessler",
+               turbulence=turbulence, radiation="gray", days=0.25)
+    nat, rng = d.state.native, np.random.default_rng(0)
+    nat = nat._replace(
+        vn=nat.vn + jnp.asarray(5.0 * rng.normal(size=nat.vn.shape), nat.vn.dtype),
+        tracers=nat.tracers.at[:, :, d.model.tracer_names.index("q_c")].set(2e-3))
+    d.state = d.model.from_bundle(nat)
+    before = float(d.model.compute_dry_mass(d.state))
+    dt = jnp.asarray(d.config.dycore.dt, nat.vn.dtype)
+    assert fp64_share(lambda n: d.model.dyn._step(n, dt)[0],
+                      nat._replace(tracers=None)) < 0.02
+    assert d.run() == "COMPLETED"
+    new = d.state.native
+    wide = {"rho", "tracers"} if precision == "mixed" else set()
+    assert {k for k in ("vn", "w", "rho", "exner", "theta_v", "heat_lo", "tracers")
+            if getattr(new, k).dtype == jnp.float64} == wide
+    drift = abs(float(d.model.compute_dry_mass(d.state)) / before - 1.0)
+    # mixed: round-off of 72 steps, 5e-16 each (no trend over 2304); fp32
+    # stores the masses in fp32: below one rounding of the total
+    assert drift < (1e-13 if precision == "mixed" else 2.0 ** -24)
+    assert float(new.tracers.min()) > -1e-30
+
+
+@pytest.mark.parametrize("precision, limit", [("fp32", 1e-7), ("mixed", 1e-14)])
+def test_icon_even_vapour_source_takes_no_dry_air(precision, limit, driver):
+    """The same small vapour source in every cell, 20 steps.  Computed in fp32,
+    ``1 + D`` is wrong by the same amount everywhere and the dry air moves by
+    2.5e-7; computed in fp64 but stored in fp32, the density still rounds its
+    small change (5e-8); ``mixed`` stores it too."""
+    from legoesm.core.state import HydrostaticTendencies
+    d = driver(("nonhydrostatic", "icon", "mpas"), precision, "kessler")
+    m, dt = d.model, float(d.config.dycore.dt)
+    shape = d.state.native.rho.shape
+
+    def source(state, mesh, pressure, phys_state=None, forcing=None):
+        return HydrostaticTendencies(
+            du_dt=None, dv_dt=None, dT_dt=None, dp_s_dt=None, dphis_dt=None,
+            tracer_tendencies={"q_v": jnp.full(shape, 9e-8 / dt, jnp.float32)},
+            sed_flux_half=jnp.zeros((shape[0], shape[1] + 1, 3), jnp.float32))
+    nat, rng = d.state.native, np.random.default_rng(0)
+    s = m.from_bundle(nat._replace(
+        rho=nat.rho * jnp.asarray(1.0 + 1e-3 * rng.random(shape), nat.rho.dtype)))
+    before = float(m.compute_dry_mass(s))
+    for _ in range(20):
+        s = m.step(s, dt, source)
+    assert abs(float(m.compute_dry_mass(s)) / before - 1.0) < limit
+
+
+@pytest.mark.parametrize("precision, limit", [("fp32", 1e-7), ("mixed", 1e-14)])
+def test_icon_phase_changes_keep_the_water(precision, limit, driver):
+    """All cloud evaporates, then all vapour condenses, ten times.  The total
+    water stays, and a tendency ``-q / dt`` takes no more than there is,
+    although it is rounded, and so is the ``q`` that physics sees."""
+    from legoesm.core.state import HydrostaticTendencies
+    d = driver(("nonhydrostatic", "icon", "mpas"), precision, "kessler")
+    m, dt = d.model, float(d.config.dycore.dt)
+    nat, rng = d.state.native, np.random.default_rng(0)
+    shape, (iv, ic, ir) = nat.rho.shape, (m.tracer_names.index(k) for k in ("q_v", "q_c", "q_r"))
+
+    def moved(src, dst):
+        def physics(state, mesh, pressure, phys_state=None, forcing=None):
+            rate = state.tracers[src].data / jnp.float32(dt)
+            return HydrostaticTendencies(
+                du_dt=None, dv_dt=None, dT_dt=None, dp_s_dt=None, dphis_dt=None,
+                tracer_tendencies={src: -rate, dst: rate},
+                sed_flux_half=jnp.zeros((shape[0], shape[1] + 1, 3), jnp.float32))
+        return physics
+    evaporate, condense = moved("q_c", "q_v"), moved("q_v", "q_c")
+    layer = (np.asarray(m.dyn.grid.cell_area, np.float64)[:, None]
+             * np.asarray(m.dyn.metrics.ddqz_z_full, np.float64))
+
+    def water(s):
+        q = np.asarray(s.native.tracers, np.float64).sum(axis=2)
+        return float((layer * np.asarray(s.native.rho, np.float64) * q).sum())
+    rain = jnp.asarray(2e-3 * rng.random(shape), nat.tracers.dtype)
+    s = m.from_bundle(nat._replace(tracers=nat.tracers.at[:, :, ir].set(rain)))
+    before = water(s)
+    for _ in range(10):
+        for physics, emptied in ((condense, iv), (evaporate, ic)):
+            s = m.step(s, dt, physics)
+            q = np.asarray(s.native.tracers)
+            assert q.min() >= 0.0
+            assert q[:, :, emptied].max() <= 2.0 ** -22 * q.max()
+    assert abs(water(s) / before - 1.0) < limit
+
+
+def test_icon_shares_a_rounding_deficit(driver):
+    """A sink takes all vapour that physics sees, 2^-36 more than there is, and
+    hardly any other water is left: no single species could pay for it.  A sink
+    of twice the vapour is no rounding, and its negative value stays."""
+    m = driver(("nonhydrostatic", "icon", "mpas"), "mixed", "kessler").model
+    nat = m._stored(isothermal_rest(m.dyn.grid, m.dyn.metrics))
+    iv, ic, ir = (m.tracer_names.index(k) for k in ("q_v", "q_c", "q_r"))
+    vapour, other = 2.0 ** -10 - 2.0 ** -36, 3 * 2.0 ** -38
+    q = np.full(nat.rho.shape + (3,), other)
+    q[:, :, iv] = vapour
+    nat = nat._replace(tracers=jnp.asarray(q))
+
+    def after(sink):
+        rate = {"q_v": jnp.full(nat.rho.shape, -sink, jnp.float32)}
+        rho, new, _ = m._mass_update(nat, rate, 1.0, lambda x: x)
+        return np.asarray(new * (rho / nat.rho)[:, :, None])
+    new = after(2.0 ** -10)
+    assert (new[:, :, iv] == 0.0).all()
+    np.testing.assert_allclose(new[:, :, [ic, ir]], other - 2.0 ** -37, rtol=1e-12)
+    np.testing.assert_allclose(after(2.0 ** -9)[:, :, iv], vapour - 2.0 ** -9, rtol=1e-12)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_icon_below_fp64_stays_on_the_equation_of_state(precision, driver):
+    """Density, Exner function and virtual potential temperature are carried
+    apart; ICON's product form of the last one rounds the same way every step:
+    5e-6 off the equation of state in 300 steps, 1e-6 as an increment (fp64,
+    from this rough start: 5e-7)."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import eos_exner_theta
+    d = driver(("nonhydrostatic", "icon", "mpas"), precision)
+    m, dt = d.model, float(d.config.dycore.dt)
+    nat, rng = d.state.native, np.random.default_rng(0)
+    s = m.from_bundle(nat._replace(
+        vn=nat.vn + jnp.asarray(5.0 * rng.normal(size=nat.vn.shape), nat.vn.dtype)))
+    for _ in range(300):
+        s = m.step(s, dt)
+    rho, exner, theta = (jnp.asarray(getattr(s.native, k), jnp.float64)
+                         for k in ("rho", "exner", "theta_v"))
+    apart = exner / eos_exner_theta(rho, theta * exner)[0] - 1.0
+    assert float(jnp.sqrt(jnp.mean(apart ** 2))) < 2e-6
