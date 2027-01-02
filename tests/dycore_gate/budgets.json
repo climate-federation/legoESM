@@ -102,7 +102,7 @@
     "mass_rel_max": 1.9685327180232597e-15,
     "energy_rel_max": 1.2106340632316255e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=f1bbaa9789"
+    "variant": "T21L8 cfg=e3fdf81a69"
    },
    "note": "energy c_p T + K + phi_s p_s: the core returns the work on its moving top as heat, so it is constant; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -310,7 +310,7 @@
     "mass_rel_max": 3.881401877914853e-15,
     "energy_rel_max": 3.6202825106233635e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-    "variant": "T21L20 cfg=eda64dcf5c"
+    "variant": "T21L20 cfg=6e5742f0fc"
    },
    "note": "exact dry total energy, closed cell by cell since 2026-12-28 (conserve_energy); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-28), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -354,7 +354,7 @@
     "mass_rel_max": 3.1366311382338888e-15,
     "energy_rel_max": 4.423365082051993e-08,
     "solver": "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-    "variant": "T21L8 aquaplanet cfg=30e9b3ac28",
+    "variant": "T21L8 aquaplanet cfg=edb14d1df0",
     "energy_component_rel_max": [
      8.533981954316239e-13,
      4.423365082051993e-08,
