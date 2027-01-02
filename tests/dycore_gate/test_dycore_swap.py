@@ -50,9 +50,11 @@ STILL = {".phis[<flat index 0>]", ".phis_hat[<flat index 0>]", "['omga']",
 
 def _fp64_fields(row, precision):
     """The fields ``row`` returns in fp64 on purpose in an fp32 or mixed run:
-    in mixed the MPAS core keeps its surface pressure in fp64 too (#1675)."""
-    if precision == "mixed" and row[1] == "mpas":
-        return {".p_s[<flat index 0>]"}
+    in mixed the MPAS and spectral cores keep their surface pressure in fp64
+    too (#1675)."""
+    if precision == "mixed" and row[1] in ("mpas", "spectral"):
+        return {{"mpas": ".p_s", "spectral": ".lnps_hat"}[row[1]]
+                + "[<flat index 0>]"}
     return FP64_IN_FP32.get(row, ())
 
 
@@ -61,13 +63,18 @@ def _leaves(state):
             for p, x in jax.tree_util.tree_leaves_with_path(state)}
 
 
+def _wide(dtype):
+    """float64, complex128 for a complex field."""
+    return np.result_type(dtype, np.float64)
+
+
 def _schema(state, fp64_fields=()):
     """Tree structure and, per leaf, shape and dtype (the type of a leaf that
     is no array); ``fp64_fields`` are expected in fp64."""
     def leaf(k, x):
         if not hasattr(x, "dtype"):
             return type(x)
-        return x.shape, jnp.dtype(jnp.float64) if k in fp64_fields else x.dtype
+        return x.shape, _wide(x.dtype) if k in fp64_fields else x.dtype
     return (jax.tree_util.tree_structure(state),
             {k: leaf(k, x) for k, x in _leaves(state).items()})
 
@@ -119,7 +126,7 @@ def _not_run(d, row, monkeypatch, kind, first, alone):
             errs.append(f"{n}: shape {x.shape}, not {first[n].shape}")
             continue
         # what a core returns in fp64 on purpose the loop's fp32 carry rounds
-        allowed = {first[n].dtype} | ({jnp.dtype(jnp.float64)} if n in
+        allowed = {first[n].dtype} | ({_wide(first[n].dtype)} if n in
                                       _fp64_fields(row, d.config.precision)
                                       else set())
         if x.dtype not in allowed:
@@ -184,7 +191,7 @@ def test_driver_runs_the_core_the_deck_names(row, precision, tmp_path, request,
     first = _host(state)
     run = {"fp64": (jnp.float64, jnp.complex128),
            "fp32": (jnp.float32, jnp.complex64),
-           "mixed": ((jnp.float64, jnp.complex128) if row[2] == "gaussian"
+           "mixed": ((jnp.float64, jnp.complex128) if row[1] == "speedy"
                      else (jnp.float32, jnp.complex64))}[precision]
     assert not [k for k, x in first.items()
                 if jnp.issubdtype(x.dtype, jnp.inexact) and x.dtype not in run]

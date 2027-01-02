@@ -133,7 +133,7 @@
   },
   "pe_spectral.fp64.flow": {
    "deck": {
-    "variant": "T21L8 cfg=e3fdf81a69",
+    "variant": "T21L8 cfg=d42c428efd",
     "mass0": 5.201843945109886e+18,
     "energy0": [
      1.2943364682264581e+24
@@ -167,7 +167,7 @@
   },
   "pe_spectral.fp32.flow": {
    "deck": {
-    "variant": "T21L8 cfg=0b86454a3c",
+    "variant": "T21L8 cfg=04f3ac682d",
     "mass0": 5.201849375653785e+18,
     "energy0": [
      1.2943378557798505e+24

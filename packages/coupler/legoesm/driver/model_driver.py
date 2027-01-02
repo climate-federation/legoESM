@@ -4313,10 +4313,13 @@ class ModelDriver:
             kwargs = {"lloyd_iterations": 50} if gc.grid_type == "mpas" else {}
             if gc.grid_type == "gaussian":
                 # fp32 stores float32 / complex64 (the Legendre tables are built
-                # in float64).  Mixed stays fp64: ln p_s in complex64 lets the
-                # air mass wander (2e-6).  So does the column lane, in any mode.
+                # in float64), and so does the spectral core in mixed, but for
+                # ln p_s.  SPEEDY in mixed and the column lane stay fp64.
+                reduced = (("fp32", "mixed")
+                           if self.config.dycore.discretization == "spectral"
+                           else ("fp32",))
                 kwargs["run_dtype"] = (
-                    jnp.float32 if self.config.precision == "fp32"
+                    jnp.float32 if self.config.precision in reduced
                     and not self.config.dycore.column_lane else jnp.float64)
             if getattr(gc, "mpas_mesh_file", ""):
                 # grid_type is mpas or an alias (refused above otherwise)
