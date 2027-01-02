@@ -244,13 +244,6 @@ def ssp_rk54_step_scan(
     at the ~1e-9 relative level — far below the scheme's truncation error.
     """
     dtype = _state_inexact_dtype(state)
-    dt_t = _cast_scalar(dt, dtype)
-    A = jnp.asarray(_SHU_OSHER_A)
-    B = jnp.asarray(_SHU_OSHER_B)
-    if dtype is not None:
-        A = A.astype(dtype)
-        B = B.astype(dtype)
-
     leaves0, treedef = jax.tree.flatten(state)
     # Promote every dynamic leaf to a concrete array and require inexact
     # (float/complex) dtype.  The Shu-Osher carry slots are allocated at a
@@ -265,6 +258,13 @@ def ssp_rk54_step_scan(
                 "ssp_rk54_step_scan requires inexact (float/complex) state "
                 f"leaves; got dtype {a.dtype}.  Cast the state to floating "
                 "point before integrating.")
+    if not arr0:
+        return state
+    if dtype is None:
+        # Derive real scalar precision so mixed Python float/complex states keep
+        # real leaves real instead of promoting them to complex.
+        dtype = jnp.finfo(jnp.result_type(*(a.dtype for a in arr0))).dtype
+    dt_t = _cast_scalar(dt, dtype)
     # Each carry slot is allocated at the dtype the inlined form's per-leaf
     # update PRODUCES — ``result_type(leaf, scalar)`` — NOT the bare leaf dtype.
     # The inline step computes ``a*u + dt*b*F`` with the RK scalars (``A``/``B``
@@ -277,8 +277,7 @@ def ssp_rk54_step_scan(
     # a hard error.  Promoting the slot to ``result_type(leaf, dtype)`` matches
     # the inline output exactly (verified leaf-for-leaf) and keeps a real+complex
     # mix at one precision complex (real scalars never narrow a complex leaf).
-    acc_dtypes = [jnp.result_type(a.dtype, dtype) if dtype is not None
-                  else a.dtype for a in arr0]
+    acc_dtypes = [jnp.result_type(a.dtype, dtype) for a in arr0]
     u0 = [a.astype(acc) for a, acc in zip(arr0, acc_dtypes)]
     # Sparse Shu-Osher carry: Spiteri-Ruuth SSP-RK(5,4) stages 1..4 depend only
     # on (u0, u_{i-1}, F(u_{i-1})), and stage 5 adds (u2, u3, F3).  Carrying

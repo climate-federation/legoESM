@@ -478,8 +478,12 @@ def _fct_in_out_sums_voronoi(anti, mesh, dtype, width, *, use_scan: bool = False
         top, _ = jax.lax.scan(_top_step, z, (eoc_s, w))
         top = jax.lax.stop_gradient(top)
         some = top > 0.0
+        # Floor unit at finfo(acc_dtype).tiny so 1/unit stays finite even for
+        # fp32 subnormal outflows (avoiding 0 * inf = NaN in primal AND JVP
+        # overflow o_dot / unit while keeping scaled squares well inside normal range).
         unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1),
                          jnp.ones((), dtype=acc_dtype))
+        unit = jnp.maximum(unit, jnp.asarray(jnp.finfo(acc_dtype).tiny, dtype=acc_dtype))
         inv_unit = jnp.ones((), dtype=acc_dtype) / unit
 
         def _sq_step(ssq, xs):
@@ -518,7 +522,10 @@ def _fct_in_out_sums_voronoi(anti, mesh, dtype, width, *, use_scan: bool = False
     top = jax.lax.stop_gradient(top)
     some = top > 0.0
     unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1), 1.0)
-    inv_unit = 1.0 / unit  # exact: unit is a power of two
+    # Floor unit at finfo(acc_dtype).tiny so 1.0 / unit stays finite for fp32
+    # subnormals (preventing 0 * inf = NaN on GPU AND forward-mode JVP overflow).
+    unit = jnp.maximum(unit, jnp.asarray(jnp.finfo(acc_dtype).tiny, dtype=acc_dtype))
+    inv_unit = jnp.ones((), dtype=acc_dtype) / unit
     s_outs = [o * inv_unit for o in outs]
     sum_sq = s_outs[0] * s_outs[0]
     for k in range(1, n_slots):
