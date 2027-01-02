@@ -102,7 +102,7 @@
     "mass_rel_max": 1.9685327180232597e-15,
     "energy_rel_max": 1.2106340632316255e-15,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=e3fdf81a69"
+    "variant": "T21L8 cfg=d42c428efd"
    },
    "note": "energy c_p T + K + phi_s p_s: the core returns the work on its moving top as heat, so it is constant; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },

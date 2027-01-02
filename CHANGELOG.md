@@ -12,7 +12,15 @@ All notable changes to legoESM. Format roughly follows
   the one with physics, accepts `fp32` and `mixed`. On a Gaussian grid the
   driver turns JAX's x64 on by itself, so spectral and SPEEDY start in `fp32`.
   The spectral and ICON column lanes still step in float64 and log a warning.
-  fp64 results do not change. `mixed` keeps spectral and SPEEDY in float64.
+  fp64 results do not change. `mixed` keeps SPEEDY in float64.
+
+- **`mixed` on the spectral core: float32 work, air mass as in float64.** Only
+  ln p_s is carried in complex128; the other fields, the tendencies and the
+  physics are float32 (RTX 5090, T106 with 26 levels: 77 to 17 ms per step).
+  Before, `mixed` ran this core entirely in float64.
+  Its leapfrog option kept the older time level in float64 even in `fp32`, and
+  the physics evaluated there with it; that level is now rounded like the newer
+  one (T63, 26 levels, Kessler: 217 to 14 ms per step).
 
 - **`mixed` on MPAS and lat-lon: 2 to 3 times faster, air mass still exact.**
   The surface pressure, kept in float64, no longer turns the layer masses and

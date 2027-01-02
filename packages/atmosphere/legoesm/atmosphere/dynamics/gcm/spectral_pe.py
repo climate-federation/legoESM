@@ -51,7 +51,7 @@ from legoesm.core.conservation import (
     shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
-from legoesm.core.precision import match_leaf_dtypes, round_to
+from legoesm.core.precision import match_leaf_dtypes, resolve_dtype, round_to
 from legoesm.core.sponge import sigma_sponge_taper
 from legoesm.core.state import HOST_OMEGA_FORCING_KEY, HydrostaticState
 from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
@@ -739,6 +739,7 @@ def spectral_pe_tendencies(
     Returns tendencies in the same pytree structure as state (for SSP-RK3).
     """
     _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
+    state = _work_view(state)
 
     # Dispatch hardening on the STATIC config value: an unknown scheme must
     # raise, not silently run different numerics (a typo here would change
@@ -2424,6 +2425,20 @@ def spectral_dry_mass(grid, sigma_coord, state, *, water_names=None) -> jnp.ndar
     return jnp.sum(dry * grid.grid_area.astype(acc))
 
 
+def _with_lnps_dtype(state, dtype):
+    """``state`` with ``lnps_hat`` in ``dtype``; the same object if it is."""
+    if state.lnps_hat.data.dtype == dtype:
+        return state
+    return state._replace(lnps_hat=state.lnps_hat.replace(
+        data=round_to(state.lnps_hat.data, dtype)))
+
+
+def _work_view(state):
+    """``state`` with ln p_s in the dtype of the other fields: a mixed run
+    stores it in complex128 (see ``step``), its tendencies are fp32 work."""
+    return _with_lnps_dtype(state, state.T_hat.data.dtype)
+
+
 def lnps_with_mass(lnps_hat, mass, grid):
     """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
     and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
@@ -3369,7 +3384,14 @@ class SpectralPrimitiveEquationModel:
             (audit iter-74).  When None, falls back to the legacy
             3-arg ``physics_fn(state, grid, sigma_coord)`` API for
             backward compatibility.
+
+        In a ``mixed`` run the returned ``lnps_hat`` is complex128 whatever
+        came in; a ``lax.scan`` over this step must start from that.
         """
+        if resolve_dtype(None, "storage") != resolve_dtype(None, "accumulate"):
+            # mixed: the air mass is exact only with ln p_s in fp64, as p_s on
+            # the other grids (#1675)
+            state = _with_lnps_dtype(state, jnp.complex128)
         # Prognostic (stateful) physics is threadable on the spectral PE ONLY on
         # the LEAPFROG path, which evaluates physics ONCE per step (#405).  The
         # default ssp_rk3 evaluates physics per RK SUB-STAGE, where a per-step
@@ -3425,6 +3447,7 @@ class SpectralPrimitiveEquationModel:
         """``(physics tendency, surface precip or None)`` of ``physics_fn`` at
         ``s``; the precip comes from a physics fn that publishes it
         (``_emits_sfc_precip``, #2277), else None."""
+        s = _work_view(s)
         _emits = _emits_sfc_precip(physics_fn)
         _kw = {"return_sfc_precip": True} if _emits else {}
         if forcing_data is _NO_FORCING:
@@ -3575,7 +3598,7 @@ class SpectralPrimitiveEquationModel:
                     dyn_tendency_T=_dT, dyn_tendency_qv=_dq)
             _emits = _emits_sfc_precip(physics_fn)
             _r = physics_fn(
-                state, self.grid, self.sigma_coord,
+                _work_view(state), self.grid, self.sigma_coord,
                 phys_state=phys_state, forcing=forcing_data,
                 **({"return_sfc_precip": True} if _emits else {}))
             _phys_tend_now, _phys_state_out = _r[0], _r[1]
@@ -3616,7 +3639,7 @@ class SpectralPrimitiveEquationModel:
                     self._publish_sfc_precip(_sfc)
                 else:
                     result, state_prev = out
-            self._state_prev = state_prev
+            self._state_prev = match_leaf_dtypes(state_prev, state)
             return result
         else:
             # --- Leapfrog + SI (fully JITted, including post-step & RAW) ---
@@ -3644,7 +3667,8 @@ class SpectralPrimitiveEquationModel:
                     self._publish_sfc_precip(_sfc)
                 else:
                     state_np1_filtered, state_n_filtered = out
-            self._state_prev = state_n_filtered
+            # the older level too: the lagged physics is evaluated at it
+            self._state_prev = match_leaf_dtypes(state_n_filtered, state)
             return state_np1_filtered
 
     def step_with_physics(
@@ -3670,6 +3694,7 @@ class SpectralPrimitiveEquationModel:
         def tendency_fn(s):
             phys = None
             if physics_fn is not None:
+                s = _work_view(s)
                 if forcing_data is _NO_FORCING:
                     _phys_result = physics_fn(s, self.grid, self.sigma_coord)
                 else:
