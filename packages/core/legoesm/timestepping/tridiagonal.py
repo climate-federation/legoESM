@@ -437,6 +437,127 @@ def _sweep_levels_first(b0, c0, rhs, xs, bands):
     return jnp.concatenate([x, d_s[-1:]])
 
 
+def _sweep_levels_first_shared(b0, c0, rhs_stack, xs, bands):
+    """Shared-factor levels-first Thomas sweep for ``rhs_stack`` of shape
+    ``(n_rhs, nlev, *trail)`` sharing ONE matrix ``(b0, c0, bands)``.
+
+    Computes ``c_s`` and ``denom`` ONCE per level and applies them across all
+    right-hand sides (e.g. T and S sharing the same vertical diffusivity)."""
+    b0_safe = b0 + _TINY
+    c_s0 = c0 / b0_safe
+    d_s0 = rhs_stack[:, 0] / b0_safe[None]
+
+    def forward_body(carry, xk):
+        c_prev, d_prev = carry
+        ak, bk, ck = bands(xk[:-1])
+        denom = bk - ak * c_prev
+        denom = jnp.where(jnp.abs(denom) < _TINY, _TINY, denom)
+        c_s = ck / denom
+        d_s = (xk[-1] - ak[None] * d_prev) / denom[None]
+        return (c_s, d_s), (c_s, d_s)
+
+    # Scan along level axis (axis 1 of rhs_stack -> move to axis 0).
+    rhs_rest = jnp.moveaxis(rhs_stack[:, 1:], 1, 0)  # (nlev-1, n_rhs, *trail)
+    _, (c_s, d_s) = jax.lax.scan(forward_body, (c_s0, d_s0), (*xs, rhs_rest))
+    c_s = jnp.concatenate([c_s0[None], c_s], axis=0)          # (nlev, *trail)
+    d_s = jnp.concatenate([d_s0[None], d_s], axis=0)          # (nlev, n_rhs, *trail)
+
+    def backward_body(x_next, xk):
+        c_k, d_k = xk
+        x_k = d_k - c_k[None] * x_next
+        return x_k, x_k
+
+    _, x = jax.lax.scan(backward_body, d_s[-1], (c_s[:-1], d_s[:-1]),
+                        reverse=True)
+    return jnp.moveaxis(jnp.concatenate([x, d_s[-1:]], axis=0), 0, 1)
+
+
+def diffusion_thomas_solve_shared(dtf, inv, extra, rhs_tuple):
+    """Levels-first shared-factor backward-Euler diffusion solve for multiple RHSs.
+
+    Shares ONE coefficient build and ONE forward elimination across all RHSs in
+    ``rhs_tuple`` (each shaped ``(nlev, *trail)`` with identical shape and dtype),
+    avoiding both materialising ``(a, b, c)`` and duplicating the Thomas sweep.
+    Differentiated via ``jax.lax.custom_linear_solve`` in every AD mode.
+    """
+    rhs_tuple = tuple(rhs_tuple)
+    if not rhs_tuple:
+        return ()
+    if len(rhs_tuple) == 1:
+        return (diffusion_thomas_solve(dtf, inv, extra, rhs_tuple[0]),)
+    if any(r.shape != rhs_tuple[0].shape or r.dtype != rhs_tuple[0].dtype
+           for r in rhs_tuple[1:]):
+        return tuple(diffusion_thomas_solve(dtf, inv, extra, r) for r in rhs_tuple)
+    if rhs_tuple[0].shape[0] < 2:
+        raise ValueError(f"need at least 2 levels, got {rhs_tuple[0].shape[0]}")
+    if jnp.ndim(extra) and jnp.shape(extra) != rhs_tuple[0].shape:
+        raise ValueError(f"extra must be a scalar or shaped like rhs {rhs_tuple[0].shape}, "
+                         f"got {jnp.shape(extra)}")
+    extra = jnp.asarray(extra)
+    n_rhs = len(rhs_tuple)
+    nlev = rhs_tuple[0].shape[0]
+    trail = jnp.broadcast_shapes(jnp.shape(dtf)[1:], jnp.shape(inv)[1:], rhs_tuple[0].shape[1:])
+    # Preserve axis 0 (levels) when broadcasting lower-rank coefficients by
+    # inserting all missing singleton batch dimensions immediately after axis 0.
+    def _bcast_leading(arr, lead_n):
+        arr = jnp.asarray(arr)
+        if arr.shape[0] != lead_n:
+            raise ValueError(
+                f"expected leading level dimension {lead_n}, got shape {arr.shape}"
+            )
+        pad = len(trail) - (arr.ndim - 1)
+        if pad > 0:
+            arr = arr.reshape((lead_n,) + (1,) * pad + arr.shape[1:])
+        return jnp.broadcast_to(arr, (lead_n,) + trail)
+
+    dtf = _bcast_leading(dtf, nlev - 1)
+    inv = _bcast_leading(inv, nlev)
+    if extra.ndim:
+        extra = _bcast_leading(extra, nlev)
+    rhs_stack = jnp.stack([_bcast_leading(r, nlev) for r in rhs_tuple], axis=0)
+
+    @_recompute
+    def _matvec_shared(xs_stack):
+        return jax.vmap(lambda x: _diffusion_matvec(dtf, inv, extra, x))(xs_stack)
+
+    def _solve(_mv, rs):
+        w = rs.dtype
+        xs, _ = _diffusion_xs(dtf, inv, extra)
+
+        def bands(xk):
+            dtf_top, dtf_bot, inv_k = xk[:3]
+            e = xk[3] if extra.ndim else extra
+            alpha = dtf_top * inv_k
+            beta = dtf_bot * inv_k
+            return ((-alpha).astype(w), (1.0 + alpha + beta + e).astype(w),
+                    (-beta).astype(w))
+
+        beta0 = dtf[0] * inv[0]
+        b0 = (1.0 + beta0 + (extra[0] if extra.ndim else extra)).astype(w)
+        return _sweep_levels_first_shared(b0, (-beta0).astype(w), rs, xs, bands)
+
+    def _tsolve(_vm, rs):
+        w = rs.dtype
+        xs, dtf_bot = _diffusion_xs(dtf, inv, extra)
+        inv_next = jnp.concatenate([inv[2:], inv[-1:]])
+
+        def bands_t(xk):
+            dtf_top, dtf_b, inv_k, inv_prev, inv_nxt = xk[:5]
+            e = xk[5] if extra.ndim else extra
+            alpha = dtf_top * inv_k
+            beta = dtf_b * inv_k
+            return ((-(dtf_top * inv_prev)).astype(w),
+                    (1.0 + alpha + beta + e).astype(w),
+                    (-(dtf_b * inv_nxt)).astype(w))
+
+        xs_t = (dtf, dtf_bot, inv[1:], inv[:-1], inv_next) + xs[3:]
+        b0 = (1.0 + dtf[0] * inv[0] + (extra[0] if extra.ndim else extra)).astype(w)
+        return _sweep_levels_first_shared(b0, (-(dtf[0] * inv[1])).astype(w), rs, xs_t, bands_t)
+
+    xs_out = jax.lax.custom_linear_solve(_matvec_shared, rhs_stack, _solve, _tsolve)
+    return tuple(xs_out[i] for i in range(n_rhs))
+
+
 def _diffusion_xs(dtf, inv, extra):
     """Scan inputs for levels 1..n-1: flux above, flux below (zero below the
     bottom level), inverse thickness and, if per-level, the extra diagonal."""

@@ -1829,7 +1829,9 @@ def create_latlon_geometry(
 
     # ------- T-point metrics -------
     # Single-cell zonal width: R * dlon * cos(lat)
-    dx_T = radius * dlon * cos_lat_s[:, jnp.newaxis] * jnp.ones((1, n_lon))
+    ones_lon = jnp.ones((1, n_lon), dtype=dtype)
+    ones_lon_p1 = jnp.ones((1, n_lon + 1), dtype=dtype)
+    dx_T = radius * dlon * cos_lat_s[:, jnp.newaxis] * ones_lon
 
     if metric_convention == "nemo_isotropic":
         # NEMO usr_def_hgr.F90 (DINO): pe1t = pe2t (see
@@ -1840,14 +1842,14 @@ def create_latlon_geometry(
         # docstring above).
         dx_single_T = radius * dlon * cos_lat_s          # (n_lat,)
         dy_row = dx_single_T                             # (n_lat,) := dx row
-        dy_T = dy_row[:, jnp.newaxis] * jnp.ones((1, n_lon))
-        area_T = (dy_row**2)[:, jnp.newaxis] * jnp.ones((1, n_lon))
-        dy_u = dy_row[:, jnp.newaxis] * jnp.ones((1, n_lon + 1))
+        dy_T = dy_row[:, jnp.newaxis] * ones_lon
+        area_T = (dy_row**2)[:, jnp.newaxis] * ones_lon
+        dy_u = dy_row[:, jnp.newaxis] * ones_lon_p1
     else:
         # Single-cell meridional height
         if dlat_1d is not None:
             # Variable dlat (Mercator): per-row cell height
-            dy_T = (_c(radius * dlat_1d))[:, jnp.newaxis] * jnp.ones((1, n_lon))
+            dy_T = (_c(radius * dlat_1d))[:, jnp.newaxis] * ones_lon
         else:
             dy_T = jnp.full((n_lat, n_lon), float(radius * dlat), dtype=dtype)
         # Cell area — use exact spherical area for variable-dlat grids
@@ -1855,7 +1857,7 @@ def create_latlon_geometry(
 
         # dy_u = meridional extent of the u-face
         if dlat_1d is not None:
-            dy_u = (_c(radius * dlat_1d))[:, jnp.newaxis] * jnp.ones((1, n_lon + 1))
+            dy_u = (_c(radius * dlat_1d))[:, jnp.newaxis] * ones_lon_p1
         else:
             dy_u = jnp.full((n_lat, n_lon + 1), float(radius * dlat), dtype=dtype)
 
@@ -1863,7 +1865,7 @@ def create_latlon_geometry(
     # dx_u = R * dlon * cos(lat) — same as gradient_x_cgrid uses.
     dx_u = (
         radius * dlon * cos_lat_s[:, jnp.newaxis]
-        * jnp.ones((1, n_lon + 1))
+        * ones_lon_p1
     )
 
     if metric_convention == "nemo_isotropic":
@@ -1957,7 +1959,7 @@ def create_latlon_geometry(
     else:
         dx_v = (
             radius * cos_lat_v[:, jnp.newaxis] * dlon
-            * jnp.ones((1, n_lon))
+            * ones_lon
         )
     # dy_v = meridional spacing at v-faces
     if dlat_1d is not None:
@@ -1968,11 +1970,11 @@ def create_latlon_geometry(
         dy_v_south = radius * dlat_1d[0]
         dy_v_north = radius * dlat_1d[-1]
         dy_v_1d = jnp.concatenate([
-            jnp.array([float(dy_v_south)]),
+            jnp.array([float(dy_v_south)], dtype=dtype),
             _c(dy_v_interior),
-            jnp.array([float(dy_v_north)]),
+            jnp.array([float(dy_v_north)], dtype=dtype),
         ])  # (n_lat+1,)
-        dy_v = dy_v_1d[:, jnp.newaxis] * jnp.ones((1, n_lon))
+        dy_v = dy_v_1d[:, jnp.newaxis] * ones_lon
     else:
         dy_v = jnp.full((n_lat + 1, n_lon), float(radius * dlat), dtype=dtype)
     if metric_convention == "nemo_isotropic":
@@ -2039,7 +2041,7 @@ def create_latlon_geometry(
         # rather than collapsed toward zero by ``cos(+-pi/2)``.
         e_f_1d = _c((radius * dlon) * cos_lat_v_1d)      # (n_lat+1,) NEMO e1f == e2f
         area_q_1d = area_q_1d.at[1:-1].set((e_f_1d * e_f_1d)[1:-1])
-    area_q = area_q_1d[:, jnp.newaxis] * jnp.ones((1, n_lon + 1))
+    area_q = area_q_1d[:, jnp.newaxis] * ones_lon_p1
 
     # ------- Coriolis at all stagger points -------
     # f_T uses the cast (storage-dtype) sin_lat for consistency
