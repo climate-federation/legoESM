@@ -107,7 +107,7 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # 2026-12-28: main sizes the SFNO network to the experiment's levels. Solver
 # selection is unchanged.  Main 8ea6a291c2 asks FV3 for its pressure velocity
 # with Thompson microphysics too (needs_host_omega); no other change.
-FROZEN_DRIVER_FACTORY_SOURCE = "e33c0911b72e11db"
+FROZEN_DRIVER_FACTORY_SOURCE = "dbff4fc388b80a29"
 
 
 def driver_factory_source_hash() -> str:

@@ -439,7 +439,7 @@ def cast_pytree(pytree, module: str | None, role: str, *,
             if leaf.dtype == target:
                 return leaf
             if allow_downcast or jnp.dtype(leaf.dtype).itemsize <= target_size:
-                return leaf.astype(target)
+                return round_to(leaf, target)
             return leaf  # skip downcast
         return leaf
 
@@ -519,7 +519,7 @@ def finalize_to_storage(state, *, accumulate_leaves=ACCUMULATE_ROLE_LEAVES):
             return leaf
         keep = any(c in names for c in _components(path))
         target = accumulate if keep else storage
-        return leaf if leaf.dtype == target else leaf.astype(target)
+        return leaf if leaf.dtype == target else round_to(leaf, target)
 
     return jax.tree_util.tree_map_with_path(_cast, state)
 

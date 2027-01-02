@@ -4312,10 +4312,12 @@ class ModelDriver:
             # to "mpas" at the config boundary (driver.config.normalize_grid_type).
             kwargs = {"lloyd_iterations": 50} if gc.grid_type == "mpas" else {}
             if gc.grid_type == "gaussian":
-                # precision="fp32" is a float32 / complex64 spectral run (the
-                # Legendre tables are still built in float64)
-                kwargs["run_dtype"] = (jnp.float32 if self.config.precision == "fp32"
-                                       else jnp.float64)
+                # fp32 stores float32 / complex64 (the Legendre tables are built
+                # in float64).  Mixed stays fp64: ln p_s in complex64 lets the
+                # air mass wander (2e-6).  So does the column lane, in any mode.
+                kwargs["run_dtype"] = (
+                    jnp.float32 if self.config.precision == "fp32"
+                    and not self.config.dycore.column_lane else jnp.float64)
             if getattr(gc, "mpas_mesh_file", ""):
                 # grid_type is mpas or an alias (refused above otherwise)
                 # Saved mesh: the same cells in the same order on every
@@ -8137,10 +8139,12 @@ class ModelDriver:
             # can build the rank's LatLonBandLayout.  Other grids ignore
             # this — cubed-sphere uses the per-face N via its own path.
             grid_n=self.config.grid.resolution,
-            # float64 land inside a lower-precision run needs x64 on; the
-            # rest of the run keeps its policy dtypes (as in 'mixed').
-            x64=(True if "fp64" in (self.config.land_compute_precision,
-                                     self.config.microphysics_compute_precision)
+            # float64 land inside a lower-precision run needs x64 on, and so
+            # do the Legendre tables of a Gaussian grid; the rest of the run
+            # keeps its policy dtypes (as in 'mixed').
+            x64=(True if self.config.grid.grid_type == "gaussian"
+                 or "fp64" in (self.config.land_compute_precision,
+                               self.config.microphysics_compute_precision)
                  else None),
         )
         self._device_config = rc.device_config

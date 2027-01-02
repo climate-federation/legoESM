@@ -7,6 +7,16 @@ All notable changes to legoESM. Format roughly follows
 
 ### Added
 
+- **`precision` fp32 and mixed on FV3 duo; fp32 on the Gaussian grid.** FV3 duo
+  accepts `mixed` (float32 state, energy sums in float64), and its column lane,
+  the one with physics, accepts `fp32` and `mixed`. On a Gaussian grid the
+  driver turns JAX's x64 on by itself, so spectral and SPEEDY start in `fp32`.
+  The spectral and ICON column lanes still step in float64 and log a warning.
+  fp64 results do not change. Known limits: `mixed` keeps spectral and SPEEDY in
+  float64, and computes mostly in float64 on MPAS and lat-lon, whose surface
+  pressure is float64; SPEEDY with Kessler is refused at the step in `fp32`
+  (its water mass is rounded, the rain rate is not).
+
 - **Lat-lon ocean: friction returned as heat with the outer AB2 (opt-in).**
   `outer_integrator="ab2"` with `frictional_heating=True` now warms the water by
   what friction and the surface-wave solver take, the extrapolated part included.
