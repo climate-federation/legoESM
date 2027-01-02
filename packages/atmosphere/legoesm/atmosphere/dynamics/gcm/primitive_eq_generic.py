@@ -93,6 +93,7 @@ from legoesm.grids.vertical import (
 )
 
 from legoesm import constants
+from legoesm.core.precision import round_to
 from legoesm.thermo import density_temperature
 
 Edge = tuple[jax.Array, ...]
@@ -269,6 +270,10 @@ def primitive_equation_tendencies(
     if vert_scheme == "auto":   # the lat-lon default, resolved on the coordinate
         vert_scheme = resolve_latlon_vert_scheme(vert_scheme, ops.vertical_form, hybrid)
     gops = ops.grid_ops
+    # In mixed the state is fp32 and carries p_s in fp64 (#1675).  Here p_s is
+    # rounded, or every layer mass would turn fp64; the continuity below sums
+    # the (fp32) mass fluxes in fp64, so they still cancel between cells.
+    acc, p_s = p_s.dtype, round_to(p_s, T.dtype)
     p_s = jnp.clip(p_s, ops.p_floor, ops.p_ceil)
     Tv = moist_density_temperature(T, tracers, condensate)
     moist = Tv is not T
@@ -373,17 +378,19 @@ def primitive_equation_tendencies(
 
     # Raw continuity (no global correction here).
     mass_flux_horiz = tuple(df * v for df, v in zip(dp_face, vel))
-    div_dp = gops.divergence(*mass_flux_horiz)
+    div_dp = gops.divergence(*(mf.astype(acc) for mf in mass_flux_horiz))
     cumsum = jnp.cumsum(div_dp, axis=-1)
     D = cumsum[..., -1:]
+    dps_acc = -D[..., 0] / (sigma_coord.B_range if hybrid
+                            else 1.0 - sigma_coord.sigma_half[0])
+    div_dp, cumsum, D, dps = (x.astype(T.dtype)
+                              for x in (div_dp, cumsum, D, dps_acc))
     if hybrid:
-        dps = -D[..., 0] / sigma_coord.B_range
         vv = compute_mass_flux_from_cumsum(cumsum, D, sigma_coord)
         vert_T = None if as83 else vertical_advection_theta_hybrid(
             T, vv, p_s, sigma_coord, conservative=(vert_scheme == "sb"))
         omega_ps = sigma_coord.B_full * dps[..., None]
     else:
-        dps = -D[..., 0] / (1.0 - sigma_coord.sigma_half[0])
         vv = compute_sigma_dot_from_cumsum(cumsum, D, p_s, sigma_coord)
         vert_T = vertical_advection_theta(T, vv, p_s, sigma_coord, scheme=vert_scheme)
         omega_ps = sigma_coord.sigma_full * dps[..., None]
@@ -474,7 +481,7 @@ def primitive_equation_tendencies(
 
     dvel, dT = ops.dissipation(ctx, dvel, dT)
     tracer_tends = ops.tracers(ctx)
-    dps = ops.ps_post(ctx, dps)
+    dps = ops.ps_post(ctx, dps_acc)
     return ops.boundary(dvel), dT, dps, tracer_tends, ctx
 
 
@@ -1118,7 +1125,11 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
 
     def ps_post(ctx, dps):
         d4 = ps_del4(ctx)
-        return dps if d4 is None else dps + d4
+        if d4 is None:
+            return dps
+        if d4.dtype != dps.dtype:       # mixed: the flux cancels in fp64 here too
+            d4 = gops.divergence(ctx["ps_del4_flux"].astype(dps.dtype))
+        return dps + d4
 
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     return PEOperators(

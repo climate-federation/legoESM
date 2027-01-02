@@ -249,7 +249,7 @@
   },
   "pe_latlon.fp64.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=3d5a658196",
+    "variant": "36x72L8 cfg=590ef21824",
     "mass0": 5.201843945109937e+18,
     "energy0": [
      1.2943004563039083e+24
@@ -283,7 +283,7 @@
   },
   "pe_latlon.fp32.flow": {
    "deck": {
-    "variant": "36x72L8 cfg=bdc712a202",
+    "variant": "36x72L8 cfg=4fa31612f8",
     "mass0": 5.201843920902616e+18,
     "energy0": [
      1.2943004417210206e+24
@@ -953,7 +953,7 @@
   },
   "pe_speedy.fp64.flow": {
    "deck": {
-    "variant": "T30L8 cfg=84d1c77621",
+    "variant": "T30L8 cfg=99b4c293f1",
     "mass0": 5.20184394510992e+18,
     "energy0": [
      1.3021047861876016e+24
@@ -987,7 +987,7 @@
   },
   "pe_speedy.fp32": {
    "deck": {
-    "variant": "T30L8 cfg=7fbe4d30c3",
+    "variant": "T30L8 cfg=a469a9e60e",
     "mass0": 5.267028074094505e+18,
     "energy0": [
      1.3279859246404382e+24
@@ -1022,7 +1022,7 @@
   },
   "pe_speedy.fp32.flow": {
    "deck": {
-    "variant": "T30L8 cfg=e856ae371f",
+    "variant": "T30L8 cfg=e71994b369",
     "mass0": 5.20184924516528e+18,
     "energy0": [
      1.302106171047067e+24
