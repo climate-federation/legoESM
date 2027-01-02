@@ -196,6 +196,9 @@ def _min_nonneg(a, b, width):
     return jnp.where(s > 0, smooth_min_c1(_qdiv(a, safe), _qdiv(b, safe), width) * s, 0.0)
 
 
+_ORIG_MIN_NONNEG = _min_nonneg
+
+
 def _col(x, f):
     return x.reshape((-1,) + (1,) * (f.ndim - 1)).astype(f.dtype)
 
@@ -204,39 +207,75 @@ def _col(x, f):
 # horizontal: Miura 2nd order + positive-definite limiter
 # --------------------------------------------------------------------------- #
 
-def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
-                           cfg: ICONTracerConfig):
-    """Edge tracer mass flux ``(nE, nlev)`` [kg m-1 s-1 (x q)]."""
+def _horizontal_traj_plan(vn_traj, dt, grid, upwind_width):
+    """Tracer-independent Miura backward-trajectory weights and upwind selector."""
     vt = op.tangential_wind(vn_traj, grid)
     half = 0.5 * dt
-    c2e2c = grid.c2e2c
-    dq = q[c2e2c] - q[:, None]                                    # (nC, 3, nlev)
-    gx = jnp.einsum("nj,njk->nk", pinv[:, 0], dq, precision="highest")
-    gy = jnp.einsum("nj,njk->nk", pinv[:, 1], dq, precision="highest")
-    vals = []
+    weights = []
     for side in (0, 1):
-        c = grid.e2c[:, side]
         d1 = -(vn_traj * half + _col(grid.pos_on_tplane_e_x[:, side], vn_traj))
         d2 = -(vt * half + _col(grid.pos_on_tplane_e_y[:, side], vn_traj))
         b1 = d1 * _col(grid.primal_normal_cell_x[:, side], vn_traj) + d2 * _col(
             grid.dual_normal_cell_x[:, side], vn_traj)
         b2 = d1 * _col(grid.primal_normal_cell_y[:, side], vn_traj) + d2 * _col(
             grid.dual_normal_cell_y[:, side], vn_traj)
-        vals.append(q[c] + b1 * gx[c] + b2 * gy[c])
-    s = _step(vn_traj, cfg.upwind_width)          # 1: upwind cell is e2c[0]
-    flux = (s * vals[0] + (1.0 - s) * vals[1]) * mass_flx_me
+        weights.append((b1, b2))
+    s = _step(vn_traj, upwind_width)              # 1: upwind cell is e2c[0]
+    return weights[0][0], weights[0][1], weights[1][0], weights[1][1], s
+
+
+def horizontal_tracer_flux(q, vn_traj, mass_flx_me, rhodz_now, dt, grid, pinv,
+                           cfg: ICONTracerConfig, *, _hplan=None):
+    """Edge tracer mass flux ``(nE, nlev[, ntr])`` [kg m-1 s-1 (x q)]."""
+    batched = (q.ndim == 3)
+    if _hplan is None:
+        b1_0, b2_0, b1_1, b2_1, s = _horizontal_traj_plan(
+            vn_traj, dt, grid, cfg.upwind_width)
+    else:
+        b1_0, b2_0, b1_1, b2_1, s = _hplan
+    c2e2c = grid.c2e2c
+    dq0 = q[c2e2c[:, 0]] - q
+    dq1 = q[c2e2c[:, 1]] - q
+    dq2 = q[c2e2c[:, 2]] - q
+    p0 = pinv[:, 0]
+    p1 = pinv[:, 1]
+    if batched:
+        gx = p0[:, 0:1, None] * dq0 + p0[:, 1:2, None] * dq1 + p0[:, 2:3, None] * dq2
+        gy = p1[:, 0:1, None] * dq0 + p1[:, 1:2, None] * dq1 + p1[:, 2:3, None] * dq2
+        b1_0_b, b2_0_b = b1_0[..., None], b2_0[..., None]
+        b1_1_b, b2_1_b = b1_1[..., None], b2_1[..., None]
+        s_b = s[..., None]
+        mfl_b = mass_flx_me[..., None]
+        rhodz_b = rhodz_now[..., None]
+    else:
+        gx = p0[:, 0:1] * dq0 + p0[:, 1:2] * dq1 + p0[:, 2:3] * dq2
+        gy = p1[:, 0:1] * dq0 + p1[:, 1:2] * dq1 + p1[:, 2:3] * dq2
+        b1_0_b, b2_0_b = b1_0, b2_0
+        b1_1_b, b2_1_b = b1_1, b2_1
+        s_b = s
+        mfl_b = mass_flx_me
+        rhodz_b = rhodz_now
+    c0, c1 = grid.e2c[:, 0], grid.e2c[:, 1]
+    val0 = q[c0] + b1_0_b * gx[c0] + b2_0_b * gy[c0]
+    val1 = q[c1] + b1_1_b * gx[c1] + b2_1_b * gy[c1]
+    flux = (s_b * val0 + (1.0 - s_b) * val1) * mfl_b
     if cfg.horizontal_limiter == "positive_definite":
         # icon4py compute/apply_positive_definite_horizontal_multiplicative_flux_factor:
         # outflow = positive part of the SIGNED tracer flux leaving the cell; the
         # factor of the donor identified by the tracer flux's sign.  max(0, .)
         # and the sign selection are kept exact (continuous; the flux is zero
         # where the selection switches); min(1, ratio) is the RULE 5 switch.
-        p_m = jnp.sum(jnp.maximum(0.0, flux[grid.c2e] * grid.geofac_div[:, :, None] * dt),
-                      axis=1)
-        ratio = q * rhodz_now / (p_m + _WP_EPS)
+        c2e = grid.c2e
+        gd = grid.geofac_div
+        gd0 = gd[:, 0:1, None] if batched else gd[:, 0:1]
+        gd1 = gd[:, 1:2, None] if batched else gd[:, 1:2]
+        gd2 = gd[:, 2:3, None] if batched else gd[:, 2:3]
+        p_m = (jnp.maximum(0.0, flux[c2e[:, 0]] * gd0 * dt)
+               + jnp.maximum(0.0, flux[c2e[:, 1]] * gd1 * dt)
+               + jnp.maximum(0.0, flux[c2e[:, 2]] * gd2 * dt))
+        ratio = q * rhodz_b / (p_m + _WP_EPS)
         r_m = smooth_min_c1(ratio, 1.0, cfg.limiter_width)
-        e2c = grid.e2c
-        flux = jnp.where(flux >= 0.0, flux * r_m[e2c[:, 0]], flux * r_m[e2c[:, 1]])
+        flux = jnp.where(flux >= 0.0, flux * r_m[c0], flux * r_m[c1])
     return flux
 
 
@@ -298,27 +337,251 @@ def _positive_parabola(q, f_up, f_low, qscale, width):
     return smooth_min_c1(ratio, 1.0, width)
 
 
-def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfig):
-    """Upward tracer mass flux at half levels ``(nC, nlev+1)`` (icon4py
-    ``PiecewiseParabolicMethod._compute_numerical_flux``)."""
-    nC, nlev = q.shape
-    _PPM_MAX_SWEEP = _max_sweep(nlev)
+def _courant_counts(z_mass, m_pad):
+    """Exact integer swept-cell counts ``(cb_i, ca_i)`` (non-differentiated).
+
+    Computes j=0 in O(1) and only runs a compact ``lax.scan`` over
+    ``1 .. max_sweep-1`` when at least one interface has ``|CFL_v| >= 1``."""
+    nlev = m_pad.shape[1] - 1
+    max_sweep = _max_sweep(nlev)
+    kk = jnp.arange(nlev + 1, dtype=jnp.int32)
+    pos = z_mass >= 0.0
+    neg = ~pos
+
+    def _mb(j):
+        return m_pad[:, jnp.minimum(kk + j, nlev)]
+
+    def _ma(j):
+        return m_pad[:, jnp.where(kk - 1 - j >= 0, kk - 1 - j, nlev)]
+
+    mb0 = _mb(0)
+    hit_b0 = pos & (kk <= nlev - 1) & (z_mass >= mb0)
+    zm_b0 = z_mass - jnp.where(hit_b0, mb0, 0.0)
+    cb0 = hit_b0.astype(jnp.int32)
+    if max_sweep > 1:
+        def _count_b(carry):
+            def _step(st, j):
+                zm, cb, flag = st
+                mb_j = _mb(j)
+                hit = flag & pos & (kk <= nlev - 1 - j) & (zm >= mb_j)
+                return (zm - jnp.where(hit, mb_j, 0.0), cb + hit.astype(jnp.int32), hit), None
+            (_, cb, _), _ = jax.lax.scan(_step, carry, jnp.arange(1, max_sweep, dtype=jnp.int32))
+            return cb
+        cb_i = jax.lax.cond(jnp.any(hit_b0), _count_b, lambda st: st[1], (zm_b0, cb0, hit_b0))
+    else:
+        cb_i = cb0
+
+    ma0 = _ma(0)
+    hit_a0 = neg & (kk >= 2) & (jnp.abs(z_mass) >= ma0)
+    zm_a0 = z_mass + jnp.where(hit_a0, ma0, 0.0)
+    ca0 = hit_a0.astype(jnp.int32)
+    if max_sweep > 1:
+        def _count_a(carry):
+            def _step(st, j):
+                zm, ca, flag = st
+                ma_j = _ma(j)
+                hit = flag & neg & (kk >= 2 + j) & (jnp.abs(zm) >= ma_j)
+                return (zm + jnp.where(hit, ma_j, 0.0), ca + hit.astype(jnp.int32), hit), None
+            (_, ca, _), _ = jax.lax.scan(_step, carry, jnp.arange(1, max_sweep, dtype=jnp.int32))
+            return ca
+        ca_i = jax.lax.cond(jnp.any(hit_a0), _count_a, lambda st: st[1], (zm_a0, ca0, hit_a0))
+    else:
+        ca_i = ca0
+    return cb_i, ca_i
+
+
+def _courant_sweeps(z_mass, m_pad):
+    """Exact upward & downward multi-cell Courant sweeps with O(nC * nlev)
+    bounded reverse-mode memory, deterministic injective-per-step GPU adjoints,
+    local-sum numerical stability, and full higher-order AD (JVP/VJP/HVP).
+
+    Step 1 determines integer donor counts ``(cb_i, ca_i)`` under
+    ``stop_gradient`` (zero AD tape).  Step 2 evaluates ``(zm_b, jks_mass_b,
+    zm_a, jks_mass_a)`` directly for ``|CFL| < 1`` (O(1)) or via a purely
+    additive ``@jax.checkpoint`` local scan over ``j`` when ``|CFL| >= 1``
+    (zero carry history saved across ``j``, injective on real cells ``0..nlev-1``
+    at every step, exact local floating-point accumulation order)."""
+    nlev = m_pad.shape[1] - 1
+    max_sweep = _max_sweep(nlev)
+    kk = jnp.arange(nlev + 1, dtype=jnp.int32)
+    c_dtype = z_mass.dtype
+    z0 = jnp.zeros((), dtype=c_dtype)
+
+    cb_i, ca_i = jax.lax.stop_gradient(_courant_counts(z_mass, m_pad))
+    cfl_b = cb_i.astype(c_dtype)
+    cfl_a = jnp.zeros_like(z_mass) - ca_i.astype(c_dtype)
+
+    def _mb(j):
+        return m_pad[:, jnp.minimum(kk + j, nlev)]
+
+    def _ma(j):
+        return m_pad[:, jnp.where(kk - 1 - j >= 0, kk - 1 - j, nlev)]
+
+    def _eval_b_fast(args):
+        zm_in, mp_in = args
+        return zm_in, mp_in[:, jnp.minimum(kk, nlev)]
+
+    def _eval_b_multi(args):
+        zm_in, mp_in = args
+
+        @jax.checkpoint
+        def _step_b(acc, j):
+            zm_acc, jks_acc = acc
+            mb_j = mp_in[:, jnp.minimum(kk + j, nlev)]
+            mb_jp1 = mp_in[:, jnp.minimum(kk + j + 1, nlev)]
+            zm_acc = zm_acc - jnp.where(j < cb_i, mb_j, z0)
+            jks_acc = jks_acc + jnp.where(cb_i == j + 1, mb_jp1, z0)
+            return (zm_acc, jks_acc), None
+
+        jks_init = jnp.where(cb_i == 0, mp_in[:, jnp.minimum(kk, nlev)], z0)
+        (zm_out, jks_out), _ = jax.lax.scan(
+            _step_b, (zm_in, jks_init), jnp.arange(max_sweep, dtype=jnp.int32))
+        return zm_out, jks_out
+
+    zm_b, jks_mass_b = jax.lax.cond(
+        jnp.any(cb_i > 0), _eval_b_multi, _eval_b_fast, (z_mass, m_pad))
+
+    def _eval_a_fast(args):
+        zm_in, mp_in = args
+        return zm_in, mp_in[:, jnp.where(kk - 1 >= 0, kk - 1, nlev)]
+
+    def _eval_a_multi(args):
+        zm_in, mp_in = args
+
+        @jax.checkpoint
+        def _step_a(acc, j):
+            zm_acc, jks_acc = acc
+            ma_j = mp_in[:, jnp.where(kk - 1 - j >= 0, kk - 1 - j, nlev)]
+            ma_jp1 = mp_in[:, jnp.where(kk - 2 - j >= 0, kk - 2 - j, nlev)]
+            zm_acc = zm_acc + jnp.where(j < ca_i, ma_j, z0)
+            jks_acc = jks_acc + jnp.where(ca_i == j + 1, ma_jp1, z0)
+            return (zm_acc, jks_acc), None
+
+        jks_init = jnp.where(
+            ca_i == 0, mp_in[:, jnp.where(kk - 1 >= 0, kk - 1, nlev)], z0)
+        (zm_out, jks_out), _ = jax.lax.scan(
+            _step_a, (zm_in, jks_init), jnp.arange(max_sweep, dtype=jnp.int32))
+        return zm_out, jks_out
+
+    zm_a, jks_mass_a = jax.lax.cond(
+        jnp.any(ca_i > 0), _eval_a_multi, _eval_a_fast, (z_mass, m_pad))
+
+    return zm_b, cfl_b, jks_mass_b, zm_a, cfl_a, jks_mass_a
+
+
+def _vertical_courant_plan(mass_flx_ic, rhodz_now, dt, q_dtype):
+    """Tracer-independent vertical PPM Courant numbers and donor indices.
+
+    Preserves the promoted air-mass precision (matching the original
+    ``concatenate([_shift_down(rhodz_now, j), zeros(..., q.dtype)])``) so
+    FP32 tracers paired with FP64 air masses never lose donor-selection
+    precision."""
+    nC, nlev = rhodz_now.shape
+    z_mass = dt * mass_flx_ic                                   # (nC, nlev+1)
+    m_dtype = jnp.result_type(rhodz_now, z_mass, q_dtype)
+    z_mass_m = z_mass.astype(m_dtype)
+    kk = jnp.arange(nlev + 1, dtype=jnp.int32)
+    z1 = jnp.zeros((nC, 1), m_dtype)
+    m_pad = jnp.concatenate([jnp.asarray(rhodz_now, dtype=m_dtype), z1], axis=1)
+
+    zm_b, cfl_b, jks_mass_b, zm_a, cfl_a, jks_mass_a = _courant_sweeps(z_mass_m, m_pad)
+    pos = z_mass_m >= 0.0
+    neg = ~pos
+
+    frac_b = jnp.where(pos, _qdiv(zm_b, jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0)), 0.0)
+    cnt_b, frc_b = cfl_b.astype(q_dtype), jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
+    frac_a = jnp.where(neg, _qdiv(zm_a, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
+    cnt_a, frc_a = cfl_a.astype(q_dtype), jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
+    inner = (kk >= 1) & (kk <= nlev - 1)
+
+    wsign = jnp.where(pos, 1.0, -1.0)
+    js = jnp.where(inner, jnp.where(pos, cnt_b, -cnt_a), 0.0)
+    cfrac = jnp.where(inner, jnp.where(pos, frc_b, -frc_a), 0.0)
+    in_slev = jnp.where(pos, True, kk.astype(q_dtype) - 1.0 - js >= 0.0)
+    jsi = js - 1.0
+    in_slev_i = jnp.where(pos, True, kk.astype(q_dtype) - 1.0 - jsi >= 0.0)
+    has_swept = jnp.any(js > 0.0)
+    return (pos, wsign, js, jsi, cfrac, in_slev, in_slev_i,
+            inner, m_pad, has_swept)
+
+
+def _gather_donors(q_pad, dq_pad, a1_pad, pos, js, has_swept):
+    """Deterministic donor gather for ``(q_pad, dq_pad, a1_pad)`` with exact
+    signed-zero normalization (``+ 0.0``), bounded O(nC * nlev) reverse-mode
+    memory, and deterministic GPU VJP.
+
+    - Fast path (``|CFL_v| < 1``, ``has_swept == False``): O(1) direct shift
+      select with zero gather/scatter-add.
+    - Multi-cell path (``has_swept == True``): purely additive
+      ``@jax.checkpoint`` ascending-``j`` ``lax.scan`` (recomputes ``js == j``
+      masks during transposition instead of retaining an O(nC * nlev^2) mask
+      tape, and uses injective-per-step real-cell indexing)."""
+    batched = (q_pad.ndim == 3)
+    nC, nlev_p1 = q_pad.shape[:2]
+    nlev = nlev_p1 - 1
+    max_sweep = _max_sweep(nlev)
+    kk = jnp.arange(nlev_p1, dtype=jnp.int32)
+    m1 = pos[..., None] if batched else pos
+    m2 = (~pos)[..., None] if batched else (~pos)
+    js_b = js[..., None] if batched else js
+    z0 = jnp.zeros((), dtype=q_pad.dtype)
+    z1 = jnp.zeros((nC, 1) + q_pad.shape[2:], q_pad.dtype)
+
+    def _fast(args):
+        qp, dqp, a1p = args
+        # j=0: upward donor is cell kk (f_pad), downward donor is cell kk-1
+        return (
+            jnp.where(m1, qp, jnp.concatenate([z1, qp[:, :-1]], axis=1)) + z0,
+            jnp.where(m1, dqp, jnp.concatenate([z1, dqp[:, :-1]], axis=1)) + z0,
+            jnp.where(m1, a1p, jnp.concatenate([z1, a1p[:, :-1]], axis=1)) + z0,
+        )
+
+    def _multi(args):
+        qp, dqp, a1p = args
+
+        @jax.checkpoint
+        def _gstep(acc, j):
+            eq = (js_b == j)
+            sel_b = m1 & eq
+            sel_a = m2 & eq
+            ib = jnp.minimum(kk + j, nlev)
+            ia = jnp.where(kk - 1 - j >= 0, kk - 1 - j, nlev)
+            c0, c1, c2 = acc
+            c0 = c0 + jnp.where(sel_b, qp[:, ib], z0) + jnp.where(sel_a, qp[:, ia], z0)
+            c1 = c1 + jnp.where(sel_b, dqp[:, ib], z0) + jnp.where(sel_a, dqp[:, ia], z0)
+            c2 = c2 + jnp.where(sel_b, a1p[:, ib], z0) + jnp.where(sel_a, a1p[:, ia], z0)
+            return (c0, c1, c2), None
+
+        z_out = jnp.zeros_like(qp)
+        out, _ = jax.lax.scan(
+            _gstep, (z_out, z_out, z_out),
+            jnp.arange(max_sweep + 1, dtype=jnp.int32))
+        return out
+
+    return jax.lax.cond(has_swept, _multi, _fast, (q_pad, dq_pad, a1_pad))
+
+
+def _ppm_reconstruct_and_qint(q, dz, cfg: ICONTracerConfig, vplan, *,
+                              gather_donors: bool = True):
+    """PPM reconstruction for a single tracer ``(nC, nlev)`` or native batch
+    ``(nC, nlev, ntr)``.  When ``gather_donors=False`` (used by ``_v_step_batch``
+    so ``lax.cond(has_swept, ...)`` stays outside any ``vmap``), returns
+    ``(q_pad, dq_pad, a1_pad)``; otherwise returns ``(q_pad, q_int)``."""
+    batched = (q.ndim == 3)
+    nC, nlev = q.shape[:2]
     w = cfg.limiter_width
-    # mixing-ratio switches are smoothed relative to the column's magnitude
-    # (widths in q units would depend on the tracer's units)
-    # differentiated (codex 2026-12-13: a stop_gradient here gave the wrong
-    # adjoint inside the smoothing band; the flux is homogeneous of degree 1
-    # in q, so its derivative along q must be the flux itself)
+    dz_b = dz[..., None] if batched else dz
     qscale = jnp.max(jnp.abs(q), axis=1, keepdims=True)
-    qscale = jnp.where(qscale > 0, qscale, 1.0)      # all-zero column: any positive scale
+    qscale = jnp.where(qscale > 0, qscale, 1.0)
     # ---- slope (k = 1..nlev-1; bottom uses the one-sided form)
-    hm1, hp1 = _shift_up(dz, 1, 1.0), _shift_down(dz, 1, 1.0)
+    hm1 = _shift_up(dz_b, 1, 1.0)
+    hp1 = _shift_down(dz_b, 1, 1.0)
     qm1, qp1 = _shift_up(q, 1), _shift_down(q, 1)
-    zfac_m1 = (q - qm1) / (dz + hm1)
-    zfac = (qp1 - q) / (hp1 + dz)
-    slope_a = dz / (hm1 + dz + hp1) * ((2 * hm1 + dz) * zfac + (dz + 2 * hp1) * zfac_m1)
-    slope_b = dz / (hm1 + dz + dz) * (dz + 2 * dz) * zfac_m1
-    k = jnp.arange(nlev)
+    zfac_m1 = (q - qm1) / (dz_b + hm1)
+    zfac = (qp1 - q) / (hp1 + dz_b)
+    slope_a = dz_b / (hm1 + dz_b + hp1) * ((2 * hm1 + dz_b) * zfac + (dz_b + 2 * hp1) * zfac_m1)
+    slope_b = dz_b / (hm1 + dz_b + dz_b) * (dz_b + 2 * dz_b) * zfac_m1
+    k = jnp.arange(nlev)[None, :, None] if batched else jnp.arange(nlev)[None, :]
     slope = jnp.where(k == nlev - 1, slope_b, slope_a)
     slope = jnp.where(k == 0, 0.0, slope)
     if cfg.vertical_limiter == "semi_monotonic":
@@ -328,17 +591,17 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
         sl = jnp.where(k == 0, slope, jnp.where(slope >= 0.0, sl, -sl))
         slope = sl
     # ---- face values at half levels (0..nlev)
-    face = jnp.zeros((nC, nlev + 1), q.dtype)
+    face = jnp.zeros((nC, nlev + 1) + q.shape[2:], q.dtype)
     face = face.at[:, 0].set(q[:, 0]).at[:, nlev].set(q[:, nlev - 1])
 
     def quad(kh):    # face kh between cells kh-1 (m1) and kh
-        h, h_m1 = dz[:, kh], dz[:, kh - 1]
+        h, h_m1 = dz_b[:, kh], dz_b[:, kh - 1]
         c, c_m1 = q[:, kh], q[:, kh - 1]
         return c * (1.0 - h / h_m1) + h / (h_m1 + h) * (h / h_m1 * c + c_m1)
     face = face.at[:, 1].set(quad(1)).at[:, nlev - 1].set(quad(nlev - 1))
     kh = np.arange(2, nlev - 1)
     if kh.size:
-        hm2, hm1_, h, hp1_ = dz[:, kh - 2], dz[:, kh - 1], dz[:, kh], dz[:, kh + 1]
+        hm2, hm1_, h, hp1_ = dz_b[:, kh - 2], dz_b[:, kh - 1], dz_b[:, kh], dz_b[:, kh + 1]
         cm1, c = q[:, kh - 1], q[:, kh]
         s_above, s_below = slope[:, kh - 1], slope[:, kh]
         g1 = hm1_ / (hm1_ + h)
@@ -352,7 +615,6 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     if cfg.vertical_limiter == "semi_monotonic":
         delta = f_up - f_low
         a6 = 6.0 * (q - 0.5 * (f_up + f_low))
-        # icon4py: l_limit = |delta| < -a6; q < min(faces); f_up > f_low
         lim = _step(_qdiv(-a6 - jnp.abs(delta), qscale), w, True)
         under = _step(_qdiv(jnp.minimum(f_up, f_low) - q, qscale), w, True)
         upper = _step(_qdiv(f_up - f_low, qscale), w, True)
@@ -366,118 +628,94 @@ def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfi
     dq = 0.5 * (f_up - f_low)
     a1 = q - 0.5 * (f_up + f_low)
     if cfg.vertical_positivity == "parabola_scaling":
-        # the parabola's deviation from the mean scaled by theta (both its
-        # odd and even parts): every swept fraction draws a non-negative
-        # amount, nested in the swept length, so q stays >= 0 at any Courant
         theta = _positive_parabola(q, f_up, f_low, qscale, w)
         dq, a1 = theta * dq, theta * a1
 
-    # ---- Courant number at half levels (icon4py _compute_ppm4gpu_courant_number)
-    z_mass = dt * mass_flx_ic                                   # (nC, nlev+1)
-    kk = jnp.arange(nlev + 1)
-    # cells below half level kh: index kh + j ; above: kh - 1 - j
-    m_below = [jnp.concatenate([_shift_down(rhodz_now, j), jnp.zeros((nC, 1), q.dtype)], 1)
-               for j in range(_PPM_MAX_SWEEP + 1)]
-    m_above = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(rhodz_now, j)], 1)
-               for j in range(_PPM_MAX_SWEEP + 1)]
-    # zero mass flux is assigned to the upward branch (value-neutral: its flux
-    # is 0), so the derivative at rest is the donor's mixing ratio
-    pos = z_mass >= 0.0
-    zm = z_mass
-    cfl = jnp.zeros_like(z_mass)
-    flag = jnp.ones_like(pos)
-    jks_mass_b = m_below[0]
-    for j in range(_PPM_MAX_SWEEP):
-        inb = kk <= nlev - 1 - j
-        hit = flag & pos & inb & (zm >= m_below[j])
-        zm = zm - jnp.where(hit, m_below[j], 0.0)
-        cfl = cfl + hit.astype(q.dtype)
-        jks_mass_b = jnp.where(hit, m_below[j + 1], jks_mass_b)
-        flag = hit
-    # guarded denominators (the wall faces have zero-padded donors): no 0/0,
-    # so reverse mode stays finite at the lid and the surface
-    frac_b = jnp.where(pos, _qdiv(zm, jnp.where(pos & (jks_mass_b > 0), jks_mass_b, 1.0)), 0.0)
-    # the swept-cell COUNT and the fractional remainder are carried apart
-    # (codex r6): packed into one float (icon4py's z_cfl) the fraction is lost
-    # to rounding near integer Courant numbers in float32 and the integer part
-    # can round up (a constant tracer then doubled); identical in exact
-    # arithmetic, and bitwise icon4py's for |Courant| < 1
-    cnt_b, frc_b = cfl, jnp.where(frac_b < 1.0, frac_b, 1.0 - _WP_EPS)
-    neg = ~pos
-    zm = z_mass
-    cfl = jnp.zeros_like(z_mass)
-    flag = jnp.ones_like(neg)
-    jks_mass_a = m_above[0]
-    for j in range(_PPM_MAX_SWEEP):
-        inb = kk >= 2 + j               # slevp1_ti + 1 + j with slevp1_ti = 1
-        hit = flag & neg & inb & (jnp.abs(zm) >= m_above[j])
-        zm = zm + jnp.where(hit, m_above[j], 0.0)
-        cfl = cfl - hit.astype(q.dtype)
-        jks_mass_a = jnp.where(hit, m_above[j + 1], jks_mass_a)
-        flag = hit
-    frac_a = jnp.where(neg, _qdiv(zm, jnp.where(neg & (jks_mass_a > 0), jks_mass_a, 1.0)), 0.0)
-    cnt_a, frc_a = cfl, jnp.where(jnp.abs(frac_a) < 1.0, frac_a, _WP_EPS - 1.0)
-    inner = (kk >= 1) & (kk <= nlev - 1)
+    z1 = jnp.zeros((nC, 1) + q.shape[2:], q.dtype)
+    q_pad = jnp.concatenate([q, z1], axis=1)
+    dq_pad = jnp.concatenate([dq, z1], axis=1)
+    a1_pad = jnp.concatenate([a1, z1], axis=1)
+    if not gather_donors:
+        return q_pad, dq_pad, a1_pad
+    (pos, wsign, js, _, cfrac, _, _, _, _, has_swept) = vplan
+    cc_j, dq_j, a1_j = _gather_donors(q_pad, dq_pad, a1_pad, pos, js, has_swept)
+    wsign_b = wsign[..., None] if batched else wsign
+    cfrac_b = cfrac[..., None] if batched else cfrac
+    q_int = cc_j + wsign_b * (dq_j * (1.0 - cfrac_b)) - a1_j * (1.0 - 3.0 * cfrac_b
+                                                                 + 2.0 * cfrac_b * cfrac_b)
+    return q_pad, q_int
 
-    # ---- fractional flux (icon4py _compute_ppm4gpu_fractional_flux)
-    wsign = jnp.where(pos, 1.0, -1.0)
-    # |z_cfl| = js + cfrac: the count (exact integer) and the fraction (with a
-    # nonzero slope at 0) taken apart, never through floor(js + cfrac)
-    js = jnp.where(inner, jnp.where(pos, cnt_b, -cnt_a), 0.0)
-    cfrac = jnp.where(inner, jnp.where(pos, frc_b, -frc_a), 0.0)
-    # icon4py masks cfrac == 0; its contribution is then exactly 0 in value, so
-    # the donor is kept active there (a nonzero derivative at zero / integer
-    # Courant numbers, e.g. for AD from a state at rest)
-    m1 = pos
-    m2 = ~pos
 
-    def gather(f, mb, ma, jsel):
-        fb = [jnp.concatenate([_shift_down(f, j), jnp.zeros((nC, 1), f.dtype)], 1)
-              for j in range(_PPM_MAX_SWEEP + 1)]
-        fa = [jnp.concatenate([jnp.zeros((nC, 1), f.dtype), _shift_up(f, j)], 1)
-              for j in range(_PPM_MAX_SWEEP + 1)]
-        out = jnp.zeros((nC, nlev + 1), f.dtype)
-        for j in range(_PPM_MAX_SWEEP + 1):
-            out = out + jnp.where(mb & jsel(j), fb[j], 0.0) + jnp.where(ma & jsel(j), fa[j], 0.0)
-        return out
+def _swept_dev_op(q_pad, q_int, m_pad, pos, js, has_swept):
+    """Multi-cell integer-flux deviation ``dev`` with O(nC * nlev * ntr)
+    bounded reverse-mode memory, local accumulation (no prefix-sum cancellation),
+    deterministic injective-per-step GPU VJP, and exact higher-order AD."""
+    batched = (q_pad.ndim == 3)
+    nlev = q_pad.shape[1] - 1
+    max_sweep = _max_sweep(nlev)
+    kk = jnp.arange(nlev + 1, dtype=jnp.int32)
+    m1 = pos[..., None] if batched else pos
+    m2 = (~pos)[..., None] if batched else (~pos)
+    jsi_b = (js - 1.0)[..., None] if batched else (js - 1.0)
+    m_pad_b = m_pad[..., None] if batched else m_pad
+    out_dtype = jnp.result_type(q_pad, q_int, m_pad)
+    z0 = jnp.zeros((), dtype=out_dtype)
 
-    eq = lambda j: js == j        # noqa: E731
-    cc_j = gather(q, m1, m2, eq)
-    dq_j = gather(dq, m1, m2, eq)
-    a1_j = gather(a1, m1, m2, eq)
-    q_int = cc_j + wsign * (dq_j * (1.0 - cfrac)) - a1_j * (1.0 - 3.0 * cfrac
-                                                             + 2.0 * cfrac * cfrac)
-    # donor index bound: upward donors kk + js are bounded by the Courant
-    # count; downward donors kk - 1 - js must be >= 0.  (icon4py tests
-    # ``kk - js >= slev`` for both directions, which drops valid upward donors
-    # below the second half level -- a deviation recorded in docs/icon_nh.md.)
-    in_slev = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - js >= 0.0)
-    # ---- integer flux (icon4py _compute_ppm4gpu_integer_flux)
-    jsi = js - 1.0
-    in_slev_i = jnp.where(pos, True, kk.astype(q.dtype) - 1.0 - jsi >= 0.0)
-    # ANCHORED to the air flux through the FRACTIONAL donor (codex r8/r9):
-    # ``q_int F + sum_j (q_j - q_int) m_j / dt`` over the fully swept donors
-    # -- icon4py's ``(sum_j q_j m_j + swept q_int) / dt`` in exact arithmetic
-    # (``|F dt| = sum_j m_j + swept``), with no swept remainder and no
-    # ``dt F / dt`` round trip: a uniform tracer moves exactly with the air
-    # flux the air-mass update uses, and a fully swept donor's content
-    # enters as its own ``q_j m_j`` (float32 counterexamples: uniform q = 1
-    # -> -1 from separately rounded sums; q = [0, 1, 0] -> -1/3 from a
-    # rounded remainder; q = 1 -> 0 from the dt round trip).  Slope at rest:
-    # ``q_int``.
-    qb = [jnp.concatenate([_shift_down(q, j), jnp.zeros((nC, 1), q.dtype)], 1)
-          for j in range(_PPM_MAX_SWEEP + 1)]
-    qa = [jnp.concatenate([jnp.zeros((nC, 1), q.dtype), _shift_up(q, j)], 1)
-          for j in range(_PPM_MAX_SWEEP + 1)]
-    dev = jnp.zeros((nC, nlev + 1), q.dtype)
-    for j in range(_PPM_MAX_SWEEP + 1):
-        sel = jsi >= j
-        dev = dev + jnp.where(m1 & sel, (qb[j] - q_int) * m_below[j], 0.0) \
-            + jnp.where(m2 & sel, (qa[j] - q_int) * m_above[j], 0.0)
-    upflux = (jnp.where(in_slev, q_int * mass_flx_ic, 0.0)
-              + jnp.where(in_slev_i, wsign * dev / dt, 0.0))
-    # no-flux lid and surface
-    return jnp.where(inner, upflux, 0.0)
+    def _fwd(args):
+        q_p, q_i, m_p = args
+
+        @jax.checkpoint
+        def _dev_step(acc, j):
+            sel = jsi_b >= j
+            ib = jnp.minimum(kk + j, nlev)
+            ia = jnp.where(kk - 1 - j >= 0, kk - 1 - j, nlev)
+            term_b = jnp.where(m1 & sel, (q_p[:, ib] - q_i) * m_p[:, ib], z0)
+            term_a = jnp.where(m2 & sel, (q_p[:, ia] - q_i) * m_p[:, ia], z0)
+            return acc + term_b + term_a, None
+
+        dev_out, _ = jax.lax.scan(
+            _dev_step,
+            jnp.zeros(q_i.shape, out_dtype),
+            jnp.arange(max_sweep + 1, dtype=jnp.int32),
+        )
+        return dev_out
+
+    return jax.lax.cond(
+        has_swept,
+        _fwd,
+        lambda args: jnp.zeros(args[1].shape, out_dtype),
+        (q_pad, q_int, m_pad_b),
+    )
+
+
+def _assemble_vertical_flux(q_pad, q_int, mass_flx_ic, dt, nlev: int, vplan):
+    """Assemble upward PPM tracer flux from ``(q_pad, q_int)`` for either a
+    single tracer ``(nC, nlev+1)`` or a batch ``(nC, nlev+1, ntr)``, keeping
+    ``lax.cond(has_swept, ...)`` OUTSIDE any ``vmap``."""
+    batched = (q_pad.ndim == 3)
+    (pos, wsign, js, _, _, in_slev, in_slev_i,
+     inner, m_pad, has_swept) = vplan
+    wsign_b = wsign[..., None] if batched else wsign
+    mflx_b = mass_flx_ic[..., None] if batched else mass_flx_ic
+    in_slev_b = in_slev[..., None] if batched else in_slev
+    in_slev_i_b = in_slev_i[..., None] if batched else in_slev_i
+    inner_b = inner[None, :, None] if batched else inner[None, :]
+
+    dev = _swept_dev_op(q_pad, q_int, m_pad, pos, js, has_swept)
+    upflux = (jnp.where(in_slev_b, q_int * mflx_b, 0.0)
+              + jnp.where(in_slev_i_b, wsign_b * dev / dt, 0.0))
+    return jnp.where(inner_b, upflux, 0.0)
+
+
+def vertical_tracer_flux(q, mass_flx_ic, rhodz_now, dt, dz, cfg: ICONTracerConfig,
+                         *, _vplan=None):
+    """Upward tracer mass flux at half levels ``(nC, nlev+1)`` (icon4py
+    ``PiecewiseParabolicMethod._compute_numerical_flux``)."""
+    _, nlev = q.shape
+    vplan = (_vertical_courant_plan(mass_flx_ic, rhodz_now, dt, q.dtype)
+             if _vplan is None else _vplan)
+    q_pad, q_int = _ppm_reconstruct_and_qint(q, dz, cfg, vplan)
+    return _assemble_vertical_flux(q_pad, q_int, mass_flx_ic, dt, nlev, vplan)
 
 
 # --------------------------------------------------------------------------- #
@@ -492,9 +730,10 @@ def intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt):
     return airmass_now + vinc, jnp.maximum(0.1 * airmass_new, airmass_new) - vinc
 
 
-def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig):
+def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig,
+                  *, _vplan=None):
     """Vertical PPM half step: ``(q m_now + dt dF_tracer) / m_new``."""
-    fl = vertical_tracer_flux(q, mass_flx_ic, m_now, dt, dz, cfg)
+    fl = vertical_tracer_flux(q, mass_flx_ic, m_now, dt, dz, cfg, _vplan=_vplan)
     if cfg.positive_definite_limiter:
         # ICON's exact min(1, .) (no RULE 5 band; user decision, codex r13)
         fl = pd.limit_column_fluxes(q * m_now, fl, dt)
@@ -502,20 +741,25 @@ def vertical_step(q, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig):
 
 
 def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new, dt,
-                  even, grid, dz, pinv, cfg: ICONTracerConfig):
+                  even, grid, dz, pinv, cfg: ICONTracerConfig,
+                  *, _hplan=None, _vplan=None, _m_inter=None):
     """One tracer step (icon4py ``GodunovSplittingAdvection._advect``).
     ``even`` (traced 0/1): vertical first when 1, horizontal first when 0.
     The intermediate air mass must be positive (checked by
     :func:`advect_tracers`)."""
-    m_vfirst, m_hfirst = intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt)
+    if _m_inter is None:
+        m_vfirst, m_hfirst = intermediate_airmass(mass_flx_ic, airmass_now, airmass_new, dt)
+    else:
+        m_vfirst, m_hfirst = _m_inter
     div_h = lambda f: op.divergence(f, grid)                  # noqa: E731
 
     def h_step(qq, m_now, m_new):
-        fl = horizontal_tracer_flux(qq, vn_traj, mass_flx_me, m_now, dt, grid, pinv, cfg)
+        fl = horizontal_tracer_flux(
+            qq, vn_traj, mass_flx_me, m_now, dt, grid, pinv, cfg, _hplan=_hplan)
         return _qdiv(qq * m_now - dt * div_h(fl), m_new)
 
     def v_step(qq, m_now, m_new):
-        return vertical_step(qq, mass_flx_ic, m_now, m_new, dt, dz, cfg)
+        return vertical_step(qq, mass_flx_ic, m_now, m_new, dt, dz, cfg, _vplan=_vplan)
 
     def vert_first(_):
         return h_step(v_step(q, airmass_now, m_vfirst), m_vfirst, airmass_new)
@@ -526,9 +770,47 @@ def advect_tracer(q, vn_traj, mass_flx_me, mass_flx_ic, airmass_now, airmass_new
     return jax.lax.cond(even > 0.5, vert_first, horiz_first, None)
 
 
+def _v_step_batch(qs, mass_flx_ic, m_now, m_new, dt, dz, cfg: ICONTracerConfig, vplan):
+    """Vertical PPM half step natively over ``(nC, nlev, ntr)`` (zero vmap transpose),
+    falling back to per-tracer vmap when ``_min_nonneg`` is monkeypatched, while
+    always keeping ``_gather_donors`` and ``_swept_dev_op`` ``lax.cond`` outside
+    ``vmap``."""
+    nlev = qs.shape[1]
+    if _min_nonneg is _ORIG_MIN_NONNEG:
+        q_pad_all, q_int_all = _ppm_reconstruct_and_qint(qs, dz, cfg, vplan)
+    else:
+        q_pad_all, dq_pad_all, a1_pad_all = jax.vmap(
+            lambda qq: _ppm_reconstruct_and_qint(
+                qq, dz, cfg, vplan, gather_donors=False),
+            in_axes=2, out_axes=2)(qs)
+        (pos, wsign, js, _, cfrac, _, _, _, _, has_swept) = vplan
+        cc_j, dq_j, a1_j = _gather_donors(
+            q_pad_all, dq_pad_all, a1_pad_all, pos, js, has_swept)
+        wsign_b, cfrac_b = wsign[..., None], cfrac[..., None]
+        q_int_all = (cc_j + wsign_b * (dq_j * (1.0 - cfrac_b))
+                     - a1_j * (1.0 - 3.0 * cfrac_b + 2.0 * cfrac_b * cfrac_b))
+    fl = _assemble_vertical_flux(q_pad_all, q_int_all, mass_flx_ic, dt, nlev, vplan)
+    if cfg.positive_definite_limiter:
+        fl = jax.vmap(
+            lambda qq, fl_i: pd.limit_column_fluxes(qq * m_now, fl_i, dt),
+            in_axes=2, out_axes=2)(qs, fl)
+    return _qdiv(qs * m_now[:, :, None] + dt * (fl[:, 1:, :] - fl[:, :-1, :]),
+                 m_new[:, :, None])
+
+
+def _h_step_batch(qs, vn_traj, mass_flx_me, m_now, m_new, dt, grid, pinv,
+                  cfg: ICONTracerConfig, hplan):
+    """Horizontal Miura half step natively over ``(nC, nlev, ntr)`` (zero vmap transpose)."""
+    fl = horizontal_tracer_flux(
+        qs, vn_traj, mass_flx_me, m_now, dt, grid, pinv, cfg, _hplan=hplan)
+    return _qdiv(qs * m_now[:, :, None] - dt * op.divergence(fl, grid), m_new[:, :, None])
+
+
 def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metrics, pinv,
-                   cfg: ICONTracerConfig):
-    """All tracers ``(nC, nlev, ntr)`` (vmapped over the tracer axis).
+                   cfg: ICONTracerConfig, *, _guard: bool = True):
+    """All tracers ``(nC, nlev, ntr)`` (vmapped over the tracer axis, with
+    Marchuk order ``lax.cond`` and vertical-sweep ``lax.cond`` hoisted outside
+    ``vmap`` so only the active splitting order and active sweep branch execute).
 
     STRICT PATH (vote 2026-12-02, codex A / author A; horizontal part codex
     review r1): positive air masses
@@ -546,12 +828,30 @@ def advect_tracers(tracers, prep, airmass_now, airmass_new, dt, even, grid, metr
     store = tracers.dtype
     w_prep = jax.tree.map(_wp, prep)
     w_now, w_new, w_dt = _wp(airmass_now), _wp(airmass_new), _wp(dt)
-    out = jax.vmap(lambda qq: advect_tracer(  # noqa: E731
-        qq, w_prep.vn_traj, w_prep.mass_flx_me, w_prep.mass_flx_ic, w_now, w_new,
-        w_dt, even, grid, _wp(metrics.ddqz_z_full), pinv, cfg), in_axes=2,
-        out_axes=2)(_wp(tracers))
+    w_tr = _wp(tracers)
+    w_dz = _wp(metrics.ddqz_z_full)
+    # Precompute tracer-independent trajectory weights and vertical Courant plan
+    # ONCE for all tracers, and keep lax.cond(even > 0.5, ...) OUTSIDE vmap!
+    m_vfirst, m_hfirst = intermediate_airmass(w_prep.mass_flx_ic, w_now, w_new, w_dt)
+    hplan = _horizontal_traj_plan(w_prep.vn_traj, w_dt, grid, cfg.upwind_width)
+    m_v_in = jnp.where(even > 0.5, w_now, m_hfirst)
+    vplan = _vertical_courant_plan(w_prep.mass_flx_ic, m_v_in, w_dt, TRANSPORT_DTYPE)
+
+    def _vert_first(qs):
+        q1 = _v_step_batch(qs, w_prep.mass_flx_ic, w_now, m_vfirst, w_dt, w_dz, cfg, vplan)
+        return _h_step_batch(q1, w_prep.vn_traj, w_prep.mass_flx_me, m_vfirst, w_new,
+                             w_dt, grid, pinv, cfg, hplan)
+
+    def _horiz_first(qs):
+        q1 = _h_step_batch(qs, w_prep.vn_traj, w_prep.mass_flx_me, w_now, m_hfirst,
+                             w_dt, grid, pinv, cfg, hplan)
+        return _v_step_batch(q1, w_prep.mass_flx_ic, m_hfirst, w_new, w_dt, w_dz, cfg, vplan)
+
+    out = jax.lax.cond(even > 0.5, _vert_first, _horiz_first, w_tr).astype(store)
+    if not _guard:
+        return out
     return guard_inadmissible(
-        out.astype(store),
+        out,
         inadmissible_transport_step(prep, airmass_now, airmass_new, dt, even, grid, cfg),
         inputs=(tracers, prep, airmass_now, airmass_new, even, dt))
 
