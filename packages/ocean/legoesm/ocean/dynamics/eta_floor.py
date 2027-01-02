@@ -77,15 +77,23 @@ def clamp_and_redistribute(
     partition without overlap so no weight is needed there).
     """
     eta_new = jnp.maximum(eta_unfloored, eta_floor) * mask
-    _ow = (jnp.ones_like(mask) if owned_weight is None
-           else owned_weight.astype(eta_new.dtype))
+    wa = area * mask
+    if owned_weight is not None:
+        wa = wa * owned_weight.astype(eta_new.dtype)
+    sum_axes = tuple(range(1, eta_new.ndim + 1))
 
     for _ in range(n_iter):
-        local_mass_added = jnp.sum(
-            (eta_new - eta_unfloored) * area * mask * _ow)
         above_floor = (eta_new > eta_floor + 1e-14) & (mask > 0.5)
         above_mask = above_floor.astype(eta_new.dtype)
-        local_above_area = jnp.sum(area * above_mask * _ow)
+        # Fuse the two full-grid reductions into one 2-channel reduction
+        # (halves GPU reduction kernel launches in the barotropic substep loop).
+        local_pair = jnp.sum(
+            jnp.stack(
+                [(eta_new - eta_unfloored) * wa, above_mask * wa], axis=0,
+            ),
+            axis=sum_axes,
+        )
+        local_mass_added, local_above_area = local_pair[0], local_pair[1]
         # One allreduce instead of two (hot in barotropic substeps).
         if force_global and spmd_reduce_axis() is None:
             mass_added, above_area = batch_allreduce_mpi(

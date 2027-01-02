@@ -41,12 +41,15 @@ from legoesm.grids.gaussian import (
     GaussianGrid,
     sh_analysis,
     sh_analysis_3d,
+    sh_analysis_multi_3d,
     sh_synthesis_3d,
-    sh_analysis_oc2_3d,
-    sh_analysis_dmu_3d,
+    sh_synthesis_uv_and_scalars_3d,
     uv_from_vordiv_3d,
+    spectral_flux_divergence_grid_3d,
+    spectral_flux_divergence_grid_op,
+    spectral_gradient_grid_3d,
+    spectral_gradient_grid_op,
     spectral_hyperdiffusion,
-    spectral_gradient_3d,
     spectral_hyperdiffusion_3d,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -92,9 +95,9 @@ def _spectral_conservation_fixer(
     mask_3d = mask[..., jnp.newaxis]
     area = _spectral_cell_area(grid)
     weighted_area = mask * area
-    # Batch the three 2D syntheses (eta_old, eta_new, H_bathy) along a
-    # trailing axis — same passive-trailing-axis exploit as Loop 144/151
-    # but extended with H_bathy_hat.  3 SH-syntheses → 1.
+    # Batch all 7 syntheses (eta_old, eta_new, H_bathy + 4*nlev tracers) into
+    # ONE sh_synthesis_3d call: 7 SH syntheses → 1.
+    n_sh_c, nlev_c = state_old.T_hat.data.shape
     _ehb_pair = jnp.stack(
         [
             state_old.eta_hat.data,
@@ -103,10 +106,21 @@ def _spectral_conservation_fixer(
         ],
         axis=-1,
     )  # (n_sh, 3)
-    _ehb_grid = sh_synthesis_3d(grid, _ehb_pair).real  # (n_lat, n_lon, 3)
-    eta_old = _ehb_grid[..., 0] * mask
-    eta_new = _ehb_grid[..., 1] * mask
-    H_bathy = _ehb_grid[..., 2]
+    _ts_stack = jnp.stack(
+        [state_old.T_hat.data, state_new.T_hat.data,
+         state_old.S_hat.data, state_new.S_hat.data],
+        axis=-1,
+    )  # (n_sh, nlev, 4)
+    _all_fix_grid = sh_synthesis_3d(
+        grid,
+        jnp.concatenate(
+            [_ehb_pair, _ts_stack.reshape(n_sh_c, nlev_c * 4)],
+            axis=-1,
+        ),
+    ).real  # (n_lat, n_lon, 3 + 4*nlev)
+    eta_old = _all_fix_grid[..., 0] * mask
+    eta_new = _all_fix_grid[..., 1] * mask
+    H_bathy = _all_fix_grid[..., 2]
     H_bathy = jnp.maximum(H_bathy, 1.0) * mask + 1.0 * (1.0 - mask)
     eta_floor = jnp.asarray(config.min_water_column_m, dtype=eta_new.dtype) - H_bathy
     eta_new = jnp.maximum(eta_new, eta_floor) * mask
@@ -129,18 +143,7 @@ def _spectral_conservation_fixer(
         eta_fixed, H_bathy, z_coord, min_water_column_m=config.min_water_column_m,
     )
 
-    # Batch the four (n_sh, nlev) tracer syntheses (T_old, T_new, S_old,
-    # S_new) into a single sh_synthesis_3d on a (n_sh, nlev*4) tensor.
-    # 4 SH-syntheses → 1.
-    n_sh_c, nlev_c = state_old.T_hat.data.shape
-    _ts_stack = jnp.stack(
-        [state_old.T_hat.data, state_new.T_hat.data,
-         state_old.S_hat.data, state_new.S_hat.data],
-        axis=-1,
-    )  # (n_sh, nlev, 4)
-    _ts_grid = sh_synthesis_3d(
-        grid, _ts_stack.reshape(n_sh_c, nlev_c * 4),
-    ).real.reshape(grid.n_lat, grid.n_lon, nlev_c, 4)
+    _ts_grid = _all_fix_grid[..., 3:].reshape(grid.n_lat, grid.n_lon, nlev_c, 4)
     T_old = _ts_grid[..., 0]
     T_new = _ts_grid[..., 1]
     S_old = _ts_grid[..., 2]
@@ -201,7 +204,7 @@ def _spectral_conservation_fixer(
     )  # (n_lat, n_lon, 2*nlev + 1)
     _ts_eta_hat = sh_analysis_3d(grid, _ts_eta_input)  # (n_sh, 2*nlev + 1)
     _ts_fixed_hat = _ts_eta_hat[:, :nlev_c * 2].reshape(-1, nlev_c, 2)
-    _eta_fixed_hat = _ts_eta_hat[:, nlev_c * 2]
+    _eta_fixed_hat = _ts_eta_hat[:, nlev_c * 2].astype(state_new.eta_hat.data.dtype)
     return state_new._replace(
         eta_hat=state_new.eta_hat.replace(data=_eta_fixed_hat),
         T_hat=state_new.T_hat.replace(data=_ts_fixed_hat[..., 0]),
@@ -214,11 +217,14 @@ def spectral_ocean_tendencies(
     grid: GaussianGrid,
     z_coord: OceanZStarCoordinate,
     config: SpectralOceanConfig,
+    *,
+    _grad_op=None,
+    _flux_div_op=None,
 ) -> SpectralOceanState:
     """Compute spectral tendencies for the ocean PE.
 
     Pseudospectral workflow:
-    1. Transform prognostic fields to grid space
+    1. Transform prognostic fields, winds, and spectral diffusion gradients to grid space
     2. Apply land mask
     3. Compute nonlinear products (EOS, advection, pressure)
     4. Mask products in grid space
@@ -233,15 +239,21 @@ def spectral_ocean_tendencies(
     mask = state.land_mask_grid.data  # (n_lat, n_lon)
     mask_3d = mask[..., jnp.newaxis]  # (n_lat, n_lon, 1)
 
-    # --- 1. Transform to grid space ---
-    # Merge the (vor, div, T, S) 3D batch with the (eta, H_bathy) 2D
-    # pair via ``jnp.concatenate``: trailing axis = ``nlev*4 + 2``.
-    # ``sh_synthesis_3d`` treats any trailing axis as a passive batch,
-    # so different "level" sizes (nlev vs 1) combine cleanly into a
-    # single ``segment_sum`` + IRFFT.  6 SH syntheses → 1.  Loop 181
-    # extends Loop 180 (acoustic update path).
+    lap = grid.lap[:, jnp.newaxis]  # negative semi-definite eigenvalues
+    inv_lap_safe = jnp.where(lap == 0.0, jnp.inf, lap)
+    cos_lat_3d = grid.cos_lat[:, jnp.newaxis, jnp.newaxis]
+    # Guard against near-polar amplification when cos(lat) becomes tiny.
+    cos_lat_safe = jnp.maximum(cos_lat_3d, 1.0e-6)
+    grad_denom = a * cos_lat_safe
+
+    # --- 1-2. Fused synthesis: winds + scalars + spectral diffusion gradients ---
+    # Both free-surface hyperdiffusion potential ``phi_hat`` and lateral tracer
+    # diffusion potential ``chi_hat`` depend only on the input spectral state, so
+    # their geographic gradients ride the SAME single ``sh_synthesis_uv_and_scalars_3d``
+    # call as ``(u_cos, v_cos, vor, div, T, S, eta, H_bathy)`` (1 shared Pnm GEMM,
+    # 1 shared Hnm GEMM, 1 shared IRFFT).
     n_sh_t, nlev_t = state.vor_hat.data.shape
-    _vdts_stack = jnp.stack(
+    _vdts_flat = jnp.stack(
         [
             state.vor_hat.data,
             state.div_hat.data,
@@ -249,15 +261,47 @@ def spectral_ocean_tendencies(
             state.S_hat.data,
         ],
         axis=-1,
-    )  # (n_sh, nlev, 4)
-    _vdts_flat = _vdts_stack.reshape(n_sh_t, nlev_t * 4)
-    _vdtseh_flat = jnp.concatenate(
-        [_vdts_flat, state.eta_hat.data[:, jnp.newaxis],
-         state.H_bathy_hat.data[:, jnp.newaxis]],
-        axis=-1,
-    )  # (n_sh, nlev*4 + 2)
-    _vdtseh_grid_flat = sh_synthesis_3d(grid, _vdtseh_flat)
-    _vdts_grid = _vdtseh_grid_flat[..., : nlev_t * 4].reshape(
+    ).reshape(n_sh_t, nlev_t * 4)
+    pnm_parts = [
+        _vdts_flat,
+        state.eta_hat.data[:, jnp.newaxis],
+        state.H_bathy_hat.data[:, jnp.newaxis],
+    ]
+    hnm_parts = []
+
+    has_eta_hd = config.eta_hyperdiff_coeff > 0
+    if has_eta_hd:
+        phi_hat = spectral_hyperdiffusion(
+            grid, state.eta_hat.data, config.eta_hyperdiff_coeff,
+            config.hyperdiff_order,
+        )[:, jnp.newaxis] / inv_lap_safe
+        _im_phi = (1j * grid.ms.astype(grid.Pnm.dtype)).astype(phi_hat.dtype)[:, jnp.newaxis]
+        pnm_parts.append(_im_phi * phi_hat)
+        hnm_parts.append(phi_hat)
+
+    diffuses = config.K_h > 0 or config.hyperdiff_coeff > 0
+    n_tr = 2
+    if diffuses:
+        # Lateral diffusion as thickness-weighted fluxes -h grad(chi),
+        # lap(chi) = K_h lap(q) + hyperdiffusion(q).
+        chi_hat = jnp.stack(
+            [state.T_hat.data, state.S_hat.data], axis=-1,
+        ).reshape(n_sh_t, nlev_t * n_tr)
+        chi_hat = config.K_h * chi_hat + spectral_hyperdiffusion_3d(
+            grid, chi_hat, config.hyperdiff_coeff, config.hyperdiff_order,
+        ) / inv_lap_safe
+        _im_chi = (1j * grid.ms.astype(grid.Pnm.dtype)).astype(chi_hat.dtype)[:, jnp.newaxis]
+        pnm_parts.append(_im_chi * chi_hat)
+        hnm_parts.append(chi_hat)
+
+    u_cos, v_cos, _sp_grid, _sh_grid = sh_synthesis_uv_and_scalars_3d(
+        grid,
+        state.vor_hat.data,
+        state.div_hat.data,
+        scalars_pnm=jnp.concatenate(pnm_parts, axis=-1),
+        scalars_hnm=jnp.concatenate(hnm_parts, axis=-1) if hnm_parts else None,
+    )
+    _vdts_grid = _sp_grid[..., : nlev_t * 4].reshape(
         grid.n_lat, grid.n_lon, nlev_t, 4,
     )
     vor = _vdts_grid[..., 0] * mask_3d
@@ -265,20 +309,30 @@ def spectral_ocean_tendencies(
     # Keep tracer extensions smooth across coastlines; apply mask on tendencies.
     T = _vdts_grid[..., 2]
     S = _vdts_grid[..., 3]
-    eta = _vdtseh_grid_flat[..., nlev_t * 4] * mask     # (n_lat, n_lon)
-    H_bathy = _vdtseh_grid_flat[..., nlev_t * 4 + 1].real
+    eta = _sp_grid[..., nlev_t * 4] * mask     # (n_lat, n_lon)
+    H_bathy = _sp_grid[..., nlev_t * 4 + 1].real
     H_bathy = jnp.maximum(H_bathy, 1.0) * mask + 1.0 * (1.0 - mask)
     min_water_col = jnp.asarray(config.min_water_column_m, dtype=eta.real.dtype)
     eta_floor = min_water_col - H_bathy
     eta_safe = jnp.maximum(eta.real, eta_floor) * mask
 
-    # --- 2. Velocities ---
-    u_cos, v_cos = uv_from_vordiv_3d(
-        grid, state.vor_hat.data, state.div_hat.data,
-    )
-    cos_lat_3d = grid.cos_lat[:, jnp.newaxis, jnp.newaxis]
-    # Guard against near-polar amplification when cos(lat) becomes tiny.
-    cos_lat_safe = jnp.maximum(cos_lat_3d, 1.0e-6)
+    _p_off = nlev_t * 4 + 2
+    _h_off = 0
+    if has_eta_hd:
+        grad_phi_x = _sp_grid[..., _p_off:_p_off + 1] / grad_denom
+        grad_phi_y = -_sh_grid[..., _h_off:_h_off + 1] / grad_denom
+        _p_off += 1
+        _h_off += 1
+    else:
+        grad_phi_x = None
+        grad_phi_y = None
+    if diffuses:
+        chi_x = _sp_grid[..., _p_off:] / grad_denom
+        chi_y = -_sh_grid[..., _h_off:] / grad_denom
+    else:
+        chi_x = None
+        chi_y = None
+
     u = u_cos / cos_lat_safe * mask_3d
     v = v_cos / cos_lat_safe * mask_3d
 
@@ -314,44 +368,27 @@ def spectral_ocean_tendencies(
     # --- 6. Absolute vorticity ---
     abs_vor = vor + grid.f[..., jnp.newaxis]
 
-    # --- 7. Diagnose z-star transport velocity ---
-    # Use the FLUX-FORM divergence ``∇·(h_k · v_k)`` rather than the
-    # advective form ``h_k · ∇·v_k``.  On z-star with spatially-varying
-    # ``h_k(η, x, y)``, the two differ by ``v_k · ∇h_k`` — small for
-    # |η|/H_max ~ 1e-4 but non-zero, and using the advective form
-    # makes the diagnosed ``w_euler[0]`` inconsistent with the
-    # prognostic ``∂η/∂t`` (which uses the flux form, line 552), so
-    # the surface kinematic BC ``w(η) = ∂η/∂t`` is silently violated.
-    # Iter-77 fix: compute hu_oc2/hv_dmu in a small pre-batch and use
-    # the flux-form ``div_hv`` for the w cumulative integral.
-
-    # --- 8. Spectral operators (moved up so we can compute div_hv) ---
+    # --- 7-8. Grid-to-grid spectral gradients & flux-form continuity divergence ---
     im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
-    # Small pre-batch: just (hu_cos, hv_cos) → hu_oc2, hv_dmu.
-    # Caches the result so the main batch below skips these.
-    # The unsplit SSP-RK3 steps the barotropic gravity wave: for T21 and dt ~ 3600 s
-    # its CFL number passes RK3's imaginary-axis limit (~1.73) at n > ~12, so the
-    # free surface needs scale-selective damping (negligible at n < 5).  It enters
-    # as a depth-uniform transport -grad(phi), div grad(phi) = its eta
-    # tendency, so the water it moves carries its heat and salt.
-    lap = grid.lap[:, jnp.newaxis]  # negative semi-definite eigenvalues
-    phi_hat = jnp.zeros_like(state.eta_hat.data)[:, jnp.newaxis]
-    if config.eta_hyperdiff_coeff > 0:
-        phi_hat = spectral_hyperdiffusion(
-            grid, state.eta_hat.data, config.eta_hyperdiff_coeff,
-            config.hyperdiff_order)[:, jnp.newaxis] / jnp.where(lap == 0.0, jnp.inf, lap)
-    grad_x, grad_y = spectral_gradient_3d(grid, jnp.concatenate([sh_analysis_3d(
-        grid, jnp.stack([eta_safe, H_bathy.real, mask], axis=-1)), phi_hat], axis=-1))
+    # Grid-to-grid spectral gradient of (eta_safe, H_bathy, mask) in ONE fused
+    # parity-split GEMM (zero n_sh scatter/gather).
+    grad_x, grad_y = spectral_gradient_grid_3d(
+        grid, jnp.stack([eta_safe, H_bathy.real, mask], axis=-1), op=_grad_op,
+    )
     dsigma = z_coord.dz_ref / z_coord.H_max
-    hu_cos_pre = (h_k.real * u_cos - grad_x[..., 3:] * dsigma * cos_lat_3d) * mask_3d
-    hv_cos_pre = (h_k.real * v_cos - grad_y[..., 3:] * dsigma * cos_lat_3d) * mask_3d
-    n_lat_pre, n_lon_pre, nlev_pre = hu_cos_pre.shape
-    hu_oc2_pre = sh_analysis_oc2_3d(grid, hu_cos_pre)  # (n_sh, nlev)
-    hv_dmu_pre = sh_analysis_dmu_3d(grid, hv_cos_pre)
-    div_hv_hat_pre = im_over_a[:, jnp.newaxis] * hu_oc2_pre - one_over_a * hv_dmu_pre
-    div_hv_pre = sh_synthesis_3d(grid, div_hv_hat_pre).real * mask_3d
+    if has_eta_hd:
+        hu_cos_pre = (h_k.real * u_cos - grad_phi_x * dsigma * cos_lat_3d) * mask_3d
+        hv_cos_pre = (h_k.real * v_cos - grad_phi_y * dsigma * cos_lat_3d) * mask_3d
+    else:
+        hu_cos_pre = (h_k.real * u_cos) * mask_3d
+        hv_cos_pre = (h_k.real * v_cos) * mask_3d
+    # Direct grid-to-grid flux divergence: replaces oc2 + dmu + synthesis (3 SH
+    # transforms) with ONE shared rfft + ONE fused parity GEMM + ONE irfft.
+    div_hv_pre = spectral_flux_divergence_grid_3d(
+        grid, hu_cos_pre, hv_cos_pre, op=_flux_div_op,
+    ).real * mask_3d
 
     div_h_rev = div_hv_pre[..., ::-1]
     cumsum_rev = jnp.cumsum(div_h_rev, axis=-1)
@@ -361,32 +398,11 @@ def spectral_ocean_tendencies(
     _pad_axes_w = ((0, 0),) * (w_inner.ndim - 1)
     w_euler = jnp.pad(w_inner, (*_pad_axes_w, (0, 1)))
     # z-star correction: subtract grid velocity so ẇ[0]=0, ẇ[nlev]=0.
-    # ``w_euler[0]`` now equals ``∂η/∂t`` exactly (consistent with the
-    # prognostic form at line 552 below), so the kinematic BC closes.
     sigma = (z_coord.z_half_ref + z_coord.H_max) / z_coord.H_max
     deta_dt_local = w_euler[..., 0:1]
     w = w_euler - sigma * deta_dt_local
 
-    # --- 9-12. Vorticity fluxes + energy + vertical advection (batched) ---
-    # The vor/div tendencies need oc2 and dmu of {A_vor, B_vor,
-    # vert_u_cos, vert_v_cos}, plus oc2 of KE_cos2*mask and a single
-    # ``sh_analysis_3d`` of the energy-variable scalar potential.
-    # Compute all the grid inputs first, then batch:
-    #
-    # * 5 oc2 forwards (A_vor, B_vor, vert_u_cos, vert_v_cos, KE)  → 1
-    # * 4 dmu forwards (A_vor, B_vor, vert_u_cos, vert_v_cos)      → 1
-    # * 1 sh_analysis_3d for the scalar energy potential           — stays
-    #
-    # Loop 188 — fold the free-surface mass-flux pair (hu_cos for oc2,
-    # hv_cos for dmu) into the same earlier batch.  Both are
-    # ``h_k * u_cos|v_cos * mask_3d`` and h_k is already computed at
-    # this point, so the inputs are cheap to construct here.  When
-    # ``A_v == 0`` this saves the two standalone ``sh_analysis_oc2_3d``
-    # / ``sh_analysis_dmu_3d`` calls in section 16; when ``A_v > 0``
-    # it shrinks the velocity-vdiff batch to (vdiff_u_cos, vdiff_v_cos)
-    # only — same total SH count there but avoids a redundant per-batch
-    # gather of the same fields.  10 SH-analyses → 3 (with hu/hv
-    # always batched in).
+    # --- 9-12 & 15. Vorticity fluxes + energy + vertical advection + vdiff (1 shared rfft) ---
     A_vor = abs_vor * u_cos * mask_3d
     B_vor = abs_vor * v_cos * mask_3d
 
@@ -411,45 +427,45 @@ def spectral_ocean_tendencies(
                   + pressure_potential * grad_y[..., 2:3]) * cos_lat_3d
 
     KE_cos2_masked = KE_cos2 * mask_3d
-    # Free-surface mass-flux spectral coefficients ``hu_oc2`` and
-    # ``hv_dmu`` were already computed in the iter-77 pre-batch above
-    # (used to build the flux-form ``div_hv`` for the w cumulative
-    # integral).  Reuse them here so the main batch shrinks back from
-    # 6/5 → 5/4 channels and avoids a redundant SH analysis.
     n_lat_o, n_lon_o, nlev_o = A_vor.shape
-    _ocean_oc2_stack = jnp.stack(
-        [A_vor, B_vor, vert_u_cos, vert_v_cos, KE_cos2_masked], axis=-1,
-    )  # (..., nlev, 5)
-    _ocean_dmu_stack = jnp.stack(
-        [A_vor, B_vor, vert_u_cos, vert_v_cos], axis=-1,
-    )  # (..., nlev, 4)
-    _ocean_oc2 = sh_analysis_oc2_3d(
-        grid, _ocean_oc2_stack.reshape(n_lat_o, n_lon_o, nlev_o * 5),
-    ).reshape(-1, nlev_o, 5)
-    _ocean_dmu = sh_analysis_dmu_3d(
-        grid, _ocean_dmu_stack.reshape(n_lat_o, n_lon_o, nlev_o * 4),
-    ).reshape(-1, nlev_o, 4)
-    A_vor_oc2 = _ocean_oc2[..., 0]
-    B_vor_oc2 = _ocean_oc2[..., 1]
-    vert_u_oc2 = _ocean_oc2[..., 2]
-    vert_v_oc2 = _ocean_oc2[..., 3]
-    KE_oc2 = _ocean_oc2[..., 4]
-    A_vor_dmu = _ocean_dmu[..., 0]
-    B_vor_dmu = _ocean_dmu[..., 1]
-    vert_u_dmu = _ocean_dmu[..., 2]
-    vert_v_dmu = _ocean_dmu[..., 3]
+    oc2_dmu_fields = [A_vor, B_vor, vert_u_cos, vert_v_cos]
+    if config.A_v > 0:
+        # Hoist velocity vertical diffusion so its oc2/dmu analyses share the
+        # single longitudinal rfft and Legendre GEMMs below.
+        vel_uv = jnp.stack([u.real, v.real], axis=0)
+        vdiff_uv = jax.vmap(
+            lambda q: vertical_diffusion(q, z_coord, J.real, config.A_v),
+            in_axes=0, out_axes=0,
+        )(vel_uv)
+        vdiff_u_cos = vdiff_uv[0] * mask_3d * cos_lat_3d
+        vdiff_v_cos = vdiff_uv[1] * mask_3d * cos_lat_3d
+        oc2_dmu_fields.extend([vdiff_u_cos, vdiff_v_cos])
+    n_both_f = len(oc2_dmu_fields)
+    _oc2_dmu_flat = jnp.stack(oc2_dmu_fields, axis=-1).reshape(
+        n_lat_o, n_lon_o, nlev_o * n_both_f,
+    )
+    pres_hat, KE_oc2, (_both_oc2_flat, _both_dmu_flat), _ = sh_analysis_multi_3d(
+        grid,
+        plain=pressure_potential * mask_3d,
+        oc2=KE_cos2_masked,
+        oc2_dmu=_oc2_dmu_flat,
+    )
+    _both_oc2 = _both_oc2_flat.reshape(-1, nlev_o, n_both_f)
+    _both_dmu = _both_dmu_flat.reshape(-1, nlev_o, n_both_f)
+    A_vor_oc2 = _both_oc2[..., 0]
+    B_vor_oc2 = _both_oc2[..., 1]
+    vert_u_oc2 = _both_oc2[..., 2]
+    vert_v_oc2 = _both_oc2[..., 3]
+    A_vor_dmu = _both_dmu[..., 0]
+    B_vor_dmu = _both_dmu[..., 1]
+    vert_u_dmu = _both_dmu[..., 2]
+    vert_v_dmu = _both_dmu[..., 3]
 
     flux_vor_div = im_over_a[:, jnp.newaxis] * A_vor_oc2 - one_over_a * B_vor_dmu
     flux_vor_curl = im_over_a[:, jnp.newaxis] * B_vor_oc2 + one_over_a * A_vor_dmu
 
     # --- 10. Energy variable: E = K + p'/rho_0 + g*eta ---
-    # The barotropic PGF g*eta is included here as a depth-uniform term.
-    # At T21 with dt=300s and H<=5500m, the maximum barotropic gravity
-    # wave eigenfrequency gives omega*dt ~ 0.2 << 1.73 (RK3 stability
-    # limit), so explicit treatment is stable.  The eta_hyperdiff
-    # provides additional damping of high-wavenumber barotropic modes
-    # as a safety margin.
-    E_hat = KE_oc2 + sh_analysis_3d(grid, pressure_potential * mask_3d)
+    E_hat = KE_oc2 + pres_hat
 
     # --- 11. Horizontal tendencies (combine flux + vert-advection) ---
     vert_vor = im_over_a[:, jnp.newaxis] * vert_v_oc2 + one_over_a * vert_u_dmu
@@ -458,34 +474,15 @@ def spectral_ocean_tendencies(
     ddiv_hat = flux_vor_curl - grid.lap[:, jnp.newaxis] * E_hat + vert_div
 
     # --- 13. Tracer equations (vectorized over T, S) ---
-    tracers = jnp.stack([T.real, S.real], axis=0)  # (2, n_lat, n_lon, nlev)
-    tracers_hat = jnp.stack([state.T_hat.data, state.S_hat.data], axis=0)
-
-    # Stack tracers along trailing axis and fold into the level dim so
-    # the three SH analyses below (oc2, dmu, plain) each run ONCE on a
-    # ``(n_lat, n_lon, nlev*n_tracers)`` tensor instead of being
-    # ``vmap``'d over the leading tracer axis (which materialises a
-    # separate FFT/sum kernel per tracer).  Same passive-trailing-axis
-    # exploit as the velocity-vdiff + free-surface block in Section 16.
-    n_tr = tracers.shape[0]
-    n_lat_t, n_lon_t, nlev_t = tracers.shape[1:]
-    # ``moveaxis`` brings the tracer axis to the end without a copy
-    # (XLA fuses the layout change with downstream ops).
-    tracers_t = jnp.moveaxis(tracers, 0, -1)  # (n_lat, n_lon, nlev, n_tr)
+    n_lat_t, n_lon_t = T_real.shape[:2]
+    tracers_t = jnp.stack([T_real, S_real], axis=-1)  # (n_lat, n_lon, nlev, 2)
 
     _u_cos_t = tracers_t * hu_cos_pre[..., jnp.newaxis]
     _v_cos_t = tracers_t * hv_cos_pre[..., jnp.newaxis]
-    diffuses = config.K_h > 0 or config.hyperdiff_coeff > 0
     if diffuses:
-        # Lateral diffusion as thickness-weighted fluxes -h grad(chi),
-        # lap(chi) = K_h lap(q) + hyperdiffusion(q).
-        chi_hat = jnp.moveaxis(tracers_hat, 0, -1).reshape(-1, nlev_t * n_tr)
-        chi_hat = config.K_h * chi_hat + spectral_hyperdiffusion_3d(
-            grid, chi_hat, config.hyperdiff_coeff, config.hyperdiff_order,
-        ) / jnp.where(lap == 0.0, jnp.inf, lap)
         h_cos = (h_k.real * cos_lat_3d * mask_3d)[..., jnp.newaxis]
-        chi_x, chi_y = spectral_gradient_3d(grid, chi_hat)
-        lat_u, lat_v = (h_cos * c.reshape(tracers_t.shape) for c in (chi_x, chi_y))
+        lat_u = h_cos * chi_x.reshape(tracers_t.shape)
+        lat_v = h_cos * chi_y.reshape(tracers_t.shape)
         _u_cos_t, _v_cos_t = _u_cos_t - lat_u, _v_cos_t - lat_v
     _u_cos_flat = _u_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
     _v_cos_flat = _v_cos_t.reshape(n_lat_t, n_lon_t, nlev_t * n_tr)
@@ -494,15 +491,11 @@ def spectral_ocean_tendencies(
     if charge_diffusion:
         _u_cos_flat = jnp.concatenate([_u_cos_flat, lat_u.reshape(_u_cos_flat.shape)], axis=-1)
         _v_cos_flat = jnp.concatenate([_v_cos_flat, lat_v.reshape(_v_cos_flat.shape)], axis=-1)
-    _u_oc2_flat = sh_analysis_oc2_3d(grid, _u_cos_flat)   # (n_sh, nlev*n_tr)
-    _v_dmu_flat = sh_analysis_dmu_3d(grid, _v_cos_flat)
-    _flux_flat = (
-        im_over_a[:, jnp.newaxis] * _u_oc2_flat
-        - one_over_a * _v_dmu_flat
-    )
-    # Flux form with the volume transport of the continuity equation: with the
-    # vertical part and dh/dt the content h*q changes by flux divergences alone.
-    _flux_div = sh_synthesis_3d(grid, _flux_flat).real
+    # Direct grid-to-grid flux divergence: replaces oc2 + dmu + synthesis with
+    # ONE shared rfft + ONE fused parity GEMM + ONE irfft.
+    _flux_div = spectral_flux_divergence_grid_3d(
+        grid, _u_cos_flat, _v_cos_flat, op=_flux_div_op,
+    ).real
     tracer_flux_div_t = _flux_div[..., :nlev_t * n_tr].reshape(
         n_lat_t, n_lon_t, nlev_t, n_tr)
     tracer_div_t = (
@@ -541,34 +534,9 @@ def spectral_ocean_tendencies(
         fric_vor = fric_vor + config.A_h * lap * state.vor_hat.data
         fric_div = fric_div + config.A_h * lap * state.div_hat.data
 
-    # --- 15-16. Velocity vertical diffusion + free-surface tendency ---
-    # ``hu_oc2`` and ``hv_dmu`` are now produced by the earlier batched
-    # oc2/dmu (Loop 188) — the standalone analyses that used to live
-    # in this block are gone.  When ``A_v > 0`` the velocity-vdiff
-    # vector still needs its own oc2/dmu pair (different inputs, no
-    # cheap fold into the earlier batch since vdiff requires the
-    # vertical_diffusion stencil to run first).
     if config.A_v > 0:
-        vel_uv = jnp.stack([u.real, v.real], axis=0)
-        vdiff_uv = jax.vmap(
-            lambda q: vertical_diffusion(q, z_coord, J.real, config.A_v),
-            in_axes=0, out_axes=0,
-        )(vel_uv)
-        vdiff_u = vdiff_uv[0] * mask_3d
-        vdiff_v = vdiff_uv[1] * mask_3d
-        vdiff_u_cos = vdiff_u * grid.cos_lat[:, jnp.newaxis, jnp.newaxis]
-        vdiff_v_cos = vdiff_v * grid.cos_lat[:, jnp.newaxis, jnp.newaxis]
-
-        n_lat_v, n_lon_v, nlev_v = vdiff_u_cos.shape
-        _vdh_uv_stack = jnp.stack(
-            [vdiff_u_cos, vdiff_v_cos], axis=-1,
-        )  # (..., nlev, 2)
-        _vdh_uv_flat = _vdh_uv_stack.reshape(n_lat_v, n_lon_v, nlev_v * 2)
-        _vdh_oc2 = sh_analysis_oc2_3d(grid, _vdh_uv_flat).reshape(-1, nlev_v, 2)
-        _vdh_dmu = sh_analysis_dmu_3d(grid, _vdh_uv_flat).reshape(-1, nlev_v, 2)
-        vdiff_u_oc2, vdiff_v_oc2 = _vdh_oc2[..., 0], _vdh_oc2[..., 1]
-        vdiff_u_dmu, vdiff_v_dmu = _vdh_dmu[..., 0], _vdh_dmu[..., 1]
-
+        vdiff_u_oc2, vdiff_v_oc2 = _both_oc2[..., 4], _both_oc2[..., 5]
+        vdiff_u_dmu, vdiff_v_dmu = _both_dmu[..., 4], _both_dmu[..., 5]
         fric_vor = fric_vor + (
             im_over_a[:, jnp.newaxis] * vdiff_v_oc2
             + one_over_a * vdiff_u_dmu
@@ -589,20 +557,30 @@ def spectral_ocean_tendencies(
     ddiv_hat = ddiv_hat + fric_div
 
     # --- 17b. Energy friction removes, as heat of the same water column ---
-    # Loss [m3/s3]: -sum_k h u.F for the momentum friction.  The free-surface
-    # damping of step 8 is a transport -dsigma grad(phi) no momentum equation
-    # sees: it loses its work against the force -grad(E) + slope of steps 9-10.
-    # dT/dt is uniform over the column.
     if config.frictional_heating:
         depth = layer_depth(h_k.real, eta_safe.real)
-        fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
-        e_x, e_y = spectral_gradient_3d(
-            grid, jnp.matmul(E_hat, dsigma, precision="highest")[:, jnp.newaxis])
+        if has_eta_hd:
+            E_col_hat = jnp.matmul(E_hat, dsigma, precision="highest")[:, jnp.newaxis]
+            _im_e = (1j * grid.ms.astype(grid.Pnm.dtype)).astype(E_col_hat.dtype)[:, jnp.newaxis]
+            fu_cos, fv_cos, _ex_raw, _ey_raw = sh_synthesis_uv_and_scalars_3d(
+                grid, fric_vor, fric_div,
+                scalars_pnm=_im_e * E_col_hat,
+                scalars_hnm=E_col_hat,
+            )
+            e_x = _ex_raw[..., 0] / grad_denom[..., 0]
+            e_y = -_ey_raw[..., 0] / grad_denom[..., 0]
+            eta_hd_loss = (
+                grad_phi_x[..., 0] * (e_x - jnp.sum(slope_u * dsigma, axis=-1))
+                + grad_phi_y[..., 0] * (e_y - jnp.sum(slope_v * dsigma, axis=-1))
+            )
+        else:
+            fu_cos, fv_cos = uv_from_vordiv_3d(grid, fric_vor, fric_div)
+            eta_hd_loss = 0.0
         column_loss = (
             -jnp.sum(h_k.real * (u.real * fu_cos.real + v.real * fv_cos.real), axis=-1)
             / cos_lat_safe[..., 0]
-            + grad_x[..., 3] * (e_x[..., 0] - jnp.sum(slope_u * dsigma, axis=-1))
-            + grad_y[..., 3] * (e_y[..., 0] - jnp.sum(slope_v * dsigma, axis=-1)))
+            + eta_hd_loss
+        )
         if mixed:               # what mixing lifts is taken from the heat
             column_loss = column_loss - potential_energy_of_mixing(
                 tracers_t[..., 0], tracers_t[..., 1],
@@ -732,6 +710,10 @@ class SpectralOceanModel(IntegrationMixin):
         self._use_cpu_for_spectral = placement.use_cpu_for_spectral
         self._cpu_device = placement.cpu_device
         self._default_device = placement.default_device
+        # Precompute parity-split grid-to-grid SH operators once so every step
+        # reuses the contracted Legendre matrices without re-building at trace time.
+        self._grad_op = spectral_gradient_grid_op(self.grid)
+        self._flux_div_op = spectral_flux_divergence_grid_op(self.grid)
 
     @staticmethod
     def _validate_config(config: SpectralOceanConfig) -> None:
@@ -790,6 +772,8 @@ class SpectralOceanModel(IntegrationMixin):
                               for x in tracers})
             return spectral_ocean_tendencies(
                 s, self.grid, self.z_coord, self.config,
+                _grad_op=self._grad_op,
+                _flux_div_op=self._flux_div_op,
             )
         # ... the sums of an fp32 run's tracers in double, with their remainders
         wide = tracer_remainder.whole(state, tracers)

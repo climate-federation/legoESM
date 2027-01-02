@@ -3339,9 +3339,21 @@ def barotropic_substeps_latlon_cgrid(
             f"{_bt_cor!r}: must be one of {BAROTROPIC_CORIOLIS_SCHEMES}.")
     _pair_pre = None
     if _bt_cor == "energy_conserving" and add_barotropic_coriolis:
-        _pair_pre = coriolis_pair_coefficients(
-            grid, min_cell_to_uface(h_k) * u_mask[..., None],
-            min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
+        if (isinstance(z_coord, OceanZStarCoordinate)
+                and not isinstance(z_coord, OceanPartialCellCoordinate)):
+            # Pure z*: h_k = J[..., None] * dz_ref with dz_ref > 0, so
+            # sum_k min(h_W, h_E) == min(sum_k h_W, sum_k h_E) identically.
+            _H_col = jnp.sum(h_k, axis=-1)
+            _pair_pre = coriolis_pair_coefficients(
+                grid,
+                (min_cell_to_uface(_H_col) * u_mask)[..., None],
+                (min_cell_to_vface(_H_col, grid) * v_mask)[..., None],
+                eta.dtype, depth_sum=True,
+            )
+        else:
+            _pair_pre = coriolis_pair_coefficients(
+                grid, min_cell_to_uface(h_k) * u_mask[..., None],
+                min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
     # EEN coefficient seed level (#1226 zero-deviation item 4).  NEMO freezes
     # the dyn_cor_2D coefficients over the substep window at Kmm=NOW
     # (dyn_cor_2D_init(Kmm), dynspg_ts.F90:355 + :1349-1379 — every e3u/e3v/
@@ -4111,9 +4123,19 @@ def barotropic_substeps_wide_halo_latlon_cgrid(
 
     _pair_ext = None
     if _bt_cor == "energy_conserving" and add_barotropic_coriolis:
-        _pair = coriolis_pair_coefficients(
-            grid, min_cell_to_uface(h_k) * u_mask[..., None],
-            min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
+        if (isinstance(z_coord, OceanZStarCoordinate)
+                and not isinstance(z_coord, OceanPartialCellCoordinate)):
+            _H_col = jnp.sum(h_k, axis=-1)
+            _pair = coriolis_pair_coefficients(
+                grid,
+                (min_cell_to_uface(_H_col) * u_mask)[..., None],
+                (min_cell_to_vface(_H_col, grid) * v_mask)[..., None],
+                eta.dtype, depth_sum=True,
+            )
+        else:
+            _pair = coriolis_pair_coefficients(
+                grid, min_cell_to_uface(h_k) * u_mask[..., None],
+                min_cell_to_vface(h_k, grid) * v_mask[..., None], eta.dtype, depth_sum=True)
         _pair_ext = CoriolisPairCoefficients(
             *widen_band_cell_fields(_pair[:5], W), *widen_band_vface_fields(_pair[5:], W))
 

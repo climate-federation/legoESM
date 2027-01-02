@@ -98,10 +98,24 @@ def _potential_energy_change(T, S, dT, dS, h, depth, eos_fn, rho_0, g):
     dtype = jnp.result_type(T, S, dT, dS)      # jvp wants equal dtypes
     T, S, dT, dS = (q.astype(dtype) for q in (T, S, dT, dS))
     S = jnp.maximum(S, 1e-10)      # S**1.5 of two EOSs: slope 0 * inf in fresh water
-    gauss = (0.5 - 12**-0.5, 0.5 + 12**-0.5)
-    heights = [depth + (x - 0.5) * h for x in gauss]
-    _, change = jax.jvp(lambda t, s: 0.25 * sum(
-        z * eos_fn(t, s, rho_0 * g * z * x) for z in heights for x in gauss), (T, S), (dT, dS))
+    g0 = 0.5 - 12**-0.5
+    g1 = 0.5 + 12**-0.5
+    h0 = depth + (g0 - 0.5) * h
+    h1 = depth + (g1 - 0.5) * h
+    # Map over the 4 Gauss (height, pressure) points with (t, s) unmapped so
+    # custom EOS callables keep identically shaped (t, s, p) inputs, 1-D vertical
+    # h/depth profiles broadcast cleanly inside vmap, and pressure-independent
+    # EOS subexpressions (e.g. Wright al0/p0/lam) are evaluated once instead of 4x.
+    z4 = jnp.stack((h0, h0, h1, h1), axis=0)
+    p4 = (rho_0 * g) * jnp.stack((h0 * g0, h0 * g1, h1 * g0, h1 * g1), axis=0)
+    _, change = jax.jvp(
+        lambda t, s: 0.25 * jnp.sum(
+            jax.vmap(lambda zz, pp: zz * eos_fn(t, s, pp), in_axes=(0, 0))(z4, p4),
+            axis=0,
+        ),
+        (T, S),
+        (dT, dS),
+    )
     return -g / rho_0 * jnp.sum(change, axis=-1)
 
 

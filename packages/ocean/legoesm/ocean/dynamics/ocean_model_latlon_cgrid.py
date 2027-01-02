@@ -96,6 +96,7 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     interp_cell_to_uface,
     interp_cell_to_vface,
     coriolis_pair_coefficients,
+    coriolis_pair_trapezoidal_solve,
     coriolis_pair_u,
     coriolis_pair_v,
     face_kinetic_energy_on_cells,
@@ -3251,8 +3252,17 @@ def _exchange_and_surface_loss(state, state_new, pressure, transport_vel, h, for
     masks = (state.u_mask.data, state.v_mask.data)
     spin = (jnp.zeros_like(H[0]), jnp.zeros_like(H[1]))
     if config.coriolis_scheme != "explicit_ab2" or config.barotropic_coriolis_split == "live":
-        pair = coriolis_pair_coefficients(
-            grid, *(hk * m[..., None] for hk, m in zip(h, masks)), H[0].dtype, depth_sum=True)
+        if (isinstance(z_coord, OceanZStarCoordinate)
+                and not isinstance(z_coord, OceanPartialCellCoordinate)):
+            # Pure z*: h_u, h_v share positive dz_ref, so sum_k min(h_u, h_v)
+            # equals min(H_u, H_v) identically (avoids 3D pair build).
+            pair = coriolis_pair_coefficients(
+                grid, *((Hk * m)[..., None] for Hk, m in zip(H, masks)),
+                H[0].dtype, depth_sum=True,
+            )
+        else:
+            pair = coriolis_pair_coefficients(
+                grid, *(hk * m[..., None] for hk, m in zip(h, masks)), H[0].dtype, depth_sum=True)
         u_m, v_m = (0.5 * (a + b) for a, b in zip(*mean))
         spin = (coriolis_pair_u(pair, v_m), coriolis_pair_v(pair, u_m, grid))
     head = 0.5 * config.g * (state.eta.data + state_new.eta.data)
@@ -3365,8 +3375,25 @@ def _forward_backward_coriolis_3d(
     # dt times the Coriolis acceleration of u' (from v') and minus that of v'
     # (from u'), so that u' + du(v') and v' - dv(u') are the updates.
     if config.coriolis_baroclinic_operator == "energy_conserving":
-        pre = coriolis_pair_coefficients(
-            grid, h_u * u_mask_3d, h_v * v_mask_3d, u.dtype)
+        # On pure z* coordinates h_k = J(lat, lon) * dz_ref(k), so dz_ref(k)
+        # cancels identically between K = 0.25*f*A*min(h_u, h_v) and w = h*A.
+        # Building 2-D (n_lat, n_lon, 1) coefficients cuts Coriolis coefficient
+        # memory and bandwidth by nlev (e.g. 20x) with machine-precision parity.
+        if (isinstance(z_coord, OceanZStarCoordinate)
+                and not isinstance(z_coord, OceanPartialCellCoordinate)):
+            J_cor = compute_ocean_jacobian(
+                eta_safe, H_bathy, z_coord,
+                min_water_column_m=config.min_water_column_m,
+            ).astype(u.dtype)
+            pre = coriolis_pair_coefficients(
+                grid,
+                (min_cell_to_uface(J_cor) * u_mask)[..., jnp.newaxis],
+                (min_cell_to_vface(J_cor, grid) * v_mask)[..., jnp.newaxis],
+                u.dtype,
+            )
+        else:
+            pre = coriolis_pair_coefficients(
+                grid, h_u * u_mask_3d, h_v * v_mask_3d, u.dtype)
 
         def du(vp):
             return dt * coriolis_pair_u(pre, vp)
@@ -3374,6 +3401,8 @@ def _forward_backward_coriolis_3d(
         def dv(up):
             return -dt * coriolis_pair_v(pre, up, grid)
     else:
+        pre = None
+
         def du(vp):
             # Average v' to u-points (Sadourny 4-point average)
             v_west = jnp.roll(vp, 1, axis=1)
@@ -3405,14 +3434,20 @@ def _forward_backward_coriolis_3d(
         else:
             u_c, v_c = u_prime, v_prime
 
-        def _pass(_, uv):
-            u_mid = 0.5 * (u_c + uv[0])
-            v_mid = 0.5 * (v_c + uv[1])
-            return ((u_prime + du(v_mid)) * u_mask_3d,
-                    (v_prime - dv(u_mid)) * v_mask_3d)
+        if pre is not None:
+            u_prime_new, v_prime_new = coriolis_pair_trapezoidal_solve(
+                pre, u_prime, v_prime, u_c, v_c, dt, u_mask, v_mask, grid,
+                n_passes=N_CORIOLIS_PASSES,
+            )
+        else:
+            def _pass(_, uv):
+                u_mid = 0.5 * (u_c + uv[0])
+                v_mid = 0.5 * (v_c + uv[1])
+                return ((u_prime + du(v_mid)) * u_mask_3d,
+                        (v_prime - dv(u_mid)) * v_mask_3d)
 
-        u_prime_new, v_prime_new = jax.lax.fori_loop(
-            0, N_CORIOLIS_PASSES, _pass, (u_prime, v_prime))
+            u_prime_new, v_prime_new = jax.lax.fori_loop(
+                0, N_CORIOLIS_PASSES, _pass, (u_prime, v_prime))
     else:
         # --- Forward step: update u' using old v' ---
         u_prime_new = (u_prime + du(v_prime)) * u_mask_3d
@@ -15702,6 +15737,8 @@ class LatLonCGridOceanModel:
             implicit_vertical_diffusion_ocean,
             implicit_vertical_diffusion_ocean_pair,
             implicit_vertical_change,
+            implicit_vertical_change_pair,
+            implicit_vertical_solve_gpu_f32_batch,
             implicit_vertical_exchange,
         )
         # #1226: the batched entry point has no extra_diag slot (it shares
@@ -15753,7 +15790,25 @@ class LatLonCGridOceanModel:
             _tracer_e3t = (dz_cell
                            if _tracer_e3t_test_override is None
                            else _tracer_e3t_test_override)
-        if _vmix_batched:
+        _gpu_f32_res = None
+        if (not _vmix_batched and not _zdf_literal
+                and do_tracers and do_momentum
+                and not return_momentum_budget_split):
+            _tr_chg = T_lo is not None
+            _gpu_f32_res = implicit_vertical_solve_gpu_f32_batch([
+                (T_solve_in, K_v_cell, dz_cell, dz_half_cell, dt, 0.0, _tr_chg),
+                (S_solve_in, K_s_cell, dz_cell, dz_half_cell, dt, 0.0, _tr_chg),
+                (u_solve_in, A_v_u, dz_u, dz_half_u, dt_mom, extra_diag_u, False),
+                (v_solve_in, A_v_v, dz_v, dz_half_v, dt_mom, extra_diag_v, False),
+            ])
+        if _gpu_f32_res is not None:
+            if T_lo is not None:
+                T_new, T_lo = tracer_remainder.add(T_solve_in, _gpu_f32_res[0], T_lo)
+                S_new, S_lo = tracer_remainder.add(S_solve_in, _gpu_f32_res[1], S_lo)
+            else:
+                T_new, S_new = _gpu_f32_res[0], _gpu_f32_res[1]
+            u_new, v_new = _gpu_f32_res[2], _gpu_f32_res[3]
+        elif _vmix_batched:
             T_new, S_new, u_new, v_new = (
                 implicit_vertical_diffusion_ocean_batched([
                     (T_solve_in, K_v_cell, dz_cell, dz_half_cell, dt),
@@ -15830,10 +15885,19 @@ class LatLonCGridOceanModel:
                     else:
                         T_new, S_new = _tracer_result
                 elif T_lo is not None:
-                    (T_new, T_lo), (S_new, S_lo) = (tracer_remainder.add(
-                        q, implicit_vertical_change(q, K, dz_cell, dz_half_cell, dt), lo)
-                        for q, K, lo in ((T_solve_in, K_v_cell, T_lo),
-                                         (S_solve_in, K_s_cell, S_lo)))
+                    if (dK_ddm_salt is None and K_s_literal is None
+                            and os.environ.get("LEGOESM_VMIX_TSPAIR", "1") != "0"):
+                        dT_v, dS_v = implicit_vertical_change_pair(
+                            T_solve_in, S_solve_in,
+                            K_v_cell, dz_cell, dz_half_cell, dt,
+                        )
+                        T_new, T_lo = tracer_remainder.add(T_solve_in, dT_v, T_lo)
+                        S_new, S_lo = tracer_remainder.add(S_solve_in, dS_v, S_lo)
+                    else:
+                        (T_new, T_lo), (S_new, S_lo) = (tracer_remainder.add(
+                            q, implicit_vertical_change(q, K, dz_cell, dz_half_cell, dt), lo)
+                            for q, K, lo in ((T_solve_in, K_v_cell, T_lo),
+                                             (S_solve_in, K_s_cell, S_lo)))
                 # T and S share the IDENTICAL tridiagonal matrix (same
                 # K_v_cell incl. any K33_iso fold + partial-cell wet
                 # mask, same dz/dz_half/dt), so the pair solve factors

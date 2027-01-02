@@ -826,6 +826,94 @@ def coriolis_pair_v(pre: CoriolisPairCoefficients, u: jnp.ndarray, grid) -> jnp.
     return g
 
 
+def coriolis_pair_trapezoidal_solve(
+    pre: CoriolisPairCoefficients,
+    u_star: jnp.ndarray,
+    v_star: jnp.ndarray,
+    u_c: jnp.ndarray,
+    v_c: jnp.ndarray,
+    dt,
+    u_mask: jnp.ndarray,
+    v_mask: jnp.ndarray,
+    grid,
+    *,
+    n_passes: int = N_CORIOLIS_PASSES,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Pre-folded fixed-point solver for the trapezoidal energy-conserving Coriolis pair.
+
+    Solves the coupled linear system for ``(u, v)`` (2-D ``(n_lat, n_lon+1)``/
+    ``(n_lat+1, n_lon)`` or 3-D with a trailing level axis)::
+
+        u = (u_star + dt * coriolis_pair_u(pre, 0.5 * (v_c + v))) * u_mask
+        v = (v_star + dt * coriolis_pair_v(pre, 0.5 * (u_c + u), grid)) * v_mask
+
+    by pre-folding ``0.5 * dt * inv_u`` / ``0.5 * dt * inv_v`` and the zonal
+    east-face rolls once outside the ``n_passes`` loop, precomputing the
+    ``(u_c, v_c)`` base terms once, and iterating on core ``u`` (without the
+    periodic duplicate wrap column, re-appended once at exit).
+    """
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+
+    is_3d = u_star.ndim == 3
+    um = u_mask[..., jnp.newaxis] if is_3d else u_mask
+    vm = v_mask[..., jnp.newaxis] if is_3d else v_mask
+    half_dt = jnp.asarray(0.5, dtype=u_star.dtype) * dt
+
+    iu = half_dt * pre.inv_u[:, :-1] * um[:, :-1]
+    k_ws = pre.k_ws * iu
+    k_wn = pre.k_wn * iu
+    k_es_r = jnp.roll(pre.k_es, 1, axis=1) * iu
+    k_en_r = jnp.roll(pre.k_en, 1, axis=1) * iu
+
+    nmask = north_fold_mask(grid)
+    has_fold = fold_is_local(grid) or nmask is not None
+    iv = half_dt * pre.inv_v if has_fold else half_dt * pre.inv_v * vm
+    s_wn = pre.s_wn * iv
+    s_en = pre.s_en * iv
+    n_ws = pre.n_ws * iv
+    n_es = pre.n_es * iv
+
+    def _lu_core(vp):
+        vs, vn = vp[:-1], vp[1:]
+        v_w = jnp.roll(vp, 1, axis=1)
+        return k_ws * vs + k_wn * vn + k_es_r * v_w[:-1] + k_en_r * v_w[1:]
+
+    def _lv_core(up_core):
+        u_pad = pad_with_pole_bc_lat(
+            up_core, halo=1, south_value=0.0, north_value=0.0,
+        )
+        u_pad_e = jnp.roll(u_pad, -1, axis=1)
+        g = (
+            -(s_wn * u_pad[:-1] + s_en * u_pad_e[:-1])
+            - (n_ws * u_pad[1:] + n_es * u_pad_e[1:])
+        )
+        if has_fold:
+            fold = grid.fold
+            g = apply_north_fold(
+                g,
+                fold_row(
+                    g[-2:-1], fold.perm_v, fold.vector_sign_v,
+                    fold.perm_v.shape[0],
+                ),
+                grid,
+                north_mask=nmask,
+            ) * vm
+        return g
+
+    u_init = u_star[:, :-1] * um[:, :-1]
+    v_init = v_star * vm
+    u_base = u_init + _lu_core(v_c)
+    v_base = v_init + _lv_core(u_c[:, :-1])
+
+    def _pass(_, uv):
+        uc, vc = uv
+        return u_base + _lu_core(vc), v_base + _lv_core(uc)
+
+    u_core_out, v_out = jax.lax.fori_loop(0, n_passes, _pass, (u_init, v_init))
+    u_out = jnp.concatenate([u_core_out, u_core_out[:, 0:1]], axis=1)
+    return u_out, v_out
+
+
 # =============================================================================
 # =============================================================================
 # Laplacian for C-grid scalar fields (at cell centers)
