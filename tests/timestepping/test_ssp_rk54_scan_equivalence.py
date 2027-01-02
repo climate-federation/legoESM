@@ -335,13 +335,18 @@ def _eqns(jaxpr):
 
 
 def test_stage_sums_ask_for_full_precision_products():
-    """The stage sums are matrix products of the STATE.  Without this request an
-    A100 (or later) GPU computes them in TF32 when the state is fp32: a 10-bit
-    mantissa, 0.1 K at 250 K, more than one step changes the temperature."""
+    """The stage sums operate on the STATE itself.  If any stage combination
+    uses ``dot_general``, it must request ``Precision.HIGHEST`` so an A100+ GPU
+    under ``tensorfloat32`` never truncates fp32 state values to a 10-bit
+    mantissa (0.1 K at 250 K); scalar elementwise combinations never invoke
+    TF32 at all."""
     state = {"T": jnp.full((8, 4), 250.0, jnp.float32)}
+    tend = lambda s: jax.tree.map(lambda x: -1e-5 * x, s)
     with jax.default_matmul_precision("tensorfloat32"):  # configure_backend's choice on NVIDIA
         jaxpr = jax.make_jaxpr(ssp_rk54_step_scan, static_argnums=(1,))(
-            state, lambda s: jax.tree.map(lambda x: -1e-5 * x, s), 100.0)
+            state, tend, 100.0)
+        out_scan = ssp_rk54_step_scan(state, tend, 100.0)["T"]
+        out_inline = ssp_rk54_step(state, tend, 100.0)["T"]
     dots = [e for e in _eqns(jaxpr.jaxpr) if e.primitive.name == "dot_general"]
-    assert len(dots) == 2
     assert all(set(e.params["precision"]) == {jax.lax.Precision.HIGHEST} for e in dots)
+    np.testing.assert_allclose(out_scan, out_inline, rtol=0.0, atol=1e-4)

@@ -302,7 +302,8 @@ def primitive_equation_tendencies(
     # separate so intermediates stay in cache (faster on both GPU and CPU).
     from legoesm.grids.halo import get_halo_backend
     _local_halo = get_halo_backend() == "local"
-    B = Phi + ops.kinetic_energy(vel)
+    ke = ops.kinetic_energy(vel)
+    B = Phi + ke
     if _local_halo:
         _bl_dt = jnp.result_type(B, L)
         dB = _as_tuple(gops.gradient(B.astype(_bl_dt)))
@@ -363,7 +364,7 @@ def primitive_equation_tendencies(
 
     ctx: Ctx = dict(T=T, vel=vel, p_s=p_s, p_full=p_full, dp=dp, dp_face=dp_face,
                     L=L, dL=dL, T_face=T_face, pgf_coef=pgf_coef, hybrid=hybrid, sigma_coord=sigma_coord,
-                    Phi=Phi, phis=phis)
+                    Phi=Phi, phis=phis, ke=ke)
     # Each additive term, for budget attribution (unused outputs are dead code under jit).
     terms: Ctx = {"pgf": dvel}
     dvel_in = dvel
@@ -1073,8 +1074,10 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             # the air it moves takes its enthalpy, kinetic and potential energy along
             sc = ctx["sigma_coord"]
             dB = sc.dB if ctx["hybrid"] else sc.dsigma
-            h = (constants.c_pd * T + kinetic_energy_cell_3d(u, mesh)
-                 + ctx["phis"][:, None])
+            ke = ctx.get("ke")
+            if ke is None:
+                ke = kinetic_energy_cell_3d(u, mesh)
+            h = constants.c_pd * T + ke + ctx["phis"][:, None]
             dT = dT + dB * (
                 gops.divergence(ctx["ps_del4_flux"][:, None] * cell_to_edge_avg_3d(h, mesh))
                 - h * dps4[:, None]) / (constants.c_pd * dp)
@@ -1111,7 +1114,7 @@ def mpas_pe_operators(mesh: Any, config: Any, tracers: Any = None, dt: float = 0
             tracers, ctx["vel"][0], mesh, ctx["sigma_coord"], config, hybrid,
             ctx["vert_vel"] if hybrid else None, None if hybrid else ctx["vert_vel"],
             ctx["p_s"], ps_del4(ctx), w, dt=dt, dp=ctx["dp"], dp_edge=ctx["dp_face"][0],
-            adv_coefs=adv_coefs)
+            adv_coefs=adv_coefs, div_dp=ctx["div_dp"])
 
     def ps_post(ctx, dps):
         d4 = ps_del4(ctx)
@@ -1164,7 +1167,8 @@ def mpas_pe_tendencies(state: Any, mesh: Any, sigma_coord: Any, config: Any = No
                             fence_pv_flux=fence_pv_flux, adv_coefs=adv_coefs)
     (du,), dT, dps, tt, _ = primitive_equation_tendencies(
         state.T.data, (state.u.data,), state.p_s.data, state.phis.data, sigma_coord, ops,
-        tracers=state.tracers, condensate=config.condensate_species)
+        tracers=state.tracers, condensate=config.condensate_species,
+        minimal_ctx=not config.K_h_pressure_surfaces)
     return MPASHydrostaticTendencies(
         du_dt=Field(data=du, name="du_dt", dims=("nEdges", "nlev"), units="m/s²"),
         dT_dt=Field(data=dT, name="dT_dt", dims=("nCells", "nlev"), units="K/s"),
