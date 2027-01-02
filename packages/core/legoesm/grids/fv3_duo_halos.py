@@ -437,12 +437,110 @@ def _apply_scatter(flat, sc: _Scatter, sign: float = 1.0):
     # tracer exists and cannot contaminate a gradient (see the module
     # docstring's layout contract, item 6).
     eff = sc.base * np.where(sc.sgn_pow == 1, float(sign), 1.0)
-    # eff is the exchange-WEIGHT record (fp64 host constant); cast it to
-    # the field's storage dtype so an f32 halo exchange does not promote
-    # to f64 and scatter-narrow back (fp32/mixed increment 2; codex+GLM
-    # located this as the residual f64->f32 scatter). fp64 is byte-
-    # identical (flat is f64 -> eff stays f64).
-    return flat.at[sc.dst].set(flat[sc.src] * jnp.asarray(eff, flat.dtype))
+    vals = flat[sc.src]
+    if not np.all(eff == 1.0):
+        vals = vals * jnp.asarray(eff, flat.dtype)
+    return flat.at[sc.dst].set(vals)
+
+
+def _dot_static_k(w: np.ndarray, v):
+    """Trailing-K twin of :func:`_dot_static` for ``w (N, L)`` and ``v (N, L, K)``."""
+    w = jnp.asarray(w, jnp.asarray(v).dtype)
+    acc = w[:, 0:1] * v[:, 0, :]
+    for lev in range(1, w.shape[-1]):
+        acc = acc + w[:, lev:lev + 1] * v[:, lev, :]
+    return acc
+
+
+def _pack_k(*arrs, layout: _FlatLayout | None = None):
+    arrs_j = [jnp.asarray(a) for a in arrs]
+    nd = arrs_j[0].ndim
+    K = arrs_j[0].shape[-1]
+    for idx, a in enumerate(arrs_j[1:], start=1):
+        if a.ndim != nd or a.shape[-1] != K:
+            raise ValueError(
+                f"duo_halos: paired trailing shape mismatch: "
+                f"arg 0 has ndim={nd}, K={K}; arg {idx} has ndim={a.ndim}, K={a.shape[-1]}")
+    if layout is not None:
+        for idx, (a, s) in enumerate(zip(arrs_j, layout.shapes)):
+            expected = (6,) + s + (K,)
+            if a.shape != expected:
+                raise ValueError(
+                    f"duo_halos: arg {idx} expected shape {expected}, got {a.shape}")
+    return jnp.concatenate([a.reshape(-1, K) for a in arrs_j], axis=0)
+
+
+def _unpack_k(layout: _FlatLayout, flat):
+    K = flat.shape[-1]
+    out = []
+    for k, s in enumerate(layout.shapes):
+        b = layout.bases[k]
+        out.append(flat[b:b + layout.sizes[k]].reshape((6,) + s + (K,)))
+    return tuple(out)
+
+
+def _apply_scatter_k(flat, sc: _Scatter, sign: float = 1.0):
+    eff = sc.base * np.where(sc.sgn_pow == 1, float(sign), 1.0)
+    vals = flat[sc.src]
+    if not np.all(eff == 1.0):
+        vals = vals * jnp.asarray(eff, flat.dtype)[:, None]
+    return flat.at[sc.dst].set(vals)
+
+
+def _apply_blend_k(flat, bl: _Blend):
+    return flat.at[bl.dst].set(
+        0.5 * (flat[bl.dst]
+               + jnp.asarray(bl.sign, flat.dtype)[:, None] * flat[bl.src]))
+
+
+def _apply_stencil_k(out_flat, src_flat, st: _Stencil):
+    return out_flat.at[st.dst].set(_dot_static_k(st.w, src_flat[st.src]))
+
+
+def _apply_corner_lagrange_k(flat, st_dir: _Stencil, st_dia: _StencilPair):
+    """Apply directional + diagonal Lagrange corner fills on trailing-K ``flat``."""
+    v_dir = _dot_static_k(st_dir.w, flat[st_dir.src])
+    vx = _dot_static_k(st_dia.wx, flat[st_dia.srcx])
+    vy = _dot_static_k(st_dia.wy, flat[st_dia.srcy])
+    v_dia = 0.5 * (vx + vy)
+    dst_all = np.concatenate([st_dir.dst, st_dia.dst])
+    if np.unique(dst_all).size == dst_all.size:
+        return flat.at[dst_all].set(jnp.concatenate([v_dir, v_dia], axis=0))
+    out = flat.at[st_dir.dst].set(v_dir)
+    return out.at[st_dia.dst].set(v_dia)
+
+
+def _write_strips_direct_k(a0, a1, s2, s3, wr: _Scatter, lay: _FlatLayout):
+    """Write strip records from ``(s2, s3)`` directly into ``(a0, a1)`` on
+    trailing-K layout without packing all four arrays into one buffer."""
+    K = a0.shape[-1]
+    b1, b2, b3 = lay.bases[1], lay.bases[2], lay.bases[3]
+    dst = wr.dst
+    src = wr.src
+    eff = wr.base
+    m0 = dst < b1
+    m1 = ~m0
+    src_pack = jnp.concatenate(
+        [jnp.asarray(s2).reshape(-1, K), jnp.asarray(s3).reshape(-1, K)],
+        axis=0)
+    f0 = jnp.asarray(a0).reshape(-1, K)
+    f1 = jnp.asarray(a1).reshape(-1, K)
+    if np.any(m0):
+        d0 = dst[m0]
+        v0 = src_pack[src[m0] - b2]
+        e0 = eff[m0]
+        if not np.all(e0 == 1.0):
+            v0 = v0 * jnp.asarray(e0, f0.dtype)[:, None]
+        f0 = f0.at[d0].set(v0)
+    if np.any(m1):
+        d1 = dst[m1] - b1
+        v1 = src_pack[src[m1] - b2]
+        e1 = eff[m1]
+        if not np.all(e1 == 1.0):
+            v1 = v1 * jnp.asarray(e1, f1.dtype)[:, None]
+        f1 = f1.at[d1].set(v1)
+    return (f0.reshape((6,) + lay.shapes[0] + (K,)),
+            f1.reshape((6,) + lay.shapes[1] + (K,)))
 
 
 def _apply_blend(flat, bl: _Blend):
@@ -1643,12 +1741,11 @@ def average_shared_edge_cgrid(fx6, fy6, tab: DuoHaloTables):
     barrier when one owns them (see ``_barrier_comm``)."""
     comm = _barrier_comm(tab)
     if comm is None:
-        if jnp.ndim(fx6) == 4:
-            # trailing level axis (M8-B): the certified 2-D blend per
-            # level, vmapped -- the blend at a cell reads only that level
-            return jax.vmap(
-                lambda a, b: average_shared_edge_cgrid_impl(a, b, tab),
-                in_axes=-1, out_axes=-1)(fx6, fy6)
+        if jnp.ndim(fx6) == 4 or jnp.ndim(fy6) == 4:
+            # Native trailing-K blend (zero transpose, bit-identical to vmap)
+            _gate("average_shared_edge_cgrid", fx6=fx6, fy6=fy6)
+            flat = _apply_blend_k(_pack_k(fx6, fy6, layout=tab.lay_fx), tab.avg_c)
+            return _unpack_k(tab.lay_fx, flat)
         return average_shared_edge_cgrid_impl(fx6, fy6, tab)
     return comm.average_shared_edge_cgrid(fx6, fy6)
 
@@ -1673,12 +1770,41 @@ def average_allflux_shared_edges(afx6, afy6, tab: DuoHaloTables):
     barrier when one owns them (see ``_barrier_comm``)."""
     comm = _barrier_comm(tab)
     if comm is None:
-        if jnp.ndim(afx6) == 5:
-            # (6, npx, n, km, slot): the certified per-level blend
-            # vmapped over the level axis (M8-B)
-            return jax.vmap(
-                lambda a, b: average_allflux_shared_edges_impl(a, b, tab),
-                in_axes=3, out_axes=3)(afx6, afy6)
+        if jnp.ndim(afx6) == 5 or jnp.ndim(afy6) == 5:
+            # Native trailing-(km, sel) blend: zero vmap transpose, bit-identical
+            _gate("average_allflux_shared_edges", afx6=afx6, afy6=afy6)
+            afx6 = jnp.asarray(afx6)
+            afy6 = jnp.asarray(afy6)
+            if afx6.ndim != 5 or afy6.ndim != 5:
+                raise ValueError(
+                    f"average_allflux_shared_edges: paired ndim mismatch: "
+                    f"afx6.ndim={afx6.ndim}, afy6.ndim={afy6.ndim}")
+            nslot = 4 + tab.nq
+            if afx6.shape[-1] != nslot or afy6.shape[-1] != nslot:
+                raise ValueError(
+                    f"average_allflux_shared_edges: slot axis "
+                    f"{afx6.shape[-1]}/{afy6.shape[-1]} != 4+nq = {nslot} (the "
+                    f"table was built with nq={tab.nq})")
+            if afx6.shape[3] != afy6.shape[3]:
+                raise ValueError(
+                    f"average_allflux_shared_edges: level axis mismatch "
+                    f"afx6.shape[3]={afx6.shape[3]} != afy6.shape[3]={afy6.shape[3]}")
+            km = afx6.shape[3]
+            exp_x = (6,) + tab.lay_fx.shapes[0] + (km, nslot)
+            exp_y = (6,) + tab.lay_fx.shapes[1] + (km, nslot)
+            if afx6.shape != exp_x or afy6.shape != exp_y:
+                raise ValueError(
+                    f"average_allflux_shared_edges: expected shapes {exp_x}/{exp_y}, "
+                    f"got {afx6.shape}/{afy6.shape}")
+            sel = tab.allflux_slots
+            ks = km * sel.size
+            x = afx6[..., sel].reshape(-1, ks)
+            y = afy6[..., sel].reshape(-1, ks)
+            nx = x.shape[0]
+            flat = _apply_blend_k(jnp.concatenate([x, y], axis=0), tab.avg_c)
+            xs = flat[:nx].reshape(afx6.shape[:4] + (sel.size,))
+            ys = flat[nx:].reshape(afy6.shape[:4] + (sel.size,))
+            return afx6.at[..., sel].set(xs), afy6.at[..., sel].set(ys)
         return average_allflux_shared_edges_impl(afx6, afy6, tab)
     return comm.average_allflux_shared_edges(afx6, afy6)
 
@@ -1723,10 +1849,10 @@ def average_shared_edge_bgrid(xb6, yb6, tab: DuoHaloTables):
     barrier when one owns them (see ``_barrier_comm``)."""
     comm = _barrier_comm(tab)
     if comm is None:
-        if jnp.ndim(xb6) == 4:
-            return jax.vmap(
-                lambda a, b: average_shared_edge_bgrid_impl(a, b, tab),
-                in_axes=-1, out_axes=-1)(xb6, yb6)
+        if jnp.ndim(xb6) == 4 or jnp.ndim(yb6) == 4:
+            _gate("average_shared_edge_bgrid", xb6=xb6, yb6=yb6)
+            flat = _apply_blend_k(_pack_k(xb6, yb6, layout=tab.lay_bb), tab.avg_b)
+            return _unpack_k(tab.lay_bb, flat)
         return average_shared_edge_bgrid_impl(xb6, yb6, tab)
     return comm.average_shared_edge_bgrid(xb6, yb6)
 
@@ -2051,52 +2177,209 @@ def ext_vector_cgrid_sixface(uc6, vc6, tab: DuoHaloTables):
 #   tiled runtime is K-native -- same schedule, trailing K batched
 #   elementwise, no reassociation).
 
-def ext_scalar_sixface_allk(f6k, tab: DuoHaloTables, stag: str):
-    """Batched :func:`ext_scalar_sixface` over a ``(6, m0, m1, K)`` stack.
+def _ext_scalar_sixface_allk_impl(f6k, tab: DuoHaloTables, stag: str):
+    """Native trailing-K ``ext_scalar`` (zero transpose, fused corner fill)."""
+    _gate("ext_scalar_sixface_allk", f6k=f6k)
+    f6k = jnp.asarray(f6k)
+    K = f6k.shape[-1]
+    if stag == "A":
+        flat = f6k.reshape(-1, K)
+        flat = _apply_scatter_k(flat, tab.ex_a_strip)
+        flat = _apply_scatter_k(flat, tab.ex_a_corner)
+        flat = _apply_stencil_k(flat, flat, tab.k2e_a)
+        st_dir, st_dia = tab.corner["a3"]
+        flat = _apply_corner_lagrange_k(flat, st_dir, st_dia)
+        return flat.reshape(f6k.shape)
+    if stag == "B":
+        flat = f6k.reshape(-1, K)
+        flat = _apply_scatter_k(flat, tab.ex_b_strip)
+        flat = _apply_stencil_k(flat, flat, tab.k2e_b)
+        st_dir, st_dia = tab.corner["b3"]
+        flat = _apply_corner_lagrange_k(flat, st_dir, st_dia)
+        return flat.reshape(f6k.shape)
+    raise ValueError(
+        f"ext_scalar_sixface: stagger {stag!r} not implemented (upstream "
+        f"ext_scalar supports (0,0) and (1,1) only)")
 
-    Certified path: the certified per-level impl vmapped over the
-    trailing K -- each slice exchanged independently, reading/writing
-    only its own slice.  Bitwise-equal to the per-level caller loop
-    (e.g. ``fv3_acoustic_3d.exchange_scalar_stack``) eager by
-    measurement; under jit both loop and vmap sit within XLA's FMA
-    class of eager (3e-12 rel, ``test_fv3_duo_spmd.py`` gates).
-    """
+
+def _geo_lattice_exchange_allk(g6k, tab: DuoHaloTables):
+    """Native trailing-K ``geo_lattice_exchange``."""
+    K = g6k.shape[-1]
+    flat = jnp.asarray(g6k).reshape(-1, K)
+    flat = _apply_scatter_k(flat, tab.ex_a4_strip)
+    flat = _apply_scatter_k(flat, tab.ex_a4_corner)
+    flat = _apply_stencil_k(flat, flat, tab.k2e_a4)
+    st_dir, st_dia = tab.corner["a4"]
+    flat = _apply_corner_lagrange_k(flat, st_dir, st_dia)
+    return flat.reshape(g6k.shape)
+
+
+def _ext_vector_dgrid_sixface_allk_impl(u6k, v6k, tab: DuoHaloTables):
+    """Native trailing-K ``ext_vector`` for D-grid winds: zero transposes,
+    batched ``(ua, va)`` geo exchange, direct strip write-back, fused corners."""
+    _gate("ext_vector_dgrid_sixface_allk", u6k=u6k, v6k=v6k)
+    u6k = jnp.asarray(u6k)
+    v6k = jnp.asarray(v6k)
+    K = u6k.shape[-1]
+    dtype = u6k.dtype
+
+    # 1. DGRID_NE strip + corner exchange
+    flat_d = _apply_scatter_k(_pack_k(u6k, v6k, layout=tab.lay_d), tab.ex_d_strip)
+    flat_d = _apply_scatter_k(flat_d, tab.ex_d_corner, sign=-1.0)
+    u6k, v6k = _unpack_k(tab.lay_d, flat_d)
+
+    # 2. c2l_ord2 + pack_p1 directly into one (6, m4, m4, 2*K) geo buffer
+    s, e = tab.c2l_s, tab.c2l_e
+    isl = slice(s, e + 1)
+    dx, dy = tab.dx, tab.dy
+    a11, a12, a21, a22 = (tab.amat[:, 0, isl, isl, None],
+                          tab.amat[:, 1, isl, isl, None],
+                          tab.amat[:, 2, isl, isl, None],
+                          tab.amat[:, 3, isl, isl, None])
+    dx_lo = dx[:, isl, s:e + 1, None]
+    dx_hi = dx[:, isl, s + 1:e + 2, None]
+    u1 = 2.0 * (u6k[:, isl, s:e + 1, :] * dx_lo
+                + u6k[:, isl, s + 1:e + 2, :] * dx_hi) / (dx_lo + dx_hi)
+    dy_lo = dy[:, s:e + 1, isl, None]
+    dy_hi = dy[:, s + 1:e + 2, isl, None]
+    v1 = 2.0 * (v6k[:, s:e + 1, isl, :] * dy_lo
+                + v6k[:, s + 1:e + 2, isl, :] * dy_hi) / (dy_lo + dy_hi)
+    ua_w = a11 * u1 + a12 * v1
+    va_w = a21 * u1 + a22 * v1
+
+    m4 = tab.n + 2 * tab.ngp
+    d = tab.ngp - tab.ng
+    p_sl = slice(d + s, d + e + 1)
+    uv_p1 = jnp.full((6, m4, m4, 2 * K), jnp.nan, dtype=dtype)
+    uv_p1 = uv_p1.at[:, p_sl, p_sl, :].set(
+        jnp.concatenate([ua_w, va_w], axis=-1))
+
+    # 3. Batched geo_lattice_exchange for (ua, va) in ONE call
+    uv_g = _geo_lattice_exchange_allk(uv_p1, tab)
+    ug6k, vg6k = uv_g[..., :K], uv_g[..., K:]
+
+    # 4. a2d_project on trailing-K layout: (6, m4, m4, 3, K)
+    vlon4 = jnp.asarray(tab.vlon4, dtype)[..., None]     # (6, m4, m4, 3, 1)
+    vlat4 = jnp.asarray(tab.vlat4, dtype)[..., None]
+    v3 = ug6k[:, :, :, None, :] * vlon4 + vg6k[:, :, :, None, :] * vlat4
+    ue = 0.5 * (v3[:, :, :-1] + v3[:, :, 1:])            # (6, m4, m4-1, 3, K)
+    ve = 0.5 * (v3[:, :-1, :] + v3[:, 1:, :])            # (6, m4-1, m4, 3, K)
+    es4 = jnp.asarray(tab.es4[:, :, 1:-1, :, 0], dtype)  # (6, m4, m4-1, 3)
+    ew4 = jnp.asarray(tab.ew4[:, 1:-1, :, :, 1], dtype)  # (6, m4-1, m4, 3)
+    ud4 = (es4[..., 0:1] * ue[:, :, :, 0, :]
+           + es4[..., 1:2] * ue[:, :, :, 1, :]
+           + es4[..., 2:3] * ue[:, :, :, 2, :])
+    vd4 = (ew4[..., 0:1] * ve[:, :, :, 0, :]
+           + ew4[..., 1:2] * ve[:, :, :, 1, :]
+           + ew4[..., 2:3] * ve[:, :, :, 2, :])
+
+    # 5. Direct strip write-back without 4-array pack
+    u6k, v6k = _write_strips_direct_k(u6k, v6k, ud4, vd4, tab.wr_d, tab.lay_wd)
+
+    # 6. Fused Lagrange corner fills
+    if tab.vector_corner == "lagrange":
+        st_dir, st_dia = tab.corner["du3"]
+        u6k = _apply_corner_lagrange_k(
+            u6k.reshape(-1, K), st_dir, st_dia).reshape(u6k.shape)
+        st_dir, st_dia = tab.corner["dv3"]
+        v6k = _apply_corner_lagrange_k(
+            v6k.reshape(-1, K), st_dir, st_dia).reshape(v6k.shape)
+    return u6k, v6k
+
+
+def _ext_vector_cgrid_sixface_allk_impl(uc6k, vc6k, tab: DuoHaloTables):
+    """Native trailing-K ``ext_vector`` for C-grid winds."""
+    _gate("ext_vector_cgrid_sixface_allk", uc6k=uc6k, vc6k=vc6k)
+    uc6k = jnp.asarray(uc6k)
+    vc6k = jnp.asarray(vc6k)
+    K = uc6k.shape[-1]
+    dtype = uc6k.dtype
+
+    # 1. CGRID_NE strip + corner exchange
+    flat_c = _apply_scatter_k(_pack_k(uc6k, vc6k, layout=tab.lay_c), tab.ex_c_strip)
+    flat_c = _apply_scatter_k(flat_c, tab.ex_c_corner, sign=-1.0)
+    uc6k, vc6k = _unpack_k(tab.lay_c, flat_c)
+
+    # 2. c2l_ord2_cgrid + pack_p1 directly into one (6, m4, m4, 2*K) buffer
+    s, e = tab.c2l_s, tab.c2l_e
+    isl = slice(s, e + 1)
+    dx, dy = tab.dx, tab.dy
+    a11, a12, a21, a22 = (tab.amat[:, 0, isl, isl, None],
+                          tab.amat[:, 1, isl, isl, None],
+                          tab.amat[:, 2, isl, isl, None],
+                          tab.amat[:, 3, isl, isl, None])
+    dy_lo = dy[:, s:e + 1, isl, None]
+    dy_hi = dy[:, s + 1:e + 2, isl, None]
+    u1 = 2.0 * (uc6k[:, s:e + 1, isl, :] * dy_lo
+                + uc6k[:, s + 1:e + 2, isl, :] * dy_hi) / (dy_lo + dy_hi)
+    dx_lo = dx[:, isl, s:e + 1, None]
+    dx_hi = dx[:, isl, s + 1:e + 2, None]
+    v1 = 2.0 * (vc6k[:, isl, s:e + 1, :] * dx_lo
+                + vc6k[:, isl, s + 1:e + 2, :] * dx_hi) / (dx_lo + dx_hi)
+    ua_w = a11 * u1 + a12 * v1
+    va_w = a21 * u1 + a22 * v1
+
+    m4 = tab.n + 2 * tab.ngp
+    d = tab.ngp - tab.ng
+    p_sl = slice(d + s, d + e + 1)
+    uv_p1 = jnp.full((6, m4, m4, 2 * K), jnp.nan, dtype=dtype)
+    uv_p1 = uv_p1.at[:, p_sl, p_sl, :].set(
+        jnp.concatenate([ua_w, va_w], axis=-1))
+
+    # 3. Batched geo_lattice_exchange for (ua, va) in ONE call
+    uv_g = _geo_lattice_exchange_allk(uv_p1, tab)
+    ug6k, vg6k = uv_g[..., :K], uv_g[..., K:]
+
+    # 4. a2c_project on trailing-K layout
+    vlon4 = jnp.asarray(tab.vlon4, dtype)[..., None]
+    vlat4 = jnp.asarray(tab.vlat4, dtype)[..., None]
+    v3 = ug6k[:, :, :, None, :] * vlon4 + vg6k[:, :, :, None, :] * vlat4
+    ue = 0.5 * (v3[:, :-1, :] + v3[:, 1:, :])            # (6, m4-1, m4, 3, K)
+    ve = 0.5 * (v3[:, :, :-1] + v3[:, :, 1:])            # (6, m4, m4-1, 3, K)
+    ew4 = jnp.asarray(tab.ew4[:, 1:-1, :, :, 0], dtype)
+    es4 = jnp.asarray(tab.es4[:, :, 1:-1, :, 1], dtype)
+    uc4 = (ew4[..., 0:1] * ue[:, :, :, 0, :]
+           + ew4[..., 1:2] * ue[:, :, :, 1, :]
+           + ew4[..., 2:3] * ue[:, :, :, 2, :])
+    vc4 = (es4[..., 0:1] * ve[:, :, :, 0, :]
+           + es4[..., 1:2] * ve[:, :, :, 1, :]
+           + es4[..., 2:3] * ve[:, :, :, 2, :])
+
+    # 5. Direct strip write-back without 4-array pack
+    uc6k, vc6k = _write_strips_direct_k(uc6k, vc6k, uc4, vc4, tab.wr_c, tab.lay_wc)
+
+    # 6. Fused Lagrange corner fills (C-u stagger (1,0) -> dv3, C-v (0,1) -> du3)
+    if tab.vector_corner == "lagrange":
+        st_dir, st_dia = tab.corner["dv3"]
+        uc6k = _apply_corner_lagrange_k(
+            uc6k.reshape(-1, K), st_dir, st_dia).reshape(uc6k.shape)
+        st_dir, st_dia = tab.corner["du3"]
+        vc6k = _apply_corner_lagrange_k(
+            vc6k.reshape(-1, K), st_dir, st_dia).reshape(vc6k.shape)
+    return uc6k, vc6k
+
+
+def ext_scalar_sixface_allk(f6k, tab: DuoHaloTables, stag: str):
+    """Batched :func:`ext_scalar_sixface` over a ``(6, m0, m1, K)`` stack."""
     comm = _active_comm(tab)
     if comm is None:
-        # one vmap over the trailing K instead of a Python loop (2026-09-29,
-        # the km=32 CPU compile: the loop traced the impl K times per
-        # exchange).  The impl is per-level gathers, sign flips and the
-        # Lagrange corner fill, all elementwise in K, so vmap batches
-        # them without reassociating anything: bitwise the loop eager
-        # (relocation gates); under jit both sit in XLA's FMA class.
-        return jax.vmap(lambda f: ext_scalar_sixface_impl(f, tab, stag),
-                        in_axes=-1, out_axes=-1)(f6k)
+        return _ext_scalar_sixface_allk_impl(f6k, tab, stag)
     return comm.ext_scalar_allk(f6k, stag)
 
 
 def ext_vector_dgrid_sixface_allk(u6k, v6k, tab: DuoHaloTables):
-    """Batched :func:`ext_vector_dgrid_sixface`; trailing K on both
-    components.  Certified path = the per-level impl vmapped over K;
-    bitwise-equal EAGER to ``fv3_acoustic_3d._exchange_dgrid_winds_stack``'s
-    former loop, and within XLA's jit FMA class of it under jit
-    (relocation gates, ``test_fv3_duo_spmd.py``)."""
+    """Batched :func:`ext_vector_dgrid_sixface`; trailing K on both components."""
     comm = _active_comm(tab)
     if comm is None:
-        return jax.vmap(lambda u, v: ext_vector_dgrid_sixface_impl(u, v, tab),
-                        in_axes=(-1, -1), out_axes=(-1, -1))(u6k, v6k)
+        return _ext_vector_dgrid_sixface_allk_impl(u6k, v6k, tab)
     return comm.ext_vector_dgrid_allk(u6k, v6k)
 
 
 def ext_vector_cgrid_sixface_allk(uc6k, vc6k, tab: DuoHaloTables):
-    """Batched :func:`ext_vector_cgrid_sixface`; trailing K on both
-    components.  Certified path = the per-level impl vmapped over K;
-    bitwise-equal EAGER to ``fv3_dsw_phase_3d.exchange_post_pgrad_3d``'s
-    former loop, and within XLA's jit FMA class of it under jit
-    (relocation gates, ``test_fv3_duo_spmd.py``)."""
+    """Batched :func:`ext_vector_cgrid_sixface`; trailing K on both components."""
     comm = _active_comm(tab)
     if comm is None:
-        return jax.vmap(lambda u, v: ext_vector_cgrid_sixface_impl(u, v, tab),
-                        in_axes=(-1, -1), out_axes=(-1, -1))(uc6k, vc6k)
+        return _ext_vector_cgrid_sixface_allk_impl(uc6k, vc6k, tab)
     return comm.ext_vector_cgrid_allk(uc6k, vc6k)
 
 # ---------------------------------------------------------------------------

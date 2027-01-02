@@ -149,7 +149,8 @@ import numpy as np  # STATIC trace-time values only, never traced
 from jax import lax
 from legoesm.core.fv3_native_nh_core import DZ_MIN  # nh_utils.F90:40-44
 from legoesm.core.fv3_native_sw_core import Bounds
-from legoesm.core.fv3_phase3d_common import require_uniform_float_jax
+from legoesm.core.fv3_phase3d_common import (
+    geopk_kscan_unroll, require_uniform_float_jax)
 from legoesm.core.fv3_tp_core import copy_corners, fv_tp_2d
 from legoesm.grids.fv3_native_gridstruct import FV3_GRAV, FV3_RDGAS
 
@@ -230,8 +231,10 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         pp_next = (dd_k - pp_prev) / bet_new
         return (bet_new, pp_next), (gam_k, pp_next)
 
+    unroll = geopk_kscan_unroll()
     xs_pp = (g_rat.T, bb[:, 1:].T, dd[:, 1:].T)          # k = 1..km-1
-    (_, _), (gam_tail, pp_tail) = lax.scan(_pp_fwd, (bet0, pp1), xs_pp)
+    (_, _), (gam_tail, pp_tail) = lax.scan(
+        _pp_fwd, (bet0, pp1), xs_pp, unroll=unroll)
     # gam[:, k] for k=1..km-1 ; pp[:, k+1] for k=1..km-1
     pp = jnp.concatenate(
         [jnp.zeros((dm2.shape[0], 1), dm2.dtype),        # pp[:, 0] = 0
@@ -244,7 +247,8 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         return pp_k, pp_k
 
     xs_bwd = (pp[:, 1:km].T, gam_tail)                   # k = 1..km-1
-    _, pp_mid_rev = lax.scan(_pp_bwd, pp[:, km], xs_bwd, reverse=True)
+    _, pp_mid_rev = lax.scan(
+        _pp_bwd, pp[:, km], xs_bwd, reverse=True, unroll=unroll)
     pp = jnp.concatenate(
         [pp[:, 0:1], pp_mid_rev.T, pp[:, km:km + 1]], axis=1)
 
@@ -269,7 +273,8 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
     xs_w = (aa[:, 1:km - 1].T, aa[:, 2:km].T, dm2[:, 1:km - 1].T,
             w1[:, 1:km - 1].T,
             (pp[:, 2:km] - pp[:, 1:km - 1]).T)           # k = 1..km-2
-    (bet_w, _), (gam_w_mid, w_mid) = lax.scan(_w_fwd, (bet_w0, w2_0), xs_w)
+    (bet_w, _), (gam_w_mid, w_mid) = lax.scan(
+        _w_fwd, (bet_w0, w2_0), xs_w, unroll=unroll)
     w_raw = jnp.concatenate([w2_0[:, None], w_mid.T], axis=1)  # k = 0..km-2
     w_km2 = w_raw[:, km - 2]
 
@@ -289,7 +294,8 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         w_k = w_k_raw - gam_kp1 * w_next
         return w_k, w_k
 
-    _, w_head_rev = lax.scan(_w_bwd, w_bot, (w_raw.T, gam_w), reverse=True)
+    _, w_head_rev = lax.scan(
+        _w_bwd, w_bot, (w_raw.T, gam_w), reverse=True, unroll=unroll)
     w2_out = jnp.concatenate([w_head_rev.T, w_bot[:, None]], axis=1)
 
     # :1293-1300  pe rebuild (sequential integral; scan for parity, see
@@ -299,33 +305,32 @@ def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,
         return pe_kp1, pe_kp1
 
     inc = (dm2 * (w2_out - w1) * rdt).T                  # k = 0..km-1
-    _, pe_tail2 = lax.scan(_pe_step, jnp.zeros_like(pe_body[:, 0]), inc)
+    _, pe_tail2 = lax.scan(
+        _pe_step, jnp.zeros_like(pe_body[:, 0]), inc, unroll=unroll)
     pe = jnp.concatenate(
         [jnp.zeros((dm2.shape[0], 1), dm2.dtype), pe_tail2.T], axis=1)
 
-    # :1302-1319  dz2 back-out (bottom-up), the p_fac floor lives here
+    # :1302-1319  dz2 back-out (bottom-up), the p_fac floor lives here.
+    # Only p1_new is loop-carried; hoisting exp(capa1*log(...)) out of the
+    # scan is bit-identical and vectorizes over all km levels at once.
     p1_bot = (pe[:, km - 1] + 2.0 * pe[:, km]) * _R3
-    dz_bot = -dm2[:, km - 1] * rgas * pt2[:, km - 1] * jnp.exp(
-        capa1 * jnp.log(jnp.maximum(p_fac * pm2[:, km - 1],
-                                    p1_bot + pm2[:, km - 1])))
 
+    def _p1_bwd(p1_c, x):
+        pe_k, pe_kp1, pe_kp2, bb_k, g_k = x
+        p1_new = (pe_k + bb_k * pe_kp1 + g_k * pe_kp2) * _R3 - g_k * p1_c
+        return p1_new, p1_new
+
+    xs_p1 = (pe[:, 0:km - 1].T, pe[:, 1:km].T, pe[:, 2:km + 1].T,
+             bb[:, 0:km - 1].T, g_rat[:, 0:km - 1].T)
+    _, p1_head_rev = lax.scan(_p1_bwd, p1_bot, xs_p1, reverse=True,
+                              unroll=unroll)
+    p1_all = jnp.concatenate([p1_head_rev.T, p1_bot[:, None]], axis=1)
+    p_eff = p1_all + pm2
+    dz2_raw = -dm2 * rgas * pt2 * jnp.exp(
+        capa1 * jnp.log(jnp.maximum(p_fac * pm2, p_eff)))
     # A finite floored result must not hide an undefined unlimited EOS.
     # NaN thickness reaches ModelDriver's existing nonfinite/blowup path.
-    dz_bot = jnp.where(p1_bot + pm2[:, km - 1] > 0.0, dz_bot, jnp.nan)
-
-    def _dz_bwd(p1_c, x):
-        pe_k, pe_kp1, pe_kp2, bb_k, g_k, dm_k, pt_k, pm_k = x
-        p1_new = (pe_k + bb_k * pe_kp1 + g_k * pe_kp2) * _R3 - g_k * p1_c
-        dz_k = -dm_k * rgas * pt_k * jnp.exp(
-            capa1 * jnp.log(jnp.maximum(p_fac * pm_k, p1_new + pm_k)))
-        dz_k = jnp.where(p1_new + pm_k > 0.0, dz_k, jnp.nan)
-        return p1_new, dz_k
-
-    xs_dz = (pe[:, 0:km - 1].T, pe[:, 1:km].T, pe[:, 2:km + 1].T,
-             bb[:, 0:km - 1].T, g_rat[:, 0:km - 1].T,
-             dm2[:, 0:km - 1].T, pt2[:, 0:km - 1].T, pm2[:, 0:km - 1].T)
-    _, dz_head_rev = lax.scan(_dz_bwd, p1_bot, xs_dz, reverse=True)
-    dz2_out = jnp.concatenate([dz_head_rev.T, dz_bot[:, None]], axis=1)
+    dz2_out = jnp.where(p_eff > 0.0, dz2_raw, jnp.nan)
 
     return pe, w2_out, dz2_out
 
@@ -341,7 +346,7 @@ def _seq_cumsum(x0: jnp.ndarray, inc: jnp.ndarray):
         nxt = carry + inc_k
         return nxt, nxt
 
-    _, tail = lax.scan(_step, x0, inc.T)
+    _, tail = lax.scan(_step, x0, inc.T, unroll=geopk_kscan_unroll())
     return jnp.concatenate([x0[:, None], tail.T], axis=1)
 
 
@@ -357,7 +362,8 @@ def _seq_backbuild(bottom: jnp.ndarray, dz: jnp.ndarray, scale: float):
         z_k = carry - dz_k * scale
         return z_k, z_k
 
-    _, head_rev = lax.scan(_step, bottom, dz.T, reverse=True)
+    _, head_rev = lax.scan(_step, bottom, dz.T, reverse=True,
+                           unroll=geopk_kscan_unroll())
     return jnp.concatenate([head_rev.T, bottom[:, None]], axis=1)
 
 
@@ -508,18 +514,12 @@ def riem_solver3(ms: int, dt: float, bounds, km: int, akap: float,
 
     dm_pa = delp[iw, jw, :km].reshape(nb, km)
 
-    # :99-118  pem/peln2 accumulation (sequential; log INSIDE the k loop
-    # exactly as the oracle interleaves them — elementwise, so the value
-    # order matches the lane's).
-    def _pem_step(pem_k, dm_k):
-        pem_k1 = pem_k + dm_k
-        return pem_k1, (pem_k1, jnp.log(pem_k1))
-
+    # :99-118  pem/peln2 accumulation (sequential prefix sum; log hoisted out
+    # of scan — elementwise per level, bit-identical).
     pem0 = jnp.full((nb,), ptop, dm_pa.dtype)
-    _, (pem_tail, peln_tail) = lax.scan(_pem_step, pem0, dm_pa.T)
-    pem = jnp.concatenate([pem0[:, None], pem_tail.T], axis=1)
+    pem = _seq_cumsum(pem0, dm_pa)
     peln2 = jnp.concatenate(
-        [jnp.full((nb, 1), peln1, dm_pa.dtype), peln_tail.T], axis=1)
+        [jnp.full((nb, 1), peln1, dm_pa.dtype), jnp.log(pem[:, 1:])], axis=1)
     pk3_exp = jnp.concatenate(
         [jnp.full((nb, 1), ptk, dm_pa.dtype),              # :80
          jnp.exp(akap * peln2[:, 1:])], axis=1)            # :91
@@ -946,7 +946,7 @@ def update_dz_c(bounds, km: int, dt: float, dp0: jnp.ndarray,
 
     _, lim_rev = lax.scan(_lim, gz_win[:, :, km],
                           jnp.moveaxis(gz_win[:, :, :km], 2, 0),
-                          reverse=True)
+                          reverse=True, unroll=geopk_kscan_unroll())
     gz_lim = jnp.concatenate(
         [jnp.moveaxis(lim_rev, 0, 2), gz_win[:, :, km:km + 1]], axis=2)
 
@@ -1372,60 +1372,101 @@ def update_dz_d(ndif, damp, hord, bounds, km, npx, npy, area, rarea,
     cry_adv = cry_adv.reshape(nid, nj_y, km + 1)
     yfx_adv = yfx_adv.reshape(nid, nj_y, km + 1)
 
-    zh_out = zh
-    for k in range(km + 1):                                   # :254-291
-        ra_x = (_fw(area, isd, jsd, is_, ie, jsd, jed)         # :249-253
-                + xfx_adv[0:ni_x - 1, :, k] - xfx_adv[1:ni_x, :, k])
-        ra_y = (_fw(area, isd, jsd, isd, ied, js, je)          # :255-260
-                + yfx_adv[:, 0:nj_y - 1, k] - yfx_adv[:, 1:nj_y, k])
+    all_damped = all(dk > 1.0e-5 for dk in damp_e)
+    all_undamped = all(dk <= 1.0e-5 for dk in damp_e)
+    uniform_ndif = len(set(ndif_e)) == 1
+    if all_undamped or (all_damped and uniform_ndif):
+        # All km+1 levels take the same static operator branch (always true on
+        # production decks where ndif/damp are level-invariant): vmap over the
+        # level axis instead of tracing km+1 unrolled Python copies.
+        nord_u = ndif_e[0]
+        area_x = _fw(area, isd, jsd, is_, ie, jsd, jed)
+        area_y = _fw(area, isd, jsd, isd, ied, js, je)
+        area_win = _fw(area, isd, jsd, is_, ie, js, je)
+        rarea_win = _fw(rarea, isd, jsd, is_, ie, js, je)
 
-        z_in = zh_out[:, :, k]
-        # The SHIPPED tp_core twin (no tp_core numerics re-derived here).
-        # mfx/mfy/mass/nord/damp_c/damp_smag/damp_km stay at their None
-        # defaults -- the oracle's call passes none of them (:269-270) --
-        # so `da_min` is UNREAD: fv3_tp_core only touches it inside the
-        # `damp_c > 1e-4` / `damp_smag > 1e-3` deln_flux arms, which
-        # those Nones make unreachable.  0.0 is passed to make that
-        # non-participation explicit rather than smuggling in a metric.
-        q_cc, fx, fy = fv_tp_2d(
-            z_in, crx_adv[:, :, k], cry_adv[:, :, k], npx, npy, hord,
-            xfx_adv[:, :, k], yfx_adv[:, :, k], dxa, dya, area,
-            del6_v, del6_u, rarea, 0.0, bd, ra_x, ra_y, lim_fac,
-            bounded_domain, grid_type, sw_corner, se_corner, nw_corner,
-            ne_corner, duogrid=duogrid)
+        def _one_level(z_in, crx_k, cry_k, xfx_k, yfx_k, damp_k):
+            ra_x = area_x + xfx_k[0:ni_x - 1, :] - xfx_k[1:ni_x, :]
+            ra_y = area_y + yfx_k[:, 0:nj_y - 1] - yfx_k[:, 1:nj_y]
+            q_cc, fx, fy = fv_tp_2d(
+                z_in, crx_k, cry_k, npx, npy, hord,
+                xfx_k, yfx_k, dxa, dya, area,
+                del6_v, del6_u, rarea, 0.0, bd, ra_x, ra_y, lim_fac,
+                bounded_domain, grid_type, sw_corner, se_corner, nw_corner,
+                ne_corner, duogrid=duogrid)
+            num = (_fw(q_cc, isd, jsd, is_, ie, js, je) * area_win
+                   + _fw(fx, is_, js, is_, ie, js, je)
+                   - _fw(fx, is_, js, is_ + 1, ie + 1, js, je)
+                   + _fw(fy, is_, js, is_, ie, js, je)
+                   - _fw(fy, is_, js, is_, ie, js + 1, je + 1))
+            den = (_fw(ra_x, is_, jsd, is_, ie, js, je)
+                   + _fw(ra_y, isd, js, is_, ie, js, je)
+                   - area_win)
+            if all_damped:
+                fx2, fy2 = _del6_vt_flux(
+                    nord_u, npx, npy, damp_k, q_cc, bd,
+                    del6_u, del6_v, rarea, bounded_domain, sw_corner,
+                    se_corner, nw_corner, ne_corner, duogrid)
+                win = num / den + (
+                    (_fw(fx2, isd, jsd, is_, ie, js, je)
+                     - _fw(fx2, isd, jsd, is_ + 1, ie + 1, js, je)
+                     + _fw(fy2, isd, jsd, is_, ie, js, je)
+                     - _fw(fy2, isd, jsd, is_, ie, js + 1, je + 1))
+                    * rarea_win)
+                z_k = z_in
+            else:
+                win = num / den
+                z_k = q_cc
+            return _fs(z_k, isd, jsd, is_, ie, js, je, win)
 
-        num = (_fw(q_cc, isd, jsd, is_, ie, js, je)
-               * _fw(area, isd, jsd, is_, ie, js, je)
-               + _fw(fx, is_, js, is_, ie, js, je)
-               - _fw(fx, is_, js, is_ + 1, ie + 1, js, je)
-               + _fw(fy, is_, js, is_, ie, js, je)
-               - _fw(fy, is_, js, is_, ie, js + 1, je + 1))
-        den = (_fw(ra_x, is_, jsd, is_, ie, js, je)
-               + _fw(ra_y, isd, js, is_, ie, js, je)
-               - _fw(area, isd, jsd, is_, ie, js, je))
+        damp_arr = jnp.asarray(damp_e, dtype=zh.dtype)
+        zh_out = jax.vmap(
+            _one_level, in_axes=(2, 2, 2, 2, 2, 0), out_axes=2)(
+                zh, crx_adv, cry_adv, xfx_adv, yfx_adv, damp_arr)
+    else:
+        zh_out = zh
+        for k in range(km + 1):                               # :254-291
+            ra_x = (_fw(area, isd, jsd, is_, ie, jsd, jed)    # :249-253
+                    + xfx_adv[0:ni_x - 1, :, k] - xfx_adv[1:ni_x, :, k])
+            ra_y = (_fw(area, isd, jsd, isd, ied, js, je)     # :255-260
+                    + yfx_adv[:, 0:nj_y - 1, k] - yfx_adv[:, 1:nj_y, k])
 
-        if damp_e[k] > 1.0e-5:                                # :263-278
-            fx2, fy2 = _del6_vt_flux(
-                ndif_e[k], npx, npy, damp_e[k], q_cc, bd,
-                del6_u, del6_v, rarea, bounded_domain, sw_corner,
-                se_corner, nw_corner, ne_corner, duogrid)
-            win = num / den + (
-                (_fw(fx2, isd, jsd, is_, ie, js, je)
-                 - _fw(fx2, isd, jsd, is_ + 1, ie + 1, js, je)
-                 + _fw(fy2, isd, jsd, is_, ie, js, je)
-                 - _fw(fy2, isd, jsd, is_, ie, js + 1, je + 1))
-                * _fw(rarea, isd, jsd, is_, ie, js, je))
-            # The damped branch's fv_tp_2d works on a COPY of the level,
-            # so zh's own ghost cells stay as they arrived.
-            z_k = z_in
-        else:                                                 # :279-289
-            win = num / den
-            # The undamped branch ALIASES zh, so copy_corners' ghost
-            # writes persist into the output level.
-            z_k = q_cc
+            z_in = zh_out[:, :, k]
+            q_cc, fx, fy = fv_tp_2d(
+                z_in, crx_adv[:, :, k], cry_adv[:, :, k], npx, npy, hord,
+                xfx_adv[:, :, k], yfx_adv[:, :, k], dxa, dya, area,
+                del6_v, del6_u, rarea, 0.0, bd, ra_x, ra_y, lim_fac,
+                bounded_domain, grid_type, sw_corner, se_corner, nw_corner,
+                ne_corner, duogrid=duogrid)
 
-        z_k = _fs(z_k, isd, jsd, is_, ie, js, je, win)
-        zh_out = zh_out.at[:, :, k].set(z_k)
+            num = (_fw(q_cc, isd, jsd, is_, ie, js, je)
+                   * _fw(area, isd, jsd, is_, ie, js, je)
+                   + _fw(fx, is_, js, is_, ie, js, je)
+                   - _fw(fx, is_, js, is_ + 1, ie + 1, js, je)
+                   + _fw(fy, is_, js, is_, ie, js, je)
+                   - _fw(fy, is_, js, is_, ie, js + 1, je + 1))
+            den = (_fw(ra_x, is_, jsd, is_, ie, js, je)
+                   + _fw(ra_y, isd, js, is_, ie, js, je)
+                   - _fw(area, isd, jsd, is_, ie, js, je))
+
+            if damp_e[k] > 1.0e-5:                            # :263-278
+                fx2, fy2 = _del6_vt_flux(
+                    ndif_e[k], npx, npy, damp_e[k], q_cc, bd,
+                    del6_u, del6_v, rarea, bounded_domain, sw_corner,
+                    se_corner, nw_corner, ne_corner, duogrid)
+                win = num / den + (
+                    (_fw(fx2, isd, jsd, is_, ie, js, je)
+                     - _fw(fx2, isd, jsd, is_ + 1, ie + 1, js, je)
+                     + _fw(fy2, isd, jsd, is_, ie, js, je)
+                     - _fw(fy2, isd, jsd, is_, ie, js + 1, je + 1))
+                    * _fw(rarea, isd, jsd, is_, ie, js, je))
+                z_k = z_in
+            else:                                             # :279-289
+                win = num / den
+                z_k = q_cc
+
+            z_k = _fs(z_k, isd, jsd, is_, ie, js, je, win)
+            zh_out = zh_out.at[:, :, k].set(z_k)
 
     # :294-309  ws diagnosis (BEFORE the limiter) + monotone height floor
     wi = slice(is_ - isd, ie - isd + 1)
@@ -1440,7 +1481,7 @@ def update_dz_d(ndif, damp, hord, bounds, km, npx, npy, area, rarea,
     win3 = zh_out[wi, wj, :]
     _, lim_rev = lax.scan(_lim, win3[:, :, km],
                           jnp.moveaxis(win3[:, :, :km], 2, 0),
-                          reverse=True)
+                          reverse=True, unroll=geopk_kscan_unroll())
     zh_out = zh_out.at[wi, wj, :].set(jnp.concatenate(
         [jnp.moveaxis(lim_rev, 0, 2), win3[:, :, km:km + 1]], axis=2))
     return zh_out, ws_out

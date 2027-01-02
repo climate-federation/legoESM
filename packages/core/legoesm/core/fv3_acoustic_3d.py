@@ -162,6 +162,32 @@ def exchange_scalar_stack(f6, tab, km):
     return ext_scalar_sixface_allk(f6, tab, "A")
 
 
+_ORIG_EXCHANGE_SCALAR_STACK = exchange_scalar_stack
+
+
+def _exchange_delp_pt_stack(delp6, pt6, tab, km):
+    """Exchange ``delp`` and ``pt`` A-grid scalar halos together when local,
+    un-monkeypatched, and dtype/shape-compatible; otherwise dispatch separately
+    through ``exchange_scalar_stack``."""
+    delp6_j = jnp.asarray(delp6)
+    pt6_j = jnp.asarray(pt6)
+    if (getattr(tab, "window_comm", None) is None
+            and exchange_scalar_stack is _ORIG_EXCHANGE_SCALAR_STACK
+            and delp6_j.dtype == pt6_j.dtype
+            and delp6_j.shape == pt6_j.shape):
+        if delp6_j.shape[-1] != km:
+            raise ValueError(
+                f"exchange_scalar_stack: trailing axis {delp6_j.shape[-1]} != "
+                f"km {km} -- the batched exchange runs the WHOLE stack, so "
+                f"a mismatch would exchange different levels than the old "
+                f"per-k loop")
+        dp_pt = ext_scalar_sixface_allk(
+            jnp.concatenate([delp6_j, pt6_j], axis=-1), tab, "A")
+        return dp_pt[..., :km], dp_pt[..., km:]
+    return (exchange_scalar_stack(delp6, tab, km),
+            exchange_scalar_stack(pt6, tab, km))
+
+
 def _exchange_dgrid_winds_stack(u6, v6, tab, km):
     """``ext_vector`` duo exchange of the D winds (the k2e Lagrange
     exchange that replaces the WHOLE padded array, corner diagonals
@@ -219,8 +245,8 @@ def exchange_state_halos_3d(ctx, state: dict, km: int, *, scalars: bool,
     tab = _duo_tables(ctx)
     out = dict(state)
     if scalars:
-        for _nm in ("delp", "pt"):
-            out[_nm] = exchange_scalar_stack(out[_nm], tab, km)
+        out["delp"], out["pt"] = _exchange_delp_pt_stack(
+            out["delp"], out["pt"], tab, km)
     if winds:
         out["u"], out["v"] = _exchange_dgrid_winds_stack(
             out["u"], out["v"], tab, km)
@@ -591,8 +617,9 @@ def acoustic_substep_3d(ctx, state: dict, dt, km: int, *,
     # delp/pt, so without this their halos are stale into the pressure
     # chain and the NEXT sub-step.  Static `if` on `exchange` (C3).
     if exchange:
-        for _nm in ("delp", "pt"):
-            dsw = {**dsw, _nm: exchange_scalar_stack(dsw[_nm], tab, km)}
+        delp_ex, pt_ex = _exchange_delp_pt_stack(
+            dsw["delp"], dsw["pt"], tab, km)
+        dsw = {**dsw, "delp": delp_ex, "pt": pt_ex}
 
     if hydrostatic:
         press = dgrid_pressure_phase_3d(ctx, dsw, tail, km, dt=dt,

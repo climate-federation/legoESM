@@ -450,6 +450,29 @@ def a2b_ord4(qin, qout, geom: dict, npx: int, npy: int, is_: int, ie: int,
     def _agrid(i, j):
         return (agrid_lon[i - ilo, j - jlo], agrid_lat[i - ilo, j - jlo])
 
+    if grid_type < 3 and (bounded_domain or duogrid):
+        # Fast interior-everywhere duo/bounded path: skip allocating unused
+        # NaN-filled scratch buffers and compute the exact tight windows
+        # directly (same arithmetic, same op order, bit-identical output).
+        qx_w = (A2B_B2 * (_pw(is_ - 2, ie - 1, js - 2, je + 2)
+                          + _pw(is_ + 1, ie + 2, js - 2, je + 2))
+                + A2B_B1 * (_pw(is_ - 1, ie, js - 2, je + 2)
+                            + _pw(is_, ie + 1, js - 2, je + 2)))
+        qy_w = (A2B_B2 * (_pw(is_ - 2, ie + 2, js - 2, je - 1)
+                          + _pw(is_ - 2, ie + 2, js + 1, je + 2))
+                + A2B_B1 * (_pw(is_ - 2, ie + 2, js - 1, je)
+                            + _pw(is_ - 2, ie + 2, js, je + 1)))
+        qxx_w = (A2B_A2 * (qx_w[:, 0:je - js + 2] + qx_w[:, 3:je - js + 5])
+                 + A2B_A1 * (qx_w[:, 1:je - js + 3] + qx_w[:, 2:je - js + 4]))
+        qyy_w = (A2B_A2 * (qy_w[0:ie - is_ + 2, :] + qy_w[3:ie - is_ + 5, :])
+                 + A2B_A1 * (qy_w[1:ie - is_ + 3, :] + qy_w[2:ie - is_ + 4, :]))
+        bi, bj = _w(ilo, is_, ie + 1), _w(jlo, js, je + 1)
+        avg = 0.5 * (qxx_w + qyy_w)
+        qout = qout.at[bi, bj].set(avg)
+        if replace is not None and replace:
+            qin = qin.at[bi, bj].set(avg)
+        return qin, qout
+
     # Local Fortran-bounded scratch (NaN fill, exactly like the twin's
     # _fl locals: an unwritten slot that is later read must be LOUD).
     qx_i, qx_j = is_, js - ng
@@ -865,6 +888,40 @@ def _a2b_ord4_k(qin3, qout3, geom: dict, npx: int, npy: int, is_: int,
     Returns ``(qin3, qout3)`` with the k axis restored to position 2.
     """
 
+    if (flags.get("grid_type", 0) < 3
+            and (flags.get("bounded_domain", False) or duogrid)):
+        if ng < 2:
+            raise ValueError(
+                f"a2b_ord4: ng={ng} < 2 unsupported (the interior stencil "
+                f"reads i = is-2 and j = js-2)")
+        qin3 = jnp.asarray(qin3)
+        qout3 = jnp.asarray(qout3)
+        ilo, jlo = is_ - ng, js - ng
+
+        def _pw3(ia, ib, ja, jb):
+            return qin3[_w(ilo, ia, ib), _w(jlo, ja, jb), :]
+
+        qx_w = (A2B_B2 * (_pw3(is_ - 2, ie - 1, js - 2, je + 2)
+                          + _pw3(is_ + 1, ie + 2, js - 2, je + 2))
+                + A2B_B1 * (_pw3(is_ - 1, ie, js - 2, je + 2)
+                            + _pw3(is_, ie + 1, js - 2, je + 2)))
+        qy_w = (A2B_B2 * (_pw3(is_ - 2, ie + 2, js - 2, je - 1)
+                          + _pw3(is_ - 2, ie + 2, js + 1, je + 2))
+                + A2B_B1 * (_pw3(is_ - 2, ie + 2, js - 1, je)
+                            + _pw3(is_ - 2, ie + 2, js, je + 1)))
+        nj_b = je - js + 2
+        ni_b = ie - is_ + 2
+        qxx_w = (A2B_A2 * (qx_w[:, 0:nj_b, :] + qx_w[:, 3:nj_b + 3, :])
+                 + A2B_A1 * (qx_w[:, 1:nj_b + 1, :] + qx_w[:, 2:nj_b + 2, :]))
+        qyy_w = (A2B_A2 * (qy_w[0:ni_b, :, :] + qy_w[3:ni_b + 3, :, :])
+                 + A2B_A1 * (qy_w[1:ni_b + 1, :, :] + qy_w[2:ni_b + 2, :, :]))
+        bi, bj = _w(ilo, is_, ie + 1), _w(jlo, js, je + 1)
+        avg = 0.5 * (qxx_w + qyy_w)
+        qout3 = qout3.at[bi, bj, :].set(avg)
+        if replace is not None and replace:
+            qin3 = qin3.at[bi, bj, :].set(avg)
+        return qin3, qout3
+
     def _one(a, b):
         return a2b_ord4(a, b, geom, npx, npy, is_, ie, js, je, ng,
                          replace=replace, duogrid=duogrid, **flags)
@@ -1016,15 +1073,18 @@ def geopk(delp, pt, hs, bd, *, km: int, ptop: float, akap: float,
 
     # --- top-down recursion :2742-2764.  p1d is a RUNNING accumulator
     # carried across k (strictly top to bottom); lax.scan, never cumsum.
+    # log(p1d) and exp(akap*logp) have no inter-k dependence, so hoisting
+    # them out of the scan is bit-identical and vectorizes over all k.
     def _down(p1d, dp_k):
         p1d = p1d + dp_k                             # :2745
-        logp = jnp.log(p1d)                          # :2746
-        return p1d, (p1d, logp, jnp.exp(akap * logp))   # :2747
+        return p1d, p1d
 
     p1d0 = jnp.full((n_bi, n_bj), ptop, dtype=delp.dtype)
-    _, (p1d_k, logp_k, pk_k) = lax.scan(
+    _, p1d_k = lax.scan(
         _down, p1d0, jnp.moveaxis(delp[box_i, box_j, 0:km], 2, 0),
         unroll=geopk_kscan_unroll())
+    logp_k = jnp.log(p1d_k)                          # :2746
+    pk_k = jnp.exp(akap * logp_k)                    # :2747
 
     pk = pk.at[box_i, box_j, 1:km + 1].set(jnp.moveaxis(pk_k, 0, 2))
     pe = pe.at[pe_i, 1:km + 1, pe_j].set(
@@ -1259,10 +1319,11 @@ def _grad_p_bgrid(u, v, pk, gz, divg2, gs: dict, bd, *, fname: str,
     # READ-AFTER-WRITE ACROSS THE CALL BOUNDARY (docstring proof 3):
     # replace=.true. overwrites pk/gz on the B box, and every read below
     # -- the wk weight and the u/v brackets -- must see those OVERWRITTEN
-    # B-grid corner values.  The rebound names carry them; nothing here
-    # recomputes from the A-grid originals.
-    pk = pk.at[:, :, 1:npz + 1].set(_a2b_replace(pk[:, :, 1:npz + 1]))
-    gz = gz.at[:, :, 0:npz + 1].set(_a2b_replace(gz[:, :, 0:npz + 1]))
+    # B-grid corner values.  Batch pk[1..npz] and gz[0..npz] in ONE call.
+    both = _a2b_replace(
+        jnp.concatenate([pk[:, :, 1:npz + 1], gz[:, :, 0:npz + 1]], axis=2))
+    pk = pk.at[:, :, 1:npz + 1].set(both[:, :, :npz])
+    gz = gz.at[:, :, 0:npz + 1].set(both[:, :, npz:])
 
     rdx = jnp.asarray(gs["rdx"])
     rdy = jnp.asarray(gs["rdy"])
@@ -1617,9 +1678,17 @@ def nh_p_grad(u, v, pp, gz, delp, pk3, gs: dict, bd, *, npx: int,
     # batched calls instead of interleaved-per-k changes nothing.
     pp = pp.at[b_i, b_j, 0].set(0.0)
     pk3 = pk3.at[b_i, b_j, 0].set(top_value)
-    pp = pp.at[:, :, 1:npz + 1].set(_a2b_replace(pp[:, :, 1:npz + 1]))
-    pk3 = pk3.at[:, :, 1:npz + 1].set(_a2b_replace(pk3[:, :, 1:npz + 1]))
-    gz = gz.at[:, :, 0:npz + 1].set(_a2b_replace(gz[:, :, 0:npz + 1]))
+    # Batch pp[1:], pk3[1:], gz[:], delp[:npz] into ONE _a2b_ord4_k call.
+    a2b_in = jnp.concatenate(
+        [pp[:, :, 1:npz + 1], pk3[:, :, 1:npz + 1],
+         gz[:, :, 0:npz + 1], delp[:, :, 0:npz]], axis=2)
+    a2b_rep, a2b_out = _a2b_ord4_k(
+        a2b_in, _scratch(a2b_in.shape[2]), geom, npx, npy,
+        is_, ie, js, je, ng, replace=True, duogrid=duogrid, **flags)
+    pp = pp.at[:, :, 1:npz + 1].set(a2b_rep[:, :, :npz])
+    pk3 = pk3.at[:, :, 1:npz + 1].set(a2b_rep[:, :, npz:2 * npz])
+    gz = gz.at[:, :, 0:npz + 1].set(a2b_rep[:, :, 2 * npz:3 * npz + 1])
+    wk1 = a2b_out[:, :, 3 * npz + 1:]
 
     rdx = jnp.asarray(gs["rdx"])
     rdy = jnp.asarray(gs["rdy"])
@@ -1633,14 +1702,6 @@ def nh_p_grad(u, v, pp, gz, delp, pk3, gs: dict, bd, *, npx: int,
     vj = _w(jsd, js, je)
     vjp1 = _w(jsd, js + 1, je + 1)
 
-    # DEPENDENCE (the k nest, :2190): u/v are written at level k from
-    # pp/pk3/gz/wk/wk1 at levels k and k+1 of arrays this nest never
-    # writes -> vectorises over k.  wk1 here IS a2b's output and is read
-    # as such (unlike one_grad_p's wk, docstring proof 4).
-    # :2191 — B-grid delp into wk1 (NO replace; delp unmodified)
-    _, wk1 = _a2b_ord4_k(delp[:, :, 0:npz], _scratch(npz), geom, npx, npy,
-                         is_, ie, js, je, ng, replace=None,
-                         duogrid=duogrid, **flags)
     # :2192-2195 — hydrostatic weight from pk3 interface differences
     wk = _scratch(npz).at[b_i, b_j, :].set(
         pk3[b_i, b_j, 1:npz + 1] - pk3[b_i, b_j, 0:npz])
@@ -1705,7 +1766,8 @@ def _hydro_col(delp_blk, ptop: float):
         return pei, pei
 
     init = jnp.full(delp_blk.shape[:-1], ptop, dtype=delp_blk.dtype)
-    _, out = lax.scan(_step, init, jnp.moveaxis(delp_blk, -1, 0))
+    _, out = lax.scan(_step, init, jnp.moveaxis(delp_blk, -1, 0),
+                      unroll=geopk_kscan_unroll())
     return jnp.moveaxis(out, 0, -1)
 
 
@@ -1715,18 +1777,6 @@ def pk3_halo(pk3, delp, bd, *, npz: int, ptop: float, akap: float):
     Functional: RETURNS the updated ``pk3``.  Locally rebuilds the TWO
     x-rings (i in {is-2, is-1, ie+1, ie+2}, j = js..je) and TWO y-rings
     (j in {js-2, js-1, je+1, je+2}, i = is-2..ie+2) from halo ``delp``.
-    This is a local recomputation, NOT a halo exchange -- replacing it
-    with an exchange changes both the arithmetic and the corner coverage.
-    Level 1 (the top interface) is NEVER written here.
-
-    DEPENDENCE: the Fortran interleaves two columns per k loop
-    (``pei(is-2)`` and ``pei(is-1)`` advance together), but each column
-    carries its OWN accumulator and reads only its own ``delp`` -- the
-    columns are independent, so a ring integrates as one batched
-    ``lax.scan`` whose only sequential axis is k.  The x-ring set
-    (j = js..je) and the y-ring set (j in {js-2, js-1, je+1, je+2}) are
-    DISJOINT in j, so no column is written twice and the write order
-    cannot matter.
     """
     require_uniform_float_jax("pk3_halo", {"pk3": pk3, "delp": delp})
     _require_column_depth("pk3_halo", delp, npz)
@@ -1736,16 +1786,23 @@ def pk3_halo(pk3, delp, bd, *, npz: int, ptop: float, akap: float):
     delp = jnp.asarray(delp)
 
     jw = _w(jsd, js, je)
-    for i in (is_ - 2, is_ - 1, ie + 1, ie + 2):
-        pei = _hydro_col(delp[i - isd, jw, 0:npz], ptop)
-        pk3 = pk3.at[i - isd, jw, 1:npz + 1].set(
-            jnp.exp(akap * jnp.log(pei)))
-
     iw = _w(isd, is_ - 2, ie + 2)
-    for j in (js - 2, js - 1, je + 1, je + 2):
-        pej = _hydro_col(delp[iw, j - jsd, 0:npz], ptop)
-        pk3 = pk3.at[iw, j - jsd, 1:npz + 1].set(
-            jnp.exp(akap * jnp.log(pej)))
+    i_idx = (is_ - 2 - isd, is_ - 1 - isd, ie + 1 - isd, ie + 2 - isd)
+    j_idx = (js - 2 - jsd, js - 1 - jsd, je + 1 - jsd, je + 2 - jsd)
+    nj = je - js + 1
+    ni = (ie + 2) - (is_ - 2) + 1
+    # Batch all 4 x-rings + 4 y-rings into ONE _hydro_col + ONE exp(log).
+    x_dp = jnp.stack([delp[ii, jw, 0:npz] for ii in i_idx], axis=0)      # (4, nj, npz)
+    y_dp = jnp.stack([delp[iw, jj, 0:npz] for jj in j_idx], axis=0)      # (4, ni, npz)
+    all_dp = jnp.concatenate([x_dp.reshape(4 * nj, npz),
+                              y_dp.reshape(4 * ni, npz)], axis=0)
+    all_pk = jnp.exp(akap * jnp.log(_hydro_col(all_dp, ptop)))
+    x_pk = all_pk[:4 * nj].reshape(4, nj, npz)
+    y_pk = all_pk[4 * nj:].reshape(4, ni, npz)
+    for k_i, ii in enumerate(i_idx):
+        pk3 = pk3.at[ii, jw, 1:npz + 1].set(x_pk[k_i])
+    for k_j, jj in enumerate(j_idx):
+        pk3 = pk3.at[iw, jj, 1:npz + 1].set(y_pk[k_j])
     return pk3
 
 
@@ -1765,35 +1822,27 @@ def pln_halo(pk3, delp, bd, *, npz: int, ptop: float):
     delp = jnp.asarray(delp)
 
     jw = _w(jsd, js, je)
-    for i in (is_ - 2, is_ - 1, ie + 1, ie + 2):
-        pet = _hydro_col(delp[i - isd, jw, 0:npz], ptop)
-        pk3 = pk3.at[i - isd, jw, 1:npz + 1].set(jnp.log(pet))
-
     iw = _w(isd, is_ - 2, ie + 2)
-    for j in (js - 2, js - 1, je + 1, je + 2):
-        pet = _hydro_col(delp[iw, j - jsd, 0:npz], ptop)
-        pk3 = pk3.at[iw, j - jsd, 1:npz + 1].set(jnp.log(pet))
+    i_idx = (is_ - 2 - isd, is_ - 1 - isd, ie + 1 - isd, ie + 2 - isd)
+    j_idx = (js - 2 - jsd, js - 1 - jsd, je + 1 - jsd, je + 2 - jsd)
+    nj = je - js + 1
+    ni = (ie + 2) - (is_ - 2) + 1
+    x_dp = jnp.stack([delp[ii, jw, 0:npz] for ii in i_idx], axis=0)
+    y_dp = jnp.stack([delp[iw, jj, 0:npz] for jj in j_idx], axis=0)
+    all_dp = jnp.concatenate([x_dp.reshape(4 * nj, npz),
+                              y_dp.reshape(4 * ni, npz)], axis=0)
+    all_ln = jnp.log(_hydro_col(all_dp, ptop))
+    x_ln = all_ln[:4 * nj].reshape(4, nj, npz)
+    y_ln = all_ln[4 * nj:].reshape(4, ni, npz)
+    for k_i, ii in enumerate(i_idx):
+        pk3 = pk3.at[ii, jw, 1:npz + 1].set(x_ln[k_i])
+    for k_j, jj in enumerate(j_idx):
+        pk3 = pk3.at[iw, jj, 1:npz + 1].set(y_ln[k_j])
     return pk3
 
 
 def pe_halo(pe, delp, bd, *, npz: int, ptop: float):
-    """JAX twin of ``fv3_native_pgrad.pe_halo`` (dyn_core.F90:1935-1963).
-
-    Functional: RETURNS the updated ``pe``.  Fills the ONE-ring edges --
-    i in {is-1, ie+1} for j = js..je, then j in {js-1, je+1} for
-    i = is-1..ie+1 -- by local hydrostatic integration of halo ``delp``,
-    seeding ``pe(.,1,.) = ptop``.  ``pe`` is the oracle's
-    ``(is-1:ie+1, npz+1, js-1:je+1)`` (i, k, j) array; ``delp`` is the
-    padded (i, j, k) A-grid field.  Runs only on remap substeps
-    (:1441-1442).
-
-    DEPENDENCE: the two ring sets are DISJOINT -- the first loop's j
-    window is js..je and the second's j values are js-1/je+1 -- so no
-    column is written twice and the write order cannot matter (source
-    order is preserved regardless).  Each column carries its own ``pe``
-    accumulator, so the columns are independent and only the k sum is
-    sequential (``lax.scan``).
-    """
+    """JAX twin of ``fv3_native_pgrad.pe_halo`` (dyn_core.F90:1935-1963)."""
     require_uniform_float_jax("pe_halo", {"pe": pe, "delp": delp})
     _require_column_depth("pe_halo", delp, npz)
     is_, ie, js, je = bd.is_, bd.ie, bd.js, bd.je
@@ -1801,23 +1850,26 @@ def pe_halo(pe, delp, bd, *, npz: int, ptop: float):
     pe = jnp.asarray(pe)
     delp = jnp.asarray(delp)
 
-    def _col(dp_blk):
-        """(..., npz) -> (..., npz+1) with ptop in slot 0."""
-        head = jnp.full(dp_blk.shape[:-1] + (1,), ptop,
-                        dtype=dp_blk.dtype)
-        return jnp.concatenate([head, _hydro_col(dp_blk, ptop)], axis=-1)
-
     jw_src = _w(jsd, js, je)
     jw_dst = _w(js - 1, js, je)
-    for i in (is_ - 1, ie + 1):
-        col = _col(delp[i - isd, jw_src, 0:npz])           # (nj, npz+1)
-        pe = pe.at[i - (is_ - 1), :, jw_dst].set(col.T)
-
     iw_src = _w(isd, is_ - 1, ie + 1)
     iw_dst = _w(is_ - 1, is_ - 1, ie + 1)
-    for j in (js - 1, je + 1):
-        col = _col(delp[iw_src, j - jsd, 0:npz])           # (ni, npz+1)
-        pe = pe.at[iw_dst, :, j - (js - 1)].set(col)
+    nj = je - js + 1
+    ni = (ie + 1) - (is_ - 1) + 1
+    i_list = (is_ - 1, ie + 1)
+    j_list = (js - 1, je + 1)
+    x_dp = jnp.stack([delp[i - isd, jw_src, 0:npz] for i in i_list], axis=0)
+    y_dp = jnp.stack([delp[iw_src, j - jsd, 0:npz] for j in j_list], axis=0)
+    all_dp = jnp.concatenate([x_dp.reshape(2 * nj, npz),
+                              y_dp.reshape(2 * ni, npz)], axis=0)
+    head = jnp.full((all_dp.shape[0], 1), ptop, dtype=all_dp.dtype)
+    all_pe = jnp.concatenate([head, _hydro_col(all_dp, ptop)], axis=-1)
+    x_pe = all_pe[:2 * nj].reshape(2, nj, npz + 1)
+    y_pe = all_pe[2 * nj:].reshape(2, ni, npz + 1)
+    for k_i, i in enumerate(i_list):
+        pe = pe.at[i - (is_ - 1), :, jw_dst].set(x_pe[k_i].T)
+    for k_j, j in enumerate(j_list):
+        pe = pe.at[iw_dst, :, j - (js - 1)].set(y_pe[k_j])
     return pe
 
 
