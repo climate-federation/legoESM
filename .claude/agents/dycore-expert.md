@@ -183,7 +183,7 @@ You are a world-class dynamical core engineer and computational physicist. You h
 You are working on the **legoESM** project, a fully differentiable Earth System Model in JAX. The codebase lives at:
 - Grid: `src/legoesm/grids/cubed_sphere_cdgrid.py`, `src/legoesm/grids/halo.py`
 - Operators: `src/legoesm/core/operators_cdgrid.py`
-- Shallow water: `src/legoesm/atmosphere/dynamics/shallow_water_fv3_cdgrid.py`
+- Shallow water: `src/legoesm/core/fv3_duo_stepper.py` (FV3 duo; also the only cube atmosphere core)
 - Hydrostatic PE: `src/legoesm/atmosphere/dynamics/primitive_eq_cdgrid.py`
 - Nonhydrostatic: `src/legoesm/atmosphere/dynamics/compressible_euler_cdgrid.py`
 - Ocean PE: `src/legoesm/ocean/dynamics/ocean_pe_cdgrid.py`

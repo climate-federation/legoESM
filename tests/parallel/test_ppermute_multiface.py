@@ -273,27 +273,6 @@ def test_vector_exchange_bit_matches_serial(n_devices):
     np.testing.assert_array_equal(np.asarray(gv), np.asarray(rv))
 
 
-@pytest.mark.parametrize("n_devices", [2, 3])
-def test_packed_pair_h2_bit_matches_serial(n_devices):
-    """pad_halo_pair_h2 under the activated SPMD backend packs two
-    fields into ONE halo=2 multiface ppermute collective."""
-    n = 8
-    q1 = _ramp_3d(n)
-    q2 = _ramp_3d(n)[:, ::-1, :] * 1.7
-    offsets = compute_halo_interp_offsets_h2(n)
-    set_halo_backend("local")
-    ref1 = np.asarray(pad_halo(q1, halo=2, interp_offsets=offsets))
-    ref2 = np.asarray(pad_halo(q2, halo=2, interp_offsets=offsets))
-    cx.activate_spmd_halo_backend(_mesh(n_devices), n=n, nlev=1)
-    try:
-        out1, out2 = halo_mod.pad_halo_pair_h2(q1, q2,
-                                               interp_offsets=offsets)
-        np.testing.assert_array_equal(np.asarray(out1), ref1)
-        np.testing.assert_array_equal(np.asarray(out2), ref2)
-    finally:
-        cx.deactivate_spmd_halo_backend()
-
-
 # =======================================================================
 # 3. Routing, policy and cache keying (codex findings 1, 6)
 # =======================================================================

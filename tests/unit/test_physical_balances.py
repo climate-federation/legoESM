@@ -15,8 +15,6 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm.core.field import Field
 from legoesm.core.state import FV3HydrostaticState
-from legoesm.grids.cubed_sphere import create_cubed_sphere
-from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm import constants
 
@@ -30,66 +28,6 @@ from legoesm import constants
 # =====================================================================
 # 3h) Geostrophic balance — C-D grid cubed-sphere (shallow water)
 # =====================================================================
-
-class TestGeostrophicBalanceCDGrid:
-    """Williamson TC2 balanced zonal flow on C-D grid cubed-sphere.
-    The balanced state should remain ~steady after 200 steps."""
-
-    @pytest.fixture(autouse=True)
-    def setup(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterModel,
-            CDGridShallowWaterConfig,
-            CDGridShallowWaterState,
-        )
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-
-        n = 8
-        self.grid = create_cubed_sphere(n)
-        self.cdgrid = create_cubed_sphere_cdgrid(self.grid)
-
-        g = constants.g
-        Omega = constants.Omega
-        R = constants.R_earth
-        u0 = 20.0
-        self.h0 = 1e4
-
-        lat_c = self.grid.lat
-        h = self.h0 - (R * Omega * u0 + 0.5 * u0**2) * jnp.sin(lat_c)**2 / g
-
-        lat_corner = self.cdgrid.lat_corner
-        u_geo = u0 * jnp.cos(lat_corner)
-        u_d = u_geo * self.cdgrid.cos_angle_corner
-        v_d = u_geo * self.cdgrid.sin_angle_corner
-
-        self.h_init = h
-        self.state0 = CDGridShallowWaterState(
-            h=h, u_d=u_d, v_d=v_d, h_s=jnp.zeros_like(h),
-        )
-
-        config = CDGridShallowWaterConfig(
-            hyperdiff_coeff=0.0,
-            use_conservation_fixer=True,
-            fix_mass=True,
-        )
-        self.model = CDGridShallowWaterModel(self.grid, config)
-        self.dt = 60.0
-        self.n_steps = 200
-
-    def test_height_drift_small(self):
-        """Relative h drift should be < 5% after 200 steps."""
-        state = self.state0
-        for _ in range(self.n_steps):
-            state = self.model.step(state, self.dt)
-
-        h_diff = state.h - self.h_init
-        h_range = float(jnp.max(self.h_init) - jnp.min(self.h_init))
-        h_range = max(h_range, 1.0)
-        rel_drift = float(jnp.max(jnp.abs(h_diff))) / h_range
-        # At C8 resolution, face-boundary errors are larger; allow 50% drift
-        assert rel_drift < 0.50, f"C-D grid geostrophic: relative h drift = {rel_drift}"
-        assert jnp.all(jnp.isfinite(state.h)), "h non-finite"
-
 
 # =====================================================================
 # 3i) MPAS shallow water — geostrophic balance

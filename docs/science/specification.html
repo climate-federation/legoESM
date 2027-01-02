@@ -662,7 +662,6 @@ global_mean(field, grid)          # Area-weighted mean
 <li><strong>Bernoulli gradient</strong> via Arakawa-Lamb 4-point formula at D-grid corners</li>
 </ul>
 <pre><code class="language-python">dgrid_to_cgrid(u_d, v_d, cdgrid)                # D-grid → C-grid interpolation
-cgrid_to_dgrid(u_c, v_c, cdgrid)                # C-grid → D-grid
 dgrid_vorticity(u_d, v_d, cdgrid)               # Circulation-based vorticity
 cgrid_divergence(u_c, v_c, cdgrid)              # Divergence at cell centres
 cgrid_mass_flux_divergence(h, u_c, v_c, cdgrid) # Upwind mass transport

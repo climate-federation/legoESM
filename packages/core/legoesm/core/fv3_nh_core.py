@@ -16,13 +16,10 @@ certified AGAINST the NumPy lane, never against the Fortran directly
 ``fv_tp_2d`` (-> ``copy_corners``/``xppm``/``yppm``/``pert_ppm``) and
 ``del6_vt_flux``.  The tp_core half is IMPORTED from
 ``legoesm.core.fv3_tp_core`` — no tp_core numerics are re-derived here.
-``del6_vt_flux`` is a **sw_core** routine with no JAX twin, so it alone
-is mirrored privately at the bottom of this module against
-``fv3_native_d_sw.del6_vt_flux``.  It is NOT the same operator as
-``fv3_del6_vt_flux.py`` / ``fv3_sw_core._del6_vt_flux``, which are the
-repo's research cubed-sphere solvers on ``(6, n, n)`` face arrays with
-cdgrid objects and halo exchange (strategy doc R3: the research solver
-is not the target of this port).
+``del6_vt_flux`` is a **sw_core** routine whose other JAX form
+(``fv3_duo_sw_core``) is the duo one; the plain form used here is
+mirrored privately at the bottom of this module against
+``fv3_native_d_sw.del6_vt_flux``.
 
 Mirror doctrine established here for the remaining NH kernels:
 
@@ -161,11 +158,7 @@ _R3 = 1.0 / 3.0
 # xppm/yppm/pert_ppm/copy_corners) exactly as the oracle reuses its own
 # — no tp_core numerics are re-derived in this module.  Only
 # ``del6_vt_flux`` is mirrored here (privately, below): it is a
-# **sw_core** routine, not tp_core, and the only JAX ``del6_vt_flux``
-# functions in the tree (``fv3_del6_vt_flux.py``, ``fv3_sw_core.py``)
-# are the repo's research cubed-sphere solvers on ``(6, n, n)`` face
-# arrays with cdgrid objects, which is a different operator (strategy
-# doc R3).
+# **sw_core** routine, not tp_core.
 
 
 def sim1_solver(dt: float, rgas: float, gama: float, kappa: float,

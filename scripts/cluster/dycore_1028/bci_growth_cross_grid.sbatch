@@ -85,9 +85,7 @@
 #
 # CONTROLLED COMPARISON.  All arms are the SAME matrix case (hydrostatic /
 # baroclinic, 10 days, DEFAULT_NLEV, matrix-default dt and precision per grid)
-# and differ ONLY in grid type.  The fourth arm is the ONE-VARIABLE diffusion
-# control: cube with LEGOESM_AH_SCALE=0.1, the same reduction the #1028 200-d
-# Held-Suarez arms used.  Matrix defaults are kept everywhere else so the
+# and differ ONLY in grid type.  Matrix defaults are kept everywhere else so the
 # protocol stays byte-fixed to the #1028 baseline (in particular the cube PE
 # stays float32 by design; forcing x64 here would change the compared thing).
 #
@@ -128,7 +126,6 @@ run_arm () {          # $1 = label, $2 = --grid value, $3.. = env assignments
 run_arm latlon     latlon
 run_arm ico        icosahedral
 run_arm cube       cubed_sphere
-run_arm cube_ah01  cubed_sphere LEGOESM_AH_SCALE=0.1
 
 score () {   # $1 = vertical coordinate, $2 = reference arm, $3.. = extra flags
     local vert="$1" ref="$2"; shift 2
@@ -136,7 +133,6 @@ score () {   # $1 = vertical coordinate, $2 = reference arm, $3.. = extra flags
         latlon="${OUT}/latlon/hydrostatic/baroclinic/latlon/72x144/${vert}" \
         ico="${OUT}/ico/hydrostatic/baroclinic/icosahedral/ico5/${vert}" \
         cube="${OUT}/cube/hydrostatic/baroclinic/cubed_sphere/C36/${vert}" \
-        cube_ah01="${OUT}/cube_ah01/hydrostatic/baroclinic/cubed_sphere/C36/${vert}" \
         --reference "${ref}" \
         --json-out "${OUT}/growth_rates_${vert}_ref${ref}.json"
 }

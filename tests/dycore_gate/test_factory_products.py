@@ -162,12 +162,11 @@ def test_planted_nh_row_returning_the_hydrostatic_variant_fails():
     assert product_failures(row, right) == []
 
 
-def test_planted_row_returning_a_retired_solver_fails():
+def test_planted_row_returning_an_unregistered_solver_fails():
     row = ("shallow_water", "spectral", "gaussian")
-    retired = _fake("CDGridShallowWaterModel",
-                    "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid")
-    errs = product_failures(row, retired)
-    assert any("RETIRED" in e for e in errs) and any("DRIVER_ROWS says" in e
+    other = _fake("OldModel", "legoesm.x")
+    errs = product_failures(row, other)
+    assert any("unregistered" in e for e in errs) and any("DRIVER_ROWS says" in e
                                                      for e in errs)
 
 

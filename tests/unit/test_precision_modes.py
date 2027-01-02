@@ -146,49 +146,6 @@ class TestGridPrecision:
 # Part 3: FV shallow water one-step smoke tests
 # ===========================================================================
 
-class TestSWCubedSpherePrecision:
-    """CDGrid shallow water one-step in each precision mode."""
-
-    @staticmethod
-    def _run_one_step(mode):
-        apply_precision(mode)
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterConfig, CDGridShallowWaterModel,
-            CDGridShallowWaterState,
-        )
-        grid = create_cubed_sphere(8)
-        cdgrid = create_cubed_sphere_cdgrid(grid)
-        n = grid.n
-        policy = get_policy()
-        sd = policy.storage
-        h = jnp.ones((6, n, n), dtype=sd) * 1000.0
-        u_d = jnp.zeros((6, n+1, n+1), dtype=sd)
-        v_d = jnp.zeros((6, n+1, n+1), dtype=sd)
-        h_s = jnp.zeros((6, n, n), dtype=sd)
-        state = CDGridShallowWaterState(h=h, u_d=u_d, v_d=v_d, h_s=h_s)
-        config = CDGridShallowWaterConfig(use_conservation_fixer=False)
-        model = CDGridShallowWaterModel(grid, config)
-        state_new = model.step(state, 60.0)
-        return state_new, policy
-
-    def test_fp32(self):
-        s, p = self._run_one_step("fp32")
-        assert s.h.dtype == jnp.float32
-        assert jnp.all(jnp.isfinite(s.h))
-
-    def test_fp64(self):
-        s, p = self._run_one_step("fp64")
-        assert s.h.dtype == jnp.float64
-        assert jnp.all(jnp.isfinite(s.h))
-
-    def test_mixed_fp64_storage(self):
-        s, p = self._run_one_step("mixed_fp64_storage")
-        assert s.h.dtype == jnp.float64  # storage role is f64 in this mode
-        assert jnp.all(jnp.isfinite(s.h))
-
-
 class TestSWMPASPrecision:
     """MPAS shallow water one-step in each precision mode."""
 

@@ -193,7 +193,7 @@ def plot_dgrid_winds_per_tile(
 
     Two D-grid layouts are accepted:
 
-    - **Corner-staggered** (``CDGridShallowWaterState``):
+    - **Corner-staggered**:
       ``u_d.shape == v_d.shape == (6, n+1, n+1)``.  Both components are
       sampled at cell corners.
     - **FV3 edge-staggered**: ``u_d.shape == (6, n, n+1)`` (south/north

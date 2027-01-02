@@ -23,13 +23,10 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     through an already-GATED core) or `external_adapter`, with a reason. The
     set of exemptions is frozen (`FROZEN_EXEMPT`).
   - `RETIRED_ATMOSPHERE`: a retired atmosphere solver.
-    - The cube atmosphere is FV3 duo only (decision of 2026-12-01).
-      `CDGridShallowWaterModel`, `FV3FBShallowWaterModel` and
-      `FV3EdgeShallowWaterModel` are retired.
-    - They may remain only as cube-ocean barotropic internals.
-    - `test_retired.py` fails if any driver row, solver catalogue, factory,
-      driver source or atmosphere-matrix source can build them.
-    - The tier-2 shim fails any case that steps them.
+    - None today.  The cube is FV3 duo only (decision of 2026-12-01); the
+      historical FV3 C/D-grid cores were deleted on 2027-01-01, and
+      `test_retired.py` fails if their modules or class names come back.
+    - The tier-2 shim fails any case that steps a retired core.
 - **Probes** (`scripts/matrix/conservation_probes.py`, CLI
   `scripts/matrix/check_conservation_all.py`).
   - Each probe runs a short integration with every fixer off, in fp64 and

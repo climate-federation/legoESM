@@ -103,13 +103,12 @@ Labelled honestly rather than left implicit:
   It cannot discriminate against CFL, a checkerboard mode, or a dissipation
   defect. The CSV behind it is not in the repo.
 - "Kessler is not TC3's cause" has **no Kessler-on/off control** behind it; the
-  A/B varied the wind only. It also conflicts with
-  `docs/science/specs/new_test_dycores.md:19`.
+  A/B varied the wind only.
 - The sponge/FV3 comparison numbers (max-location, sigma, Ri, spectral pass)
   and the timing/node figures have no retained configuration or artifact, and
   the FV3 file referenced is not in this repo. The "24/24 PASS on all four
   grids" line appears to conflate a cube-only sentinel count
-  (`docs/dev-notes/fv3_fortran_fidelity_review.md:705`) with a four-grid matrix
+  (notes of the deleted cube core) with a four-grid matrix
   run.
 
 Per this repo's rule that prose is a pointer and never a citable fact, treat

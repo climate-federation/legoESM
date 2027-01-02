@@ -438,7 +438,7 @@
   },
   "ocean_cubed_sphere.fp32": {
    "deck": {
-    "variant": "C12L8 cfg=e8b0216ac8",
+    "variant": "C12L8 cfg=f81df8aac9",
     "mass0": 2.0134451364041987e+18,
     "energy0": [
      -3.499896537085598e+23,

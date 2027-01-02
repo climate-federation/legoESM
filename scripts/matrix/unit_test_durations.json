@@ -130,7 +130,6 @@
 "tests/unit/test_ccn_from_aod_faithful.py": 21.3,
 "tests/unit/test_cdgrid.py": 707.6,
 "tests/unit/test_cdgrid_fct_gradient.py": 93.8,
-"tests/unit/test_cdgrid_fv3_regression.py": 1007.4,
 "tests/unit/test_ce_kernel_moist_buoyancy.py": 17.3,
 "tests/unit/test_century_deck_forcing_selection.py": 14.2,
 "tests/unit/test_cfl.py": 20.1,
