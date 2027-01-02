@@ -149,8 +149,12 @@ def _legendre_contract(
         return jnp.einsum(spec, mat_real.astype(jnp.bfloat16), x.astype(jnp.bfloat16),
                           preferred_element_type=jnp.float32)
 
-    out = (jax.lax.complex(product(field.real), product(field.imag))
-           if jnp.iscomplexobj(field) else product(field))
+    if jnp.iscomplexobj(field):
+        n_v = field.shape[-1]
+        out_ri = product(jnp.concatenate([field.real, field.imag], axis=-1))
+        out = jax.lax.complex(out_ri[..., :n_v], out_ri[..., n_v:])
+    else:
+        out = product(field)
     return out.astype(field.dtype) if compute_bf16 else out
 
 
@@ -1580,9 +1584,373 @@ def spectral_gradient_3d(
     ims = grid.ms.astype(jnp.float64)
     cos_lat = jnp.clip(grid.cos_lat[:, None], _GRADIENT_COS_LAT_MIN, None)[..., None]
     _im = (1j * ims).astype(coeffs_3d.dtype)[:, None]
-    dfdx = sh_synthesis_3d(grid, _im * coeffs_3d) / (a * cos_lat)
-    dfdy = -sh_synthesis_H_3d(grid, coeffs_3d) / (a * cos_lat)
-    return dfdx, dfdy
+    if _sh_chunk_size() > 0:
+        dfdx = sh_synthesis_3d(grid, _im * coeffs_3d) / (a * cos_lat)
+        dfdy = -sh_synthesis_H_3d(grid, coeffs_3d) / (a * cos_lat)
+        return dfdx, dfdy
+    n = coeffs_3d.shape[-1]
+    fx_m = _synthesis_modes_3d(grid, _im * coeffs_3d, grid.Pnm)
+    fy_m = -_synthesis_modes_3d(grid, coeffs_3d, grid.Hnm, parity_flip=True)
+    fxy = _irfft_modes_3d(grid, jnp.concatenate([fx_m, fy_m], axis=-1))
+    denom = a * cos_lat
+    return fxy[..., :n] / denom, fxy[..., n:] / denom
+
+
+class SpectralGridOp(NamedTuple):
+    """Precomputed parity-split grid-to-grid SH operator bundled with its mask.
+
+    Carrying ``mask`` alongside ``matrix`` ensures that callers passing only
+    ``op=op`` to :func:`spectral_flux_divergence_grid_3d` or
+    :func:`spectral_wind_projection_grid_3d` preserve the exact same spectral
+    truncation mask whether ``matrix`` is populated or ``None`` (e.g. when
+    built under chunking, ``LEGOESM_SH_GEMM=0``, bf16, or a complex mask, or
+    when a runtime fallback triggers for wider input dtypes).
+    """
+
+    matrix: jax.Array | None
+    mask: jax.Array | None = None
+
+
+def sh_grid_op_enabled(grid: GaussianGrid) -> bool:
+    """True when pre-contracted parity-split grid-to-grid SH GEMMs are active."""
+    return (
+        _sh_gemm_enabled()
+        and not _sh_gemm_bf16_enabled()
+        and grid.n_lat % 2 == 0
+        and _sh_chunk_size() == 0
+    )
+
+
+def _grid_op_precision_ok(grid: GaussianGrid, *arrays: jax.Array, op: jax.Array | None = None) -> bool:
+    """True when BOTH the grid and optional precomputed op are at least as wide as all inputs.
+
+    Prevents an fp32 precontracted composite matrix (or an fp32 grid whose op
+    was promoted by a wider mask) from diverging from the reference path when
+    applied to fp64 grid fields.
+    """
+    base_dts = (grid.Pnm.dtype,) if op is None else (grid.Pnm.dtype, op.dtype)
+    for base_dt in base_dts:
+        for arr in arrays:
+            if jnp.result_type(base_dt, arr.dtype) != base_dt:
+                return False
+    return True
+
+
+def spectral_gradient_grid_op(grid: GaussianGrid) -> jax.Array | None:
+    """Precompute the parity-split Legendre matrix for :func:`spectral_gradient_grid_3d`.
+
+    Contracts ``2π Pnm · wPnm`` and ``-2π Hnm · wPnm`` along spectral degree
+    ``n`` into a single ``(2, n_max + 1, 2 * (n_lat // 2), n_lat // 2)`` real
+    operator so grid-to-grid spectral gradients run in ONE batched GEMM with
+    zero ``n_sh`` scatter/gather.  Returns ``None`` when the parity GEMM fast
+    path is disabled (odd ``n_lat``, ``LEGOESM_SH_GEMM=0``, bf16, or chunked).
+    """
+    if not sh_grid_op_enabled(grid):
+        return None
+    n_max = grid.n_max
+    P_sym, _, _ = _flat_to_sym(grid.Pnm, grid.ms, grid.ls, n_max, parity_flip=False)
+    H_sym, _, _ = _flat_to_sym(grid.Hnm, grid.ms, grid.ls, n_max, parity_flip=True)
+    W_sym, _, _ = _flat_to_sym(grid.wPnm, grid.ms, grid.ls, n_max, parity_flip=False)
+    two_pi = 2.0 * jnp.pi
+    K_P = two_pi * jnp.einsum("pmnk,pmnl->pmkl", P_sym, W_sym, precision="highest")
+    # Hnm has flipped parity relative to wPnm: mode parity q in wPnm maps to
+    # output parity 1 - q in Hnm.
+    K_H_by_in = -two_pi * jnp.einsum(
+        "pmnk,pmnl->pmkl", H_sym[::-1], W_sym, precision="highest",
+    )
+    return jnp.concatenate([K_P, K_H_by_in], axis=2)
+
+
+def spectral_gradient_grid_3d(
+    grid: GaussianGrid,
+    field_3d: jax.Array,
+    *,
+    op: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Grid-to-grid geographic spectral gradient ``spectral_gradient_3d(grid, sh_analysis_3d(grid, field_3d))``.
+
+    On the default parity-GEMM path, runs ONE longitudinal ``rfft``, ONE fused
+    parity-split Legendre GEMM (eliminating all ``n_sh`` scatter/gathers and
+    collapsing 3 GEMMs to 1), and ONE shared ``irfft``.  Pass a precomputed
+    ``op = spectral_gradient_grid_op(grid)`` to hoist operator construction out
+    of tight loops.
+    """
+    if not sh_grid_op_enabled(grid) or not _grid_op_precision_ok(grid, field_3d, op=op):
+        return spectral_gradient_3d(grid, sh_analysis_3d(grid, field_3d))
+    K_both = spectral_gradient_grid_op(grid) if op is None else op
+    n_max = grid.n_max
+    n_half = grid.n_lat // 2
+    n_ch = field_3d.shape[-1]
+
+    f_m = jnp.fft.rfft(field_3d, axis=1)[:, :n_max + 1, :] / grid.n_lon
+    f_N = f_m[:n_half, :, :]
+    f_S = f_m[n_half:, :, :][::-1, :, :]
+    f_pm = jnp.stack([f_N + f_S, f_N - f_S], axis=0)  # (2, n_half, m, n_ch)
+
+    both = _legendre_contract("pmkl,plmv->pkmv", K_both, f_pm, False)
+    im_m = (1j * jnp.arange(n_max + 1, dtype=grid.Pnm.dtype)).astype(both.dtype)[
+        None, None, :, None
+    ]
+    fx_eo = im_m * both[:, :n_half, :, :]
+    fy_by_in = both[:, n_half:, :, :]
+
+    fx_m = jnp.concatenate(
+        [fx_eo[0] + fx_eo[1], (fx_eo[0] - fx_eo[1])[::-1, :, :]], axis=0,
+    )
+    # fy_by_in[q] carries output parity 1 - q: index 1 is even, index 0 is odd.
+    fy_m = jnp.concatenate(
+        [fy_by_in[1] + fy_by_in[0], (fy_by_in[1] - fy_by_in[0])[::-1, :, :]], axis=0,
+    )
+    fxy = _irfft_modes_3d(grid, jnp.concatenate([fx_m, fy_m], axis=-1))
+    denom = grid.radius * jnp.clip(
+        grid.cos_lat[:, None], _GRADIENT_COS_LAT_MIN, None,
+    )[..., None]
+    return fxy[..., :n_ch] / denom, fxy[..., n_ch:] / denom
+
+
+def spectral_flux_divergence_grid_op(
+    grid: GaussianGrid,
+    mask: jax.Array | None = None,
+) -> SpectralGridOp:
+    """Precompute the parity-split Legendre matrix for :func:`spectral_flux_divergence_grid_3d`.
+
+    Contracts ``(2π/a) (Pnm * mask) · wPnm_oc2`` and ``-(2π/a) (Pnm * mask) · wDnm``
+    into a single ``(2, n_max + 1, n_lat // 2, 2 * (n_lat // 2))`` real operator
+    bundled with ``mask`` in a :class:`SpectralGridOp`, so
+    ``sh_synthesis_3d(grid, mask * div_hat(fu_cos, fv_cos))`` executes in ONE
+    batched GEMM with zero ``n_sh`` scatter/gather and preserves ``mask`` across
+    fallbacks (returning ``SpectralGridOp(matrix=None, mask=mask)`` when the
+    parity-GEMM fast path is disabled or ``mask`` is complex).
+    """
+    if not sh_grid_op_enabled(grid) or (mask is not None and jnp.iscomplexobj(mask)):
+        return SpectralGridOp(matrix=None, mask=mask)
+    n_max = grid.n_max
+    P_eff = grid.Pnm if mask is None else grid.Pnm * jnp.reshape(mask, (1, grid.n_sh))
+    P_sym, _, _ = _flat_to_sym(P_eff, grid.ms, grid.ls, n_max, parity_flip=False)
+    W_oc2_sym, _, _ = _flat_to_sym(
+        grid.wPnm_oc2, grid.ms, grid.ls, n_max, parity_flip=False,
+    )
+    W_dmu_sym, _, _ = _flat_to_sym(
+        grid.wDnm, grid.ms, grid.ls, n_max, parity_flip=True,
+    )
+    scale = (2.0 * jnp.pi) / grid.radius
+    M_u = scale * jnp.einsum("pmnk,pmnl->pmkl", P_sym, W_oc2_sym, precision="highest")
+    # wDnm has flipped parity relative to Pnm: Pnm parity p pairs with wDnm
+    # parity 1 - p (which contracts with f_v_pm[1 - p]).
+    M_v = -scale * jnp.einsum(
+        "pmnk,pmnl->pmkl", P_sym, W_dmu_sym[::-1], precision="highest",
+    )
+    return SpectralGridOp(matrix=jnp.concatenate([M_u, M_v], axis=3), mask=mask)
+
+
+def spectral_flux_divergence_grid_3d(
+    grid: GaussianGrid,
+    fu_cos: jax.Array,
+    fv_cos: jax.Array,
+    mask: jax.Array | None = None,
+    *,
+    op: SpectralGridOp | jax.Array | None = None,
+) -> jax.Array:
+    """Grid-space spectral flux divergence ``sh_synthesis_3d(grid, mask * div_hat(fu_cos, fv_cos))``.
+
+    Computes ``sh_synthesis_3d(grid, mask * ((i·m/a)·oc2(fu_cos) - (1/a)·dmu(fv_cos)))``
+    directly on the Gaussian grid using ONE shared ``rfft``, ONE fused parity-split
+    Legendre GEMM, and ONE ``irfft``.  Falls back to ``sh_analysis_multi_3d`` +
+    ``sh_synthesis_3d`` (preserving ``op.mask`` when ``op`` is a
+    :class:`SpectralGridOp`) for mixed input dtypes, wider fields than the grid,
+    complex masks, odd ``n_lat``, chunked transforms, bf16, or ``LEGOESM_SH_GEMM=0``.
+    """
+    op_mat = op.matrix if isinstance(op, SpectralGridOp) else op
+    op_mask = op.mask if isinstance(op, SpectralGridOp) else None
+    eff_mask = op_mask if mask is None else mask
+    # Honor an explicit caller mask whenever it is not the exact object baked
+    # into `op`, so fast path and fallback always apply identical masking.
+    if mask is not None and (not isinstance(op, SpectralGridOp) or mask is not op.mask):
+        op_mat = None
+
+    if (
+        not sh_grid_op_enabled(grid)
+        or fu_cos.dtype != fv_cos.dtype
+        or (eff_mask is not None and jnp.iscomplexobj(eff_mask))
+        or not _grid_op_precision_ok(grid, fu_cos, fv_cos, op=op_mat)
+    ):
+        im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype)[:, None] / grid.radius
+        _, oc2_hat, _, dmu_hat = sh_analysis_multi_3d(grid, oc2=fu_cos, dmu=fv_cos)
+        div_hat = im_over_a * oc2_hat - dmu_hat / grid.radius
+        if eff_mask is not None:
+            div_hat = div_hat * jnp.reshape(eff_mask, (grid.n_sh, 1))
+        return sh_synthesis_3d(grid, div_hat)
+
+    M_uv = (
+        spectral_flux_divergence_grid_op(grid, eff_mask).matrix
+        if op_mat is None else op_mat
+    )
+    n_max = grid.n_max
+    n_half = grid.n_lat // 2
+    n_ch = fu_cos.shape[-1]
+
+    f_m_all = (
+        jnp.fft.rfft(jnp.concatenate([fu_cos, fv_cos], axis=-1), axis=1)[
+            :, :n_max + 1, :
+        ]
+        / grid.n_lon
+    )
+    f_N = f_m_all[:n_half, :, :]
+    f_S = f_m_all[n_half:, :, :][::-1, :, :]
+    f_pm_all = jnp.stack([f_N + f_S, f_N - f_S], axis=0)
+    f_u_pm = f_pm_all[..., :n_ch]
+    f_v_pm = f_pm_all[..., n_ch:]
+
+    work_cdt = jnp.result_type(M_uv.dtype, f_u_pm.dtype)
+    im_m = (1j * jnp.arange(n_max + 1, dtype=grid.Pnm.dtype)).astype(work_cdt)[
+        None, None, :, None
+    ]
+    f_uv = jnp.concatenate(
+        [im_m * f_u_pm.astype(work_cdt), f_v_pm[::-1].astype(work_cdt)], axis=1,
+    )
+    div_eo = _legendre_contract("pmkl,plmv->pkmv", M_uv, f_uv, False)
+    div_m = jnp.concatenate(
+        [div_eo[0] + div_eo[1], (div_eo[0] - div_eo[1])[::-1, :, :]], axis=0,
+    )
+    return _irfft_modes_3d(grid, div_m)
+
+
+def spectral_wind_projection_grid_op(
+    grid: GaussianGrid,
+    mask: jax.Array | None = None,
+) -> SpectralGridOp:
+    """Precompute the parity-split Legendre matrix for :func:`spectral_wind_projection_grid_3d`.
+
+    Contracts the Helmholtz-projection map from cos-weighted horizontal forcing
+    ``(fx_cos, fy_cos)`` through ``(mask * curl, mask * div)`` and back through
+    :func:`uv_from_vordiv_3d` into a single real matrix
+    ``M_proj = [A_uu, A_uv]`` of shape ``(2, n_max + 1, n_lat // 2, 2 * (n_lat // 2))``
+    bundled with ``mask`` in a :class:`SpectralGridOp`:
+
+    .. math::
+        A_{uu}[p] = \\frac{2\\pi}{a^2} \\bigl(H_{\\text{ilap}}[p] W_{d\\mu}[p]
+                    - m^2 P_{\\text{ilap}}[p] W_{\\text{oc2}}[p]\\bigr), \\quad
+        A_{uv}[p] = \\frac{2\\pi}{a^2} \\bigl(H_{\\text{ilap}}[p] W_{\\text{oc2}}[1-p]
+                    - P_{\\text{ilap}}[p] W_{d\\mu}[1-p]\\bigr),
+
+    exploiting the exact symmetry ``A_vv = +A_uu`` and ``A_vu = -A_uv``.
+    Returns ``SpectralGridOp(matrix=None, mask=mask)`` when the parity-GEMM
+    fast path is disabled or ``mask`` is complex so ``mask`` is preserved on
+    fallback calls.
+    """
+    if not sh_grid_op_enabled(grid) or (mask is not None and jnp.iscomplexobj(mask)):
+        return SpectralGridOp(matrix=None, mask=mask)
+    n_max = grid.n_max
+    w_ilap = grid.ilap if mask is None else grid.ilap * jnp.reshape(mask, (grid.n_sh,))
+    P_ilap, _, _ = _flat_to_sym(
+        grid.Pnm * w_ilap[None, :], grid.ms, grid.ls, n_max, parity_flip=False,
+    )
+    H_ilap, _, _ = _flat_to_sym(
+        grid.Hnm * w_ilap[None, :], grid.ms, grid.ls, n_max, parity_flip=True,
+    )
+    W_oc2, _, _ = _flat_to_sym(
+        grid.wPnm_oc2, grid.ms, grid.ls, n_max, parity_flip=False,
+    )
+    W_dmu, _, _ = _flat_to_sym(
+        grid.wDnm, grid.ms, grid.ls, n_max, parity_flip=True,
+    )
+    scale = (2.0 * jnp.pi) / (grid.radius ** 2)
+    m2 = (jnp.arange(n_max + 1, dtype=grid.Pnm.dtype) ** 2)[None, :, None, None]
+    HW_dmu = jnp.einsum("pmnk,pmnl->pmkl", H_ilap, W_dmu, precision="highest")
+    PW_oc2 = jnp.einsum("pmnk,pmnl->pmkl", P_ilap, W_oc2, precision="highest")
+    HW_oc2 = jnp.einsum("pmnk,pmnl->pmkl", H_ilap, W_oc2[::-1], precision="highest")
+    PW_dmu = jnp.einsum("pmnk,pmnl->pmkl", P_ilap, W_dmu[::-1], precision="highest")
+    A_uu = scale * (HW_dmu - m2 * PW_oc2)
+    A_uv = scale * (HW_oc2 - PW_dmu)
+    return SpectralGridOp(matrix=jnp.concatenate([A_uu, A_uv], axis=3), mask=mask)
+
+
+def spectral_wind_projection_grid_3d(
+    grid: GaussianGrid,
+    fx_cos: jax.Array,
+    fy_cos: jax.Array,
+    mask: jax.Array | None = None,
+    *,
+    op: SpectralGridOp | jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Grid-to-grid spectral wind projection ``uv_from_vordiv_3d(grid, mask * curl(fx, fy), mask * div(fx, fy))``.
+
+    Maps cos-weighted grid vectors ``(fx_cos, fy_cos)`` directly to the
+    band-limited ``(u_cos, v_cos)`` produced by taking spectral curl/divergence,
+    applying ``mask`` (or ``op.mask`` when ``op`` is a :class:`SpectralGridOp`),
+    and inverting via :func:`uv_from_vordiv_3d`.  On the parity-GEMM path,
+    replaces 4 Legendre GEMMs + 4 ``n_sh`` scatter/gathers with ONE single
+    batched GEMM, ONE ``rfft``, and ONE ``irfft``.
+    """
+    op_mat = op.matrix if isinstance(op, SpectralGridOp) else op
+    op_mask = op.mask if isinstance(op, SpectralGridOp) else None
+    eff_mask = op_mask if mask is None else mask
+    # Honor an explicit caller mask whenever it is not the exact object baked
+    # into `op`, so fast path and fallback always apply identical masking.
+    if mask is not None and (not isinstance(op, SpectralGridOp) or mask is not op.mask):
+        op_mat = None
+
+    if (
+        not sh_grid_op_enabled(grid)
+        or fx_cos.dtype != fy_cos.dtype
+        or (eff_mask is not None and jnp.iscomplexobj(eff_mask))
+        or not _grid_op_precision_ok(grid, fx_cos, fy_cos, op=op_mat)
+    ):
+        im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype)[:, None] / grid.radius
+        inv_a = 1.0 / grid.radius
+        if fx_cos.dtype == fy_cos.dtype:
+            n_ch = fx_cos.shape[-1]
+            _, _, (oc2_both, dmu_both), _ = sh_analysis_multi_3d(
+                grid, oc2_dmu=jnp.concatenate([fx_cos, fy_cos], axis=-1),
+            )
+            fx_oc2, fy_oc2 = oc2_both[..., :n_ch], oc2_both[..., n_ch:]
+            fx_dmu, fy_dmu = dmu_both[..., :n_ch], dmu_both[..., n_ch:]
+        else:
+            # Preserve independent FFT precision per component when dtypes differ.
+            _, _, (fx_oc2, fx_dmu), _ = sh_analysis_multi_3d(grid, oc2_dmu=fx_cos)
+            _, _, (fy_oc2, fy_dmu), _ = sh_analysis_multi_3d(grid, oc2_dmu=fy_cos)
+        curl = im_over_a * fy_oc2 + fx_dmu * inv_a
+        divf = im_over_a * fx_oc2 - fy_dmu * inv_a
+        if eff_mask is not None:
+            m_2d = jnp.reshape(eff_mask, (grid.n_sh, 1))
+            curl = m_2d * curl
+            divf = m_2d * divf
+        return uv_from_vordiv_3d(grid, curl, divf)
+
+    M_proj = (
+        spectral_wind_projection_grid_op(grid, eff_mask).matrix
+        if op_mat is None else op_mat
+    )
+    n_max = grid.n_max
+    n_half = grid.n_lat // 2
+    n_ch = fx_cos.shape[-1]
+
+    f_all = (
+        jnp.fft.rfft(jnp.concatenate([fx_cos, fy_cos], axis=-1), axis=1)[
+            :, :n_max + 1, :
+        ]
+        / grid.n_lon
+    )
+    f_N = f_all[:n_half, :, :]
+    f_S = f_all[n_half:, :, :][::-1, :, :]
+    f_pm = jnp.stack([f_N + f_S, f_N - f_S], axis=0)
+    fx, fy = f_pm[..., :n_ch], f_pm[..., n_ch:]
+
+    work_cdt = jnp.result_type(M_proj.dtype, fx.dtype)
+    fx_w = fx.astype(work_cdt)
+    fy_w = fy.astype(work_cdt)
+    im_m = (1j * jnp.arange(n_max + 1, dtype=grid.Pnm.dtype)).astype(work_cdt)[
+        None, None, :, None
+    ]
+    u_in = jnp.concatenate([fx_w, im_m * fy_w[::-1]], axis=1)
+    v_in = jnp.concatenate([fy_w, -im_m * fx_w[::-1]], axis=1)
+    uv_in = jnp.concatenate([u_in, v_in], axis=-1)
+    eo = _legendre_contract("pmkl,plmv->pkmv", M_proj, uv_in, False)
+    fm = jnp.concatenate(
+        [eo[0] + eo[1], (eo[0] - eo[1])[::-1, :, :]], axis=0,
+    )
+    uv_g = _irfft_modes_3d(grid, fm)
+    return uv_g[..., :n_ch], uv_g[..., n_ch:]
 
 
 def sh_synthesis_uv_and_scalars_3d(
