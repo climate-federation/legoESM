@@ -590,3 +590,27 @@ def test_yaml_precision_reaches_the_driver_bootstrap(monkeypatch):
     with pytest.raises(_Stop):
         driver._bootstrap_runtime()
     assert seen["precision"] == "fp64"
+
+
+@pytest.mark.parametrize("row, x64", [(("nonhydrostatic", "icon", "mpas"), True),
+                                      (("hydrostatic", "mpas", "mpas"), None)])
+def test_icon_turns_x64_on(row, x64, monkeypatch):
+    """ICON's continuity and tracer transport run in float64 in every mode: an
+    fp32 run with tracers was refused for want of x64."""
+    import legoesm.runtime
+    from legoesm.driver.model_driver import ModelDriver
+    from tests.dycore_gate.test_factory_products import deck_config
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _fake_bootstrap(**kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(legoesm.runtime, "bootstrap", _fake_bootstrap)
+    cfg = deck_config(row)
+    with pytest.raises(_Stop):
+        ModelDriver(cfg._replace(precision="fp32"))._bootstrap_runtime()
+    assert seen["x64"] is x64

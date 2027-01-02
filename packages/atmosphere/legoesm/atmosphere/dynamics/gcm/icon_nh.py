@@ -79,7 +79,7 @@ from legoesm.core.conservation import (
     order_free_sum,
     return_angular_momentum,
 )
-from legoesm.core.precision import match_leaf_dtypes
+from legoesm.core.precision import match_leaf_dtypes, round_to
 from legoesm.core.smooth import (
     smooth_max_c1,
     smooth_min_c1,
@@ -179,7 +179,7 @@ def make_state(vn, w, rho, exner, theta_v, metrics, tracers=None) -> ICONNHState
                        ddt_w_adv=jnp.zeros_like(w), initial=jnp.asarray(1.0, rho.dtype),
                        tracers=tracers,
                        marchuk_even=None if tracers is None else jnp.asarray(0.0, rho.dtype),
-                       heat_lo=jnp.zeros_like(rho) if rho.dtype == jnp.float32 else None)
+                       heat_lo=jnp.zeros_like(theta_v) if theta_v.dtype == jnp.float32 else None)
 
 
 # =========================================================================== #
@@ -491,7 +491,13 @@ def implicit_solve(w_now, rho_now, exner_now, theta_now, exner_pr, w_expl, wcc_c
                                                - rho_ic_f[:, 1:] * w_new[:, 1:])
     exner_new = exner_expl + m.exner_ref_mc - beta * (alpha[:, :-1] * w_new[:, :-1]
                                                       - alpha[:, 1:] * w_new[:, 1:])
-    theta_new = rho_now * theta_now * ((exner_new / exner_now - 1.0) * (cvd / rd) + 1.0) / rho_new
+    if theta_now.dtype == jnp.float32:
+        # the same as an increment: ``exner_new / exner_now - 1`` rounds the same
+        # way every step, and took theta_v off the equation of state (1e-4 in 20 days)
+        theta_new = theta_now + theta_now * (
+            (exner_new - exner_now) / exner_now * (cvd / rd) * rho_now + (rho_now - rho_new)) / rho_new
+    else:
+        theta_new = rho_now * theta_now * ((exner_new / exner_now - 1.0) * (cvd / rd) + 1.0) / rho_new
     return w_new, rho_new, exner_new, theta_new, contr
 
 
@@ -865,7 +871,7 @@ def _refresh_carry(halo, c: _SubCarry, acc=None):
 
 
 def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
-                 tracer_cfg=None, lsq_pinv=None, halo=None, totals=None):
+                 tracer_cfg=None, lsq_pinv=None, halo=None, totals=None, wide=None):
     """One ICON-NH step of length ``dt`` (``ndyn_substeps`` dynamics substeps of
     ``dt / ndyn_substeps``, then diffusion with ``dt``).  Returns
     ``(new_state, ICONPrepAdv)``.
@@ -874,7 +880,18 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     halo rows of every field from their owners: before each later substep
     and once before diffusion and transport.  The state must arrive with its
     halo filled.  ``totals(cell_fields)`` are then the global sums over the
-    cells the devices own."""
+    cells the devices own.
+
+    ``wide``: the fp64 ``(grid, metrics)`` of a step whose ``grid`` and
+    ``metrics`` are fp32.  As in ICON's mixed precision the transport then runs
+    on the fp64 ones, and so does the continuity equation: the new density is
+    the old one plus the divergence of the step's mean mass fluxes, the same
+    the tracers see.  The solver works on the rounded density; what its own
+    fp32 update differs by is dropped every step."""
+    rho_old, dt_wide = state.rho, dt
+    if wide is not None:
+        dt = round_to(dt, state.vn.dtype)
+        state = state._replace(rho=round_to(rho_old, state.vn.dtype))
     nsub = cfg.ndyn_substeps
     dts = dt / nsub
     m = metrics
@@ -900,6 +917,11 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
     if halo is not None:
         c, acc = _refresh_carry(halo, c, acc)
     prep = ICONPrepAdv(*(a / nsub for a in acc))
+    rho, (gw, mw) = c.rho, wide or (grid, m)
+    if wide is not None:
+        me, ic = (x.astype(gw.cell_area.dtype) for x in (prep.mass_flx_me, prep.mass_flx_ic))
+        rho = rho_old - dt_wide * mw.inv_ddqz_z_full * (
+            op.divergence(me, gw) + ic[:, :-1] - ic[:, 1:])
     vn, w, th, ex, owed = c.vn, c.w, c.theta_v, c.exner, c.owed
     kh_vn = None
     if cfg.apply_diffusion:
@@ -921,12 +943,12 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
         # the step (diffusion does not change rho), Marchuk order alternating
         from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import (
             advect_tracers, guard_inadmissible, inadmissible_transport_step)
-        m_now, m_new = state.rho * m.ddqz_z_full, c.rho * m.ddqz_z_full
-        tracers = advect_tracers(tracers, prep, m_now, m_new, dt, even, grid, m, lsq_pinv,
+        m_now, m_new = rho_old * mw.ddqz_z_full, rho * mw.ddqz_z_full
+        tracers = advect_tracers(tracers, prep, m_now, m_new, dt_wide, even, gw, mw, lsq_pinv,
                                  tracer_cfg, _guard=False)
-        bad = inadmissible_transport_step(prep, m_now, m_new, dt, even, grid, tracer_cfg)
+        bad = inadmissible_transport_step(prep, m_now, m_new, dt_wide, even, gw, tracer_cfg)
         even = 1.0 - even
-    new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
+    new = ICONNHState(vn=vn, w=w, rho=rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
                       ddt_w_adv=c.ddt_w_corr, initial=jnp.zeros_like(state.initial),
                       tracers=tracers, marchuk_even=even,
                       heat_lo=None if state.heat_lo is None else owed)
@@ -941,10 +963,15 @@ class ICONNonhydrostaticModel:
     """ICON-NH dycore on an :class:`~legoesm.grids.icon_grid.ICONGrid`.
 
     ``step(state, dt)`` advances one ICON step (``ndyn_substeps`` dynamics
-    substeps + one diffusion call).  Serial / single-device only."""
+    substeps + one diffusion call).  Serial / single-device only.
+
+    ``work_dtype=jnp.float32``: the dynamics run in fp32 on rounded copies of
+    the (fp64) ``grid`` and ``metrics``, continuity and transport in fp64 on
+    the originals (``icon_nh_step``'s ``wide``).  The state says what is kept:
+    with ``rho`` in fp64 and the rest in fp32 the air mass is exact."""
 
     def __init__(self, grid, metrics, config: ICONNHConfig | None = None,
-                 tracer_config=None):
+                 tracer_config=None, *, work_dtype=None):
         from legoesm.atmosphere.dynamics.gcm.icon_nh_tracers import (
             ICONTracerConfig, lsq_pseudoinverse, validate_tracer_config)
         cfg = ICONNHConfig() if config is None else config
@@ -957,7 +984,15 @@ class ICONNonhydrostaticModel:
         self.config = cfg
         self.tracer_config = tcfg
         self.lsq_pinv = lsq_pseudoinverse(grid)
-        self._step = jax.jit(functools.partial(icon_nh_step, grid=grid, metrics=metrics,
+        #: the grid and metrics the dynamics run on
+        self.work_grid, self.work_metrics = grid, metrics
+        wide = None
+        if work_dtype is not None:
+            wide = (grid, metrics)
+            grid, metrics = self.work_grid, self.work_metrics = jax.tree.map(
+                lambda x: x.astype(work_dtype) if getattr(x, "dtype", None) == jnp.float64 else x,
+                wide)
+        self._step = jax.jit(functools.partial(icon_nh_step, grid=grid, metrics=metrics, wide=wide,
                                                cfg=cfg, tracer_cfg=tcfg,
                                                lsq_pinv=self.lsq_pinv))
 
@@ -966,7 +1001,7 @@ class ICONNonhydrostaticModel:
 
     def step_with_fluxes(self, state: ICONNHState, dt):
         new, prep = self._step(state, jnp.asarray(dt, state.rho.dtype))
-        # the fp64 grid and metrics promote an fp32 state inside the step
+        # an fp64 grid (or ``wide``) promotes an fp32 state inside the step
         return match_leaf_dtypes(new, state), prep
 
     def compute_dry_mass(self, state: ICONNHState) -> jax.Array:
