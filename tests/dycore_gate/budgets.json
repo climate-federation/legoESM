@@ -60,7 +60,7 @@
     "mass_rel_max": 2.123941209201703e-16,
     "energy_rel_max": 7.147778914771552e-07,
     "solver": "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-    "variant": "km=1 C24 cfg=24dea9231d"
+    "variant": "km=1 C24 cfg=f8766d587a"
    },
    "note": "the energy is what FV3's damping takes; a shallow-water model has no heat to hold it; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
