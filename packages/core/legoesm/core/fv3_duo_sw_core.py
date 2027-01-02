@@ -1539,9 +1539,13 @@ _CSW_KEYS = ("sin_sg", "cos_sg", "cosa_u", "cosa_v", "sina_u", "sina_v",
 def c_sw(delp, pt, w, u, v, gs: dict, bd, npx: int, npy: int, dt2, *,
          nord: int = 1, hydrostatic: bool = True, dord4: bool = True,
          grid_type: int = 0, duogrid: bool = False,
-         bounded_domain: bool = False, coast_mask=None):
+         bounded_domain: bool = False, coast_mask=None,
+         unit_pt: bool = False):
     """JAX twin of ``fv3_native_sw_core.c_sw`` (sw_core.F90:79-494) --
     one C-grid forward half step.
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     ``coast_mask`` (default ``None`` = the certified kernel, untouched):
     an OCEAN-ONLY extension with no FV3 counterpart (FV3 has no land).
@@ -1722,10 +1726,11 @@ def c_sw(delp, pt, w, u, v, gs: dict, bd, npx: int, npy: int, dt2, *,
     sel = utw > 0.0
     fx1v = utw * jnp.where(sel, rd(delp, i0 - 1, i1 - 1, j0, j1),
                            rd(delp, i0, i1, j0, j1))
-    fxv = fx1v * jnp.where(sel, rd(pt, i0 - 1, i1 - 1, j0, j1),
-                           rd(pt, i0, i1, j0, j1))
     fx1 = _fs(fx1, is_ - 1, js - 1, i0, i1, j0, j1, fx1v)
-    fx = _fs(fx, is_ - 1, js - 1, i0, i1, j0, j1, fxv)
+    if not unit_pt:
+        fxv = fx1v * jnp.where(sel, rd(pt, i0 - 1, i1 - 1, j0, j1),
+                               rd(pt, i0, i1, j0, j1))
+        fx = _fs(fx, is_ - 1, js - 1, i0, i1, j0, j1, fxv)
     if not hydrostatic:
         fx2 = _fs(fx2, is_ - 1, js - 1, i0, i1, j0, j1,
                   fx1v * jnp.where(sel, rd(w, i0 - 1, i1 - 1, j0, j1),
@@ -1741,10 +1746,11 @@ def c_sw(delp, pt, w, u, v, gs: dict, bd, npx: int, npy: int, dt2, *,
     sel = vtw > 0.0
     fy1v = vtw * jnp.where(sel, rd(delp, i0, i1, j0 - 1, j1 - 1),
                            rd(delp, i0, i1, j0, j1))
-    fyv = fy1v * jnp.where(sel, rd(pt, i0, i1, j0 - 1, j1 - 1),
-                           rd(pt, i0, i1, j0, j1))
     fy1 = _fs(fy1, is_ - 1, js - 1, i0, i1, j0, j1, fy1v)
-    fy = _fs(fy, is_ - 1, js - 1, i0, i1, j0, j1, fyv)
+    if not unit_pt:
+        fyv = fy1v * jnp.where(sel, rd(pt, i0, i1, j0 - 1, j1 - 1),
+                               rd(pt, i0, i1, j0, j1))
+        fy = _fs(fy, is_ - 1, js - 1, i0, i1, j0, j1, fyv)
     if not hydrostatic:
         fy2 = _fs(fy2, is_ - 1, js - 1, i0, i1, j0, j1,
                   fy1v * jnp.where(sel, rd(w, i0, i1, j0 - 1, j1 - 1),
@@ -1756,16 +1762,21 @@ def c_sw(delp, pt, w, u, v, gs: dict, bd, npx: int, npy: int, dt2, *,
     i0, i1, j0, j1 = is_ - 1, iep1, js - 1, jep1
     ra = rd(rarea, i0, i1, j0, j1)
     dp0 = rd(delp, i0, i1, j0, j1)
-    pt0 = rd(pt, i0, i1, j0, j1)
     dpc = dp0 + (flx(fx1, i0, i1, j0, j1) - flx(fx1, i0 + 1, i1 + 1, j0, j1)
                  + flx(fy1, i0, i1, j0, j1)
                  - flx(fy1, i0, i1, j0 + 1, j1 + 1)) * ra
     delpc = _fs(delpc, isd, jsd, i0, i1, j0, j1, dpc)
-    ptc = _fs(ptc, isd, jsd, i0, i1, j0, j1,
-              (pt0 * dp0
-               + (flx(fx, i0, i1, j0, j1) - flx(fx, i0 + 1, i1 + 1, j0, j1)
-                  + flx(fy, i0, i1, j0, j1)
-                  - flx(fy, i0, i1, j0 + 1, j1 + 1)) * ra) / dpc)
+    if unit_pt:
+        # Shallow-water unit-pt invariant (pt == 1 everywhere):
+        # (1*dp0 + div(fx1, fy1)*ra) / dpc == 1 identically.
+        ptc = pt
+    else:
+        pt0 = rd(pt, i0, i1, j0, j1)
+        ptc = _fs(ptc, isd, jsd, i0, i1, j0, j1,
+                  (pt0 * dp0
+                   + (flx(fx, i0, i1, j0, j1) - flx(fx, i0 + 1, i1 + 1, j0, j1)
+                      + flx(fy, i0, i1, j0, j1)
+                      - flx(fy, i0, i1, j0 + 1, j1 + 1)) * ra) / dpc)
     if not hydrostatic:
         w0 = rd(w, i0, i1, j0, j1)
         wc = _fs(wc, isd, jsd, i0, i1, j0, j1,
@@ -1955,9 +1966,13 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
               lim_fac: float = 1.0, duogrid: bool = True,
               nq: int = 1,
               workspace_sentinel: float = 1.0e30,
-              coast_mask=None, wet=None):
+              coast_mask=None, wet=None,
+              unit_pt: bool = False):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw1_duo``
     (sw_core.F90:500-998, DUO branch).
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     ``coast_mask`` (default ``None`` = the certified kernel, untouched):
     OCEAN-ONLY, no FV3 counterpart -- the ``(mx, my)`` wet-face weights of
@@ -2417,12 +2432,17 @@ def d_sw1_duo(delp, pt, w, uc, vc, xflux, yflux, cx, cy, gs: dict,
         allflux_y = allflux_y.at[:, :, 1].set(gy)
 
     # ---- pt fluxes (sw_core.F90:959-961: nord=nord_v, damp_c=damp_v)
-    pt, gx, gy = fv_tp_2d(pt, crx_adv, cry_adv, *tp_args, hord_tm,
-                          xfx_adv, yfx_adv, *tp_geom, mfx=fx, mfy=fy,
-                          mass=delp, nord=nord_v, damp_c=damp_v,
-                          duogrid=duogrid, wet=wet)
-    allflux_x = allflux_x.at[:, :, 3].set(gx)
-    allflux_y = allflux_y.at[:, :, 3].set(gy)
+    if unit_pt:
+        # Constant pt == 1 transported by mass flux (fx, fy) has exact flux (fx, fy).
+        allflux_x = allflux_x.at[:, :, 3].set(fx)
+        allflux_y = allflux_y.at[:, :, 3].set(fy)
+    else:
+        pt, gx, gy = fv_tp_2d(pt, crx_adv, cry_adv, *tp_args, hord_tm,
+                              xfx_adv, yfx_adv, *tp_geom, mfx=fx, mfy=fy,
+                              mass=delp, nord=nord_v, damp_c=damp_v,
+                              duogrid=duogrid, wet=wet)
+        allflux_x = allflux_x.at[:, :, 3].set(gx)
+        allflux_y = allflux_y.at[:, :, 3].set(gy)
 
     return {"crx_adv": crx_adv, "cry_adv": cry_adv,
             "xfx_adv": xfx_adv, "yfx_adv": yfx_adv,
@@ -2441,12 +2461,16 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
               npy: int | None = None, dt=0.0, kgb=0.0, nord_w: int = 2,
               damp_w: float = 0.0, hydrostatic: bool = True,
               inline_q: bool = False,
-              workspace_sentinel: float = 1.0e30):
+              workspace_sentinel: float = 1.0e30,
+              unit_pt: bool = False):
     """JAX twin of ``fv3_native_duo_sw_core.d_sw2_duo``
     (sw_core.F90:1000-1199) -- the delp/pt UPDATE that runs AFTER
     dyn_core's inter-panel flux averaging (barrier 1,
     ``dyn_core.F90:872``), on the oracle lane (``inline_q=F``, no
     ``SW_DYNAMICS``/``USE_COND``).
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     ``d_sw2`` has NO duo/edge branches -- it is a pure cell update given
     the fluxes -- so there is no ``jnp.where`` in it at all.
@@ -2551,15 +2575,16 @@ def d_sw2_duo(delp, pt, allflux_x, allflux_y, gs: dict,
 
     # else-arm update (sw_core.F90:1181-1196; inline_q=F)
     dp0 = rd(delp, is_, ie, js, je)
-    ptm = rd(pt, is_, ie, js, je) * dp0 \
-        + (cw(gx, is_, ie, js, je) - cw(gx, is_ + 1, ie + 1, js, je)
-           + cw(gy, is_, ie, js, je)
-           - cw(gy, is_, ie, js + 1, je + 1)) * ra
     dpn = dp0 + (cw(fx, is_, ie, js, je) - cw(fx, is_ + 1, ie + 1, js, je)
                  + cw(fy, is_, ie, js, je)
                  - cw(fy, is_, ie, js + 1, je + 1)) * ra
     delp = _fs(delp, isd, jsd, is_, ie, js, je, dpn)
-    pt = _fs(pt, isd, jsd, is_, ie, js, je, ptm / dpn)
+    if not unit_pt:
+        ptm = rd(pt, is_, ie, js, je) * dp0 \
+            + (cw(gx, is_, ie, js, je) - cw(gx, is_ + 1, ie + 1, js, je)
+               + cw(gy, is_, ie, js, je)
+               - cw(gy, is_, ie, js + 1, je + 1)) * ra
+        pt = _fs(pt, isd, jsd, is_, ie, js, je, ptm / dpn)
 
     ptc = jnp.full_like(delp, workspace_sentinel)
     return {"delp": delp, "pt": pt, "w": w_out,

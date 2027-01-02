@@ -76,9 +76,9 @@ from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ocean.vertical import OceanZStarCoordinate, compute_layer_thickness
 from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.core.operators_voronoi import (
-    apply_edge_weights,
-    centred_coriolis,
+    centred_coriolis_linear,
     coriolis_pair_weights,
+    coriolis_pair_weights_2d,
     divergence_cell,
     gradient_edge,
     vector_laplacian_del2,
@@ -387,6 +387,7 @@ def barotropic_implicit_mpas(
     halo_refresh=None,
     *,
     return_residual: bool = False,
+    coriolis_weights=None,
 ):
     """Single-step implicit free-surface solver (MPAS Voronoi C-grid).
 
@@ -552,15 +553,19 @@ def barotropic_implicit_mpas(
     if halo_refresh is not None:
         u_bar_old, F_slow_u, grad_eta_for_div = halo_refresh.edges(
             u_bar_old, F_slow_u, grad_eta_old)
-    if partial_cells:
-        h_e_k = min_cell_to_edge(h_k_old, mesh)
+    if coriolis_weights is None:
+        if partial_cells:
+            h_e_k = min_cell_to_edge(h_k_old, mesh)
+            coriolis_weights = coriolis_pair_weights(
+                h_e_k, mesh, min_rule=True, depth_sum=True).astype(eta_dtype)
+        else:
+            coriolis_weights = coriolis_pair_weights_2d(
+                H_e_old, mesh).astype(eta_dtype)
     else:
-        h_e_k = 0.5 * (h_k_old[c1] + h_k_old[c2])
-    coriolis_weights = coriolis_pair_weights(
-        h_e_k, mesh, min_rule=partial_cells, depth_sum=True).astype(eta_dtype)
-    u_pred = centred_coriolis(
+        coriolis_weights = coriolis_weights.astype(eta_dtype)
+    u_pred = centred_coriolis_linear(
         (u_bar_old + dt_t * (-g * grad_eta_for_div + F_slow_u)) * edge_mask,
-        u_bar_old, dt_t, lambda u: apply_edge_weights(coriolis_weights, u, mesh), edge_mask,
+        u_bar_old, dt_t, coriolis_weights, edge_mask, mesh,
         None if halo_refresh is None else halo_refresh.edges)
 
     # ----- Step 3: Helmholtz RHS ----------------------------------------
@@ -574,18 +579,13 @@ def barotropic_implicit_mpas(
 
     u_avg_pred = ((1.0 - theta_eta) * u_bar_old + theta_eta * u_pred) * edge_mask
 
-    flux_HU_pred = H_e_old * u_avg_pred * edge_mask
-    div_HU_pred = divergence_cell(flux_HU_pred, mesh) * mask
-    div_HU_pred = div_HU_pred.astype(eta_dtype)
-
-    flux_eta_old = H_e_old * grad_eta_for_div * edge_mask
-    div_grad_eta_old = divergence_cell(flux_eta_old, mesh) * mask
-    div_grad_eta_old = div_grad_eta_old.astype(eta_dtype)
+    # Linearity of divergence_cell: combine the two edge-flux divergences into one.
+    combined_flux = H_e_old * (dt_t * u_avg_pred + coeff * grad_eta_for_div) * edge_mask
+    div_combined = (divergence_cell(combined_flux, mesh) * mask).astype(eta_dtype)
 
     rhs = (
         eta_old
-        - dt_t * div_HU_pred
-        - coeff * div_grad_eta_old
+        - div_combined
         + dt_t * F_slow_eta * mask
     ) * mask
 

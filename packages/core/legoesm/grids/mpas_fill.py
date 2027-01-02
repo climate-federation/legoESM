@@ -11,6 +11,9 @@ import jax
 import jax.numpy as jnp
 
 
+_N_LAND_FILL_PASSES = 3
+
+
 def fill_land_cells_mpas(
     field_cell: jnp.ndarray,
     mask_cell: jnp.ndarray,
@@ -18,7 +21,7 @@ def fill_land_cells_mpas(
     c2: jnp.ndarray,
     edges_on_cell: jnp.ndarray,
     n_edges_on_cell: jnp.ndarray,
-    n_iter: int = 3,
+    n_iter: int = _N_LAND_FILL_PASSES,
     band_capacity: int | None = None,
 ) -> jnp.ndarray:
     """Replace land-cell values with ocean-neighbor average (Neumann BC).
@@ -71,17 +74,83 @@ def fill_land_cells_mpas(
     filled : same shape as ``field_cell``
     """
     n_cells = field_cell.shape[0]
+    orig_shape = field_cell.shape
+    if field_cell.ndim > 2:
+        field_2d = field_cell.reshape(n_cells, -1)
+    else:
+        field_2d = field_cell
     nbr, valid = _neighbours(c1, c2, edges_on_cell, n_edges_on_cell)
     if band_capacity is None or n_iter == 0:
-        return _fill_passes(field_cell, mask_cell, nbr, valid, n_iter, None)
+        out = _fill_passes(field_2d, mask_cell, nbr, valid, n_iter, None)
+        return out.reshape(orig_shape) if field_cell.ndim > 2 else out
 
     band = _band(mask_cell, nbr, valid, n_iter)
     idx = jnp.nonzero(band, size=band_capacity, fill_value=n_cells)[0]
-    return jax.lax.cond(
+    out = jax.lax.cond(
         jnp.sum(band) <= band_capacity,
         lambda f: _fill_passes(f, mask_cell, nbr, valid, n_iter, idx),
         lambda f: _fill_passes(f, mask_cell, nbr, valid, n_iter, None),
-        field_cell)
+        field_2d)
+    return out.reshape(orig_shape) if field_cell.ndim > 2 else out
+
+
+def prepare_land_fill_mpas(
+    mask_cell: jnp.ndarray,
+    c1: jnp.ndarray,
+    c2: jnp.ndarray,
+    edges_on_cell: jnp.ndarray,
+    n_edges_on_cell: jnp.ndarray,
+    n_iter: int = _N_LAND_FILL_PASSES,
+):
+    """Precompute static neighbour tables and per-pass masks for repeated
+    :func:`fill_land_cells_mpas` calls with a fixed ``mask_cell`` (e.g. across
+    all barotropic substeps of a step).  All returned leaves are JAX arrays so
+    the plan is safe to return from or pass into ``jax.jit`` / ``jax.lax.scan``.
+    """
+    nbr, valid = _neighbours(c1, c2, edges_on_cell, n_edges_on_cell)
+    m = mask_cell
+    pass_m = []
+    pass_den = []
+    pass_can_fill = []
+    for _ in range(n_iter):
+        cnt = jnp.zeros_like(m)
+        for k in range(nbr.shape[0]):
+            cnt = cnt + jnp.where(valid[k], m[nbr[k]], 0.0)
+        can_fill = (m < 0.5) & (cnt > 0.0)
+        pass_m.append(m)
+        pass_den.append(jnp.maximum(cnt, 1.0))
+        pass_can_fill.append(can_fill)
+        m = jnp.where(can_fill, 1.0, m)
+    # Empty 0-length prototype carries mask_cell's dtype as a valid JAX array leaf.
+    mask_proto = mask_cell[:0]
+    return (nbr, valid, tuple(pass_m), tuple(pass_den), tuple(pass_can_fill), mask_proto)
+
+
+def apply_land_fill_mpas(field_cell: jnp.ndarray, plan) -> jnp.ndarray:
+    """Apply a precomputed :func:`prepare_land_fill_mpas` plan to a 1-D or 2-D field.
+
+    Branchless (no ``lax.cond`` inside barotropic ``lax.scan`` loops, preserving
+    XLA GPU CUDA-graph capture).
+    """
+    nbr, valid, pass_m, pass_den, pass_can_fill, mask_proto = plan
+    if not pass_m:
+        return field_cell
+    out_dtype = jnp.result_type(field_cell.dtype, mask_proto.dtype)
+    filled = field_cell.astype(out_dtype)
+    for m_p, den_p, cf_p in zip(pass_m, pass_den, pass_can_fill):
+        vsum = jnp.zeros_like(filled)
+        for k in range(nbr.shape[0]):
+            j, ok = nbr[k], valid[k]
+            if filled.ndim == 1:
+                vsum = vsum + jnp.where(ok, filled[j] * m_p[j], 0.0)
+            else:
+                vsum = vsum + jnp.where(ok[:, jnp.newaxis],
+                                        filled[j] * m_p[j][:, jnp.newaxis], 0.0)
+        if filled.ndim == 1:
+            filled = jnp.where(cf_p, vsum / den_p, filled)
+        else:
+            filled = jnp.where(cf_p[:, jnp.newaxis], vsum / den_p[:, jnp.newaxis], filled)
+    return filled
 
 
 def _neighbours(c1, c2, edges_on_cell, n_edges_on_cell):

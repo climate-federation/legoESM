@@ -60,7 +60,7 @@
     "mass_rel_max": 2.123941209201703e-16,
     "energy_rel_max": 7.147778914771552e-07,
     "solver": "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-    "variant": "km=1 C24 cfg=f8766d587a"
+    "variant": "km=1 C24 cfg=7b142436f2"
    },
    "note": "the energy is what FV3's damping takes; a shallow-water model has no heat to hold it; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -211,7 +211,7 @@
     "mass_rel_max": 2.161469361178946e-15,
     "energy_rel_max": 4.408856183269109e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model.OceanModel",
-    "variant": "C12L8 cfg=aefb5425db",
+    "variant": "C12L8 cfg=0b84ea5fe4",
     "energy_component_rel_max": [
      1.6794210840767198e-12,
      4.408856183269109e-08,
@@ -279,7 +279,7 @@
     "mass_rel_max": 2.566258028382856e-16,
     "energy_rel_max": 4.429947450068455e-08,
     "solver": "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-    "variant": "ico3L8 cfg=6f9afc8c12",
+    "variant": "ico3L8 cfg=3099e513d5",
     "energy_component_rel_max": [
      9.950436158267973e-13,
      4.429947450068455e-08,
