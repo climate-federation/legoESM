@@ -7,7 +7,8 @@ what it lifts (:func:`potential_energy_of_mixing`).  Divided by the heat
 capacity (:func:`column_heat_capacity`) the sum is added to the state's ``heat_residual`` [K m, positive
 warms the column].  At the end of the step :func:`flush_heat_residual` moves
 it into ``T`` as far as the storage precision resolves it.  Heat content plus
-mechanical energy is then unchanged by friction, to round-off, on every grid.
+mechanical energy is then unchanged by friction, to round-off, on every grid
+(outer AB2, opt-in, returns friction and the surface-wave solver only).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from legoesm import constants
 from legoesm.core.precision import round_to
 from legoesm.ocean.vertical import compute_layer_thickness
 
-__all__ = ["add_heat_to_column", "add_shares", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
+__all__ = ["add_heat_to_column", "add_shares", "check_friction_history", "column_heat_capacity", "face_friction_loss", "flush_heat_residual",
            "free_surface_loss", "friction_heat_on_cells",
            "potential_energy_of_mixing", "resolve_frictional_heating",
            "warn_if_friction_is_lost"]
@@ -166,9 +167,38 @@ def flush_heat_residual(state, z_coord, config, dtype):
         heat_residual=state.heat_residual.replace(data=q_left))
 
 
+def check_friction_history(state, heats: bool) -> None:
+    """AB2's increment history must come with friction's share of it, both faces."""
+    have = [q is not None for q in (
+        state.T_incr_prev, state.S_incr_prev, state.u_incr_prev, state.v_incr_prev,
+        state.u_friction_incr_prev, state.v_friction_incr_prev)]
+    if heats and len(set(have)) > 1:
+        raise ValueError(
+            "AB2 with frictional_heating=True needs u_friction_incr_prev and "
+            "v_friction_incr_prev exactly when it resumes T/S/u/v_incr_prev; start from a "
+            "restart written with the heating on.")
+
+
 def _unaccounted(config) -> str | None:
     """What keeps a lat-lon C-grid step from accounting for its friction."""
-    if config.outer_integrator != "forward_euler":
+    if config.outer_integrator == "ab2":
+        if config.frictional_heating is not True:
+            return "outer_integrator='ab2' (heating is opt-in)"
+        if config.momentum_time_integrator != "euler":
+            return f"AB2 with momentum_time_integrator={config.momentum_time_integrator!r}"
+        if config.momentum_friction_additive:
+            return "AB2 with additive friction (momentum_friction_additive)"
+        if config.adaptive_implicit_vertadv:
+            return "AB2 with adaptive_implicit_vertadv"
+        if config.polar_filter.use_polar_filter:
+            return "AB2 with use_polar_filter"
+        if config.barotropic.barotropic_solver != "explicit_substep":
+            return f"AB2 with barotropic_solver={config.barotropic.barotropic_solver!r}"
+    elif config.outer_integrator == "leapfrog" and config.frictional_heating:
+        # the surface solver starts at Nbb, heat_residual has no before level
+        return ("outer_integrator='leapfrog' (the surface work from the before level and "
+                "the time filter's share of heat_residual)")
+    elif config.outer_integrator != "forward_euler":
         return f"outer_integrator={config.outer_integrator!r}"
     if config.momentum_time_integrator not in ("euler", "rk3"):
         return f"momentum_time_integrator={config.momentum_time_integrator!r}"
@@ -216,6 +246,13 @@ def warn_if_friction_is_lost(config, z_coord) -> None:
             "only taken from the heat with tracer_time_integrator='euler' and a moving "
             f"surface; here: {config.tracer_time_integrator!r}, tracer_advection="
             f"{config.tracer_advection!r}.", stacklevel=3)
+    if config.outer_integrator == "ab2":
+        if resolve_frictional_heating(config):
+            warnings.warn(
+                "AB2 returns the work of friction and of the surface-wave solver only: the "
+                "potential energy that mixing raises and the pressure exchange are not "
+                "taken from the heat.", stacklevel=3)
+        return
     pressure = (config.pgf_scheme, config.pgf_quadrature, config.eos_depth)
     if resolve_frictional_heating(config) and pressure != ("adcroft", "trapezoid", "insitu"):
         warnings.warn(

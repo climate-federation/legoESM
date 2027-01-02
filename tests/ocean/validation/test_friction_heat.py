@@ -63,12 +63,12 @@ def _mpas(z, **kw):
     return m, s._replace(u=s.u.replace(data=u)), g, "mpas", g.areaCell
 
 
-def _latlon(z, **kw):
+def _latlon(z, omega=constants.Omega, **kw):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
     from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
     from legoesm.ocean.state import LatLonCGridOceanConfig
-    g = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=constants.Omega)
+    g = create_latlon_grid(n_lat=36, radius=constants.R_earth, omega=omega)
     m = LatLonCGridOceanModel(g, z, LatLonCGridOceanConfig.from_flat(
         fix_eta_drift=False, **{**FIXERS_OFF, **NO_FRICTION, **kw}))
     s = rest_state_latlon_cgrid_ocean(g, z)
@@ -146,6 +146,72 @@ def _run(core, kw, T0=0.0, n_steps=N_STEPS):
 
 
 CORES, IDS = [_cube, _mpas, _latlon], ["cube", "mpas", "latlon"]
+
+
+@pytest.mark.parametrize("n_steps", [1, 20])      # without and with an older increment
+@pytest.mark.parametrize("friction", ["lateral", "vertical-implicit", "bottom-drag", "together"])
+def test_ab2_friction_is_heat(friction, n_steps):
+    """No rotation: AB2 extrapolates it, which changes the flow's energy by 2 % in
+    20 steps without any friction (next test).  What is left, 7e-6 for the drag, is
+    AB2's time error of the other forces: 4e-6 and 2e-6 at dt/2 and dt/4."""
+    lost, gained, start = _run(_latlon, dict(
+        omega=0.0, outer_integrator="ab2", frictional_heating=True, **CASES[friction]),
+        n_steps=n_steps)
+    assert lost > 5e-3 * start
+    assert abs(gained - lost) < 2e-5 * lost, gained / lost - 1.0
+
+
+def test_ab2_error_of_rotation_is_not_called_friction():
+    lost, gained, start = _run(_latlon, dict(outer_integrator="ab2", frictional_heating=True))
+    assert abs(lost) > 1e-4 * start and abs(gained) < 1e-2 * abs(lost), (lost / start, gained / start)
+
+
+def test_ab2_heating_resumes_only_a_complete_history():
+    m, s, *_ = _latlon(create_ocean_z_star(8, H_max=4000.0), outer_integrator="ab2",
+                       frictional_heating=True, **CASES["lateral"])
+    warm = m.step(s, DT)
+    friction = ("u_friction_incr_prev", "v_friction_incr_prev")
+    main = ("T_incr_prev", "S_incr_prev", "u_incr_prev", "v_incr_prev")
+    for lost in (friction, main, *((q,) for q in friction + main)):
+        bad = warm._replace(**dict.fromkeys(lost))
+        for start in (m.step, m.seed_scan_carry):
+            with pytest.raises(ValueError, match="restart written with the heating on"):
+                start(bad, DT)
+    off = _latlon(create_ocean_z_star(8, H_max=4000.0), outer_integrator="ab2",
+                  **CASES["lateral"])[0]
+    assert off.step(warm, DT).u_friction_incr_prev is None      # no stale history
+    assert off.seed_scan_carry(warm, DT).v_friction_incr_prev is None
+
+
+def test_ab2_heating_default_is_bitwise_off():
+    z = create_ocean_z_star(8, H_max=4000.0)
+    kw = dict(outer_integrator="ab2", **CASES["together"])
+    with pytest.warns(UserWarning, match="outer_integrator='ab2'"):
+        default, a, *_ = _latlon(z, **kw)
+    off, b, *_ = _latlon(z, frictional_heating=False, **kw)
+    for _ in range(20):
+        a = default.step(a, DT)
+        b = off.step(b, DT)
+        assert a.u_friction_incr_prev is a.v_friction_incr_prev is None
+        assert b.u_friction_incr_prev is b.v_friction_incr_prev is None
+        assert jax.tree_util.tree_structure(a) == jax.tree_util.tree_structure(b)
+        for x, y in zip(jax.tree_util.tree_leaves(a),
+                        jax.tree_util.tree_leaves(b)):
+            x, y = np.asarray(x), np.asarray(y)
+            assert x.dtype == y.dtype and x.shape == y.shape
+            assert x.tobytes() == y.tobytes()
+
+
+@pytest.mark.parametrize("kw,reason", [
+    (dict(momentum_friction_additive=True), "additive friction"),
+    (dict(ab2_scope="advective"), "ab2_scope='advective'"),
+    (dict(outer_integrator="leapfrog", coriolis_scheme="explicit_ab2",
+          vorticity_scheme="een_total"), "surface work from the before level"),
+])
+def test_multilevel_heating_rejects_unaccounted_friction(kw, reason):
+    z = create_ocean_z_star(8, H_max=4000.0)
+    with pytest.raises(ValueError, match=reason):
+        _latlon(z, **{"outer_integrator": "ab2", "frictional_heating": True, **kw})
 
 
 @pytest.mark.parametrize("core", CORES, ids=IDS)

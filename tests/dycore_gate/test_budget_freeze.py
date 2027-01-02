@@ -62,7 +62,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=a7941b4007"),
     "ocean_latlon": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=424cf66a59",
+        "36x72L8 cfg=f5c376fe16",
         (3e-12, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",

@@ -968,6 +968,10 @@ class LatLonCGridOceanState(NamedTuple):
     # ``legoesm.ocean.tracer_remainder``): the tracers are T + T_lo, S + S_lo.
     T_lo: object = None
     S_lo: object = None
+    # AB2 heating only: friction's baroclinic share of u/v_incr_prev
+    # [m/s]. None bootstraps zero history, like the total increments.
+    u_friction_incr_prev: object = None
+    v_friction_incr_prev: object = None
 
 
 class SurfaceTracerForcing(NamedTuple):
@@ -3754,8 +3758,11 @@ class LatLonCGridOceanConfig(NamedTuple):
     # outer step, "euler" or "rk3" momentum), off with the steppers that
     # reproduce another model, which does not heat (NEMO rk3_ws / leapfrog / MLF,
     # Veros AB2, SWE RK3; see frictional_heat.resolve_frictional_heating).  True
-    # raises there.  The work of the pressure force that no water gave and the
-    # energy the polar filter takes go the same way, so False leaves them out too.
+    # raises there, except with the outer AB2 (explicit_substep surface solver, total
+    # scope): True returns what friction and that solver take, not what AB2 itself
+    # gains or loses by extrapolating the other forces.  The work of the pressure
+    # force that no water gave and the energy the polar filter takes go the same way
+    # (not with AB2), so False leaves them out too.
     # NOT returned: the dissipation inside WENO / flux-form horizontal momentum
     # transport.
     frictional_heating: bool | None = None

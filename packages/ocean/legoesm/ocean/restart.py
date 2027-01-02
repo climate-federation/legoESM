@@ -322,6 +322,7 @@ _SLOT_POLICY: dict[str, str] = {
     # AB2 outer-integrator increments.
     "T_incr_prev": _SLOT_PROGNOSTIC, "S_incr_prev": _SLOT_PROGNOSTIC,
     "u_incr_prev": _SLOT_PROGNOSTIC, "v_incr_prev": _SLOT_PROGNOSTIC,
+    "u_friction_incr_prev": _SLOT_PROGNOSTIC, "v_friction_incr_prev": _SLOT_PROGNOSTIC,
     # AB2 + conservation fixer: previous step's explicit forcing columns.
     "fixer_forcing_prev": _SLOT_PROGNOSTIC,
     # NEMO modified-leapfrog "before" state (Nbb).
