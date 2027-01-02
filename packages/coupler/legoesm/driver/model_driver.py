@@ -5482,7 +5482,8 @@ class ModelDriver:
                     cfg.rh_init * _q_sat0 * self.sigma.sigma_full ** 2,
                     _q_sat0,
                 )
-                self.tracers["q_v"] = _q_v0
+                # (in the precision of the other tracers: the coordinate is fp64)
+                self.tracers["q_v"] = _q_v0.astype(self.tracers["q_v"].dtype)
                 option_units = {t.name: t.units for t in option_tracers(cfg)}
                 self.state = self.state._replace(tracers={
                     k: Field(data=v, name=k,

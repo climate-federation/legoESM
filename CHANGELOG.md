@@ -12,10 +12,16 @@ All notable changes to legoESM. Format roughly follows
   the one with physics, accepts `fp32` and `mixed`. On a Gaussian grid the
   driver turns JAX's x64 on by itself, so spectral and SPEEDY start in `fp32`.
   The spectral and ICON column lanes still step in float64 and log a warning.
-  fp64 results do not change. Known limits: `mixed` keeps spectral and SPEEDY in
-  float64, and computes mostly in float64 on MPAS and lat-lon, whose surface
-  pressure is float64; SPEEDY with Kessler is refused at the step in `fp32`
-  (its water mass is rounded, the rain rate is not).
+  fp64 results do not change. `mixed` keeps spectral and SPEEDY in float64.
+
+- **`mixed` on MPAS and lat-lon: 2 to 3 times faster, air mass still exact.**
+  The surface pressure, kept in float64, no longer turns the layer masses and
+  most of the step into float64; only the air-mass fluxes are summed in float64
+  (RTX 5090: 17.2 to 7.9 ms per step on 40962 MPAS cells, 23.7 to 7.2 on 256
+  latitudes, 26 levels). Needs a shared vertical form (`sb81_theta`, `as83*`);
+  `legacy` is unchanged. SPEEDY with Kessler runs in `fp32` and `mixed`: its
+  tracer masses are float64 and physics sees the mixing ratio they hold. fp64
+  results do not change.
 
 - **Lat-lon ocean: friction returned as heat with the outer AB2 (opt-in).**
   `outer_integrator="ab2"` with `frictional_heating=True` now warms the water by

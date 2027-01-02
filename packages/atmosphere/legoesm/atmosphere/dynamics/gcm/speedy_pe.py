@@ -715,6 +715,7 @@ def speedy_tracer_mass(state, grid, dsigma) -> dict:
     if not state.tracers:
         return {}
     ps = _surface_pressure(state, grid)[..., None] * jnp.asarray(dsigma)
+    ps = ps.astype(jnp.float64)
     return {k: ps * _tr_data(v) for k, v in sorted(state.tracers.items())}
 
 
@@ -1293,9 +1294,26 @@ class SpeedyCarry(NamedTuple):
     tracer_sink_deficit: object = 0.0
 
 
-def _physics(physics_fn, state, grid, sigma_coord):
+def _physics_tracer_view(state, W, grid, dsigma):
+    """``state`` with its tracers as the carried masses hold them, for a physics
+    call only.  ``state`` stores ``q`` in fp32 in an fp32 or mixed run, rounded
+    from the fp64 mass ``W``: physics that empties a cell of the rounded ``q``
+    asks for up to 6e-8 of ``W`` too much, and the step refuses that.  The air
+    is the one :func:`speedy_physics_air_sources` turns the rates back with.
+    fp64 states are returned as they are."""
+    if all(_tr_data(v).dtype == W[k].dtype
+           for k, v in (state.tracers or {}).items()):
+        return state
+    air = _surface_pressure(state, grid)[..., None] * dsigma
+    return state._replace(tracers={
+        k: v.replace(data=W[k] / air) if hasattr(v, "replace") else W[k] / air
+        for k, v in state.tracers.items()})
+
+
+def _physics(physics_fn, state, W, grid, sigma_coord, dsigma):
     if physics_fn is None:
         return None
+    state = _physics_tracer_view(state, W, grid, dsigma)
     r = physics_fn(state, grid, sigma_coord)
     return r[0] if type(r) is tuple else r
 
@@ -1320,9 +1338,9 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     before these steps.  Returns ``(prev=X0 + physics, curr=X1)``."""
     # a precomputed ``physics_tend`` (driver path: forcing / prognostic
     # carry) wins
-    ph0 = (physics_tend if physics_tend is not None
-           else _physics(physics_fn, state0, grid, sigma_coord))
     W0 = speedy_tracer_mass(state0, grid, ops.dhs)
+    ph0 = (physics_tend if physics_tend is not None
+           else _physics(physics_fn, state0, W0, grid, sigma_coord, ops.dhs))
     mass = _quadrature_mass(state0.lnps_hat.data, grid) if cfg.mass_diagnostic_n0 else None
     prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
@@ -1381,7 +1399,7 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
     if curr.tracers and not w_curr:
         w_curr = speedy_tracer_mass(curr, grid, ops.dhs)
     ph = (physics_tend if physics_tend is not None
-          else _physics(physics_fn, curr, grid, sigma_coord))
+          else _physics(physics_fn, curr, w_curr, grid, sigma_coord, ops.dhs))
     # the conserved mass of level n: both stored levels carry it (their
     # integrated / filtered n = 0 coefficients are not read)
     mass = _quadrature_mass(curr.lnps_hat.data, grid) if cfg.mass_diagnostic_n0 else None
@@ -1604,21 +1622,32 @@ class SpeedyPrimitiveEquationModel:
         ``physics_fn(state, grid, sigma, phys_state=, forcing=)`` returning
         ``(tendency, new carry[, sfc precip])``."""
         kw = {"return_sfc_precip": True} if emits else {}
+        view = state
+        # outside the jit: an fp64 run hands physics the state itself
+        if any(_tr_data(v).dtype != jnp.float64
+               for v in (state.tracers or {}).values()):
+            view = self._tracer_view_jit(
+                state, self._carry.w_curr if self._carry is not None else {})
         if phys_state is not None:
             if state.tracers and "q_v" in state.tracers:
                 dT, dq = self._dyn_tendency_grid_jit(state)
                 phys_state = phys_state._replace(dyn_tendency_T=dT,
                                                  dyn_tendency_qv=dq)
-            r = physics_fn(state, self.grid, self.sigma_coord,
+            r = physics_fn(view, self.grid, self.sigma_coord,
                            phys_state=phys_state, forcing=forcing_data, **kw)
             tend, self._phys_state = r[0], r[1]
             sfc = r[2] if emits else None
         else:
-            tend, sfc = self._physics_jit(physics_fn, state, forcing_data, emits)
+            tend, sfc = self._physics_jit(physics_fn, view, forcing_data, emits)
         if sfc is not None and not any(isinstance(x, jax.core.Tracer)
                                        for x in jax.tree.leaves(sfc)):
             self._sfc_precip = sfc
         return tend
+
+    @partial(jax.jit, static_argnums=0)
+    def _tracer_view_jit(self, state, W):
+        W = W or speedy_tracer_mass(state, self.grid, self.ops.dhs)
+        return _physics_tracer_view(state, W, self.grid, self.ops.dhs)
 
     @partial(jax.jit, static_argnums=(0, 1, 4))
     def _physics_jit(self, physics_fn, state, forcing_data, emits):
