@@ -449,7 +449,7 @@
     "mass_rel_max": 4.0169747616743906e-16,
     "energy_rel_max": 4.1437292763007467e-16,
     "solver": "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
-    "variant": "icon3L20 cfg=b98d46e7fe"
+    "variant": "icon3L20 cfg=84f6c348c2"
    },
    "note": "exact total energy; closed cell by cell since 2026-12-26 (conserve_energy; ICON itself does not, 2.1e-6 before); limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease",
    "source_sink": "Mass: flux-form rho, round-off. Energy: what ICON's wind equations, averaging and damping lose becomes heat in the same cell, round-off."
