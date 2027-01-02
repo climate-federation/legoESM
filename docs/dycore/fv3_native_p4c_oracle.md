@@ -4,7 +4,8 @@ Phases 4a (c_sw) and 4b (d_sw) certified legoESM's loop-faithful reference
 field-by-field against a VERBATIM Fortran extraction from
 `GFDL_atmos_cubed_sphere @ 6f658bd0` — the **plain** (non-duo) FV3.  Phase 4c
 re-targets the oracle to the **authoritative duo-grid FV3** the campaign
-actually implements, and adds the cross-grid grid-imprinting battery.
+actually implements.  The shallow-water batteries of the old cube core were
+deleted with that core on 2027-01-01 (git history has them).
 
 ## The oracle (Zenodo 8327578)
 
@@ -44,11 +45,8 @@ Established this phase (`reconcile_production_csw.py`, sbatch on `glab`):
    `fill2/fill_4corners` (the duo halos carry real cross-face data), and
    takes the `bounded_domain .or. grid_type>=3 .or. duogrid` KE/vorticity
    branch — i.e. **no `sin_sg` panel-edge special-casing**, because the
-   duo-grid supplies genuine cross-face edge winds.  legoESM's PRODUCTION
-   `fv3_sw_core._divergence_corner_duo` already ports this
-   (sw_core.F90:2345-2447), so the production solver is duo-grid; the
-   phase-4a/4b certified *reference* implements the plain branch.  Full
-   duo-grid fidelity requires certifying the duo branches.
+   duo-grid supplies genuine cross-face edge winds.  legoESM runs the duo branches only
+   (certified stage by stage below); the phase-4a/4b reference is the plain one.
 
 3. **The authoritative `fv_duogrid.F90` / `global_grid_gen_k2e.F90` differ
    from the luanfs mirror phase-3 pinned against** (fv_duogrid 212 lines —
@@ -58,192 +56,6 @@ Established this phase (`reconcile_production_csw.py`, sbatch on `glab`):
    six-stagger structure `get_loc_{x,y}[_b,_c_x,_c_y,_d_x,_d_y]`).  Same
    author, same method — phase-3's k2e tables are expected numerically
    faithful, to be re-verified against the definitive generator.
-
-## Remaining P4c work (loop, each gated by codex review)
-
-- **Re-verify phase-3 k2e** against `global_grid_gen_k2e.F90` (compile,
-  dump tables, compare to `compute_fv3_native_k2e`).
-- **Certify the duo branches** of c_sw/d_sw (`divergence_corner_duo`, the
-  no-corner-fill + no-edge-special-case paths) — the branch the production
-  solver actually runs — as a duo-grid one-step oracle.
-- **Grid-imprinting battery**: run legoESM's FV3-native duo-grid SW dycore
-  on Williamson-2 (C48, alpha0/45, hord6/8) and compare to Mouallem's
-  `atmos_daily.nc`; check the cube imprint is absent (the whole point of
-  the duo grid) and that it stays close to lat-lon / MPAS.  Then W5/modon
-  and Held-Suarez.
-
-## P4c battery results — C36 Williamson-2 imprint ladder (2026-07-15)
-
-Run by `scripts/cluster/fv3_native/sw_imprint_battery.sbatch` (job
-9035783).  Williamson-2 has analytic `v == 0` everywhere, so the
-lat-lon-regridded `v_ll_Linf` is a pure grid-imprint metric.  Wiring
-landed via `--fv3-native-grid` / `--fv3-native-angles` (matrix runner) +
-the FB-lane ED build (`_fb_cube_sw_model`) + `FV3FBShallowWaterModel(...,
-fv3_native_angles=)`.
-
-| row | solver | grid            | v_ll_Linf | L2       |
-|-----|--------|-----------------|-----------|----------|
-| A   | A-L    | equiangular,noduo | **0.54**  | 4.68e-04 |
-| B   | A-L    | ED + duo        | 22.5      | 4.25e-02 |
-| C   | FB     | equiangular,duo | 43.8      | 1.54e-02 |
-| D   | FB     | ED + duo        | 58.9      | 1.48e-02 |
-| E   | FB     | ED + duo + native angles | **NaN (blew up)** | nan |
-| —   | ref    | lat-lon         | —         | 1.41e-03 |
-| —   | ref    | MPAS (ico5)     | —         | 1.25e-04 |
-
-Closest-to-isolated rungs (still whole-config, NOT single-metric — see
-finding 2): C→D = the ED-native grid config (43.8→58.9, WORSE); D→E =
-native seam angles (→ blow-up).
-
-**Findings (largely negative for the native-grid FB path as assembled):**
-
-1. legoESM's **tuned production A-L solver on the equiangular grid (row A)
-   is already the best cube and is close to lat-lon / MPAS** (L2 4.68e-4 vs
-   lat-lon 1.41e-3, MPAS 1.25e-4).  The science goal — cube W2 close to
-   other grids — is met on the *production* configuration.
-2. The FV3-native **ED grid config does NOT reduce imprint**: C→D (FB core,
-   equiangular-duo → ED-native-duo, same solver + M1 config) goes
-   43.8→58.9 — WORSE.  CAVEAT: no rung is a single-*metric* isolation.
-   C→D switches the whole ED-native grid config — the ED gnomonic metrics
-   AND their duo k2e tables (HISTORICAL NOTE: this rung ran the
-   mirror-monolith order 4; 2026-07-27 established the AUTHORITATIVE
-   live order is 2 — fv_arrays.F90:150/global_grid_data.F90:57
-   defaults, no override — and that order 4's corner-adjacent
-   extrapolation lobes are the vertex amplifier.  The "~4e-2 coeff
-   error / ED forces order 4" claim described the LEGACY-equiangular
-   extension lines, not the order choice; `cubed_sphere.py` now
-   admits {2,4} with None->4 kept only for the historical fixtures),
-   which are inseparable from the metric family.
-   A→B (A-L 0.54→22.5) is bundled differently (it also flips no-duo→duo).
-   So the rungs compare whole grid/solver *configs*, giving directional
-   evidence (every ED/FB config here is worse than production-A-L-
-   equiangular), not clean per-knob attribution.  The equiangular-tuned
-   A-L config in particular does not transfer to ED (`cubed_sphere_cdgrid
-   .py:639`).
-3. Row A (0.54) vs row C (43.8) is a **~80× gap between the tuned
-   production A-L config and the FB M1 config** — but this is a *bundled*
-   difference (solver A-L↔FB, no-duo↔duo halo, AND damping/calibration),
-   so the observation is valid but is NOT attributable to the FB core
-   alone.  The M1 preset is a coarse, un-tuned damping, not a calibrated
-   production config.
-4. **Native seam angles + the current FB halo blow the FB core up (row
-   E → NaN by step 200 ≈ 0.69 d).**  This is the closest-to-isolated rung:
-   D and E differ ONLY in `fv3_native_angles`, same ED grid + FB core + M1
-   config.  D (legacy angles) survives the full 5-day window (v_ll_Linf
-   58.9); E (native angles) goes NaN by step 200 — ~10× faster than the
-   baseline FB equiangular seam mode (which NaNs ~day 7.5 per
-   `fv3_single_implementation_program.md`).  So native cross-face seam
-   angles *with the FB `d_sw5` zero-ring halo* are inconsistent →
-   instability, and they sharply ACCELERATE the known FB seam mode.
-   HYPOTHESIS (untested here): FV3 pairs the native seam angles *with* the
-   faithful d_sw5 cross-face halo, and legoESM currently runs the stable
-   zero-ring approximation instead (the faithful attenuated ghost itself
-   destabilises the modon run; `fv3_sw_core.py:3205`) — so the matched
-   faithful halo may be the missing piece.  D→E does NOT itself test the
-   faithful halo.
-
-## Campaign EXIT battery part 1 — full SW matrix (2026-07-16)
-
-`scripts/cluster/fv3_native/sw_full_battery.sbatch` (job 9043862): every
-SW case × every grid, PRODUCTION configuration.  **24/24 PASS.**
-
-| case | cube C36 | latlon | MPAS (ico5) | spectral (T21) |
-|------|----------|--------|-------------|-----------------|
-| W2 (L2)          | **4.68e-4** | 1.41e-3 | 1.25e-4 | 1.8e-7 |
-| W5 (mass drift)  | 9.7e-16 | 3.2e-16 | 0.0     | 3.2e-16 |
-| W6 (mass drift)  | 1.3e-15 | 1.9e-16 | 0.0     | 9.6e-16 |
-| modons 100d (mass)| 7.3e-16 | 0.0    | 1.8e-16 | 7.3e-16 |
-| cosine bell (L2) | 0.20    | 0.13   | 0.62    | 0.38 |
-
-- Cube W2 error is BETTER than lat-lon and the same order as MPAS; the
-  W2 v-wind imprint is 0.54 m/s (production A-L calibration).
-- Mass is machine-zero on every grid for W5/W6/modons; the colliding
-  modons run the full 100 days on the cube cleanly.
-- The **no-artifacts gate passed**: `visual_regression.py --check` gives
-  SSIM=1.0000 (min 0.985), hamming=0 (max 4), edge_ratio == reference
-  exactly (1.349).
-
-The Williamson + colliding-modons + no-artifacts components of the
-campaign exit criterion are MET on the production configuration.
-Held-Suarez cross-grid (part 2) is running (job 9044126 + supplementary
-9044520/9044521).
-
-### Visual edge-artifact inspection (2026-07-16, all SW + completed HS)
-
-Every cross-grid comparison PNG inspected (per the visual-verify rule —
-norms alone never certify edges):
-
-- **W2 v-wind** (canonical: exact v==0): cube shows the KNOWN smooth
-  4-fold imprint + polar-seam maxima at the calibrated ~0.5 m/s — smooth,
-  large-scale, no sawtooth, no face-line discontinuities; matches the
-  committed visual-regression reference exactly (SSIM=1.0000, hamming=0).
-  MPAS shows its own 12-pentagon dipole signature; latlon/spectral ~0.
-- **W5 wind_speed / W6 height**: identical synoptic structure on all four
-  grids; cube panels smooth, no face lines (cube slightly more diffuse —
-  the calibrated damping).
-- **Colliding modons, day 100 vorticity**: NO face-seam eruptions (the
-  historical #521 eruption stays fixed through the full collision +
-  return).  Cross-grid dissipation spread (ico keeps the tightest
-  dipoles, cube dispersed-but-smooth, spectral dissipated) is scheme
-  diffusivity, not an artifact.
-- **Cosine bells**: the bell crosses four cube faces and returns compact;
-  no seam tearing (spectral shows the expected T21 Gibbs ripples).
-- **Held-Suarez cube C36 (sigma, 200 d)**: classic HS climate; v-field
-  longitudinal structure is TRANSIENT eddies (moves between snapshots, no
-  stationary lock).  ONE quantified grid signature: a stationary
-  **wave-4 modulation of the lowest-level equatorial easterlies, amplitude
-  0.19 m/s** (crests within ~10 deg of the cube corners; wave-8 harmonic
-  0.035 m/s; waves 1/3/5 = 0) against ~3.5 m/s background — a ~5% smooth
-  corner imprint, no discontinuities.  The high-latitude dotted moire in
-  the *native* scatter PNGs is plotting sparsity, not model signal
-  (absent in the regridded fields).
-
-Summary: no destructive edge artifacts anywhere; the residual cube
-signatures are the two documented smooth imprints (W2 v ~0.5 m/s;
-HS equatorial u wave-4 0.19 m/s ~ 5%), both at the calibrated C36 level.
-
-### Campaign EXIT battery part 2 — Held-Suarez cross-grid (2026-07-16)
-
-200-day Held-Suarez, matrix defaults (jobs 9044126 + 9044520/21):
-
-| grid | cases | verdict |
-|------|-------|---------|
-| cubed_sphere C36 | sigma + hybrid + topo | **3/3 PASS** (mass 1.6e-16 / 1.6e-16 / 1.0e-14) |
-| latlon 72x144 | sigma + hybrid | **2/2 PASS** (mass 1.6e-16 / 0.0) |
-| spectral T21 | sigma + hybrid + topo | **3/3 PASS** (mass ~5e-16; max\|v\| 40-59 m/s jets) |
-| icosahedral ico5 | — | INCOMPLETE (10 h walltime insufficient for the
-MPAS hydro path; relaunched unbuffered as job 9067601 to diagnose
-JIT-vs-throughput) |
-
-Cube climate verified visually: classic HS structure, transient eddies
-(no stationary lock), the one quantified signature being the 0.19 m/s
-equatorial wave-4 imprint documented above.  With the SW battery
-(24/24), the visual/artifact gate, and HS cube+latlon+spectral all
-passing at machine-zero mass drift, the exit criterion is met on the
-production configuration for every grid whose runs completed.
-
-### W2 wave-pattern benchmark vs the authoritative FV3 references
-
-The W2 v "wave-like" error field was benchmarked directly against
-Mouallem's Zenodo `atmos_daily.nc` references (day 5, same 181x360 grid,
-hord6; `fv3_recon/w2_wave/w2_v_vs_fv3_refs.png`):
-
-| day-5 W2 v-error       | max\|v\| (m/s) | rms (m/s) |
-|------------------------|---------------|-----------|
-| legoESM production C36 | 0.54          | 0.098     |
-| FV3 PLAIN C48 hord6    | 1.38          | 0.097     |
-| FV3 DUO   C48 hord6    | 0.024         | 0.010     |
-
-- The pattern is the quasi-stationary cube-harmonic error (midlat wave-4
-  amplitude 0.10 m/s, phase drift ~5 deg per half-day).  Authentic PLAIN
-  FV3 shows the SAME grid-locked wave-4 class at IDENTICAL rms and a
-  2.6x LARGER corner peak — despite running at the finer C48 (the
-  resolution asymmetry favours FV3, so the conclusion is conservative).
-- legoESM's one distinctive component: smooth polar wave-2 arcs
-  (0.107 m/s) where FV3-plain is polar-clean but corner-spiky.
-- The DUO grid eliminates the whole pattern (10-40x cleaner) — the
-  quantified payoff of the native-duo path this campaign certifies
-  kernel-by-kernel (remaining assembly blockers documented above).
 
 ## Duo D-grid finding (2026-07-16): not single-tile certifiable
 
@@ -273,16 +85,6 @@ certification (d_sw1/d_sw3/d_sw5 driven with fully-specified inputs) and
 a legoESM-side inter-panel flux-averaging analog (6-face exchange
 infrastructure, like the P4b corner-B-halo precedent).  The duo c_sw cert
 is unaffected (its duo branches fully define every read cell).
-
-**Consequence for "full FV3 faithful portability":** the *kernels* are
-certified bit-exact (c_sw / d_sw / divergence_corner_duo), and the
-*production* cube already meets the science goal on the equiangular grid.
-But the *assembled native-grid FB path* (ED + native angles, currently with
-the FB zero-ring `d_sw5` halo) is NOT yet consistent — row E blows up.  The
-proposed next brick (a hypothesis, not established by this battery) is to
-port and stabilise the native-angle ⇄ faithful-d_sw5-halo pair *together*,
-rather than swapping the grid under the A-L solver (which is not FV3's
-scheme and is tuned for equiangular).
 
 ## Duo per-stage certification + integrated stepper (2026-07-17)
 

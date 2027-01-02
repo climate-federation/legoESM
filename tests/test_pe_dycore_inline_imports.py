@@ -63,7 +63,6 @@ INLINE_IMPORT_BUDGET = {
     _ATMOS_DYN / "primitive_eq_mpas.py": 1,  # optional legoesm-tools ledger
     _ATMOS_DYN / "primitive_eq_latlon_cgrid.py": 0,
     # Shallow-water + NH dycores (iter-229..232 sweep, complete).
-    _ATMOS_DYN / "shallow_water_fv3_cdgrid.py": 5,
     _ATMOS_DYN / "shallow_water_mpas.py": 0,
     _ATMOS_DYN / "shallow_water_latlon_cgrid.py": 3,
     _ATMOS_DYN / "spectral_sw.py": 0,
@@ -125,7 +124,6 @@ INLINE_IMPORT_BUDGET = {
     _CORE / "operators_3d.py": 0,
     _CORE / "operators_cdgrid.py": 0,
     _CORE / "conservation.py": 10,
-    _CORE / "fv3_sw_core.py": 0,
     # Parallel package (iter-253 sweep, in progress).  Budgets reflect
     # measured counts — fails-on-drift now, ratchet down in subsequent
     # iterations as each file is hoisted.  Note: ``voronoi_partition.py``
@@ -222,8 +220,6 @@ COLD_IMPORT_MODULES = (
     "legoesm.parallel.scaling_diagnostics",
     "legoesm.parallel.sharded_dynamics",
     "legoesm.parallel.voronoi_mpi",
-    "legoesm.core.fv3_sw_core",
-    "legoesm.core.fv_tp_2d",
     "legoesm.grids.halo",
     "legoesm.grids.horizontal_kinematics",
     "legoesm.ice.sea_ice",

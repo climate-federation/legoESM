@@ -426,8 +426,7 @@ def safe_sqrt_strain(strain_mag_sq: jax.Array) -> jax.Array:
     (preserves bit-exact zero on the rest state). Backward:
     evaluates the gradient at a safe positive argument so
     ``1/(2*sqrt)`` stays finite, then masks the zero-strain
-    contribution. Mirrors the double-where trick in
-    :func:`legoesm.core._smagorinsky_visc.compute_smagorinsky_ah_2d`.
+    contribution.
     """
     safe = jnp.where(strain_mag_sq > 0.0, strain_mag_sq, 1.0)
     return jnp.where(strain_mag_sq > 0.0, jnp.sqrt(safe), 0.0)

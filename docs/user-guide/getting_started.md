@@ -278,8 +278,7 @@ JAX_ENABLE_X64=1 .venv/bin/python scripts/matrix/run_atmosphere_test_matrix.py \
 ```
 
 Passing pytest is *necessary but not sufficient* on the cubed-sphere
-— edge artifacts only reliably show up in field snapshots. See
-[docs/dev-notes/cubed_sphere_edge_artifacts.md](../dev-notes/cubed_sphere_edge_artifacts.md).
+— edge artifacts only reliably show up in field snapshots.
 
 Ocean: `scripts/matrix/run_ocean_test_matrix.py` (per-case PASS/FAIL is
 written to its `summary.json`).

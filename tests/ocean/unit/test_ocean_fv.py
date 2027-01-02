@@ -6,6 +6,7 @@ and differentiable results.
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.grids.cubed_sphere import create_cubed_sphere
@@ -15,7 +16,11 @@ from legoesm.ocean.init import rest_state_ocean
 from legoesm.ocean.state import OceanConfig
 from legoesm.ocean.dynamics.ocean_pe_cdgrid import ocean_baroclinic_tendencies_cdgrid
 from legoesm.ocean.dynamics.ocean_model import OceanModel
-from legoesm.core.operators_fv_cubed import default_div_damp_coeffs
+
+
+def _div_damp_coeffs(grid, dt):
+    dx = 2 * np.pi * grid.radius / (3 * grid.n)
+    return 0.1 * dx**2 / dt, 0.1 * dx**4 / dt
 
 
 @pytest.fixture
@@ -39,7 +44,7 @@ def state(grid, z_coord):
 
 @pytest.fixture
 def config(grid):
-    nu2, nu4 = default_div_damp_coeffs(grid, dt=3600.0)
+    nu2, nu4 = _div_damp_coeffs(grid, dt=3600.0)
     return OceanConfig(
         A_h=1e3, K_h=1e2, A_v=1e-3, K_v=1e-4,
         n_barotropic_substeps=10,
@@ -98,7 +103,7 @@ class TestOceanFVModel:
         assert jnp.allclose(s1.land_mask.data, state.land_mask.data)
 
     def test_10_steps_stable(self, grid, z_coord, state):
-        nu2, nu4 = default_div_damp_coeffs(grid, dt=3600.0)
+        nu2, nu4 = _div_damp_coeffs(grid, dt=3600.0)
         cfg = OceanConfig(
             A_h=1e4, K_h=1e3, A_v=1e-3, K_v=1e-4,
             n_barotropic_substeps=10,

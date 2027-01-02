@@ -23,13 +23,10 @@ mass, energy and momentum budgets in fp64 and fp32. The gate has three tiers.
     through an already-GATED core) or `external_adapter`, with a reason. The
     set of exemptions is frozen (`FROZEN_EXEMPT`).
   - `RETIRED_ATMOSPHERE`: a retired atmosphere solver.
-    - The cube atmosphere is FV3 duo only (decision of 2026-12-01).
-      `CDGridShallowWaterModel`, `FV3FBShallowWaterModel` and
-      `FV3EdgeShallowWaterModel` are retired.
-    - They may remain only as cube-ocean barotropic internals.
-    - `test_retired.py` fails if any driver row, solver catalogue, factory,
-      driver source or atmosphere-matrix source can build them.
-    - The tier-2 shim fails any case that steps them.
+    - None today.  The cube is FV3 duo only (decision of 2026-12-01); the
+      historical FV3 C/D-grid cores were deleted on 2027-01-01, and
+      `test_retired.py` fails if their modules or class names come back.
+    - The tier-2 shim fails any case that steps a retired core.
 - **Probes** (`scripts/matrix/conservation_probes.py`, CLI
   `scripts/matrix/check_conservation_all.py`).
   - Each probe runs a short integration with every fixer off, in fp64 and
@@ -1045,7 +1042,9 @@ diagnostics; see "Known debt"):
     -1.5e-11 and the temperature the face carries moves by 1.0e-3.
   - The NumPy reference (`fv3_native_d_sw.xppm`, tp_core.F90:513) makes the same
     jump, bit for bit.  Order 8 has no such test and no jump on the same states.
-  - It conserves: the flux leaves one cell and enters the next.  No change made.
+  - It conserves: the flux leaves one cell and enters the next.
+  - Kept (owner's decision, 2027-01-01): the core follows FV3 duo, so order 6 and its
+    test stay as they are.
 - Total water in fp32 on a GPU (RTX 5090 laptop, 2026-12-28; moist deck of each
   atmosphere core, no microphysics, no fixer).  The gate steps moist decks in fp64
   only; these runs found a leak the CPU does not have.  A GPU's fp32 division is

@@ -836,7 +836,7 @@ class TestStructuralRegressionNoNewIter78Pathology:
           (uniform-zero) field.
         * ``max(hl_f, 1e-30)`` — regression-test comparison
           of live vs committed file values
-          (``tests/unit/test_cdgrid_fv3_regression.py``); not a
+          (``tests/unit/test_cubed_sphere_shared.py``); not a
           time-zero baseline.
         """
         import re

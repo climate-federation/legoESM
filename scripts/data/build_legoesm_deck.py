@@ -729,7 +729,7 @@ def slide_atmosphere_dycores():
                        "modularity · atm", 11, TOTAL_SLIDES)
     headers = ["", "Lat-lon C-grid", "Cubed-sphere C-D", "Gaussian / spectral", "MPAS Voronoi"]
     rows = [
-        ("Shallow water",      "shallow_water_latlon_cgrid", "shallow_water_fv3_cdgrid", "spectral_sw", "shallow_water_mpas"),
+        ("Shallow water",      "shallow_water_latlon_cgrid", "fv3_duo_stepper", "spectral_sw", "shallow_water_mpas"),
         ("Hydrostatic PE",     "primitive_eq_latlon_cgrid",   "primitive_eq_cdgrid",       "spectral_pe", "primitive_eq_mpas"),
         ("Non-hydrostatic CE", "—",                            "compressible_euler_cdgrid", "spectral_nh", "compressible_euler_mpas"),
         ("Neural (SFNO)",      "sfno_pe (channel-packed)",     "sfno_pe / sfno_sw",         "sfno (spherical)", "—"),
@@ -1014,7 +1014,7 @@ def slide_coupler_grids():
                    "is reused by both atmosphere and ocean cubed-sphere cores. "
                    "core/operators_fv_latlon.py / operators_fv_latlon_3d.py "
                    "serve all lat-lon FV cores. core/operators_voronoi.py "
-                   "serves MPAS atmosphere + ocean. core/fv_tp_2d.py is the "
+                   "serves MPAS atmosphere + ocean. core/fv3_tp_core.py is the "
                    "canonical PPM transport step. Spectral and FC-Gram "
                    "operators live in core/spectral.py and core/fc_gram.py.",
                    size=12, color=INK)], line_spacing=1.30)]))

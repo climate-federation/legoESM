@@ -9,12 +9,9 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from legoesm import constants
 from legoesm.core.flux_limiters import (
     fct_bound_toward, fct_cell_factors, fct_in_out_sums, fct_pair_factor,
 )
-from legoesm.core.operators import laplacian_compact
-from legoesm.core.operators_3d import laplacian_compact_3d
 from legoesm.grids.halo import (
     pad_halo,
     pad_halo_4d,
@@ -192,9 +189,8 @@ def _a2b_ord4_corner_from_padded(f_pad, n):
     """FV3_3D iter 696: 4th-order A→B cc→corner cascade from already-padded array.
 
     Accepts padded array of shape ``(6, n+4, n+4)`` (3-D) or
-    ``(6, n+4, n+4, nlev)`` (4-D).  Same stencil as
-    :func:`interp_center_to_corner_a2b_ord4`, but lifted out so it
-    can be reused with a pre-rotated vector halo (halo=2).
+    ``(6, n+4, n+4, nlev)`` (4-D).  For use
+    with a pre-rotated vector halo (halo=2).
 
     Returns corner array of shape ``(6, n+1, n+1[, nlev])``.
     """
@@ -424,26 +420,6 @@ def dgrid_to_cgrid(u_d, v_d, cdgrid):
     return dgrid_to_cgrid_core(u_d, v_d, cdgrid.cosa_u)
 
 
-def cgrid_to_dgrid(u_c, v_c, cdgrid):
-    """C-grid edge → D-grid corner (inverse of dgrid_to_cgrid). u_d = (u_c + v_d*cos(α))/sin(α)."""
-    # v_d from v_c (y-face normal = e_perp, so v_c = v_d)
-    pad_v = [(0, 0), (1, 1), (0, 0)] + [(0, 0)] * (v_c.ndim - 3)
-    v_c_pad = jnp.pad(v_c, pad_v, mode='edge')
-    v_d = 0.5 * (v_c_pad[:, :-1] + v_c_pad[:, 1:])
-
-    # u_d from u_c (x-face) with inverse non-orthogonality correction
-    pad_u = [(0, 0), (0, 0), (1, 1)] + [(0, 0)] * (u_c.ndim - 3)
-    u_c_pad = jnp.pad(u_c, pad_u, mode='edge')
-    u_c_avg = 0.5 * (u_c_pad[:, :, :-1] + u_c_pad[:, :, 1:])
-
-    cosa = _broadcast_metric(cdgrid.cosa_corner, u_c_avg)
-    sina = jnp.sqrt(jnp.maximum(1.0 - cosa**2, _EPS))
-
-    u_d = (u_c_avg + v_d * cosa) / jnp.maximum(sina, _EPS)
-
-    return u_d, v_d
-
-
 # ==============================================================================
 # D-grid vorticity (circulation form)
 # ==============================================================================
@@ -634,55 +610,6 @@ def cgrid_gradient_2d(eta, cdgrid, exact_halo: bool = False):
         eta_pad = pad_halo_auto(eta, cdgrid)  # (6, n+2, n+2[, nlev])
     return cgrid_gradient_2d_local(eta_pad, _broadcast_metric(cdgrid.rdxc, eta),
                                    _broadcast_metric(cdgrid.rdyc, eta))
-
-
-def cgrid_flux_divergence_sync(h_u, h_v, u_c, v_c, cdgrid):
-    """Flux-form divergence div(h·v) from face-interpolated ``h``, seam-exact.
-
-    Non-duogrid: identical to ``cgrid_divergence(h_u*u_c, h_v*v_c, cdgrid)``
-    (each panel's seam flux uses its own interpolated halo — the seam
-    mismatch is the cross-face interpolation error).  Duogrid (ng>=2): the
-    boundary fluxes of adjacent panels are averaged to a SINGLE shared value
-    via ``synchronize_cgrid_fluxes`` (same gating as
-    :func:`cgrid_mass_flux_divergence`), so the global area integral of the
-    divergence telescopes to machine zero — the PE flux-form continuity
-    relies on this for exact dry-mass conservation.  Returns +div (positive
-    = mass export).
-    """
-    dg = cdgrid.base.duogrid
-    if dg is None or dg.ng < 2:
-        return cgrid_divergence(h_u * u_c, h_v * v_c, cdgrid)
-    # Duogrid: build the raw face fluxes, average the shared panel-boundary
-    # fluxes, then difference — mirrors cgrid_mass_flux_divergence's PPM path.
-    dy = _broadcast_metric(cdgrid.dy_edge_x, u_c)
-    dx = _broadcast_metric(cdgrid.dx_edge_y, v_c)
-    flux_x = (h_u * u_c) * dy
-    flux_y = (h_v * v_c) * dx
-    flux_x, flux_y = synchronize_cgrid_fluxes(flux_x, flux_y, cdgrid.n)
-    net_x = flux_x[:, 1:] - flux_x[:, :-1]
-    net_y = flux_y[:, :, 1:] - flux_y[:, :, :-1]
-    return (net_x + net_y) / _broadcast_metric(cdgrid.base.area, net_x)
-
-
-def cgrid_interp_cc_to_faces_local(f_pad):
-    """Cell-centre → C-grid face 2-point average — leading-axis-agnostic CORE.
-
-    Takes an ALREADY-halo-padded cc field ``f_pad`` (..., A+2, B+2[, nlev])
-    and averages adjacent cells onto the C-grid faces (the same face/index
-    convention as :func:`cgrid_gradient_2d_local`, with the difference
-    replaced by the mean).  Cube analogue of the lat-lon C-grid
-    ``interp_cell_to_uface`` / ``interp_cell_to_vface_halo`` pair — used by
-    the PE flux-form continuity to put the layer thickness dp on the faces
-    the divergence operator consumes.  Shared by the global dycore (padded
-    via ``pad_halo_auto`` / the packed stage halo) and the tiled shard_map
-    stage (padded via the in-stage ``make_tiled_pad_body``), so the stencil
-    lives in ONE place.
-
-    Returns ``(f_u (..., A+1, B[, nlev]), f_v (..., A, B+1[, nlev]))``.
-    """
-    f_u = 0.5 * (f_pad[:, 1:, 1:-1] + f_pad[:, :-1, 1:-1])
-    f_v = 0.5 * (f_pad[:, 1:-1, 1:] + f_pad[:, 1:-1, :-1])
-    return f_u, f_v
 
 
 # ==============================================================================
@@ -1322,45 +1249,6 @@ def cgrid_corner_min(field, cdgrid, padded=None):
     )
 
 
-def interp_center_to_corner_a2b_ord4(field, cdgrid):
-    """iter-971: 4th-order A→B cc→corner (FV3 a2b_ord4 a2b_edge.F90:50-330 duogrid path).
-
-    Cascaded 4-pt stencils: qx → qxx + qy → qyy → qout = 0.5(qxx+qyy).
-    a1=9/16, a2=-1/16 (Lagrange 4-pt); b1=7/12, b2=-1/12 (PPM volume mean).
-    Used by iter-959/963 Smag d_sw5 callers (Fortran-faithful vs 2nd-order interp_center_to_corner).
-    """
-    n = field.shape[1]
-    # Halo=2 for 4-pt stencil on both i and j
-    f_pad = _pad_halo_auto_h2(field, cdgrid)  # (6, n+4, n+4)
-    a1 = 9.0 / 16.0
-    a2 = -1.0 / 16.0
-    b1 = 7.0 / 12.0
-    b2 = -1.0 / 12.0
-
-    # qx at i-face k ∈ [0, n]: cells (k-2..k+1) → padded (k..k+3). qx shape (6, n+1, n+4)
-    qx = (b2 * (f_pad[:, 0:n + 1, :] + f_pad[:, 3:n + 4, :])
-          + b1 * (f_pad[:, 1:n + 2, :] + f_pad[:, 2:n + 3, :]))
-
-    # qy: symmetric on j-axis. qy shape (6, n+4, n+1)
-    qy = (b2 * (f_pad[:, :, 0:n + 1] + f_pad[:, :, 3:n + 4])
-          + b1 * (f_pad[:, :, 1:n + 2] + f_pad[:, :, 2:n + 3]))
-
-    # qxx: 4-pt y-stencil on qx.  qx j-axis has (n+4) cells indexed
-    # 0..n+3.  For corner j ∈ [0, n] (n+1 corners), the 4-pt stencil
-    # reads j-cells (j-2, j-1, j, j+1) → padded indices (j, j+1, j+2,
-    # j+3).
-    qxx = (a2 * (qx[:, :, 0:n + 1] + qx[:, :, 3:n + 4])
-           + a1 * (qx[:, :, 1:n + 2] + qx[:, :, 2:n + 3]))
-    # qxx shape: (6, n+1, n+1)
-
-    # qyy: 4-pt x-stencil on qy.
-    qyy = (a2 * (qy[:, 0:n + 1, :] + qy[:, 3:n + 4, :])
-           + a1 * (qy[:, 1:n + 2, :] + qy[:, 2:n + 3, :]))
-    # qyy shape: (6, n+1, n+1)
-
-    return 0.5 * (qxx + qyy)
-
-
 def interp_corner_to_center(field_d):
     """Interpolate D-grid corners to cell centres (4-point average).
 
@@ -1386,23 +1274,6 @@ def interp_corner_to_center(field_d):
 # ==============================================================================
 # Laplacian at D-grid corners
 # ==============================================================================
-
-def laplacian_dgrid(u_d, cdgrid):
-    """D-grid Laplacian via cc round-trip (uses inter-face halo). 4D shares halo via pad_halo_4d."""
-    # 1. D-grid -> cell centres: (6, n+1, n+1[, nlev]) -> (6, n, n[, nlev])
-    u_cc = interp_corner_to_center(u_d)
-
-    # 2. Cell-centre Laplacian with proper halo exchange.  Use the
-    # native-4D variant on 3D inputs so all levels share one
-    # ``pad_halo_4d`` MPI exchange.
-    if u_d.ndim == 4:
-        lap_a = laplacian_compact_3d(u_cc, cdgrid.base)  # (6, n, n, nlev)
-    else:
-        lap_a = laplacian_compact(u_cc, cdgrid.base)  # (6, n, n)
-
-    # 3. Cell centres -> D-grid: (6, n, n[, nlev]) -> (6, n+1, n+1[, nlev])
-    return interp_center_to_corner(lap_a, cdgrid)
-
 
 # ==============================================================================
 # Vector-invariant momentum tendencies (unified 2D/3D)
@@ -1433,201 +1304,9 @@ def extrapolate_boundary_corners(du, dv, n):
     return du, dv
 
 
-def cdgrid_momentum_tendencies(
-    h_or_p, u_d, v_d, h_s_or_p_prime, cdgrid,
-    g=constants.g, A_h=0.0, hyperdiff_coeff=0.0, div_damp=0.0,
-    rho_0=None, div_v=None, f_3d=None,
-    u_prime=None, v_prime=None,
-    dddmp=0.0,
-):
-    """D-grid momentum tendencies (vector-invariant). 2D SW: B = KE + g*(h+h_s); 3D PE/ocean: dKE + dp'/rho_0 + f*v'."""
-    is_3d = u_d.ndim == 4
-
-    # 1. Relative vorticity at cell centres (just ζ, no f yet)
-    zeta = dgrid_vorticity(u_d, v_d, cdgrid)
-
-    # 2. KE at cell centres from D-grid corners (orthogonal basis)
-    u_cc, v_cc = dgrid_to_center_vector(u_d, v_d)
-    KE = 0.5 * (u_cc ** 2 + v_cc ** 2)
-
-    # Also need C-grid velocities for divergence / mass flux
-    u_c, v_c = dgrid_to_cgrid(u_d, v_d, cdgrid)
-
-    # 3. Gradients at corners (Arakawa-Lamb)
-    if is_3d:
-        dKE_dx, dKE_dy_perp = arakawa_lamb_gradient(KE, cdgrid)
-        dp_dx, dp_dy_perp = arakawa_lamb_gradient(h_or_p, cdgrid)
-    else:
-        B = KE + g * (h_or_p + h_s_or_p_prime)
-        dB_dx, dB_dy_perp = arakawa_lamb_gradient(B, cdgrid)
-
-    # 4. Absolute vorticity at corners: interp ζ only, add f_corner directly (FV3 convention).
-    # interp(f_cc) adds O(dx²) sin(lat) nonlinearity error vs exact f_corner.
-    if is_3d:
-        zeta_corner = interp_center_to_corner(zeta, cdgrid)
-    else:
-        zeta_corner = (interp_center_to_corner(zeta, cdgrid)
-                       + cdgrid.f_corner)
-
-    # 5. Tendencies (gradient already in physical e_x / e_perp coordinates)
-    if is_3d:
-        du_d_dt = zeta_corner * v_d - dKE_dx
-        dv_d_dt = -zeta_corner * u_d - dKE_dy_perp
-
-        if rho_0 is not None:
-            du_d_dt = du_d_dt - dp_dx / rho_0
-            dv_d_dt = dv_d_dt - dp_dy_perp / rho_0
-
-        if f_3d is not None and u_prime is not None and v_prime is not None:
-            f_corner = cdgrid.f_corner[..., None]
-            du_d_dt = du_d_dt + f_corner * v_prime
-            dv_d_dt = dv_d_dt - f_corner * u_prime
-
-        if div_v is not None:
-            div_corner = interp_center_to_corner(div_v, cdgrid)
-            du_d_dt = du_d_dt - 0.5 * u_d * div_corner
-            dv_d_dt = dv_d_dt - 0.5 * v_d * div_corner
-    else:
-        du_d_dt = zeta_corner * v_d - dB_dx
-        dv_d_dt = -zeta_corner * u_d - dB_dy_perp
-
-    # 6/7. Laplacian + biharmonic diffusion at corners in geographic (E/N) coords.
-    # D→A avg kills the 2Δx mode (smooths resolved only); 2Δx handled by separate filter.
-    if (A_h > 0 or hyperdiff_coeff > 0) and not is_3d:
-        ca_c = cdgrid.cos_angle_corner
-        sa_c = cdgrid.sin_angle_corner
-        ue = ca_c * u_d - sa_c * v_d
-        vn = sa_c * u_d + ca_c * v_d
-        ue_cc = 0.25 * (ue[:, :-1, :-1] + ue[:, 1:, :-1]
-                        + ue[:, :-1, 1:] + ue[:, 1:, 1:])
-        vn_cc = 0.25 * (vn[:, :-1, :-1] + vn[:, 1:, :-1]
-                        + vn[:, :-1, 1:] + vn[:, 1:, 1:])
-        lap_ue = laplacian_compact(ue_cc, cdgrid.base)
-        lap_vn = laplacian_compact(vn_cc, cdgrid.base)
-
-        if A_h > 0:
-            cos_a = jnp.cos(cdgrid.base.angle)
-            sin_a = jnp.sin(cdgrid.base.angle)
-            lap_u_local = cos_a * lap_ue + sin_a * lap_vn
-            lap_v_local = -sin_a * lap_ue + cos_a * lap_vn
-            lap_u_corner = interp_center_to_corner(lap_u_local, cdgrid)
-            lap_v_corner = interp_center_to_corner(lap_v_local, cdgrid)
-            du_d_dt = du_d_dt + A_h * lap_u_corner
-            dv_d_dt = dv_d_dt + A_h * lap_v_corner
-
-        if hyperdiff_coeff > 0:
-            bilap_ue = laplacian_compact(lap_ue, cdgrid.base)
-            bilap_vn = laplacian_compact(lap_vn, cdgrid.base)
-            cos_a = jnp.cos(cdgrid.base.angle)
-            sin_a = jnp.sin(cdgrid.base.angle)
-            bilap_u_local = cos_a * bilap_ue + sin_a * bilap_vn
-            bilap_v_local = -sin_a * bilap_ue + cos_a * bilap_vn
-            bilap_u_corner = interp_center_to_corner(bilap_u_local, cdgrid)
-            bilap_v_corner = interp_center_to_corner(bilap_v_local, cdgrid)
-            du_d_dt = du_d_dt - hyperdiff_coeff * bilap_u_corner
-            dv_d_dt = dv_d_dt - hyperdiff_coeff * bilap_v_corner
-
-    elif A_h > 0 or hyperdiff_coeff > 0:
-        # 3D fallback: laplacian_dgrid for ocean/PE
-        if A_h > 0:
-            du_d_dt = du_d_dt + A_h * laplacian_dgrid(u_d, cdgrid)
-            dv_d_dt = dv_d_dt + A_h * laplacian_dgrid(v_d, cdgrid)
-        if hyperdiff_coeff > 0:
-            du_d_dt = du_d_dt - hyperdiff_coeff * laplacian_dgrid(
-                laplacian_dgrid(u_d, cdgrid), cdgrid)
-            dv_d_dt = dv_d_dt - hyperdiff_coeff * laplacian_dgrid(
-                laplacian_dgrid(v_d, cdgrid), cdgrid)
-
-    # 8. Div damp (FV3 Smag). iter-758c revert: tendency form *dt over-damps; iter-757b da_min_c metric retained.
-    # iter-872c-take4: narrow gate (div_damp > 0). iter-872c-take5: warn when dddmp>0 + div_damp=0 silent no-op.
-    if dddmp > 0 and div_damp == 0:
-        import warnings
-        warnings.warn(
-            f"`cdgrid_momentum_tendencies` called with `dddmp={dddmp!r}` and "
-            f"`div_damp=0`. The narrow gate silently no-ops `dddmp`; set "
-            f"`div_damp > 0` to enable adaptive damping.",
-            stacklevel=2,
-        )
-    if div_damp > 0:
-        div_field = cgrid_divergence(u_c, v_c, cdgrid)
-        da_min_c = jnp.min(cdgrid.area_corner)    # Fortran da_min_c
-        d2_bg = div_damp / da_min_c
-        div_abs = jnp.abs(div_field)
-        div_abs_corner = interp_center_to_corner(div_abs, cdgrid)
-        adaptive_coeff = da_min_c * jnp.maximum(
-            d2_bg, jnp.minimum(0.20, dddmp * div_abs_corner))
-        ddiv_dx, ddiv_dy_perp = arakawa_lamb_gradient(div_field, cdgrid)
-        du_d_dt = du_d_dt + adaptive_coeff * ddiv_dx
-        dv_d_dt = dv_d_dt + adaptive_coeff * ddiv_dy_perp
-
-    return du_d_dt, dv_d_dt
-
-
 # ==============================================================================
 # FV3 edge-midpoint D-grid operators (u_d at x-edge midpoint, v_d at y-edge)
 # ==============================================================================
-
-def fv3_vorticity(u_d, v_d, cdgrid):
-    """Relative vorticity at corners from edge-midpoint D-grid (exact circulation).
-
-    Face boundaries: halo line integrals reconstructed from halo-exchanged cc winds
-    to avoid same-face mode='edge' repetition.
-    """
-    dx = cdgrid.dx_edge_y   # (6, n, n+1)
-    dy = cdgrid.dy_edge_x   # (6, n+1, n)
-
-    u_dx = u_d * dx          # (6, n, n+1)
-    v_dy = v_d * dy          # (6, n+1, n)
-
-    # Halo-aware padding: interior direct, boundary halo from cc winds (cube-corner consistency)
-    u_cc = 0.5 * (u_d[:, :, :-1] + u_d[:, :, 1:])   # (6, n, n)
-    v_cc = 0.5 * (v_d[:, :-1, :] + v_d[:, 1:, :])   # (6, n, n)
-
-    grid = cdgrid.base
-    dg = grid.duogrid
-    offsets = None if dg is not None else grid.halo_interp_offsets
-    u_pad, v_pad = pad_halo_vector(
-        u_cc, v_cc,
-        grid.cos_angle, grid.sin_angle,
-        grid.cos_angle_padded, grid.sin_angle_padded,
-        interp_offsets=offsets, duogrid=dg,
-    )   # each (6, n+2, n+2)
-
-    # Reconstruct halo u_dx from padded cc u: x-edge between cells (i,j-1) and (i,j)
-    u_dx_west_halo = (0.5 * (u_pad[:, 0:1, :-1] + u_pad[:, 0:1, 1:])
-                      * dx[:, 0:1, :])              # (6, 1, n+1)
-    u_dx_east_halo = (0.5 * (u_pad[:, -1:, :-1] + u_pad[:, -1:, 1:])
-                      * dx[:, -1:, :])              # (6, 1, n+1)
-
-    u_dx_pad = jnp.concatenate([u_dx_west_halo, u_dx, u_dx_east_halo],
-                               axis=1)              # (6, n+2, n+1)
-
-    # Reconstruct halo v_dy: y-edge between cells (i-1,j) and (i,j)
-    v_dy_south_halo = (0.5 * (v_pad[:, :-1, 0:1] + v_pad[:, 1:, 0:1])
-                       * dy[:, :, 0:1])             # (6, n+1, 1)
-    v_dy_north_halo = (0.5 * (v_pad[:, :-1, -1:] + v_pad[:, 1:, -1:])
-                       * dy[:, :, -1:])             # (6, n+1, 1)
-
-    v_dy_pad = jnp.concatenate([v_dy_south_halo, v_dy, v_dy_north_halo],
-                               axis=2)              # (6, n+1, n+2)
-
-    # --- Circulation -------------------------------------------------------
-    u_south = u_dx_pad[:, :-1, :]
-    u_north = u_dx_pad[:, 1:, :]
-    v_west  = v_dy_pad[:, :, :-1]
-    v_east  = v_dy_pad[:, :, 1:]
-
-    circ = u_south - u_north + v_east - v_west
-
-    return circ / cdgrid.area_corner
-
-
-def fv3_d2cc(u_d, v_d, cdgrid):
-    """Edge-midpoint D-grid → cc (simple avg, orthogonal-rotation convention; no non-orthogonality fix)."""
-    u_cc = 0.5 * (u_d[:, :, :-1] + u_d[:, :, 1:])
-    v_cc = 0.5 * (v_d[:, :-1, :] + v_d[:, 1:, :])
-    return u_cc, v_cc
-
 
 def fv3_cc2c_core(u_pad, v_pad, cosa_u_metric):
     """Pure-array core of :func:`fv3_cc2c` — the cc -> C-face avg + non-orthogonality
@@ -1671,179 +1350,6 @@ def fv3_cc2c(u_cc, v_cc, cdgrid):
     return u_c, v_c
 
 
-def fv3_sw_tendencies(
-    h, u_d, v_d, h_s, cdgrid,
-    g=constants.g, div_damp=0.0, hyperdiff_coeff=0.0,
-    boundary_fix=False,
-    zero_mean_correction=False,
-    fortran_dir_aware_corners=False,
-    dddmp=0.0,
-    apply_fortran_xppm_boundary=False,
-    d4_bg=0.0,
-    d4_nord=1,
-):
-    # FAIL-LOUD entry guard, independent of every other gate (codex
-    # damping r1 P1-1 / r2: nesting this under div_damp>0 silently
-    # ignored d4_bg when div_damp=0): a tendency-form del-4/del-6
-    # background divergence damping here is KNOWN-INVALID — FV3's
-    # d_sw5 applies dd8 = (da_min_c*d4_bg)^(nord+1) as a POST-STEP
-    # staged index-space operator (certified translation
-    # fv3_native_d_sw.d_sw5), while terms here enter an RK3 TENDENCY
-    # and get dt-multiplied per stage (iter-758c "*dt over-damps");
-    # every enabled probe (nord 1 AND 2, 2026-07-17) went NaN by step
-    # 100.  Only d4_bg == 0.0 is valid until the staged post-step port
-    # lands.  (Damping-sign reference for that port: s = (-1)^nord —
-    # nord=1 MINUS, nord=2 PLUS.)
-    if d4_bg != 0.0:
-        raise NotImplementedError(
-            "fv3_sw_tendencies(d4_bg!=0): the tendency-form del-4/"
-            "del-6 divergence damping is invalid under RK3 (dt-"
-            "multiplied; measured NaN) — implement as the post-step "
-            "staged d_sw5 operator (fv3_native_d_sw.d_sw5 is the "
-            "certified reference) before enabling")
-    """SW tendencies on FV3 edge-midpoint D-grid. Momentum via A-L + circulation; PPM mass transport.
-
-    Biharmonic hyperdiffusion (``hyperdiff_coeff``) IS applied at
-    cell centres downstream — see step (i) below.  Per
-    new_test_dycores iter-41, this is the path that stabilizes
-    cube W5 15-day + cube W6 14-day in the matrix runner
-    (without it, both BLOW UP per iter-31/33 measurements).
-
-    The original iter-1019 warning saying ``hyperdiff_coeff`` is
-    "signature-only NO-OP, use CDGridShallowWaterModel" was stale
-    — a later iter added the cell-centre biharmonic path without
-    retiring the warning.  Removed in iter-41 after empirical
-    verification that the kwarg has real algorithmic effect.
-    """
-    n = cdgrid.n
-
-    # (a) Cell-centre and C-grid velocities for mass transport
-    u_cc, v_cc = fv3_d2cc(u_d, v_d, cdgrid)
-    u_c, v_c = fv3_cc2c(u_cc, v_cc, cdgrid)
-
-    # (b) Height tendency
-    # iter-889: forward xppm_boundary for tp_core.F90:357-369 iord<7 overrides
-    dh_dt = cgrid_mass_flux_divergence(
-        h, u_c, v_c, cdgrid,
-        apply_fortran_xppm_boundary=apply_fortran_xppm_boundary)
-    if zero_mean_correction:
-        total_area = jnp.sum(cdgrid.base.area)
-        dh_dt = dh_dt - jnp.sum(dh_dt * cdgrid.base.area) / total_area
-
-    # (c) Bernoulli function using physical cell-centre winds
-    KE = 0.5 * (u_cc ** 2 + v_cc ** 2)
-    B = KE + g * (h + h_s)
-
-    # (d) Arakawa-Lamb gradient at D-grid corners.
-    # iter-765: dir-aware halo=1 corner fill (sw_core.F90:3856-3915)
-    dB_dx, dB_dy_perp = arakawa_lamb_gradient(
-        B, cdgrid,
-        fortran_dir_aware_corners=fortran_dir_aware_corners)
-
-    # (e) Corner winds from halo-exchanged cc velocities.
-    # Same stagger for vorticity + gradient: consistent interp errors cancel in geostrophic balance
-    # (D-grid circulation vort breaks this: 3x W2 regression).
-    grid = cdgrid.base
-    dg = grid.duogrid
-    offsets = None if dg is not None else grid.halo_interp_offsets
-    u_cc_pad, v_cc_pad = pad_halo_vector(
-        u_cc, v_cc,
-        grid.cos_angle, grid.sin_angle,
-        grid.cos_angle_padded, grid.sin_angle_padded,
-        interp_offsets=offsets, duogrid=dg,
-    )
-    u_corner = 0.25 * (u_cc_pad[:, :-1, :-1] + u_cc_pad[:, 1:, :-1]
-                        + u_cc_pad[:, :-1, 1:] + u_cc_pad[:, 1:, 1:])
-    v_corner = 0.25 * (v_cc_pad[:, :-1, :-1] + v_cc_pad[:, 1:, :-1]
-                        + v_cc_pad[:, :-1, 1:] + v_cc_pad[:, 1:, 1:])
-
-    # (f) Absolute vorticity at cell centres (same stagger as momentum below; no f interp).
-    zeta = dgrid_vorticity(u_corner, v_corner, cdgrid)
-    zeta_abs = zeta + cdgrid.base.f
-
-    # (g) Momentum at cell centres: gradient + vorticity at same stagger → 2.6x better geostrophic cancellation
-    dB_dx_cc = interp_corner_to_center(dB_dx)
-    dB_dy_cc = interp_corner_to_center(dB_dy_perp)
-    du_cc = zeta_abs * v_cc - dB_dx_cc      # (6, n, n)
-    dv_cc = -zeta_abs * u_cc - dB_dy_cc     # (6, n, n)
-
-    # (h) Div damping at cc (FV3 sw_core.F90:1720). iter-755b/757: da_min_c = min(area_corner).
-    # iter-758c (revert): tendency form *dt over-damps; full d_sw5 port deferred (needs corner div + KE add).
-    # iter-872c-take4: narrow gate (div_damp > 0). take5: warn when dddmp>0 + div_damp=0 silent no-op.
-    if dddmp > 0 and div_damp == 0:
-        import warnings
-        warnings.warn(
-            f"`fv3_sw_tendencies(dddmp={dddmp!r}, div_damp=0)` silent no-op. "
-            f"Set `div_damp > 0` to enable adaptive damping.",
-            stacklevel=2,
-        )
-    if div_damp > 0:
-        div_field = cgrid_divergence(u_c, v_c, cdgrid)
-        da_min_c = jnp.min(cdgrid.area_corner)    # Fortran da_min_c
-        d2_bg = div_damp / da_min_c
-        # iter-872c: dddmp default 0.0 (Fortran fv_arrays.F90:360 strict); prod 0.2 via CDGridShallowWaterConfig.dddmp_prod
-        div_abs = jnp.abs(div_field)
-        adaptive_coeff = da_min_c * jnp.maximum(
-            d2_bg, jnp.minimum(0.20, dddmp * div_abs))
-
-        # iter-765b: thread dir_aware_corners to ALL A-L calls
-        ddiv_dx, ddiv_dy_perp_cc = arakawa_lamb_gradient(
-            div_field, cdgrid,
-            fortran_dir_aware_corners=fortran_dir_aware_corners)
-        du_cc = du_cc + adaptive_coeff * interp_corner_to_center(ddiv_dx)
-        dv_cc = dv_cc + adaptive_coeff * interp_corner_to_center(ddiv_dy_perp_cc)
-
-    # (i) Biharmonic hyperdiffusion (cell-centre geographic path)
-    if hyperdiff_coeff > 0:
-        cos_a = jnp.cos(cdgrid.base.angle)
-        sin_a = jnp.sin(cdgrid.base.angle)
-        ue_cc = cos_a * u_cc - sin_a * v_cc
-        vn_cc = sin_a * u_cc + cos_a * v_cc
-        lap_ue = laplacian_compact(ue_cc, cdgrid.base)
-        bilap_ue = laplacian_compact(lap_ue, cdgrid.base)
-        lap_vn = laplacian_compact(vn_cc, cdgrid.base)
-        bilap_vn = laplacian_compact(lap_vn, cdgrid.base)
-        bilap_u_local = cos_a * bilap_ue + sin_a * bilap_vn
-        bilap_v_local = -sin_a * bilap_ue + cos_a * bilap_vn
-        du_cc = du_cc - hyperdiff_coeff * bilap_u_local
-        dv_cc = dv_cc - hyperdiff_coeff * bilap_v_local
-
-    # (j) Smooth face-boundary tendencies — NON-FV3 stabilizer (load-bearing).
-    # iter-511 W2 C36 1d: boundary_fix=True L2=5.64e-4 vs False L2=1.36e-3 (2.4x worse).
-    # iter-865b: gate on `not bounded_domain` (FV3 fv_arrays.F90:1512 bounded_domain = regional|nested|duogrid).
-    # duogrid required for cross_face flag — pad_halo_vector handles boundaries Fortran-faithfully.
-    if boundary_fix and (not cdgrid.base.bounded_domain) and n > 2:
-        du_cc = du_cc.at[:, 0, :].set(0.5 * (du_cc[:, 0, :] + du_cc[:, 1, :]))
-        du_cc = du_cc.at[:, n-1, :].set(0.5 * (du_cc[:, n-1, :] + du_cc[:, n-2, :]))
-        du_cc = du_cc.at[:, :, 0].set(0.5 * (du_cc[:, :, 0] + du_cc[:, :, 1]))
-        du_cc = du_cc.at[:, :, n-1].set(0.5 * (du_cc[:, :, n-1] + du_cc[:, :, n-2]))
-        dv_cc = dv_cc.at[:, 0, :].set(0.5 * (dv_cc[:, 0, :] + dv_cc[:, 1, :]))
-        dv_cc = dv_cc.at[:, n-1, :].set(0.5 * (dv_cc[:, n-1, :] + dv_cc[:, n-2, :]))
-        dv_cc = dv_cc.at[:, :, 0].set(0.5 * (dv_cc[:, :, 0] + dv_cc[:, :, 1]))
-        dv_cc = dv_cc.at[:, :, n-1].set(0.5 * (dv_cc[:, :, n-1] + dv_cc[:, :, n-2]))
-
-    # (k) Project cell-centre tendencies to D-grid edge-midpoints via halo exchange
-    du_cc_pad, dv_cc_pad = pad_halo_vector(
-        du_cc, dv_cc,
-        grid.cos_angle, grid.sin_angle,
-        grid.cos_angle_padded, grid.sin_angle_padded,
-        interp_offsets=offsets, duogrid=dg,
-    )
-    du_d_dt = 0.5 * (du_cc_pad[:, 1:-1, :-1] + du_cc_pad[:, 1:-1, 1:])   # (6, n, n+1)
-    dv_d_dt = 0.5 * (dv_cc_pad[:, :-1, 1:-1] + dv_cc_pad[:, 1:, 1:-1])   # (6, n+1, n)
-
-    return dh_dt, du_d_dt, dv_d_dt
-
-
-
-
 # ==============================================================================
 # Overlapped (async) halo variants for MPI compute-communication overlap
 # ==============================================================================
-
-def overlapped_arakawa_lamb_gradient(B, cdgrid, masks=None):
-    """Arakawa-Lamb gradient. Falls through to canonical 4D path (mpi4jax has no non-blocking).
-
-    Per-level overlap turns 1 halo into nlev halos (strictly worse). Signature kept for forward compat.
-    """
-    return arakawa_lamb_gradient(B, cdgrid)

@@ -4,7 +4,7 @@ Status: planning, post-review v3 — APPROVED WITH MINOR CHANGES (2026-04-29)
 Owner: Dhruv
 Reviewers: ocean-model-expert, dycore-expert (2026-04-29, two passes)
 Related: issue #214 (ocean grid-agnostic refactoring, Phase 1+2 landed),
-`cubed_sphere_edge_artifacts.md`, `ocean_grid_staggering.md`.
+`ocean_grid_staggering.md`.
 
 ## 1. Goal
 
@@ -31,7 +31,7 @@ shares Phase 3's GM/Redi blocker, but is otherwise independent.
 ## 3. Why C-grid, not C-D grid
 
 The current C-D grid cubed-sphere ocean has three known structural
-issues (see `cubed_sphere_edge_artifacts.md` and
+issues (see
 `project_cubesphere_ocean_instability.md`):
 
 1. Float64 required for the baroclinic PGF — the Arakawa-Lamb 4-point
@@ -53,7 +53,7 @@ Audit done 2026-04-29 against `main` at `1a777a5e`.
 `src/legoesm/core/operators_cdgrid.py` provides cell-face stencils:
 `cgrid_divergence`, `cgrid_gradient_2d`, `cgrid_mass_flux_divergence`,
 `cgrid_scalar_advection`, `cgrid_tracer_advection_fct`, plus C↔D bridges
-(`fv3_d2cc`, `fv3_cc2c`, `dgrid_to_cgrid`, `cgrid_to_dgrid`).
+(`fv3_d2cc`, `fv3_cc2c`, `dgrid_to_cgrid`).
 
 **Caveats discovered in review** (must be addressed in Phase 1; see §6):
 - `cgrid_divergence` assumes 4 edges per cell — invalid at the 8 cube

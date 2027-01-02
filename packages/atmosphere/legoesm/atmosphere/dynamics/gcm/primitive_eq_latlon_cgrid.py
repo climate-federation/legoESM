@@ -73,6 +73,7 @@ from legoesm.core.operators_fv_latlon import fv_gradient_lat_3d as _fv_gradient_
 from legoesm.core.operators_fv_latlon import fv_gradient_lon_3d as _fv_gradient_lon_3d
 from legoesm.core.operators_fv_latlon_3d import (
     cgrid_fv_flux_divergence_latlon_3d,
+    cgrid_fv_flux_divergence_latlon_multi_3d,
     cgrid_fv_scalar_advection_latlon_3d,
 )
 from legoesm.core.precision import (cast_pytree, divide, finalize_to_storage,
@@ -104,6 +105,8 @@ from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
     fourier_filter,
     fourier_filter_3d,
+    get_polar_filter_lon_gather,
+    polar_filter_untouched_band,
 )
 from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
@@ -580,7 +583,8 @@ def cgrid_to_hydrostatic(
 # ==============================================================================
 
 def latlon_tracer_tendencies(tracers, u, v, u_c, v_c, dp_u, dp_v, div_dp, dp,
-                              vert_vel, p_s, grid, sigma_coord, config, _hybrid):
+                              vert_vel, p_s, grid, sigma_coord, config, _hybrid,
+                              *, mass_flux_horiz=None):
     """Tracer tendencies with selectable conservative hybrid transport.
 
     ``vert_vel`` is the hybrid interface mass flux (positive downward) or
@@ -596,49 +600,32 @@ def latlon_tracer_tendencies(tracers, u, v, u_c, v_c, dp_u, dp_v, div_dp, dp,
     #   dq/dt = [-div(dp·q·v) + q·div(dp·v)] / dp + vertical_tendency
     # With PPM horizontal transport, the hybrid flux form closes the
     # instantaneous product rule for ∫ q·dp·dA (tracer mass) to round-off.
-    #
-    # All tracers share the same u, v, dp, div_dp.  Stack along a trailing
-    # tracer axis and fold it into the level axis so the operator's
-    # halo-pad + PPM reconstruction runs once instead of n_tracers times.
-    # ``pad_halo_latlon_3d`` only touches axes 0 and 1, so the trailing
-    # ``nlev * n_tracers`` axis is passively carried through.
     tracer_tends = {}
     if tracers:
         tracer_names = list(tracers.keys())
+        raw_list = [tracers[n] for n in tracer_names]
+        common_q_dtype = jnp.result_type(*raw_list)
+        tracer_list = [q.astype(common_q_dtype) for q in raw_list]
         n_tracers = len(tracer_names)
-        tracer_stack = jnp.stack(
-            [tracers[n] for n in tracer_names], axis=-1
-        )  # (n_lat, n_lon, nlev, n_tracers)
-        n_lat_t, n_lon_t, nlev_t, _ = tracer_stack.shape
-        tracer_flat = tracer_stack.reshape(n_lat_t, n_lon_t, nlev_t * n_tracers)
 
         if config.use_ppm_transport:
-            # Mass-weighted flux-form horizontal transport.
-            u_mass = dp_u * u  # (n_lat, n_lon+1, nlev)
-            v_mass = dp_v * v  # (n_lat+1, n_lon, nlev)
-            if n_tracers == 1:
-                u_mass_b, v_mass_b = u_mass, v_mass
+            if mass_flux_horiz is not None:
+                u_mass, v_mass = mass_flux_horiz
             else:
-                # ``tracer_flat`` reshape interleaves levels and tracers as
-                # ``[lev0/trc0, lev0/trc1, ..., lev1/trc0, ...]`` — each level
-                # has all tracers consecutive.  ``jnp.repeat`` builds a
-                # matching velocity broadcast where every level value is
-                # duplicated ``n_tracers`` times.  ``jnp.tile`` would instead
-                # concatenate the whole array and mis-align tracer ↔ level.
-                u_mass_b = jnp.repeat(u_mass, n_tracers, axis=-1)
-                v_mass_b = jnp.repeat(v_mass, n_tracers, axis=-1)
-            flux_flat = cgrid_fv_flux_divergence_latlon_3d(
-                tracer_flat, u_mass_b, v_mass_b, grid)
-            flux_stack = flux_flat.reshape(n_lat_t, n_lon_t, nlev_t, n_tracers)
-            horiz_q_stack = (
-                flux_stack + tracer_stack * div_dp[..., None]
-            ) / (dp[..., None] + 1e-10)
+                u_mass = dp_u * u  # (n_lat, n_lon+1, nlev)
+                v_mass = dp_v * v  # (n_lat+1, n_lon, nlev)
+            flux_list = cgrid_fv_flux_divergence_latlon_multi_3d(
+                tracer_list, u_mass, v_mass, grid)
+            dp_safe = dp + 1e-10
+            horiz_list = [
+                (flx + q * div_dp) / dp_safe
+                for flx, q in zip(flux_list, tracer_list)
+            ]
         else:
-            # Pre-pad the stacked tracer field once so both gradients
-            # share the halo pad — saves one redundant pad_halo_latlon_3d
-            # call per timestep.
+            tracer_stack = jnp.stack(tracer_list, axis=-1)
+            n_lat_t, n_lon_t, nlev_t, _ = tracer_stack.shape
+            tracer_flat = tracer_stack.reshape(n_lat_t, n_lon_t, nlev_t * n_tracers)
             _q_pad_h2 = pad_halo_latlon_3d(tracer_flat, halo=2)
-            # iter-169: aliased import (line 92-93).
             dq_dx_flat = _fv_gradient_lon_3d(tracer_flat, grid, padded=_q_pad_h2)
             dq_dy_flat = _fv_gradient_lat_3d(tracer_flat, grid, padded=_q_pad_h2)
             dq_dx_stack = dq_dx_flat.reshape(n_lat_t, n_lon_t, nlev_t, n_tracers)
@@ -646,32 +633,44 @@ def latlon_tracer_tendencies(tracers, u, v, u_c, v_c, dp_u, dp_v, div_dp, dp,
             horiz_q_stack = -(
                 u_c[..., None] * dq_dx_stack + v_c[..., None] * dq_dy_stack
             )
+            horiz_list = [horiz_q_stack[..., i] for i in range(n_tracers)]
 
-        # Both vertical operators use axis=-1 and broadcast their shared
-        # mass fluxes across the leading tracer axis.
-        tracers_lead = jnp.moveaxis(
-            tracer_stack, -1, 0,
-        )  # (n_tracers, n_lat, n_lon, nlev)
-        if _hybrid:
-            if config.tracer_vertical_scheme == "sb":
-                vert_q_lead = vertical_advection_hybrid_sb(
-                    tracers_lead, vert_vel, p_s, sigma_coord,
-                )
-            else:  # Membership checked above, including empty tracer states.
-                vert_q_lead = vertical_advection_hybrid_van_leer(
-                    tracers_lead, vert_vel, p_s, sigma_coord,
-                    flux_smoothing_width=config.tracer_van_leer_flux_width,
-                    smoothing_width=config.tracer_van_leer_width,
-                )
+        if _hybrid and config.tracer_vertical_scheme == "sb" and n_tracers > 1 and get_halo_backend() == "local":
+            # Avoid stacking 5 tracers into a 24 MB tensor (stays in L3 cache on CPU)
+            # while dividing directly by 2*dp so promoted numerator dtypes keep full precision.
+            two_dp = 2.0 * jnp.clip(dp, 1e-10, None)
+            md_int = vert_vel[..., 1:-1]
+            for i, name in enumerate(tracer_names):
+                contrib = md_int * jnp.diff(tracer_list[i], axis=-1)
+                vert_q = -(
+                    jnp.pad(contrib, ((0, 0), (0, 0), (1, 0)))
+                    + jnp.pad(contrib, ((0, 0), (0, 0), (0, 1)))
+                ) / two_dp
+                tracer_tends[name] = horiz_list[i] + vert_q
         else:
-            vert_q_lead = vertical_advection_tracer(
-                tracers_lead, vert_vel, sigma_coord, p_s,
-                scheme=config.tracer_vertical_scheme,
-                smoothing_width=config.tracer_van_leer_width,
-                flux_smoothing_width=config.tracer_van_leer_flux_width,
-            )
-        for i, name in enumerate(tracer_names):
-            tracer_tends[name] = horiz_q_stack[..., i] + vert_q_lead[i]
+            # Both vertical operators use axis=-1 and broadcast their shared
+            # mass fluxes across the leading tracer axis.
+            tracers_lead = jnp.stack(tracer_list, axis=0)  # (n_tracers, n_lat, n_lon, nlev)
+            if _hybrid:
+                if config.tracer_vertical_scheme == "sb":
+                    vert_q_lead = vertical_advection_hybrid_sb(
+                        tracers_lead, vert_vel, p_s, sigma_coord,
+                    )
+                else:  # Membership checked above, including empty tracer states.
+                    vert_q_lead = vertical_advection_hybrid_van_leer(
+                        tracers_lead, vert_vel, p_s, sigma_coord,
+                        flux_smoothing_width=config.tracer_van_leer_flux_width,
+                        smoothing_width=config.tracer_van_leer_width,
+                    )
+            else:
+                vert_q_lead = vertical_advection_tracer(
+                    tracers_lead, vert_vel, sigma_coord, p_s,
+                    scheme=config.tracer_vertical_scheme,
+                    smoothing_width=config.tracer_van_leer_width,
+                    flux_smoothing_width=config.tracer_van_leer_flux_width,
+                )
+            for i, name in enumerate(tracer_names):
+                tracer_tends[name] = horiz_list[i] + vert_q_lead[i]
 
     return tracer_tends
 
@@ -763,13 +762,14 @@ def latlon_face_ke_weights(grid, *, lat_pad=None):
     return l_u * d_u, l_v * d_v
 
 
-def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
+def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None,
+                              ke_weights=None):
     """Frictional heating [K/s] returning the KE a momentum increment
     ``(du, dv)`` [m/s^2] removes:
 
         dT_c = -dK_c / c_pd,   dK_c = sum_{f in c} A_f u_f du_f / (2 A_c),
 
-    ``dK`` the exact directional derivative (``jax.jvp``) of the TRiSK cell KE
+    ``dK`` the exact directional derivative of the TRiSK cell KE
     ``K_c = sum_f A_f u_f^2 / (4 A_c)`` (``latlon_trisk_kinetic_energy``) along
     ``(du, dv)`` -- signed work (a damping can locally add KE).  For any
     layer masses ``dp``, ``sum_c A_c dp_c (c_pd dT_c + dK_c) = 0`` term by
@@ -783,15 +783,21 @@ def latlon_frictional_heating(u, v, du, dv, grid, *, lat_pad=None):
     face's
     work is split between its two cells (half each) -- local, no halo: under lat-band decomposition each band heats its own
     cells from the faces it holds."""
-    A_u, A_v = latlon_face_ke_weights(grid, lat_pad=lat_pad)
-    area = jnp.asarray(grid.area)
-
-    def ke(uu, vv):
-        return latlon_trisk_kinetic_energy(uu, vv, A_u, A_v, area)
-
-    # Primals promoted to the increment's dtype (jvp needs equal dtypes), so
-    # the work is that of the increment exactly as delivered.
-    _, dK = jax.jvp(ke, (u.astype(du.dtype), v.astype(dv.dtype)), (du, dv))
+    A_u, A_v = (
+        latlon_face_ke_weights(grid, lat_pad=lat_pad)
+        if ke_weights is None else ke_weights
+    )
+    dt_ = du.dtype
+    u_ = u.astype(dt_)
+    v_ = v.astype(dv.dtype)
+    ex = (None,) * (u_.ndim - 1)
+    A_u_ = A_u.astype(dt_)[(slice(None),) + ex]
+    A_v_ = A_v.astype(dt_)
+    dku = A_u_ * (u_[:, :-1] * du[:, :-1] + u_[:, 1:] * du[:, 1:])
+    dkv = (A_v_[(slice(-1),) + ex] * (v_[:-1] * dv[:-1])
+           + A_v_[(slice(1, None),) + ex] * (v_[1:] * dv[1:]))
+    a = jnp.asarray(grid.area, dtype=dt_)[(Ellipsis,) + (None,) * (u_.ndim - 2)]
+    dK = (dku + dkv) / (2.0 * a)
     return -dK / jnp.asarray(constants.c_pd, dK.dtype)
 
 
@@ -809,14 +815,72 @@ def polar_band_limit_heat(H, dp, grid, polar_mask):
     ``F(dp H) / dp`` keeps the sum but re-injects power above the cutoff.
     The physics wind increments use it too (``dp`` the face layer mass: each
     row keeps its momentum).
-    The zonal means go through :func:`fourier_filter_3d` with a k = 0 mask,
-    so a longitude-split run reuses the filter's own gather."""
-    F = fourier_filter_3d(H, grid, polar_mask)
-    m0 = jnp.zeros_like(polar_mask).at[:, 0].set(1)
+    Under a longitude split, zonal means reuse the polar filter's gather;
+    otherwise they use direct ``jnp.mean`` along longitude (zero extra FFTs)
+    and skip equatorial rows where ``polar_mask == 1`` everywhere."""
+    ctx = get_polar_filter_lon_gather()
+    if ctx is not None:
+        gather_full, scatter_block, self_adj = ctx
+        F = fourier_filter_3d(H, grid, polar_mask)
 
-    def zonal_mean(x):
-        return fourier_filter_3d(x, grid, m0)
-    return F + zonal_mean(dp * (H - F)) / zonal_mean(dp)
+        def _zmean_raw(x):
+            full = gather_full(x)
+            return scatter_block(
+                jnp.broadcast_to(jnp.mean(full, axis=1, keepdims=True), full.shape)
+            )
+
+        if self_adj:
+            # Zonal averaging M is self-adjoint (M^T == M): custom VJP avoids
+            # calling gather_full's transpose when self_adjoint_vjp=True.
+            @jax.custom_vjp
+            def _zmean(x):
+                return _zmean_raw(x)
+
+            def _zmean_fwd(x):
+                return _zmean_raw(x), None
+
+            def _zmean_bwd(_, ct):
+                return (_zmean_raw(ct),)
+
+            _zmean.defvjp(_zmean_fwd, _zmean_bwd)
+            zm_num = _zmean(dp * (H - F))
+            zm_den = _zmean(dp)
+        else:
+            zm_num = jnp.mean(gather_full(dp * (H - F)), axis=1, keepdims=True)
+            zm_den = jnp.mean(gather_full(dp), axis=1, keepdims=True)
+        return F + zm_num / zm_den
+
+    band = polar_filter_untouched_band(polar_mask)
+    if band is not None:
+        lo, hi = band
+        n_lat = H.shape[0]
+        out_dtype = jnp.result_type(H.dtype, dp.dtype, polar_mask.dtype)
+        if lo == 0 and hi == n_lat:
+            return H.astype(out_dtype)
+
+        def _proj(h_sl, d_sl, m_sl):
+            f_sl = fourier_filter_3d(h_sl, grid, m_sl)
+            return f_sl + (
+                jnp.mean(d_sl * (h_sl - f_sl), axis=1, keepdims=True)
+                / jnp.mean(d_sl, axis=1, keepdims=True)
+            )
+
+        mid = H[lo:hi].astype(out_dtype)
+        if lo > 0 and hi < n_lat:
+            p_h = jnp.concatenate([H[:lo], H[hi:]], axis=0)
+            p_d = jnp.concatenate([dp[:lo], dp[hi:]], axis=0)
+            p_m = jnp.concatenate([polar_mask[:lo], polar_mask[hi:]], axis=0)
+            p_out = _proj(p_h, p_d, p_m)
+            return jnp.concatenate([p_out[:lo], mid, p_out[lo:]], axis=0)
+        if lo > 0:
+            return jnp.concatenate([_proj(H[:lo], dp[:lo], polar_mask[:lo]), mid], axis=0)
+        return jnp.concatenate([mid, _proj(H[hi:], dp[hi:], polar_mask[hi:])], axis=0)
+
+    F = fourier_filter_3d(H, grid, polar_mask)
+    return F + (
+        jnp.mean(dp * (H - F), axis=1, keepdims=True)
+        / jnp.mean(dp, axis=1, keepdims=True)
+    )
 
 
 def frictional_heating_active(config) -> bool:
@@ -912,7 +976,8 @@ def div4_check_applies(grid) -> bool:
 
 
 def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
-                        config, dt, _hybrid, lat_pad=None):
+                        config, dt, _hybrid, lat_pad=None, *,
+                        return_damping: bool = False):
     """Add the optional del-2 / del-4 / div-4 damping and the top sponge,
     and (``config.frictional_heating``) the heating that returns the KE that
     momentum damping removes (:func:`latlon_frictional_heating`)."""
@@ -922,7 +987,8 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
             f"A_h_T_form must be 'mass_flux' or 'cam3', got "
             f"{config.A_h_T_form!r}")
     _heat = frictional_heating_active(config)
-    if _heat:
+    _track_damp = _heat or return_damping
+    if _track_damp:
         # Accumulate the damping's momentum increment on its own (from zero)
         # so the heating sees exactly the delivered damping tendency.
         du_in, dv_in = du_dt, dv_dt
@@ -1008,10 +1074,14 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
         ).astype(du_dt.dtype)   # (nlev,), 0 below the sponge base
         du_dt = du_dt - spge * u
         dv_dt = dv_dt - spge * v
-    if _heat:
-        dT_dt = dT_dt + latlon_frictional_heating(
-            u, v, du_dt, dv_dt, grid, lat_pad=_lat_pad).astype(dT_dt.dtype)
-        du_dt, dv_dt = du_in + du_dt, dv_in + dv_dt
+    if _track_damp:
+        D_u, D_v = du_dt, dv_dt
+        if _heat:
+            dT_dt = dT_dt + latlon_frictional_heating(
+                u, v, D_u, D_v, grid, lat_pad=_lat_pad).astype(dT_dt.dtype)
+        du_dt, dv_dt = du_in + D_u, dv_in + D_v
+        if return_damping:
+            return du_dt, dv_dt, dT_dt, D_u, D_v
     return du_dt, dv_dt, dT_dt
 
 
@@ -1056,6 +1126,7 @@ def latlon_legacy_pe_tendencies(
     geom_pads: tuple | None = None,
     dt=None,
     include_host_omega=False,
+    return_damping: bool = False,
 ):
     """Compute hydrostatic PE tendencies on the lat-lon C-grid.
 
@@ -1326,7 +1397,8 @@ def latlon_legacy_pe_tendencies(
         dp_u = interp_cell_to_uface(dp)  # (n_lat, n_lon+1, nlev)
         dp_v = interp_cell_to_vface_halo(  # (n_lat+1, n_lon, nlev)
             dp, f_pad=_dp_lat_pad)
-        div_dp = divergence_cgrid(dp_u * u, dp_v * v, grid,
+        _u_mass, _v_mass = dp_u * u, dp_v * v
+        div_dp = divergence_cgrid(_u_mass, _v_mass, grid,
                                   lat_pad=_lat_pad)  # (n_lat, n_lon, nlev)
         _cumsum_dp = jnp.cumsum(div_dp, axis=-1)  # (n_lat, n_lon, nlev)
         D_total_p = _cumsum_dp[..., -1]
@@ -1340,7 +1412,8 @@ def latlon_legacy_pe_tendencies(
         dp_u = interp_cell_to_uface(dp)  # (n_lat, n_lon+1, nlev)
         dp_v = interp_cell_to_vface_halo(  # (n_lat+1, n_lon, nlev)
             dp, f_pad=_dp_lat_pad)
-        div_dp = divergence_cgrid(dp_u * u, dp_v * v, grid,
+        _u_mass, _v_mass = dp_u * u, dp_v * v
+        div_dp = divergence_cgrid(_u_mass, _v_mass, grid,
                                   lat_pad=_lat_pad)  # (n_lat, n_lon, nlev)
         _cumsum_dp = jnp.cumsum(div_dp, axis=-1)  # (n_lat, n_lon, nlev)
         D_total_p = _cumsum_dp[..., -1]
@@ -1492,16 +1565,26 @@ def latlon_legacy_pe_tendencies(
     tracer_tends = latlon_tracer_tendencies(
         tracers, u, v, u_c, v_c, dp_u, dp_v, div_dp, dp,
         mass_flux if _hybrid else sigma_dot, p_s, grid, sigma_coord,
-        config, _hybrid)
+        config, _hybrid, mass_flux_horiz=(_u_mass, _v_mass))
 
-    du_dt, dv_dt, dT_dt = latlon_dissipation(
-        du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord, config, dt,
-        _hybrid, lat_pad=_lat_pad)
+    if return_damping:
+        du_dt, dv_dt, dT_dt, D_u, D_v = latlon_dissipation(
+            du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord, config, dt,
+            _hybrid, lat_pad=_lat_pad, return_damping=True)
+        D_v = latlon_pole_bc(D_v, config)
+    else:
+        du_dt, dv_dt, dT_dt = latlon_dissipation(
+            du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord, config, dt,
+            _hybrid, lat_pad=_lat_pad)
 
     dv_dt = latlon_pole_bc(dv_dt, config)
 
     result = du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
-    return (*result, omega) if include_host_omega else result
+    if include_host_omega:
+        result = (*result, omega)
+    if return_damping:
+        return (*result, (D_u, D_v))
+    return result
 
 
 # ==============================================================================
@@ -1889,6 +1972,23 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         _cfg_tend = (self.config._replace(frictional_heating=False)
                      if _heat else self.config)
         _lat_pad = geom_pads[0] if geom_pads is not None else None
+        _as83 = self.config.vertical_form.startswith("as83")
+        _need_ke_weights = _heat or (
+            self.config.energy_fixer and _as83 and energy_pre is None
+        )
+        _ke_weights = (
+            latlon_face_ke_weights(grid, lat_pad=_lat_pad)
+            if _need_ke_weights else None
+        )
+        _tend_has_return_damping = (
+            _heat
+            and "return_damping" in inspect.signature(cgrid_latlon_pe_tendencies).parameters
+        )
+        _polar_band = (
+            polar_filter_untouched_band(polar_mask)
+            if (polar_mask is not None and get_polar_filter_lon_gather() is None)
+            else None
+        )
 
         def _layer_dp(p_s):
             if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
@@ -1903,29 +2003,37 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 return H
             return polar_band_limit_heat(H, _layer_dp(p_s), grid, polar_mask)
 
-        def tendency_aux(s):
+        def tendency_aux(s, *, return_mass_dq: bool = False):
             """``(tendency, aux)``; aux = (D_u, D_v, H) [m/s^2, K/s], the
-            delivered damping increment and its heat (``None`` if off)."""
+            delivered damping increment and its heat (``None`` if off).
+            When ``return_mass_dq=True``, tracer tendencies are returned
+            directly as mass tendencies ``dQ/dt = dp*dq + q*dB*dps`` (cancelling
+            the redundant divide/multiply by ``dp`` under polar filtering)."""
             # ``phis`` is static (#2704): the RK stage combinations
             # (e.g. SSP-RK3's (1/3)x + (2/3)x) move it by 1 ULP, so every
             # stage sees the step's input terrain, never a combined copy.
             s = s._replace(phis=state_c.phis)
-            du, dv, dT, dps, dq = cgrid_latlon_pe_tendencies(
-                s, grid, sigma_coord, _cfg_tend, geom_pads=geom_pads,
-                dt=dt, vertical_form=self.config.vertical_form,
-            )
-            if _heat:
-                # the damping increment alone (linear in the zero inputs;
-                # its unused T output is dead code to XLA)
-                # zero momentum inputs in the delivered tendency's dtype (the
-                # sponge rate is cast to it, as in the production call)
-                _z = jnp.zeros_like
-                D_u, D_v, _ = latlon_dissipation(
-                    _z(du), _z(dv), _z(s.T), s.u, s.v, s.T, s.p_s, grid,
-                    sigma_coord, _cfg_tend, dt,
-                    isinstance(sigma_coord, HybridSigmaPressureCoordinate),
-                    lat_pad=_lat_pad)
-                D_v = latlon_pole_bc(D_v, self.config)
+            if _tend_has_return_damping:
+                du, dv, dT, dps, dq, (D_u, D_v) = cgrid_latlon_pe_tendencies(
+                    s, grid, sigma_coord, _cfg_tend, geom_pads=geom_pads,
+                    dt=dt, vertical_form=self.config.vertical_form,
+                    return_damping=True,
+                )
+            else:
+                du, dv, dT, dps, dq = cgrid_latlon_pe_tendencies(
+                    s, grid, sigma_coord, _cfg_tend, geom_pads=geom_pads,
+                    dt=dt, vertical_form=self.config.vertical_form,
+                )
+                if _heat:
+                    # Fallback when cgrid_latlon_pe_tendencies is monkeypatched
+                    # in tests without return_damping support.
+                    _z = jnp.zeros_like
+                    D_u, D_v, _ = latlon_dissipation(
+                        _z(du), _z(dv), _z(s.T), s.u, s.v, s.T, s.p_s, grid,
+                        sigma_coord, _cfg_tend, dt,
+                        isinstance(sigma_coord, HybridSigmaPressureCoordinate),
+                        lat_pad=_lat_pad)
+                    D_v = latlon_pole_bc(D_v, self.config)
 
             # Polar filter: damp high-frequency modes near poles for
             # EVERY transported quantity (dT, dps, du, dv, every dq).
@@ -1951,7 +2059,11 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # instead of this rank's stale local column.
                 def _filter_u(du):
                     du_int = fourier_filter_3d(du[:, :-1, :], grid, polar_mask)
-                    du_closure = pad_lon_cgrid(du_int, halo=1)[:, -1:, :]
+                    du_closure = (
+                        du_int[:, 0:1, :]
+                        if get_halo_backend() == "local"
+                        else pad_lon_cgrid(du_int, halo=1)[:, -1:, :]
+                    )
                     return jnp.concatenate([du_int, du_closure], axis=1)
                 du = _filter_u(du)
 
@@ -1985,21 +2097,83 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                     else:
                         dB = sigma_coord.dsigma
                         dp_t = s.p_s[..., jnp.newaxis] * dB
-                    dq = {
-                        name: (fourier_filter_3d(
-                            dp_t * dq_field
-                            + s.tracers[name] * dB * dps_raw[..., jnp.newaxis],
-                            grid, polar_mask)
-                            - s.tracers[name] * dB * dps[..., jnp.newaxis]
-                        ) / dp_t
-                        for name, dq_field in dq.items()
-                    }
+                    if return_mass_dq:
+                        # Mass-weighted RK consumes dQ = dp*dq_filt + q*dB*dps,
+                        # which cancels (-q*dB*dps)/dp identically to F(dp*dq + q*dB*dps_raw).
+                        dq = {
+                            name: fourier_filter_3d(
+                                dp_t * dq_field
+                                + s.tracers[name] * dB * dps_raw[..., jnp.newaxis],
+                                grid, polar_mask)
+                            for name, dq_field in dq.items()
+                        }
+                    elif _polar_band is not None:
+                        _lo, _hi = _polar_band
+                        _n_lat = s.T.shape[0]
+                        if _lo == 0 and _hi == _n_lat:
+                            pass
+                        else:
+                            def _filt_tr(q_cur, dq_f):
+                                out_dt = jnp.result_type(dq_f.dtype, polar_mask.dtype)
+                                mid = dq_f[_lo:_hi].astype(out_dt)
+                                def _do_slice(sl):
+                                    dp_s = dp_t[sl]
+                                    q_s = q_cur[sl]
+                                    flux_s = (
+                                        dp_s * dq_f[sl]
+                                        + q_s * dB * dps_raw[sl][..., jnp.newaxis]
+                                    )
+                                    return (
+                                        fourier_filter_3d(flux_s, grid, polar_mask[sl])
+                                        - q_s * dB * dps[sl][..., jnp.newaxis]
+                                    ) / dp_s
+                                if _lo > 0 and _hi < _n_lat:
+                                    p_dp = jnp.concatenate([dp_t[:_lo], dp_t[_hi:]], axis=0)
+                                    p_q = jnp.concatenate([q_cur[:_lo], q_cur[_hi:]], axis=0)
+                                    p_dq = jnp.concatenate([dq_f[:_lo], dq_f[_hi:]], axis=0)
+                                    p_dr = jnp.concatenate([dps_raw[:_lo], dps_raw[_hi:]], axis=0)
+                                    p_df = jnp.concatenate([dps[:_lo], dps[_hi:]], axis=0)
+                                    p_m = jnp.concatenate([polar_mask[:_lo], polar_mask[_hi:]], axis=0)
+                                    p_flux = p_dp * p_dq + p_q * dB * p_dr[..., jnp.newaxis]
+                                    p_out = (
+                                        fourier_filter_3d(p_flux, grid, p_m)
+                                        - p_q * dB * p_df[..., jnp.newaxis]
+                                    ) / p_dp
+                                    return jnp.concatenate([p_out[:_lo], mid, p_out[_lo:]], axis=0)
+                                if _lo > 0:
+                                    return jnp.concatenate([_do_slice(slice(None, _lo)), mid], axis=0)
+                                return jnp.concatenate([mid, _do_slice(slice(_hi, None))], axis=0)
+                            dq = {
+                                name: _filt_tr(s.tracers[name], dq_field)
+                                for name, dq_field in dq.items()
+                            }
+                    else:
+                        dq = {
+                            name: (fourier_filter_3d(
+                                dp_t * dq_field
+                                + s.tracers[name] * dB * dps_raw[..., jnp.newaxis],
+                                grid, polar_mask)
+                                - s.tracers[name] * dB * dps[..., jnp.newaxis]
+                            ) / dp_t
+                            for name, dq_field in dq.items()
+                        }
+            elif return_mass_dq and dq:
+                if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+                    dp_t = dp_from_hybrid(sigma_coord, s.p_s)
+                    dB = sigma_coord.dB
+                else:
+                    dB = sigma_coord.dsigma
+                    dp_t = s.p_s[..., jnp.newaxis] * dB
+                dq = {
+                    name: dp_t * dq_field + s.tracers[name] * dB * dps[..., jnp.newaxis]
+                    for name, dq_field in dq.items()
+                }
 
             aux = None
             if _heat:
                 H = _band_limit(latlon_frictional_heating(
                     s.u, s.v, D_u, D_v, grid,
-                    lat_pad=_lat_pad), s.p_s).astype(dT.dtype)
+                    lat_pad=_lat_pad, ke_weights=_ke_weights), s.p_s).astype(dT.dtype)
                 dT = dT + H
                 aux = (D_u.astype(du.dtype), D_v.astype(dv.dtype), H)
             return CGridLatLonHydrostaticState(
@@ -2036,11 +2210,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 dp_s = _dp(sQ.p_s)
                 s_q = sQ._replace(tracers={k: Q / dp_s
                                            for k, Q in sQ.tracers.items()})
-                d, aux = tendency_aux(s_q)
-                return d._replace(tracers={
-                    k: dp_s * dq_k
-                    + s_q.tracers[k] * dB_m * d.p_s[..., jnp.newaxis]
-                    for k, dq_k in d.tracers.items()}), aux
+                return tendency_aux(s_q, return_mass_dq=True)
 
             dp0 = _dp(state_c.p_s)
             out_Q, heat_acc = _integrate(
@@ -2116,10 +2286,12 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             dT_W = _band_limit(latlon_frictional_heating(
                 0.5 * (state_c.u + state_new.u),
                 0.5 * (state_c.v + state_new.v),
-                aD_u, aD_v, grid, lat_pad=_lat_pad), state_new.p_s)
+                aD_u, aD_v, grid, lat_pad=_lat_pad,
+                ke_weights=_ke_weights), state_new.p_s)
             state_new = state_new._replace(
                 T=state_new.T + (dT_W - aH).astype(state_new.T.dtype))
 
+        _ke_post_cached = None
         if self.config.energy_fixer:
             # --- Dycore energy fixer (CAM check_energy_fix, F15): the energy
             # the dynamics window lost comes back as a uniform heating
@@ -2129,7 +2301,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 return (s.T, _face_to_cell_u(s.u), _face_to_cell_v(s.v),
                         s.p_s, s.phis)
             _pre = _cc(state_c) if energy_pre is None else energy_pre
-            _as83 = self.config.vertical_form.startswith("as83")
             _ke = None
             if _as83 and energy_pre is None:
                 # The Arakawa-Suarez core conserves the TRiSK face-weighted KE:
@@ -2140,10 +2311,14 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # projection.
                 # the as83 core's own (widest-float) face metrics, the
                 # weights the frictional heating also uses
-                _A_u, _A_v = latlon_face_ke_weights(grid)
+                _A_u, _A_v = (
+                    latlon_face_ke_weights(grid)
+                    if _ke_weights is None else _ke_weights
+                )
                 _area = jnp.asarray(grid.area)
                 _ke = tuple(latlon_trisk_kinetic_energy(x.u, x.v, _A_u, _A_v, _area)
                             for x in (state_c, state_new))
+                _ke_post_cached = _ke[1]
             _lid = None
             if _as83 and as83_lid_moves(sigma_coord):
                 # Moving lid (as83 on sigma): the lid work of the window is a
@@ -2196,9 +2371,10 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # a face-state caller (no cell-centre energy_pre) under as83: the
             # mass fixer's energy return in the TRiSK norm the core's fixer
             # closes (codex merge review MEDIUM); else the cell-centre view
-            face_ke=(energy_pre is None
-                     and self.config.vertical_form.startswith("as83")),
-            polar_mask=polar_mask)
+            face_ke=(energy_pre is None and _as83),
+            polar_mask=polar_mask,
+            ke_weights=_ke_weights,
+            cached_face_ke=_ke_post_cached if physics_fn is None else None)
 
         # #1675: ``cast_pytree`` skips DOWNCASTS, so in ``mixed`` it never
         # rounded the mass fixer's float64 back out of the bulk state.
@@ -2396,6 +2572,8 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         sigma_coord=None,
         face_ke=False,
         polar_mask=None,
+        ke_weights=None,
+        cached_face_ke=None,
     ) -> CGridLatLonHydrostaticState:
         """Apply T_min floor, p_floor clamp, and mass fixer.
 
@@ -2509,9 +2687,15 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                     # TRiSK KE of the (unchanged) faces: the norm the as83
                     # core's fixer closes; a +U/-U face mode has zero
                     # cell-centre wind but carries layer-mass KE
-                    _A_u, _A_v = latlon_face_ke_weights(grid)
-                    _K = latlon_trisk_kinetic_energy(
-                        state.u, state.v, _A_u, _A_v, jnp.asarray(grid.area))
+                    if cached_face_ke is not None:
+                        _K = cached_face_ke
+                    else:
+                        _A_u, _A_v = (
+                            latlon_face_ke_weights(grid)
+                            if ke_weights is None else ke_weights
+                        )
+                        _K = latlon_trisk_kinetic_energy(
+                            state.u, state.v, _A_u, _A_v, jnp.asarray(grid.area))
                     _ke_mf = (_K, _K)
                 _dT_mf = gridded_energy_fixer_dT(
                     _cc(_pre_mf), _cc(state), grid, sigma_coord, ke=_ke_mf)

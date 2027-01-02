@@ -97,7 +97,7 @@ def test_policy_drift_is_any_top_level_ratchet_not_subdir():
 
 
 def test_top_level_numeric_failure_is_a_reference_not_policy():
-    assert tfl.classify("tests/test_fv3_lin_pgf.py::t", "Not equal to tolerance rtol=1e-12") == "pinned reference changed"
+    assert tfl.classify("tests/test_mapz.py::t", "Not equal to tolerance rtol=1e-12") == "pinned reference changed"
 
 
 def test_reason_falls_back_to_the_traceback_tail():

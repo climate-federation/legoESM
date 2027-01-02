@@ -20,7 +20,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.smooth import min_rel, positive_part_rel, stable_div, step_rel
+from legoesm.core.smooth import (
+    min_rel,
+    positive_part_rel,
+    smoothstep_cubic,
+    stable_div,
+    step_rel,
+    unit_ramp,
+)
 
 
 def ratio_grad_floor(dtype) -> float:
@@ -225,8 +232,12 @@ def fct_pair_factor(anti, a, q1, q2, r_plus_1, r_minus_1, r_plus_2, r_minus_2, w
         return jnp.where(anti >= 0, fwd, bwd)
     se = 0.5 * a * (jnp.abs(q1) + jnp.abs(q2))
     both = min_rel(fwd, bwd, width)
-    return (both + step_rel(anti, se, width) * (fwd - both)
-            + step_rel(-anti, se, width) * (bwd - both))
+    # ``anti > 0`` and ``-anti > 0`` are mutually exclusive, so at most one of
+    # ``step_rel(anti, se, width)`` and ``step_rel(-anti, se, width)`` is
+    # nonzero; share a single ``_unit_ramp`` + ``smoothstep_cubic`` pass.
+    pos = anti >= 0
+    ramp = smoothstep_cubic(unit_ramp(jnp.where(pos, anti, -anti), width * se))
+    return both + ramp * jnp.where(pos, fwd - both, bwd - both)
 
 
 def fct_bound_toward(s, n, sign, width):

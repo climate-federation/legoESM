@@ -833,7 +833,6 @@ test/experiment harness. See [CHANGELOG.md](CHANGELOG.md).
 - [docs/dev-notes/slab_s2s_documentation.md](docs/dev-notes/slab_s2s_documentation.md) — NeuralGCM/SFNO slab-coupled S2S workflow
 - [docs/performance/REAL_HARDWARE_SCALING.md](docs/performance/REAL_HARDWARE_SCALING.md) — Multi-GPU/MPI scaling guide
 - [docs/dev-notes/LATLON_CGRID_MIGRATION.md](docs/dev-notes/LATLON_CGRID_MIGRATION.md) — Lat-lon C-grid migration notes
-- [docs/dev-notes/cubed_sphere_edge_artifacts.md](docs/dev-notes/cubed_sphere_edge_artifacts.md) — FV3-faithful cubed-sphere notes
 - [docs/dev-notes/ocean_experiments_reference.md](docs/dev-notes/ocean_experiments_reference.md) — Ocean idealized-experiment reference
 - [docs/ocean/fidelity/legoesm_vs_veros_v2.md](docs/ocean/fidelity/legoesm_vs_veros_v2.md) — legoESM ↔ Veros peer-comparison report
 

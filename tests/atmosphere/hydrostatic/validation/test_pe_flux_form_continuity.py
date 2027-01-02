@@ -40,7 +40,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.vertical import (
     create_sigma_coordinate,
     make_hybrid_levels,
@@ -117,37 +116,6 @@ def test_sigma_dot_from_cumsum_uniform_ps_identity():
 # ---------------------------------------------------------------------------
 # Cubed-sphere (FV3 C-D grid) PE
 # ---------------------------------------------------------------------------
-
-
-def test_cube_flux_equals_advective_uniform_ps():
-    """Operator identity: with UNIFORM p_s the two closures coincide
-    (div(dp·v) = dp·div(v) when dp is horizontally constant) — guards the
-    flux-form wiring against a normalization/sign slip."""
-    from legoesm.core.operators_cdgrid import (
-        dgrid_to_cgrid, cgrid_divergence, cgrid_flux_divergence_sync,
-        cgrid_interp_cc_to_faces_local, pad_halo_auto,
-    )
-    from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
-
-    grid = create_cubed_sphere(12)
-    cdgrid = create_cubed_sphere_cdgrid(grid)
-    coord = create_sigma_coordinate(NLEV)
-    rng = np.random.default_rng(3)
-    u_d = jnp.asarray(rng.standard_normal((6, 13, 13, NLEV)))
-    v_d = jnp.asarray(rng.standard_normal((6, 13, 13, NLEV)))
-    p_s = jnp.full((6, 12, 12), 1.0e5)
-
-    u_c, v_c = dgrid_to_cgrid(u_d, v_d, cdgrid)
-    dp = p_s[..., None] * coord.dsigma
-    dp_u, dp_v = cgrid_interp_cc_to_faces_local(pad_halo_auto(dp, cdgrid))
-    div_dp = cgrid_flux_divergence_sync(dp_u, dp_v, u_c, v_c, cdgrid)
-    sigma_range = 1.0 - coord.sigma_half[0]
-    dps_flux = -jnp.sum(div_dp, axis=-1) / sigma_range
-
-    div_v = cgrid_divergence(u_c, v_c, cdgrid)
-    dps_adv = _advective_dps_dt(div_v, p_s, coord, "sigma")
-    np.testing.assert_allclose(
-        np.asarray(dps_flux), np.asarray(dps_adv), rtol=2e-12, atol=0)
 
 
 # ---------------------------------------------------------------------------

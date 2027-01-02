@@ -13,11 +13,6 @@ from legoesm.coupler.config import CouplerConfig
 from legoesm.core.coupling_fields import AtmToSurface, lowest_level_height
 from legoesm.core.state import HydrostaticState
 from legoesm.grids.vertical import SigmaCoordinate
-# Unused since extract_atm_to_surface_nh was deleted, but KEPT for its import
-# side effect: it loads legoesm.atmosphere, whose __init__ registers the "fv3sw"
-# shallow-water barotropic provider; dropping it would change what
-# `import legoesm.coupler` registers (behaviour-preserving cleanup).
-import legoesm.atmosphere.physics.thermodynamics  # noqa: F401
 
 
 def extract_atm_to_surface(

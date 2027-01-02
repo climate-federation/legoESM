@@ -129,17 +129,27 @@ from legoesm.core.precision import match_leaf_dtypes
 from legoesm.core.sponge import sponge_profile, w_sponge_rate, w_sponge_step
 from legoesm.grids.gaussian import (
     GaussianGrid,
+    SpectralGridOp,
     create_gaussian_grid,
     dealiasing_mask,
     sh_analysis,
     sh_analysis_3d,
     sh_analysis_dmu_3d,
+    sh_analysis_multi_3d,
     sh_analysis_oc2_3d,
+    sh_grid_op_enabled,
     sh_synthesis,
     sh_synthesis_3d,
     sh_synthesis_H_3d,
+    sh_synthesis_uv_and_scalars_3d,
+    spectral_flux_divergence_grid_3d,
+    spectral_flux_divergence_grid_op,
     spectral_gradient_3d,
+    spectral_gradient_grid_3d,
+    spectral_gradient_grid_op,
     spectral_hyperdiffusion_3d,
+    spectral_wind_projection_grid_3d,
+    spectral_wind_projection_grid_op,
     uv_from_vordiv_3d,
 )
 from legoesm.grids.vertical import (
@@ -354,14 +364,14 @@ def _slope_pressure_force(pi_p, theta_pgf, height_coord, terrain_metric, g):
             * theta_pgf) / terrain_metric.jacobian[..., None]
 
 
-def _with_ground_w(state, grid, height_coord, terrain_metric, mask=None):
+def _with_ground_w(state, grid, height_coord, terrain_metric, mask=None, grad_h=None):
     """Diagnose the representable kinematic boundary after an RK blend."""
     if not has_terrain(terrain_metric):
         return state
     uc, vc = uv_from_vordiv_3d(grid, state.vor_hat.data, state.div_hat.data)
     cos_lat = jnp.clip(grid.cos_lat[:, None, None], _COS_LAT_MIN, None)
     _, _, projection = _terrain_terms(
-        uc / cos_lat, vc / cos_lat, grid, height_coord, terrain_metric)
+        uc / cos_lat, vc / cos_lat, grid, height_coord, terrain_metric, grad_h=grad_h)
     # z,w positive UPWARD: ground w = +u.grad(h). Only its active-band
     # projection is representable; the acoustic MASS flux has Omega=0 exactly.
     ground_hat = sh_analysis(grid, projection[..., -1])
@@ -379,6 +389,9 @@ def spectral_nh_slow_tendencies(
     config: SpectralNHConfig,
     physics_tendency: SpectralNHState | None = None,
     return_energy_parts: bool = False,
+    *,
+    grad_h=None,
+    grad_op=None,
 ) -> SpectralNHState:
     """Compute slow tendencies for the spectral NH model.
 
@@ -400,46 +413,41 @@ def spectral_nh_slow_tendencies(
     rho_0 = height_coord.rho_ref
     H = height_coord.z_half[0]
     J = terrain_metric.jacobian   # (n_lat, n_lon)
+    substep_h = config.substep_horizontal_acoustic
 
-    # --- 1. Transform to grid ---
-    # Batch the four (n_sh, nlev) syntheses into one — vor, div,
-    # theta_p, rho_p all share shape and the inverse SH transform
-    # treats the trailing axis as a passive batch (segment_sum runs
-    # along n_sh, IRFFT runs along longitude).  ``w_hat`` has
-    # (n_sh, nlev+1) — concatenate it onto the trailing axis of the
-    # (vor, div, theta_p, rho_p) batch so that a *single* SH synthesis
-    # serves all five fields.  Total trailing axis = ``4*nlev + (nlev+1)``.
-    # 5 SH-syntheses → 1 (Loop 180 — same exploit as Loop 179 for the
-    # acoustic update path).
+    # --- 1-2. Batched SH synthesis of (u*cos, v*cos) + scalars + optional tracers ---
     n_sh, nlev_t = state.vor_hat.data.shape
-    _vdtr_stack = jnp.stack(
-        [
-            state.vor_hat.data,
-            state.div_hat.data,
-            state.theta_prime_hat.data,
-            state.jrho_prime_hat.data,
-        ],
-        axis=-1,
-    )  # (n_sh, nlev, 4)
-    _vdtr_flat = _vdtr_stack.reshape(n_sh, nlev_t * 4)
-    _vdtrw_flat = jnp.concatenate(
-        [_vdtr_flat, state.w_hat.data], axis=-1,
-    )  # (n_sh, 4*nlev + (nlev+1))
-    _vdtrw_grid_flat = sh_synthesis_3d(grid, _vdtrw_flat)
-    _vdtr_grid_flat = _vdtrw_grid_flat[..., : nlev_t * 4]
-    _vdtr_grid = _vdtr_grid_flat.reshape(grid.n_lat, grid.n_lon, nlev_t, 4)
-    vor = _vdtr_grid[..., 0]
-    div = _vdtr_grid[..., 1]
-    theta_p = _vdtr_grid[..., 2]
-    rho_p = _vdtr_grid[..., 3] / J[..., None]     # prognostic is J*rho'
-    w = _vdtrw_grid_flat[..., nlev_t * 4:]              # (n_lat, n_lon, nlev+1)
-
     n_tracers = state.tracers_hat.data.shape[-1] if state.tracers_hat.data.ndim >= 3 else 0
+    need_moist_tr = n_tracers > 0 and config.water_vapour_slot is not None
+    need_tr_grid = n_tracers > 0 and (not substep_h or need_moist_tr)
 
-    # --- 2. Velocities ---
-    u_cos, v_cos = uv_from_vordiv_3d(
-        grid, state.vor_hat.data, state.div_hat.data,
+    scalar_parts = [
+        state.vor_hat.data,
+        state.div_hat.data,
+        state.theta_prime_hat.data,
+        state.jrho_prime_hat.data,
+        state.w_hat.data,
+    ]
+    n_base_ch = 4 * nlev_t + (nlev_t + 1)
+    tr_bundled = False
+    if need_tr_grid:
+        n_sh_t = state.tracers_hat.data.shape[0]
+        nlev_tr = state.tracers_hat.data.shape[-2]
+        tr_flat_hat = state.tracers_hat.data.reshape(n_sh_t, nlev_tr * n_tracers)
+        if tr_flat_hat.dtype == state.vor_hat.data.dtype and n_sh_t == n_sh:
+            scalar_parts.append(tr_flat_hat)
+            tr_bundled = True
+
+    scalars_hat = jnp.concatenate(scalar_parts, axis=-1)
+    u_cos, v_cos, scalars_grid, _ = sh_synthesis_uv_and_scalars_3d(
+        grid, state.vor_hat.data, state.div_hat.data, scalars_pnm=scalars_hat,
     )
+    vor = scalars_grid[..., :nlev_t]
+    div = scalars_grid[..., nlev_t:2 * nlev_t]
+    theta_p = scalars_grid[..., 2 * nlev_t:3 * nlev_t]
+    rho_p = scalars_grid[..., 3 * nlev_t:4 * nlev_t] / J[..., None]
+    w = scalars_grid[..., 4 * nlev_t:n_base_ch]
+
     cos_lat_3d = jnp.clip(grid.cos_lat[:, None, None], _COS_LAT_MIN, None)
     u = u_cos / cos_lat_3d
     v = v_cos / cos_lat_3d
@@ -450,122 +458,69 @@ def spectral_nh_slow_tendencies(
         rho_0 + rho_p,
     )
 
-    # --- 4. Exner perturbation ---
-    # Moisture enters the EOS and the PGF.  This core's rho is the TOTAL
-    # (moist) density -- its moist ICs weight the tracers J rho q with the
-    # total rho -- so q = (J rho q)/(J rho) are mass fractions and the moist
-    # EOS is p = rho R_d T_rho: pi from rho theta_rho, PGF -c_p theta_rho
-    # grad pi, theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond).
+    # --- 4. Exner perturbation (only needed if PGF runs here or energy parts requested) ---
     rq_grid_flat = None
     _moist = None
-    if n_tracers > 0:
-        n_sh_t = state.tracers_hat.data.shape[0]
-        nlev_tr = state.tracers_hat.data.shape[-2]
-        rq_grid_flat = (sh_synthesis_3d(
-            grid, state.tracers_hat.data.reshape(n_sh_t, nlev_tr * n_tracers))
-            / J[..., None])                                 # rho*q
-        _q = (rq_grid_flat.reshape(grid.n_lat, grid.n_lon, nlev_tr, n_tracers)
-              / rho_total[..., None])
-        _moist = moist_theta_factors(theta_total, _q, config.water_vapour_slot,
-                                     config.condensate_slots, density="total")
+    if need_tr_grid:
+        if tr_bundled:
+            rq_grid_flat = scalars_grid[..., n_base_ch:] / J[..., None]
+        else:
+            rq_grid_flat = (
+                sh_synthesis_3d(grid, tr_flat_hat) / J[..., None]
+            )
+        if need_moist_tr:
+            _q = (
+                rq_grid_flat.reshape(grid.n_lat, grid.n_lon, nlev_tr, n_tracers)
+                / rho_total[..., None]
+            )
+            _moist = moist_theta_factors(
+                theta_total, _q, config.water_vapour_slot,
+                config.condensate_slots, density="total",
+            )
+    need_pi_p = (not substep_h) or return_energy_parts
     if _moist is None:
-        pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord)
+        pi_p = compute_exner_perturbation(rho_p, theta_p, height_coord) if need_pi_p else None
         theta_pgf = theta_total
     else:
-        pi_p = compute_exner_perturbation(rho_p, theta_p + _moist[0], height_coord)
+        pi_p = (
+            compute_exner_perturbation(rho_p, theta_p + _moist[0], height_coord)
+            if need_pi_p else None
+        )
         theta_pgf = _moist[1]
 
-    # --- 5. Spectral gradient of Exner perturbation ---
-    pi_p_hat = sh_analysis_3d(grid, pi_p)
-    dpi_dx, dpi_dy = spectral_gradient_3d(grid, pi_p_hat)
-
-    # PGF vectors
-    pgf_x = c_p * theta_pgf * dpi_dx
-    pgf_y = c_p * theta_pgf * dpi_dy
-
+    # --- 5. Terrain omega + (when not substepped) spectral PGF ---
     omega = w
+    sx = sy = None
     if has_terrain(terrain_metric):
-        sx, sy, projection = _terrain_terms(u, v, grid, height_coord, terrain_metric)
-        pressure_z = _slope_pressure_force(
-            pi_p, theta_pgf, height_coord, terrain_metric, config.g)
-        pgf_x = pgf_x - sx * pressure_z
-        pgf_y = pgf_y - sy * pressure_z
+        sx, sy, projection = _terrain_terms(
+            u, v, grid, height_coord, terrain_metric, grad_h=grad_h,
+        )
         # Omega = w - u.grad(z), positive UPWARD through zstar surfaces.
         # Rigid boundaries carry ZERO cross-surface flux, even where ground w != 0.
         omega = (w - projection).at[..., (0, -1)].set(0.0)
-    if config.substep_horizontal_acoustic:      # applied in the acoustic loop
-        pgf_x = jnp.zeros_like(pgf_x)
-        pgf_y = jnp.zeros_like(pgf_y)
 
-    # --- 6. Kinetic energy (pole-safe via oc2 transform) ---
-    # KE·cos²φ avoids the 1/cos² singularity at the poles; the factor
-    # is absorbed by sh_analysis_oc2_3d below.
+    if not substep_h:
+        dpi_dx, dpi_dy = spectral_gradient_grid_3d(grid, pi_p, op=grad_op)
+        pgf_x = c_p * theta_pgf * dpi_dx
+        pgf_y = c_p * theta_pgf * dpi_dy
+        if sx is not None:
+            pressure_z = _slope_pressure_force(
+                pi_p, theta_pgf, height_coord, terrain_metric, config.g)
+            pgf_x = pgf_x - sx * pressure_z
+            pgf_y = pgf_y - sy * pressure_z
+        pgf_u_cos = pgf_x * grid.cos_lat[:, None, None]
+        pgf_v_cos = pgf_y * grid.cos_lat[:, None, None]
+
+    # --- 6-8. Kinetic energy, absolute vorticity, vertical advection, fluxes ---
     KE_cos2 = 0.5 * (u_cos * u_cos + v_cos * v_cos)  # KE·cos²φ
-
-    # --- 7. Absolute vorticity ---
     abs_vor = vor + grid.f[..., None]
-
-    # --- 8. Spectral operators ---
     im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype) / a
     one_over_a = 1.0 / a
 
-    # Vorticity fluxes
     A_vor = abs_vor * u_cos
     B_vor = abs_vor * v_cos
 
-    # PGF cos-weighted for spectral div/curl
-    pgf_u_cos = pgf_x * grid.cos_lat[:, None, None]
-    pgf_v_cos = pgf_y * grid.cos_lat[:, None, None]
-
-    # --- 9-10. Vorticity + divergence tendencies (batched SH analyses) ---
-    # The vor/div tendencies need oc2 of {A_vor, B_vor, pgf_u_cos,
-    # pgf_v_cos, KE_cos2} (5 calls) and dmu of {A_vor, B_vor, pgf_u_cos,
-    # pgf_v_cos} (4 calls).  Stack each variant's inputs along the
-    # trailing axis and fold into the level dim — 9 sequential SH
-    # analyses collapse to 2.  Same trailing-axis-as-passive-batch
-    # property as Loops 95 and 96 for spectral PE.
-    n_lat_v, n_lon_v, nlev_v = A_vor.shape
-    _oc2_stack = jnp.stack(
-        [A_vor, B_vor, pgf_u_cos, pgf_v_cos, KE_cos2], axis=-1,
-    )  # (..., nlev, 5)
-    _dmu_stack = jnp.stack(
-        [A_vor, B_vor, pgf_u_cos, pgf_v_cos], axis=-1,
-    )  # (..., nlev, 4)
-    _oc2_flat = sh_analysis_oc2_3d(
-        grid, _oc2_stack.reshape(n_lat_v, n_lon_v, nlev_v * 5),
-    ).reshape(-1, nlev_v, 5)
-    _dmu_flat = sh_analysis_dmu_3d(
-        grid, _dmu_stack.reshape(n_lat_v, n_lon_v, nlev_v * 4),
-    ).reshape(-1, nlev_v, 4)
-    A_oc2, B_oc2, pgf_u_oc2, pgf_v_oc2, K_hat = (
-        _oc2_flat[..., 0], _oc2_flat[..., 1], _oc2_flat[..., 2],
-        _oc2_flat[..., 3], _oc2_flat[..., 4],
-    )
-    A_dmu, B_dmu, pgf_u_dmu, pgf_v_dmu = (
-        _dmu_flat[..., 0], _dmu_flat[..., 1], _dmu_flat[..., 2],
-        _dmu_flat[..., 3],
-    )
-
-    # dvor/dt = -div(abs_vor * v) - curl(PGF)
-    flux_vor_div = im_over_a[:, None] * A_oc2 - one_over_a * B_dmu
-    pgf_curl = im_over_a[:, None] * pgf_v_oc2 + one_over_a * pgf_u_dmu
-    dvor_hat = -flux_vor_div - pgf_curl
-
-    # ddiv/dt = curl(abs_vor * v) - lap(K) - div(PGF)
-    flux_vor_curl = im_over_a[:, None] * B_oc2 + one_over_a * A_dmu
-    pgf_div = im_over_a[:, None] * pgf_u_oc2 - one_over_a * pgf_v_dmu
-    ddiv_hat = flux_vor_curl - grid.lap[:, None] * K_hat - pgf_div
-
-    # --- 11-13. Vertical advection + theta + rho horizontal fluxes (batched) ---
-    # All four flux contributions (vert_adv_u/v on momentum, theta on
-    # heat, rho on continuity) end up needing oc2(F_u_cos) and
-    # dmu(F_v_cos) for the spectral div/curl operators.  Compute the
-    # eight grid-space inputs first, then run a single batched oc2
-    # call and a single batched dmu call instead of 4+4 = 8 sequential
-    # SH analyses.
     if config.vertical_momentum_form == "mass_flux":
-        # Upward flux rho_half * Omega at the start of the stage; the acoustic loop
-        # moves rho with the same expression, averaged over its substeps.
         flux = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:]) * omega[..., 1:-1]
         layer_mass = J[..., None] * rho_total * dz
         vert_adv_u = vertical_transport_mass_flux(u, flux, layer_mass)
@@ -581,98 +536,130 @@ def spectral_nh_slow_tendencies(
     vv_cos = vert_adv_v * grid.cos_lat[:, None, None]
     theta_u_cos = theta_total * u_cos
     theta_v_cos = theta_total * v_cos
-    rho_u_cos = rho_total * u_cos * J[..., None]
-    rho_v_cos = rho_total * v_cos * J[..., None]
-
-    n_lat_f, n_lon_f, nlev_f = vu_cos.shape
-    _flux_oc2_stack = jnp.stack(
-        [vu_cos, vv_cos, theta_u_cos, rho_u_cos], axis=-1,
-    )  # (..., nlev, 4)
-    _flux_dmu_stack = jnp.stack(
-        [vu_cos, vv_cos, theta_v_cos, rho_v_cos], axis=-1,
-    )
-    _flux_oc2 = sh_analysis_oc2_3d(
-        grid, _flux_oc2_stack.reshape(n_lat_f, n_lon_f, nlev_f * 4),
-    ).reshape(-1, nlev_f, 4)
-    _flux_dmu = sh_analysis_dmu_3d(
-        grid, _flux_dmu_stack.reshape(n_lat_f, n_lon_f, nlev_f * 4),
-    ).reshape(-1, nlev_f, 4)
-    vu_oc2, vv_oc2, theta_u_oc2, rho_u_oc2 = (
-        _flux_oc2[..., 0], _flux_oc2[..., 1], _flux_oc2[..., 2], _flux_oc2[..., 3],
-    )
-    vu_dmu, vv_dmu, theta_v_dmu, rho_v_dmu = (
-        _flux_dmu[..., 0], _flux_dmu[..., 1], _flux_dmu[..., 2], _flux_dmu[..., 3],
-    )
-
-    # Vorticity / divergence: vertical-advection contributions
-    vert_vor = im_over_a[:, None] * vv_oc2 + one_over_a * vu_dmu
-    vert_div = im_over_a[:, None] * vu_oc2 - one_over_a * vv_dmu
-    dvor_hat = dvor_hat + vert_vor
-    ddiv_hat = ddiv_hat + vert_div
-
-    # Theta equation: horizontal advection via spectral flux form.
-    # NOTE: Vertical advection of theta by w is handled ONLY by the
-    # acoustic substeps (forward-backward scheme) to avoid double counting
-    # in the split-explicit time integration (Skamarock & Klemp 2008).
-    flux_theta_div = im_over_a[:, None] * theta_u_oc2 - one_over_a * theta_v_dmu
-    # Continuity for the prognostic J*rho': minus the spectral divergence
-    # of the J*rho*v flux, kept in spectral space (no /J round trip, #2682).
-    # Vertical mass-flux divergence is handled by the acoustic step.
-    flux_rho_div = im_over_a[:, None] * rho_u_oc2 - one_over_a * rho_v_dmu
-    drho_p_hat = (jnp.zeros_like(flux_rho_div)       # in the acoustic loop
-                  if config.substep_horizontal_acoustic else -flux_rho_div)
-
     _theta_div_grid = theta_total * div
 
-    # --- 14. w tendency (slow part) ---
-    # Slow w tendency is zero: vertical PGF, buoyancy, and w-divergence are
-    # all handled by the acoustic substeps (forward-backward scheme).
-    dw_hat = jnp.zeros_like(state.w_hat.data)
+    need_rho_flux = (not substep_h) or return_energy_parts
+    if need_rho_flux:
+        rho_u_cos = rho_total * u_cos * J[..., None]
+        rho_v_cos = rho_total * v_cos * J[..., None]
 
-    # --- 15. Tracer transport (horizontal, flux form) ---
-    # ``tracers_hat`` carries the J-weighted tracer density J*rho*q
-    # [kg/m^3] (Rule 0): its horizontal tendency is -div_h(rho q v J),
-    # built with the SAME spectral flux-divergence operator as the J*rho'
-    # continuity tendency above (kept in spectral space), so the global
-    # integral of the tendency is zero (the n=0 mode of a spectral divergence vanishes)
-    # and a uniform mixing ratio q gives exactly q times the rho'
-    # tendency.  The VERTICAL tracer flux is applied in the acoustic
-    # update with the substep-integrated mass flux that moves rho'
-    # (``_tracer_vertical_flux_divergence``), as in WRF/MPAS.  The former
-    # advective form (q prognostic, -v.grad q, upwind -w dq/dz) is not
-    # conservative: it lost 3.4e-4 of the TC3 total water in 4 min.
-    if n_tracers > 0:
-        # Fold the tracer dimension into the trailing level axis so all
-        # SH transforms in the tracer block run ONCE on a thicker
-        # ``(..., nlev*n_tracers)`` tensor (passive-trailing-axis batch).
-        # rho*q on the grid: synthesized once at step 4 (n_sh_t, nlev_tr too)
-
-        if n_tracers == 1:
-            u_cos_b = u_cos
-            v_cos_b = v_cos
-        else:
-            u_cos_b = jnp.repeat(u_cos, n_tracers, axis=-1)
-            v_cos_b = jnp.repeat(v_cos, n_tracers, axis=-1)
-
-        rq_u_cos_flat = rq_grid_flat * u_cos_b * J[..., None]
-        rq_v_cos_flat = rq_grid_flat * v_cos_b * J[..., None]
-        flux_q_div_flat = (
-            im_over_a[:, None] * sh_analysis_oc2_3d(grid, rq_u_cos_flat)
-            - one_over_a * sh_analysis_dmu_3d(grid, rq_v_cos_flat)
+    # --- 9-15. Single batched multi-weight SH analysis across ALL slow terms ---
+    if substep_h:
+        oc2_dmu_in = jnp.concatenate([A_vor, B_vor, vu_cos, vv_cos], axis=-1)
+        oc2_in = jnp.concatenate([KE_cos2, theta_u_cos], axis=-1)
+        dmu_in = theta_v_cos
+        theta_div_hat, oc2_only, (both_oc2, both_dmu), theta_v_dmu = sh_analysis_multi_3d(
+            grid,
+            plain=_theta_div_grid,
+            oc2=oc2_in,
+            oc2_dmu=oc2_dmu_in,
+            dmu=dmu_in,
         )
-        theta_div_hat = sh_analysis_3d(grid, _theta_div_grid)
-        # Substepped continuity: the tracers ride its time-integrated flux.
-        dq_hat_flat = (jnp.zeros_like(flux_q_div_flat)
-                       if config.substep_horizontal_acoustic else -flux_q_div_flat)
+        A_oc2 = both_oc2[..., :nlev_t]
+        B_oc2 = both_oc2[..., nlev_t:2 * nlev_t]
+        vu_oc2 = both_oc2[..., 2 * nlev_t:3 * nlev_t]
+        vv_oc2 = both_oc2[..., 3 * nlev_t:]
+        A_dmu = both_dmu[..., :nlev_t]
+        B_dmu = both_dmu[..., nlev_t:2 * nlev_t]
+        vu_dmu = both_dmu[..., 2 * nlev_t:3 * nlev_t]
+        vv_dmu = both_dmu[..., 3 * nlev_t:]
+        K_hat = oc2_only[..., :nlev_t]
+        theta_u_oc2 = oc2_only[..., nlev_t:]
 
-        # Restore the (n_sh, nlev, n_tracers) layout that matches
-        # ``state.tracers_hat.data``.
-        dtracers_hat = dq_hat_flat.reshape(n_sh_t, nlev_tr, n_tracers)
+        flux_vor_div = im_over_a[:, None] * A_oc2 - one_over_a * B_dmu
+        flux_vor_curl = im_over_a[:, None] * B_oc2 + one_over_a * A_dmu
+        vert_vor = im_over_a[:, None] * vv_oc2 + one_over_a * vu_dmu
+        vert_div = im_over_a[:, None] * vu_oc2 - one_over_a * vv_dmu
+        dvor_hat = -flux_vor_div + vert_vor
+        ddiv_hat = flux_vor_curl - grid.lap[:, None] * K_hat + vert_div
+
+        flux_theta_div = im_over_a[:, None] * theta_u_oc2 - one_over_a * theta_v_dmu
+        dtheta_p_hat = -flux_theta_div + theta_div_hat
+        drho_p_hat = jnp.zeros(state.jrho_prime_hat.data.shape, dtype=dtheta_p_hat.dtype)
+        tr_tend_dtype = (
+            jnp.result_type(dtheta_p_hat.dtype, state.tracers_hat.data.dtype)
+            if n_tracers > 0 else state.tracers_hat.data.dtype
+        )
+        dtracers_hat = jnp.zeros(state.tracers_hat.data.shape, dtype=tr_tend_dtype)
     else:
-        theta_div_hat = sh_analysis_3d(grid, _theta_div_grid)
-        dtracers_hat = jnp.zeros_like(state.tracers_hat.data)
+        oc2_dmu_in = jnp.concatenate(
+            [A_vor, B_vor, pgf_u_cos, pgf_v_cos, vu_cos, vv_cos], axis=-1,
+        )
+        oc2_list = [KE_cos2, theta_u_cos, rho_u_cos]
+        dmu_list = [theta_v_cos, rho_v_cos]
+        tr_in_multi = False
+        if n_tracers > 0:
+            if n_tracers == 1:
+                u_cos_b = u_cos
+                v_cos_b = v_cos
+            else:
+                u_cos_b = jnp.repeat(u_cos, n_tracers, axis=-1)
+                v_cos_b = jnp.repeat(v_cos, n_tracers, axis=-1)
+            rq_u_cos_flat = rq_grid_flat * u_cos_b * J[..., None]
+            rq_v_cos_flat = rq_grid_flat * v_cos_b * J[..., None]
+            if rq_u_cos_flat.dtype == theta_u_cos.dtype:
+                oc2_list.append(rq_u_cos_flat)
+                dmu_list.append(rq_v_cos_flat)
+                tr_in_multi = True
 
-    dtheta_p_hat = -flux_theta_div + theta_div_hat
+        theta_div_hat, oc2_only, (both_oc2, both_dmu), dmu_only = sh_analysis_multi_3d(
+            grid,
+            plain=_theta_div_grid,
+            oc2=jnp.concatenate(oc2_list, axis=-1),
+            oc2_dmu=oc2_dmu_in,
+            dmu=jnp.concatenate(dmu_list, axis=-1),
+        )
+        A_oc2 = both_oc2[..., :nlev_t]
+        B_oc2 = both_oc2[..., nlev_t:2 * nlev_t]
+        pgf_u_oc2 = both_oc2[..., 2 * nlev_t:3 * nlev_t]
+        pgf_v_oc2 = both_oc2[..., 3 * nlev_t:4 * nlev_t]
+        vu_oc2 = both_oc2[..., 4 * nlev_t:5 * nlev_t]
+        vv_oc2 = both_oc2[..., 5 * nlev_t:]
+        A_dmu = both_dmu[..., :nlev_t]
+        B_dmu = both_dmu[..., nlev_t:2 * nlev_t]
+        pgf_u_dmu = both_dmu[..., 2 * nlev_t:3 * nlev_t]
+        pgf_v_dmu = both_dmu[..., 3 * nlev_t:4 * nlev_t]
+        vu_dmu = both_dmu[..., 4 * nlev_t:5 * nlev_t]
+        vv_dmu = both_dmu[..., 5 * nlev_t:]
+
+        K_hat = oc2_only[..., :nlev_t]
+        theta_u_oc2 = oc2_only[..., nlev_t:2 * nlev_t]
+        rho_u_oc2 = oc2_only[..., 2 * nlev_t:3 * nlev_t]
+        theta_v_dmu = dmu_only[..., :nlev_t]
+        rho_v_dmu = dmu_only[..., nlev_t:2 * nlev_t]
+
+        flux_vor_div = im_over_a[:, None] * A_oc2 - one_over_a * B_dmu
+        pgf_curl = im_over_a[:, None] * pgf_v_oc2 + one_over_a * pgf_u_dmu
+        vert_vor = im_over_a[:, None] * vv_oc2 + one_over_a * vu_dmu
+        dvor_hat = -flux_vor_div - pgf_curl + vert_vor
+
+        flux_vor_curl = im_over_a[:, None] * B_oc2 + one_over_a * A_dmu
+        pgf_div = im_over_a[:, None] * pgf_u_oc2 - one_over_a * pgf_v_dmu
+        vert_div = im_over_a[:, None] * vu_oc2 - one_over_a * vv_dmu
+        ddiv_hat = flux_vor_curl - grid.lap[:, None] * K_hat - pgf_div + vert_div
+
+        flux_theta_div = im_over_a[:, None] * theta_u_oc2 - one_over_a * theta_v_dmu
+        flux_rho_div = im_over_a[:, None] * rho_u_oc2 - one_over_a * rho_v_dmu
+        dtheta_p_hat = -flux_theta_div + theta_div_hat
+        drho_p_hat = -flux_rho_div
+
+        if n_tracers > 0:
+            if tr_in_multi:
+                rq_u_oc2 = oc2_only[..., 3 * nlev_t:]
+                rq_v_dmu = dmu_only[..., 2 * nlev_t:]
+            else:
+                _, rq_u_oc2, _, rq_v_dmu = sh_analysis_multi_3d(
+                    grid, oc2=rq_u_cos_flat, dmu=rq_v_cos_flat,
+                )
+            flux_q_div_flat = (
+                im_over_a[:, None] * rq_u_oc2 - one_over_a * rq_v_dmu
+            )
+            dtracers_hat = (-flux_q_div_flat).reshape(n_sh_t, nlev_tr, n_tracers)
+        else:
+            dtracers_hat = jnp.zeros_like(state.tracers_hat.data)
+
+    # --- 14. w tendency (slow part) ---
+    dw_hat = jnp.zeros_like(state.w_hat.data)
 
     # --- 16. All-field sponge (the w-only one is applied after the RK step) ---
     if config.sponge_coeff > 0 and not config.sponge_w_only:
@@ -776,6 +763,90 @@ def _heat_flux(rho_w, theta, exner):
                            (*((0, 0),) * (rho_w.ndim - 1), (1, 1)))
 
 
+def _vertical_acoustic_step(
+    w_c, theta_p_c, rho_p_c, dt_s,
+    height_coord, terrain_metric, config,
+    *, water=None, terrain_projection=None,
+    si_bands=None, precomputed_thermo=None,
+    return_heat_flux=False,
+):
+    """Single vertical acoustic substep (explicit or semi-implicit).
+
+    Accepts optional ``precomputed_thermo=(theta_total, rho_total, pi_p,
+    theta_pgf, theta_b)`` and precomputed tridiagonal bands ``si_bands`` so
+    :func:`_acoustic_substeps_full_split` avoids recomputing the EOS / Exner
+    perturbation and tridiagonal bands inside every substep.
+    """
+    g = config.g
+    c_p = constants.c_pd
+    dz = height_coord.dz
+    theta_0 = height_coord.theta_ref
+    rho_0 = height_coord.rho_ref
+    J = terrain_metric.jacobian  # (n_lat, n_lon)
+    terrain = has_terrain(terrain_metric)
+
+    if precomputed_thermo is None:
+        theta_total, rho_total = sanitize_theta_rho(
+            theta_0 + theta_p_c,
+            rho_0 + rho_p_c,
+        )
+        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
+            rho_p_c, theta_p_c, theta_total, water, height_coord, config,
+        )
+    else:
+        theta_total, rho_total, pi_p, theta_pgf, theta_b = precomputed_thermo
+
+    dz_inner = 0.5 * (dz[:-1] + dz[1:])
+    dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
+    theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
+    theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
+    theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
+    buoyancy = g * theta_p_half / theta_0_half
+    if terrain:
+        buoyancy = buoyancy / J[..., None] + g * (1.0 / J[..., None] - 1.0)
+
+    dw_dt_inner = (
+        -c_p * theta_half_inner * dpi_dz_inner / J[..., None]
+        + buoyancy
+    )
+
+    if si_bands is not None:
+        a_tri, b_tri, c_tri = si_bands
+        rhs = w_c[..., 1:-1] + dt_s * dw_dt_inner
+        if terrain_projection is not None:
+            rhs = rhs - terrain_projection[..., 1:-1]
+        w_inner_new = thomas_solve_batched(a_tri, b_tri, c_tri, rhs)
+        if terrain_projection is not None:
+            w_inner_new = w_inner_new + terrain_projection[..., 1:-1]
+        w_new = w_c.at[..., 1:-1].set(w_inner_new)
+    else:
+        w_new = w_c.at[..., 1:-1].set(w_c[..., 1:-1] + dt_s * dw_dt_inner)
+
+    # --- Backward: update rho' ---
+    rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
+    pad_axes = ((0, 0),) * (w_new.ndim - 1)
+    omega = w_new
+    if terrain_projection is not None:
+        omega = (w_new - terrain_projection).at[..., (0, -1)].set(0.0)
+    rho_w = jnp.pad(rho_half * omega[..., 1:-1], (*pad_axes, (1, 1)))
+    vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
+    vert_div = vert_div / J[..., None]
+    rho_p_new = rho_p_c - dt_s * vert_div
+
+    # --- Backward: update theta' ---
+    theta_p_new = theta_p_c + dt_s * vertical_transport_mass_flux(
+        theta_total, rho_w[..., 1:-1],
+        J[..., None] * (rho_0 + rho_p_new) * dz,
+    )
+
+    fw_step = dt_s * rho_w
+    fh_step = (
+        dt_s * _heat_flux(rho_w, theta_total, height_coord.exner_ref + pi_p)
+        if return_heat_flux else None
+    )
+    return w_new, theta_p_new, rho_p_new, fw_step, fh_step
+
+
 def _acoustic_substeps_grid(
     w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps,
@@ -799,76 +870,18 @@ def _acoustic_substeps_grid(
     ``sum_s dt_s F theta_half pi_half``, each substep's flux with the theta it
     moved and the exner that pushed it, for :func:`_stage_energy_outflow`.
     """
-    g = config.g
-    c_p = constants.c_pd
-    dz = height_coord.dz
-    theta_0 = height_coord.theta_ref
-    rho_0 = height_coord.rho_ref
-    J = terrain_metric.jacobian  # (n_lat, n_lon)
-    terrain = has_terrain(terrain_metric)
-
     def substep_body(i, carry):
         w_c, theta_p_c, rho_p_c = carry[:3]
-
-        theta_total, rho_total = sanitize_theta_rho(
-            theta_0 + theta_p_c,
-            rho_0 + rho_p_c,
+        w_new, theta_p_new, rho_p_new, fw_step, fh_step = _vertical_acoustic_step(
+            w_c, theta_p_c, rho_p_c, dt_s, height_coord, terrain_metric, config,
+            water=water, terrain_projection=terrain_projection,
+            return_heat_flux=return_heat_flux,
         )
-
-        # --- Forward: update w ---
-        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
-            rho_p_c, theta_p_c, theta_total, water, height_coord, config)
-        dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / (
-            0.5 * (dz[:-1] + dz[1:])
-        )
-        theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
-        theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
-        theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
-        buoyancy = g * theta_p_half / theta_0_half
-        if terrain:
-            # z,w positive UPWARD. The 1-D reference is defined on zstar:
-            # -cp*theta/J*d_star(pi0)-g = g*theta_b/(J*theta0)+g*(1/J-1).
-            buoyancy = buoyancy / J[..., None] + g * (1.0 / J[..., None] - 1.0)
-
-        dw_dt_inner = (
-            -c_p * theta_half_inner * dpi_dz_inner / J[..., None]
-            + buoyancy
-        )
-        w_new = w_c.at[..., 1:-1].set(
-            w_c[..., 1:-1] + dt_s * dw_dt_inner
-        )
-
-        # --- Backward: update rho' ---
-        rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
-        # Use ``jnp.pad`` to attach the zero top/bottom boundaries
-        # instead of allocating ``zeros_like(w_new)`` and scattering
-        # the interior; one Pad HLO op vs alloc + scatter inside
-        # the per-substep ``fori_loop`` body.
-        pad_axes = ((0, 0),) * (w_new.ndim - 1)
-        omega = w_new
-        if terrain_projection is not None:
-            # SUBTRACT u.grad(z): Omega is positive UPWARD across zstar.
-            omega = (w_new - terrain_projection).at[..., (0, -1)].set(0.0)
-        rho_w = jnp.pad(rho_half * omega[..., 1:-1], (*pad_axes, (1, 1)))
-        vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
-        vert_div = vert_div / J[..., None]
-        rho_p_new = rho_p_c - dt_s * vert_div
-
-        # --- Backward: update theta' ---
-        # Flux form on the mass flux that moved rho', solved for theta: the
-        # column integral of J rho theta is unchanged, end levels included.
-        theta_p_new = theta_p_c + dt_s * vertical_transport_mass_flux(
-            theta_total, rho_w[..., 1:-1],
-            J[..., None] * (rho_0 + rho_p_new) * dz)
-
         out = (w_new, theta_p_new, rho_p_new)
         if return_mass_flux:
-            # Positive upward, indexed top to bottom: density uses
-            # -(F_top - F_bottom)/(J*dz) at this exact backward update.
-            out = (*out, carry[3] + dt_s * rho_w)
+            out = (*out, carry[3] + fw_step)
         if return_heat_flux:
-            out = (*out, carry[4] + dt_s * _heat_flux(
-                rho_w, theta_total, height_coord.exner_ref + pi_p))
+            out = (*out, carry[4] + fh_step)
         return out
 
     initial = (w_grid, theta_p_grid, rho_p_grid) + (
@@ -895,85 +908,24 @@ def _acoustic_substeps_grid_semi_implicit(
     because this model moves theta in flux form where the shared kernel uses
     the advective form.
     """
-    g = config.g
-    c_p = constants.c_pd
-    dz = height_coord.dz
-    theta_0 = height_coord.theta_ref
-    rho_0 = height_coord.rho_ref
-    J = terrain_metric.jacobian
-    terrain = has_terrain(terrain_metric)
-
-    dz_inner = 0.5 * (dz[:-1] + dz[1:])
     nlev = theta_p_grid.shape[-1]
-    a_tri, b_tri, c_tri = precompute_si_tridiag_bands(
-        height_coord, J, dt_s, g, implicit_buoyancy=False, nlev=nlev,
+    si_bands = precompute_si_tridiag_bands(
+        height_coord, terrain_metric.jacobian, dt_s, config.g,
+        implicit_buoyancy=False, nlev=nlev,
     )
 
     def substep_body(i, carry):
         w_c, theta_p_c, rho_p_c = carry[:3]
-
-        theta_total, rho_total = sanitize_theta_rho(
-            theta_0 + theta_p_c,
-            rho_0 + rho_p_c,
+        w_new, theta_p_new, rho_p_new, fw_step, fh_step = _vertical_acoustic_step(
+            w_c, theta_p_c, rho_p_c, dt_s, height_coord, terrain_metric, config,
+            water=water, terrain_projection=terrain_projection,
+            si_bands=si_bands, return_heat_flux=return_heat_flux,
         )
-
-        # --- Explicit RHS for w ---
-        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
-            rho_p_c, theta_p_c, theta_total, water, height_coord, config)
-        dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
-        theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
-        theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
-        theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
-        buoyancy = g * theta_p_half / theta_0_half
-        if terrain:
-            # z,w positive UPWARD; same reference-metric force as the
-            # explicit kernel: +g*theta_b/(J*theta0) + g*(1/J-1).
-            buoyancy = buoyancy / J[..., None] + g * (1.0 / J[..., None] - 1.0)
-
-        dw_dt_inner = (
-            -c_p * theta_half_inner * dpi_dz_inner / J[..., None]
-            + buoyancy
-        )
-
-        rhs = w_c[..., 1:-1] + dt_s * dw_dt_inner
-        if terrain_projection is not None:
-            # Solve for Omega = w - u.grad(z), whose rigid-boundary values
-            # are zero. The stage-held projection is an affine source;
-            # the shared column tridiagonal matrix is unchanged.
-            rhs = rhs - terrain_projection[..., 1:-1]
-
-        w_inner_new = thomas_solve_batched(a_tri, b_tri, c_tri, rhs)
-        if terrain_projection is not None:
-            w_inner_new = w_inner_new + terrain_projection[..., 1:-1]
-        w_new = w_c.at[..., 1:-1].set(w_inner_new)
-
-        # --- Backward: update rho' ---
-        rho_half = 0.5 * (rho_total[..., :-1] + rho_total[..., 1:])
-        pad_axes = ((0, 0),) * (w_new.ndim - 1)
-        omega = w_new
-        if terrain_projection is not None:
-            # SUBTRACT u.grad(z): Omega is positive UPWARD across zstar.
-            omega = (w_new - terrain_projection).at[..., (0, -1)].set(0.0)
-        rho_w = jnp.pad(rho_half * omega[..., 1:-1], (*pad_axes, (1, 1)))
-        vert_div = (rho_w[..., :-1] - rho_w[..., 1:]) / dz
-        vert_div = vert_div / J[..., None]
-        rho_p_new = rho_p_c - dt_s * vert_div
-
-        # --- Backward: update theta' ---
-        # Flux form on the mass flux that moved rho', solved for theta: the
-        # column integral of J rho theta is unchanged, end levels included.
-        theta_p_new = theta_p_c + dt_s * vertical_transport_mass_flux(
-            theta_total, rho_w[..., 1:-1],
-            J[..., None] * (rho_0 + rho_p_new) * dz)
-
         out = (w_new, theta_p_new, rho_p_new)
         if return_mass_flux:
-            # Positive upward, indexed top to bottom: density uses
-            # -(F_top - F_bottom)/(J*dz) at this exact backward update.
-            out = (*out, carry[3] + dt_s * rho_w)
+            out = (*out, carry[3] + fw_step)
         if return_heat_flux:
-            out = (*out, carry[4] + dt_s * _heat_flux(
-                rho_w, theta_total, height_coord.exner_ref + pi_p))
+            out = (*out, carry[4] + fh_step)
         return out
 
     initial = (w_grid, theta_p_grid, rho_p_grid) + (
@@ -982,11 +934,15 @@ def _acoustic_substeps_grid_semi_implicit(
     return (result[:3], *result[3:]) if return_mass_flux else result
 
 
+_ORIG_ACOUSTIC_SUBSTEPS_GRID = _acoustic_substeps_grid
+_ORIG_ACOUSTIC_SUBSTEPS_GRID_SI = _acoustic_substeps_grid_semi_implicit
+
+
 def _flux_divergence_hat(grid, fu_cos, fv_cos):
     """Spectral ``div(F)`` of a grid flux given as ``F cos(lat)``."""
     im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype)[:, None] / grid.radius
-    return (im_over_a * sh_analysis_oc2_3d(grid, fu_cos)
-            - sh_analysis_dmu_3d(grid, fv_cos) / grid.radius)
+    _, oc2_hat, _, dmu_hat = sh_analysis_multi_3d(grid, oc2=fu_cos, dmu=fv_cos)
+    return im_over_a * oc2_hat - dmu_hat / grid.radius
 
 
 def _filter_scales(grid, config):
@@ -1000,7 +956,8 @@ def _filter_scales(grid, config):
 def _acoustic_substeps_full_split(
     vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
     dt_s, n_substeps, grid, height_coord, terrain_metric, config, *, water=None,
-    slow=None,
+    slow=None, grad_h=None, grad_op=None,
+    uv_init=None, return_heat_flux=True,
 ):
     """Acoustic substeps with the horizontal pressure force and mass
     divergence inside the loop (``substep_horizontal_acoustic``).
@@ -1030,10 +987,11 @@ def _acoustic_substeps_full_split(
     cos_safe = jnp.clip(cos_lat, _COS_LAT_MIN, None)
     mask = dealiasing_mask(grid, config.dealiasing_fraction)[:, None]
     im_over_a = 1j * grid.ms.astype(grid.Pnm.dtype)[:, None] / grid.radius
-    vertical = (_acoustic_substeps_grid_semi_implicit
-                if config.semi_implicit_acoustic else _acoustic_substeps_grid)
-    grad_h = (_terrain_gradient(grid, terrain_metric)
-              if has_terrain(terrain_metric) else None)
+    inv_a = 1.0 / grid.radius
+    if has_terrain(terrain_metric):
+        grad_h = _terrain_gradient(grid, terrain_metric) if grad_h is None else grad_h
+    else:
+        grad_h = None
     full_factor = 1.0 - height_coord.z_full / height_coord.H
     if slow is not None:
         s_vor, s_div, s_w, s_theta, s_rho = slow
@@ -1044,28 +1002,178 @@ def _acoustic_substeps_full_split(
             x.astype(jnp.result_type(x, s)) for x, s in zip(
                 (vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid), slow))
 
+    # Precompute loop-invariant vertical tridiagonal bands and grid-to-grid SH ops
+    nlev = theta_p_grid.shape[-1]
+    vertical_fn = (
+        _acoustic_substeps_grid_semi_implicit
+        if config.semi_implicit_acoustic else _acoustic_substeps_grid
+    )
+    use_fast_vertical = (
+        vertical_fn is (
+            _ORIG_ACOUSTIC_SUBSTEPS_GRID_SI
+            if config.semi_implicit_acoustic else _ORIG_ACOUSTIC_SUBSTEPS_GRID
+        )
+    )
+    si_bands = (
+        precompute_si_tridiag_bands(
+            height_coord, terrain_metric.jacobian, dt_s, config.g,
+            implicit_buoyancy=False, nlev=nlev,
+        )
+        if (config.semi_implicit_acoustic and use_fast_vertical) else None
+    )
+    # Recheck fast-path eligibility dynamically (env vars like LEGOESM_SH_GEMM,
+    # LEGOESM_SH_CHUNK_SIZE, or LEGOESM_SH_GEMM_BF16 may change after model
+    # construction) and guard against inputs wider than the grid.
+    fast_grid_ops = (
+        sh_grid_op_enabled(grid)
+        and jnp.result_type(grid.Pnm.dtype, theta_p_grid.dtype) == grid.Pnm.dtype
+    )
+    if fast_grid_ops:
+        if grad_op is None:
+            grad_op = spectral_gradient_grid_op(grid)
+        div_op = spectral_flux_divergence_grid_op(grid, mask)
+        proj_op = spectral_wind_projection_grid_op(grid, mask)
+    else:
+        grad_op = div_op = proj_op = None
+
     damping = config.sound_damping
     if damping > 0:
         damping_speed = damping * reference_sound_speed(height_coord)
         width = _filter_scales(grid, config)[1]
 
-    def push(vor, div, px, py):
-        """Wind after ``dt_s`` of the force ``-(px, py)`` per unit mass."""
-        px, py = px * cos_lat, py * cos_lat
-        curl = (im_over_a * sh_analysis_oc2_3d(grid, py)
-                + sh_analysis_dmu_3d(grid, px) / grid.radius)
-        return (vor - dt_s * mask * curl,
-                div - dt_s * mask * _flux_divergence_hat(grid, px, py))
+    def push_cos(vor, div, px_c, py_c, scale):
+        """Wind after ``scale`` of the cos-weighted force ``-(px_c, py_c)``."""
+        _, _, (oc2_both, dmu_both), _ = sh_analysis_multi_3d(
+            grid, oc2_dmu=jnp.concatenate([px_c, py_c], axis=-1),
+        )
+        px_oc2, py_oc2 = oc2_both[..., :nlev], oc2_both[..., nlev:]
+        px_dmu, py_dmu = dmu_both[..., :nlev], dmu_both[..., nlev:]
+        curl = im_over_a * py_oc2 + px_dmu * inv_a
+        div_f = im_over_a * px_oc2 - py_dmu * inv_a
+        return vor - scale * mask * curl, div - scale * mask * div_f
+
+    # Linear Helmholtz-projection fast path: inside the acoustic loop, advance
+    # (u_cos, v_cos) directly in grid space via spectral_wind_projection_grid_3d
+    # (1 GEMM instead of 4 GEMMs + 4 scatter/gathers) and accumulate the
+    # time-integrated forcing (px_acc, py_acc) to update (vor_hat, div_hat) ONCE
+    # after the loop.  Exact by linearity of curl, div, and uv_from_vordiv_3d.
+    if proj_op is not None and (
+        not isinstance(proj_op, SpectralGridOp) or proj_op.matrix is not None
+    ):
+        if uv_init is None:
+            u_cos_0, v_cos_0 = uv_from_vordiv_3d(grid, vor_hat, div_hat)
+        else:
+            u_cos_0, v_cos_0 = uv_init
+        work_rdt = jnp.result_type(u_cos_0, theta_p_grid, grid.Pnm.dtype, dt_s)
+        if slow is not None:
+            s_u_cos, s_v_cos = uv_from_vordiv_3d(grid, s_vor, s_div)
+            work_rdt = jnp.result_type(work_rdt, s_u_cos, s_v_cos)
+        else:
+            s_u_cos = s_v_cos = None
+        u_cos_0 = u_cos_0.astype(work_rdt)
+        v_cos_0 = v_cos_0.astype(work_rdt)
+
+        def substep_body_proj(i, carry):
+            u_c, v_c, w_c, theta_p_c, rho_p_c, px_acc, py_acc, fu, fv, fw = carry[:10]
+            theta_total, rho_total = sanitize_theta_rho(
+                height_coord.theta_ref + theta_p_c, height_coord.rho_ref + rho_p_c)
+            pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
+                rho_p_c, theta_p_c, theta_total, water, height_coord, config)
+
+            dpi_dx, dpi_dy = spectral_gradient_grid_3d(grid, pi_p, op=grad_op)
+            px = constants.c_pd * theta_pgf * dpi_dx
+            py = constants.c_pd * theta_pgf * dpi_dy
+            if grad_h is not None:
+                pressure_z = _slope_pressure_force(
+                    pi_p, theta_pgf, height_coord, terrain_metric, config.g)
+                px = px - grad_h[0] * full_factor * pressure_z
+                py = py - grad_h[1] * full_factor * pressure_z
+            px_c, py_c = px * cos_lat, py * cos_lat
+            du_cos, dv_cos = spectral_wind_projection_grid_3d(
+                grid, px_c, py_c, mask=mask, op=proj_op,
+            )
+            u_cos = u_c - dt_s * du_cos
+            v_cos = v_c - dt_s * dv_cos
+            px_acc = px_acc + dt_s * px_c
+            py_acc = py_acc + dt_s * py_c
+            if slow is not None:
+                u_cos = u_cos + dt_s * s_u_cos
+                v_cos = v_cos + dt_s * s_v_cos
+                w_c = w_c + dt_s * s_w
+
+            projection = None
+            if grad_h is not None:
+                _, _, projection = _terrain_terms(
+                    u_cos / cos_safe, v_cos / cos_safe, grid, height_coord,
+                    terrain_metric, grad_h)
+                w_c = w_c.at[..., 0].set(0.0).at[..., -1].set(projection[..., -1])
+            if use_fast_vertical:
+                w_n, theta_p_n, rho_p_n, fw_i, fh_i = _vertical_acoustic_step(
+                    w_c, theta_p_c, rho_p_c, dt_s, height_coord, terrain_metric, config,
+                    water=water, terrain_projection=projection,
+                    si_bands=si_bands,
+                    precomputed_thermo=(theta_total, rho_total, pi_p, theta_pgf, theta_b),
+                    return_heat_flux=return_heat_flux,
+                )
+            else:
+                (w_n, theta_p_n, rho_p_n), fw_i, fh_i = vertical_fn(
+                    w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
+                    config, return_mass_flux=True, return_heat_flux=True,
+                    water=water, terrain_projection=projection,
+                )
+            if slow is not None:
+                theta_p_n = theta_p_n + dt_s * s_theta
+                rho_p_n = rho_p_n + dt_s * s_rho
+            fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
+            rho_p_n = rho_p_n - dt_s * spectral_flux_divergence_grid_3d(
+                grid, fu_i, fv_i, mask=mask, op=div_op,
+            ) / J
+            if damping > 0:
+                rho_n = height_coord.rho_ref + rho_p_n
+                d_rt = (rho_n * (theta_p_n - theta_p_c)
+                        + theta_total * (rho_p_n - rho_p_c)) / dt_s
+                p_d = -damping_speed * d_rt / theta_total
+                dp_dx, dp_dy = spectral_gradient_grid_3d(grid, p_d * width, op=grad_op)
+                dpx_c = (-dp_dx / rho_n) * cos_lat
+                dpy_c = (-dp_dy / rho_n) * cos_lat
+                du_d, dv_d = spectral_wind_projection_grid_3d(
+                    grid, dpx_c, dpy_c, mask=mask, op=proj_op,
+                )
+                u_cos = u_cos - dt_s * du_d
+                v_cos = v_cos - dt_s * dv_d
+                px_acc = px_acc + dt_s * dpx_c
+                py_acc = py_acc + dt_s * dpy_c
+                if not config.semi_implicit_acoustic:
+                    w_n = w_n.at[..., 1:-1].add(
+                        sound_filter_w(p_d, rho_n, height_coord.dz, dt_s))
+            base = (u_cos, v_cos, w_n, theta_p_n, rho_p_n,
+                    px_acc, py_acc, fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
+            return (*base, carry[10] + fh_i) if return_heat_flux else base
+
+        zero = jnp.zeros_like(theta_p_grid)
+        zero_p = jnp.zeros_like(u_cos_0)
+        zero_w = jnp.zeros_like(w_grid)
+        init = (u_cos_0, v_cos_0, w_grid, theta_p_grid, rho_p_grid,
+                zero_p, zero_p, zero, zero, zero_w)
+        if return_heat_flux:
+            init = (*init, zero_w)
+        out = jax.lax.fori_loop(0, n_substeps, substep_body_proj, init)
+        vor_final, div_final = push_cos(vor_hat, div_hat, out[5], out[6], 1.0)
+        if slow is not None:
+            vor_final = vor_final + (n_substeps * dt_s) * s_vor
+            div_final = div_final + (n_substeps * dt_s) * s_div
+        fluxes = out[7:] if return_heat_flux else (*out[7:], zero_w)
+        return (vor_final, div_final, out[2], out[3]), fluxes
 
     def substep_body(i, carry):
-        vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw, fh = carry
+        vor_c, div_c, w_c, theta_p_c, rho_p_c, fu, fv, fw = carry[:8]
         theta_total, rho_total = sanitize_theta_rho(
             height_coord.theta_ref + theta_p_c, height_coord.rho_ref + rho_p_c)
-        pi_p, theta_pgf, _ = _moist_acoustic_terms(
+        pi_p, theta_pgf, theta_b = _moist_acoustic_terms(
             rho_p_c, theta_p_c, theta_total, water, height_coord, config)
 
         # Wind: dv/dt = -c_p theta grad_z(pi')
-        dpi_dx, dpi_dy = spectral_gradient_3d(grid, sh_analysis_3d(grid, pi_p))
+        dpi_dx, dpi_dy = spectral_gradient_grid_3d(grid, pi_p, op=grad_op)
         px = constants.c_pd * theta_pgf * dpi_dx
         py = constants.c_pd * theta_pgf * dpi_dy
         if grad_h is not None:
@@ -1073,7 +1181,7 @@ def _acoustic_substeps_full_split(
                 pi_p, theta_pgf, height_coord, terrain_metric, config.g)
             px = px - grad_h[0] * full_factor * pressure_z
             py = py - grad_h[1] * full_factor * pressure_z
-        vor_n, div_n = push(vor_c, div_c, px, py)
+        vor_n, div_n = push_cos(vor_c, div_c, px * cos_lat, py * cos_lat, dt_s)
         if slow is not None:
             vor_n, div_n = vor_n + dt_s * s_vor, div_n + dt_s * s_div
             w_c = w_c + dt_s * s_w
@@ -1085,17 +1193,28 @@ def _acoustic_substeps_full_split(
                 u_cos / cos_safe, v_cos / cos_safe, grid, height_coord,
                 terrain_metric, grad_h)
             w_c = w_c.at[..., 0].set(0.0).at[..., -1].set(projection[..., -1])
-        (w_n, theta_p_n, rho_p_n), fw_i, fh_i = vertical(
-            w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
-            config, return_mass_flux=True, return_heat_flux=True, water=water,
-            terrain_projection=projection)
+        if use_fast_vertical:
+            w_n, theta_p_n, rho_p_n, fw_i, fh_i = _vertical_acoustic_step(
+                w_c, theta_p_c, rho_p_c, dt_s, height_coord, terrain_metric, config,
+                water=water, terrain_projection=projection,
+                si_bands=si_bands,
+                precomputed_thermo=(theta_total, rho_total, pi_p, theta_pgf, theta_b),
+                return_heat_flux=return_heat_flux,
+            )
+        else:
+            (w_n, theta_p_n, rho_p_n), fw_i, fh_i = vertical_fn(
+                w_c, theta_p_c, rho_p_c, dt_s, 1, height_coord, terrain_metric,
+                config, return_mass_flux=True, return_heat_flux=True,
+                water=water, terrain_projection=projection,
+            )
         if slow is not None:
             theta_p_n = theta_p_n + dt_s * s_theta
             rho_p_n = rho_p_n + dt_s * s_rho
         # Density, horizontal part: d(J rho)/dt = -div_h(J rho v)
         fu_i, fv_i = J * rho_total * u_cos, J * rho_total * v_cos
-        rho_p_n = rho_p_n - dt_s * sh_synthesis_3d(
-            grid, mask * _flux_divergence_hat(grid, fu_i, fv_i)) / J
+        rho_p_n = rho_p_n - dt_s * spectral_flux_divergence_grid_3d(
+            grid, fu_i, fv_i, mask=mask, op=div_op,
+        ) / J
         if damping > 0:
             # d(rho theta)/dt of this substep, heating included (MPAS-A),
             # from increments so that fp32 keeps it
@@ -1103,20 +1222,25 @@ def _acoustic_substeps_full_split(
             d_rt = (rho_n * (theta_p_n - theta_p_c)
                     + theta_total * (rho_p_n - rho_p_c)) / dt_s
             p_d = -damping_speed * d_rt / theta_total
-            dp_dx, dp_dy = spectral_gradient_3d(
-                grid, sh_analysis_3d(grid, p_d * width))
-            vor_n, div_n = push(vor_n, div_n, -dp_dx / rho_n, -dp_dy / rho_n)
+            dp_dx, dp_dy = spectral_gradient_grid_3d(grid, p_d * width, op=grad_op)
+            vor_n, div_n = push_cos(
+                vor_n, div_n, (-dp_dx / rho_n) * cos_lat, (-dp_dy / rho_n) * cos_lat, dt_s,
+            )
             if not config.semi_implicit_acoustic:
                 w_n = w_n.at[..., 1:-1].add(
                     sound_filter_w(p_d, rho_n, height_coord.dz, dt_s))
-        return (vor_n, div_n, w_n, theta_p_n, rho_p_n,
-                fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i, fh + fh_i)
+        base = (vor_n, div_n, w_n, theta_p_n, rho_p_n,
+                fu + dt_s * fu_i, fv + dt_s * fv_i, fw + fw_i)
+        return (*base, carry[8] + fh_i) if return_heat_flux else base
 
     zero = jnp.zeros_like(theta_p_grid)
-    out = jax.lax.fori_loop(0, n_substeps, substep_body, (
-        vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid,
-        zero, zero, jnp.zeros_like(w_grid), jnp.zeros_like(w_grid)))
-    return out[:4], out[5:]
+    zero_w = jnp.zeros_like(w_grid)
+    init = (vor_hat, div_hat, w_grid, theta_p_grid, rho_p_grid, zero, zero, zero_w)
+    if return_heat_flux:
+        init = (*init, zero_w)
+    out = jax.lax.fori_loop(0, n_substeps, substep_body, init)
+    fluxes = out[5:] if return_heat_flux else (*out[5:], zero_w)
+    return out[:4], fluxes
 
 
 def _specific_kinetic(u, v, w):
@@ -1125,7 +1249,7 @@ def _specific_kinetic(u, v, w):
 
 
 def _stage_energy_outflow(parts, horizontal_flux, up_mass, up_heat, q, dz, grid,
-                          terrain_metric, config, mask):
+                          terrain_metric, config, mask, *, div_op=None):
     """Total energy [J/m^3 of ``dz dA``] that leaves each cell in one RK stage::
 
         div(F_theta_rho c_p pi + F (K + g z))
@@ -1152,9 +1276,13 @@ def _stage_energy_outflow(parts, horizontal_flux, up_mass, up_heat, q, dz, grid,
         heat = moist[1]                         # of theta_rho
     up = constants.c_pd * heat + f * (mean(kinetic) + config.g * z_half[..., 1:-1])
     up = jnp.pad(up, (*((0, 0),) * (up.ndim - 1), (1, 1)))
-    return sh_synthesis_3d(grid, mask * _flux_divergence_hat(
-        grid, *(x * energy for x in horizontal_flux))) + (
-        up[..., :-1] - up[..., 1:]) / dz
+    return spectral_flux_divergence_grid_3d(
+        grid, horizontal_flux[0] * energy, horizontal_flux[1] * energy,
+        mask=mask, op=div_op,
+    ) + (up[..., :-1] - up[..., 1:]) / dz
+
+
+_ORIG_STAGE_ENERGY_OUTFLOW = _stage_energy_outflow
 
 
 # Encoding markers (Field.name) of the J-weighted mass prognostics.  States
@@ -1801,7 +1929,7 @@ class SpectralCompressibleEulerModel:
             jrho_prime_hat=state.jrho_prime_hat.replace(data=jrho_hat_new),
         )
 
-    def _build_se_functions(self, physics_fn=None, ledger=None):
+    def _build_se_functions(self, physics_fn=None, ledger=None, *, grad_h=None):
         """Build slow tendency and acoustic update functions for split-explicit.
 
         ``physics_fn(state, grid, height_coord, terrain_metric)`` (optional)
@@ -1829,6 +1957,23 @@ class SpectralCompressibleEulerModel:
         """
         parts = []              # of the stage in progress
 
+        terrain = has_terrain(self.terrain_metric)
+        if terrain and grad_h is None:
+            grad_h = _terrain_gradient(self.grid, self.terrain_metric)
+        # Build trace-time grid-to-grid SH operators lazily for the active
+        # configuration only (zero cached attributes on self, zero unused
+        # allocation for vertical-only acoustics, and always reflects the
+        # current SH env settings).
+        dealias_2d = (
+            dealiasing_mask(self.grid, self.config.dealiasing_fraction)[:, None]
+            if ledger is not None else None
+        )
+        grad_op = spectral_gradient_grid_op(self.grid)
+        div_op = (
+            spectral_flux_divergence_grid_op(self.grid, dealias_2d)
+            if ledger is not None else None
+        )
+
         def slow_tendency_fn(s):
             phys = None
             if physics_fn is not None:
@@ -1840,77 +1985,127 @@ class SpectralCompressibleEulerModel:
             if ledger is None:
                 return spectral_nh_slow_tendencies(
                     s, self.grid, self.height_coord,
-                    self.terrain_metric, self.config, phys)
+                    self.terrain_metric, self.config, phys,
+                    grad_h=grad_h, grad_op=grad_op)
             if phys is not None:
                 ledger["physics"].append(self._physics_sources(s, phys))
             tendency, stage_parts = spectral_nh_slow_tendencies(
                 s, self.grid, self.height_coord, self.terrain_metric,
-                self.config, phys, return_energy_parts=True)
+                self.config, phys, return_energy_parts=True,
+                grad_h=grad_h, grad_op=grad_op)
             parts[:] = [stage_parts]
             return tendency
 
         ws_rk3 = self._is_ws_rk3()
 
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg, eval_state=None):
-            # Convert acoustic variables from spectral to grid.  Theta_p
-            # and rho_p share (n_sh, nlev); w_hat has (n_sh, nlev+1).
-            # Concatenate all three along the trailing axis and run a
-            # single ``sh_synthesis_3d`` — the 3D transform treats the
-            # trailing axis as a passive batch, so different "level"
-            # axes in different fields combine cleanly into one
-            # ``segment_sum`` + IRFFT.  3 SH syntheses → 1.  Loop 179
-            # extends Loop 97.
+            # Batch ALL acoustic-stage input syntheses into ONE SH synthesis
+            # (with winds merged via sh_synthesis_uv_and_scalars_3d when terrain).
             n_sh_a, nlev_a = s.theta_prime_hat.data.shape
-            s.w_hat.data.shape[-1]  # nlev + 1
-            theta_rho_w_hat = jnp.concatenate(
-                [s.theta_prime_hat.data, s.jrho_prime_hat.data, s.w_hat.data],
-                axis=-1,
-            )  # (n_sh, 2*nlev + (nlev+1))
-            theta_rho_w_grid = sh_synthesis_3d(self.grid, theta_rho_w_hat)
+            tr_hat = s.tracers_hat.data
+            n_tr = tr_hat.shape[-1]
+            ev = s if eval_state is None else eval_state
             J = self.terrain_metric.jacobian
-            theta_p_grid = theta_rho_w_grid[..., :nlev_a]
-            # Prognostic is J*rho'; the acoustic solver works on rho'.
-            rho_p_grid = theta_rho_w_grid[..., nlev_a:2 * nlev_a] / J[..., None]
-            w_grid = theta_rho_w_grid[..., 2 * nlev_a:]
+
+            base_dtype = s.theta_prime_hat.data.dtype
+            is_cpu = jax.default_backend() == "cpu"
+            sc_parts = [
+                s.theta_prime_hat.data,
+                s.jrho_prime_hat.data,
+                s.w_hat.data,
+            ]
+            n_w_end = 3 * nlev_a + 1
+            ev_tr_hat = ev.tracers_hat.data.reshape(n_sh_a, nlev_a * n_tr)
+            # Keep tracer synthesis decoupled on CPU to avoid L2 cache thrashing
+            # and keep dynamical-field synthesis invariant to passive-tracer dtype.
+            tr_bundled = (not is_cpu) and (ev_tr_hat.dtype == base_dtype)
+            if tr_bundled:
+                sc_parts.append(ev_tr_hat)
+            ev_bundled = False
+            if eval_state is not None:
+                ev_th_rho = jnp.concatenate(
+                    [ev.theta_prime_hat.data, ev.jrho_prime_hat.data], axis=-1,
+                )
+                if ev_th_rho.dtype == base_dtype:
+                    sc_parts.append(ev_th_rho)
+                    ev_bundled = True
+            slow_bundled = False
+            if ws_rk3:
+                slow_cat = jnp.concatenate(
+                    [slow_tend.w_hat.data, slow_tend.theta_prime_hat.data,
+                     slow_tend.jrho_prime_hat.data], axis=-1,
+                )
+                if slow_cat.dtype == base_dtype:
+                    sc_parts.append(slow_cat)
+                    slow_bundled = True
+
+            all_sc_hat = jnp.concatenate(sc_parts, axis=-1)
+            uv_init = None
+            if terrain or self.config.substep_horizontal_acoustic:
+                if is_cpu:
+                    uc, vc = uv_from_vordiv_3d(self.grid, s.vor_hat.data, s.div_hat.data)
+                    all_sc_grid = sh_synthesis_3d(self.grid, all_sc_hat)
+                else:
+                    uc, vc, all_sc_grid, _ = sh_synthesis_uv_and_scalars_3d(
+                        self.grid, s.vor_hat.data, s.div_hat.data,
+                        scalars_pnm=all_sc_hat,
+                    )
+                uv_init = (uc, vc)
+            else:
+                all_sc_grid = sh_synthesis_3d(self.grid, all_sc_hat)
+
+            theta_p_grid = all_sc_grid[..., :nlev_a]
+            rho_p_grid = all_sc_grid[..., nlev_a:2 * nlev_a] / J[..., None]
+            w_grid = all_sc_grid[..., 2 * nlev_a:n_w_end]
+            pos = n_w_end
+            if tr_bundled:
+                rq = all_sc_grid[..., pos:pos + nlev_a * n_tr].reshape(
+                    self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr,
+                ) / J[..., None, None]
+                pos += nlev_a * n_tr
+            else:
+                rq = sh_synthesis_3d(self.grid, ev_tr_hat).reshape(
+                    self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr,
+                ) / J[..., None, None]
+
+            if eval_state is None:
+                theta_p_ev, rho_p_ev = theta_p_grid, rho_p_grid
+            else:
+                if ev_bundled:
+                    ev_grid = all_sc_grid[..., pos:pos + 2 * nlev_a]
+                    pos += 2 * nlev_a
+                else:
+                    ev_grid = sh_synthesis_3d(self.grid, ev_th_rho)
+                theta_p_ev = ev_grid[..., :nlev_a]
+                rho_p_ev = ev_grid[..., nlev_a:] / J[..., None]
+
+            slow = None
+            if ws_rk3:
+                if slow_bundled:
+                    slow_grid = all_sc_grid[..., pos:]
+                else:
+                    slow_grid = sh_synthesis_3d(self.grid, slow_cat)
+                slow = (
+                    slow_tend.vor_hat.data, slow_tend.div_hat.data,
+                    slow_grid[..., :nlev_a + 1],
+                    slow_grid[..., nlev_a + 1:2 * nlev_a + 1],
+                    slow_grid[..., 2 * nlev_a + 1:] / J[..., None],
+                )
+
             terrain_projection = None
-            if has_terrain(self.terrain_metric):
-                uc, vc = uv_from_vordiv_3d(self.grid, s.vor_hat.data, s.div_hat.data)
+            if terrain:
                 cos_lat = jnp.clip(self.grid.cos_lat[:, None, None], _COS_LAT_MIN, None)
                 _, _, terrain_projection = _terrain_terms(
                     uc / cos_lat, vc / cos_lat, self.grid,
-                    self.height_coord, self.terrain_metric)
-                # z,w positive UPWARD; kinematic ground w = +u.grad(h).
-                # Omega = 0 at top and ground; mass/tracers use that SAME flux.
+                    self.height_coord, self.terrain_metric, grad_h=grad_h)
                 w_grid = w_grid.at[..., 0].set(0.0).at[..., -1].set(
                     terrain_projection[..., -1])
 
-            # Run acoustic substeps in grid space
             acoustic_fn = (
                 _acoustic_substeps_grid_semi_implicit
                 if self.config.semi_implicit_acoustic
                 else _acoustic_substeps_grid
             )
-            # Water and transported mixing ratios: of the state the slow
-            # tendency was evaluated at (ws_rk3 passes it; ssp_rk3 evaluates at
-            # the input state), on that state's prognostic density, the same
-            # rq / rho_stage the tracer flux uses below.  Held over the acoustic
-            # loop: moisture in the EOS / PGF / buoyancy.  Transporting the
-            # step's START mixing ratios in every ws_rk3 stage would be forward
-            # Euler, which amplifies spectral advection.
-            tr_hat = s.tracers_hat.data
-            n_tr = tr_hat.shape[-1]
-            ev = s if eval_state is None else eval_state
-            rq = sh_synthesis_3d(
-                self.grid, ev.tracers_hat.data.reshape(n_sh_a, nlev_a * n_tr),
-            ).reshape(self.grid.n_lat, self.grid.n_lon, nlev_a, n_tr) / J[
-                ..., None, None]                               # rho*q
-            if eval_state is None:
-                theta_p_ev, rho_p_ev = theta_p_grid, rho_p_grid
-            else:
-                ev_grid = sh_synthesis_3d(self.grid, jnp.concatenate(
-                    [ev.theta_prime_hat.data, ev.jrho_prime_hat.data], axis=-1))
-                theta_p_ev = ev_grid[..., :nlev_a]
-                rho_p_ev = ev_grid[..., nlev_a:] / J[..., None]
             rho_raw = self.height_coord.rho_ref + rho_p_ev
             _, rho_floor = sanitize_theta_rho(
                 self.height_coord.theta_ref + theta_p_ev, rho_raw,
@@ -1919,21 +2114,14 @@ class SpectralCompressibleEulerModel:
             q_stage = (rq / rho_stage[..., None]) if n_tr > 0 else None
             vor_new, div_new = s.vor_hat.data, s.div_hat.data
             horizontal_flux = None
-            slow = None
-            if ws_rk3:                     # s is then the step's start state
-                slow_grid = sh_synthesis_3d(self.grid, jnp.concatenate(
-                    [slow_tend.w_hat.data, slow_tend.theta_prime_hat.data,
-                     slow_tend.jrho_prime_hat.data], axis=-1))
-                slow = (slow_tend.vor_hat.data, slow_tend.div_hat.data,
-                        slow_grid[..., :nlev_a + 1],
-                        slow_grid[..., nlev_a + 1:2 * nlev_a + 1],
-                        slow_grid[..., 2 * nlev_a + 1:] / J[..., None])
             if self.config.substep_horizontal_acoustic:
                 ((vor_new, div_new, w_new, theta_p_new),
                  (*horizontal_flux, mass_flux, heat_flux)) = _acoustic_substeps_full_split(
                     vor_new, div_new, w_grid, theta_p_grid, rho_p_grid,
                     dt_s, n_sub, self.grid, self.height_coord,
-                    self.terrain_metric, self.config, water=q_stage, slow=slow)
+                    self.terrain_metric, self.config, water=q_stage, slow=slow,
+                    grad_h=grad_h, grad_op=grad_op,
+                    uv_init=uv_init, return_heat_flux=ledger is not None)
                 heat_flux = [heat_flux]
             else:
                 (w_new, theta_p_new, _), mass_flux, *heat_flux = acoustic_fn(
@@ -1946,67 +2134,104 @@ class SpectralCompressibleEulerModel:
                     terrain_projection=terrain_projection,
                 )
             if ledger is not None:
-                ledger["outflow"].append(_stage_energy_outflow(
+                outflow_args = (
                     parts[0],
                     [dt_s * n_sub * x for x in parts[0][:2]]
                     if horizontal_flux is None else horizontal_flux,
                     mass_flux, *heat_flux, q_stage, self.height_coord.dz, self.grid,
                     self.terrain_metric, self.config,
-                    dealiasing_mask(self.grid, self.config.dealiasing_fraction)
-                    [:, None]) / (n_sub * dt_s))
-            # J*rho' increment from the stage-integrated vertical mass flux
-            # (positive upward, top-to-bottom index): bottom minus top over
-            # dz, no /J (#2682).  The tracer increment below is the same
-            # formula with the donor-cell q times that flux.
+                    dealias_2d,
+                )
+                outflow = (
+                    _stage_energy_outflow(*outflow_args, div_op=div_op)
+                    if _stage_energy_outflow is _ORIG_STAGE_ENERGY_OUTFLOW
+                    else _stage_energy_outflow(*outflow_args)
+                )
+                ledger["outflow"].append(outflow / (n_sub * dt_s))
             jrho_incr = (
                 mass_flux[..., 1:] - mass_flux[..., :-1]
             ) / self.height_coord.dz
-
-            # Vertical tracer-mass transport with the SAME substep-integrated
-            # mass flux that just moved rho' (Rule 0; WRF/MPAS practice).
-            # q_up uses the stage's pre-acoustic PROGNOSTIC rho (the density
-            # the carried J*rho*q is weighted with), so a uniform q gives a
-            # tracer increment exactly q times the J*rho' increment; only
-            # where that density is not positive does it fall back to the
-            # sanitize_theta_rho floor the acoustic solver applies.
             jrq_incr = _tracer_vertical_flux_divergence(
                 rq, rho_stage, mass_flux, self.height_coord.dz,
             )
 
-            # Convert back to spectral via the same concat trick (theta',
-            # the J*rho' increment, w and the tracer-density increments in
-            # ONE SH analysis).  The mass prognostics are advanced by the
-            # analysed increments, not re-analysed from the grid (#2682).
-            theta_rho_w_new = jnp.concatenate(
-                [theta_p_new, jrho_incr, w_new,
-                 jrq_incr.reshape(self.grid.n_lat, self.grid.n_lon,
-                                  nlev_a * n_tr)], axis=-1,
-            )  # (n_lat, n_lon, 2*nlev + (nlev+1) + nlev*n_tr)
-            theta_rho_w_new_hat = sh_analysis_3d(self.grid, theta_rho_w_new)
+            # Batch plain output analysis + horizontal air & tracer flux divergences
+            # into ONE sh_analysis_multi_3d call on GPU when dtypes match; keep
+            # tracers separate on CPU (L2 cache locality) and whenever tracer
+            # precision differs so passive fp64 tracers never alter fp32 air fields.
+            jrq_incr_flat = jrq_incr.reshape(
+                self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr,
+            )
+            plain_tr_bundled = (
+                n_tr == 0
+                or ((not is_cpu) and jrq_incr_flat.dtype == theta_p_new.dtype)
+            )
+            plain_parts = [theta_p_new, jrho_incr, w_new]
+            if plain_tr_bundled:
+                plain_parts.append(jrq_incr_flat)
+            theta_rho_w_new = jnp.concatenate(plain_parts, axis=-1)
+
+            im_over_a = 1j * self.grid.ms.astype(self.grid.Pnm.dtype)[:, None] / self.grid.radius
+            hdiv_air = None
+            hdiv_tr = None
+            if horizontal_flux is not None:
+                hfu, hfv = horizontal_flux
+                tr_hdiv_bundled = False
+                if n_tr > 0:
+                    tr_fu = (hfu[..., None] * q_stage).reshape(
+                        self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr,
+                    )
+                    tr_fv = (hfv[..., None] * q_stage).reshape(
+                        self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr,
+                    )
+                    if (not is_cpu) and tr_fu.dtype == hfu.dtype and tr_fv.dtype == hfv.dtype:
+                        oc2_in = jnp.concatenate([hfu, tr_fu], axis=-1)
+                        dmu_in = jnp.concatenate([hfv, tr_fv], axis=-1)
+                        tr_hdiv_bundled = True
+                    else:
+                        oc2_in, dmu_in = hfu, hfv
+                else:
+                    oc2_in, dmu_in = hfu, hfv
+                theta_rho_w_new_hat, hfu_oc2, _, hfv_dmu = sh_analysis_multi_3d(
+                    self.grid, plain=theta_rho_w_new, oc2=oc2_in, dmu=dmu_in,
+                )
+                hdiv_comb = im_over_a * hfu_oc2 - hfv_dmu / self.grid.radius
+                hdiv_air = hdiv_comb[..., :nlev_a]
+                if n_tr > 0:
+                    if tr_hdiv_bundled:
+                        hdiv_tr = hdiv_comb[..., nlev_a:].reshape(
+                            n_sh_a, nlev_a, n_tr,
+                        )
+                    else:
+                        _, tr_oc2, _, tr_dmu = sh_analysis_multi_3d(
+                            self.grid, oc2=tr_fu, dmu=tr_fv,
+                        )
+                        hdiv_tr = (
+                            im_over_a * tr_oc2 - tr_dmu / self.grid.radius
+                        ).reshape(n_sh_a, nlev_a, n_tr)
+            else:
+                theta_rho_w_new_hat = sh_analysis_3d(self.grid, theta_rho_w_new)
+
             theta_p_new_hat = theta_rho_w_new_hat[..., :nlev_a]
             rho_p_new_hat = (s.jrho_prime_hat.data
                              + theta_rho_w_new_hat[..., nlev_a:2 * nlev_a])
             w_new_hat = theta_rho_w_new_hat[..., 2 * nlev_a:3 * nlev_a + 1]
-            tr_hat_new = tr_hat + theta_rho_w_new_hat[
-                ..., 3 * nlev_a + 1:].reshape(n_sh_a, nlev_a, n_tr)
-            if horizontal_flux is not None:
-                # Air and tracers move on the SAME substep-integrated flux.
-                rho_p_new_hat = rho_p_new_hat - _flux_divergence_hat(
-                    self.grid, *horizontal_flux)
-                if n_tr > 0:
-                    tr_hat_new = tr_hat_new - _flux_divergence_hat(
-                        self.grid, *((f[..., None] * q_stage).reshape(
-                            self.grid.n_lat, self.grid.n_lon, nlev_a * n_tr)
-                            for f in horizontal_flux),
-                    ).reshape(n_sh_a, nlev_a, n_tr)
+            if plain_tr_bundled:
+                tr_v_hat = theta_rho_w_new_hat[..., 3 * nlev_a + 1:].reshape(
+                    n_sh_a, nlev_a, n_tr,
+                )
+            else:
+                tr_v_hat = sh_analysis_3d(self.grid, jrq_incr_flat).reshape(
+                    n_sh_a, nlev_a, n_tr,
+                )
+            tr_hat_new = tr_hat + tr_v_hat
+            if hdiv_air is not None:
+                rho_p_new_hat = rho_p_new_hat - hdiv_air
+            if hdiv_tr is not None:
+                tr_hat_new = tr_hat_new - hdiv_tr
             if ws_rk3:
-                # J*rho' and J*rho*q are rebuilt from the fluxes: their slow
-                # part (sponge, diffusion, physics) is added here.
                 rho_p_new_hat = rho_p_new_hat + n_sub * dt_s * slow_tend.jrho_prime_hat.data
                 tr_hat_new = tr_hat_new + n_sub * dt_s * slow_tend.tracers_hat.data
-            # The grid-space vertical update re-creates upper-band power in
-            # w/theta'/J rho'/tracers; project back to the active band so
-            # every stage (not only the step's end) stays band-limited.
             return self._apply_state_truncation(SpectralNHState(
                 vor_hat=s.vor_hat.replace(data=vor_new),
                 div_hat=s.div_hat.replace(data=div_new),
@@ -2032,8 +2257,29 @@ class SpectralCompressibleEulerModel:
             return state
         w_hat = state.w_hat.data.astype(stored)
         theta_hat = state.theta_prime_hat.data
-        theta_p, jrho_p, w, jrho_q, _, _ = self._grid_fields(
-            state._replace(w_hat=state.w_hat.replace(data=w_hat)))
+        tr_hat = state.tracers_hat.data
+        nlev = theta_hat.shape[-1]
+        # Only thermodynamic fields and w are needed (skip unused u, v synthesis);
+        # keep tracers separate when their dtype differs so passive fp64 tracers
+        # never promote fp32 dynamical fields.
+        tr_flat = tr_hat.reshape(tr_hat.shape[0], -1)
+        base_hat = jnp.concatenate(
+            [theta_hat, state.jrho_prime_hat.data, w_hat], axis=-1,
+        )
+        if tr_flat.dtype == base_hat.dtype:
+            all_grid = sh_synthesis_3d(
+                self.grid, jnp.concatenate([base_hat, tr_flat], axis=-1),
+            )
+            theta_p, jrho_p, w, jrho_q_flat = jnp.split(
+                all_grid, [nlev, 2 * nlev, 3 * nlev + 1], axis=-1,
+            )
+        else:
+            base_grid = sh_synthesis_3d(self.grid, base_hat)
+            theta_p, jrho_p, w = jnp.split(
+                base_grid, [nlev, 2 * nlev], axis=-1,
+            )
+            jrho_q_flat = sh_synthesis_3d(self.grid, tr_flat)
+        jrho_q = jrho_q_flat.reshape(*theta_p.shape, tr_hat.shape[-1])
         theta = hc.theta_ref + theta_p
         # c_v T_rho is the energy of the moist core; theta_rho / theta depends
         # on the water only
@@ -2074,16 +2320,65 @@ class SpectralCompressibleEulerModel:
         """``(theta', J rho', w, J rho q, u, v)`` on the grid; linear in ``s``."""
         theta_hat, tr_hat = s.theta_prime_hat.data, s.tracers_hat.data
         nlev = theta_hat.shape[-1]
-        theta_p, jrho_p, w, jrho_q = jnp.split(sh_synthesis_3d(
-            self.grid, jnp.concatenate(
-                [theta_hat, s.jrho_prime_hat.data, s.w_hat.data,
-                 tr_hat.reshape(tr_hat.shape[0], -1)], axis=-1)),
-            [nlev, 2 * nlev, 3 * nlev + 1], axis=-1)
+        sc_hat = jnp.concatenate(
+            [theta_hat, s.jrho_prime_hat.data, s.w_hat.data,
+             tr_hat.reshape(tr_hat.shape[0], -1)], axis=-1,
+        )
+        if jax.default_backend() == "cpu":
+            sc_grid = sh_synthesis_3d(self.grid, sc_hat)
+            u_cos, v_cos = uv_from_vordiv_3d(
+                self.grid, s.vor_hat.data, s.div_hat.data,
+            )
+        else:
+            u_cos, v_cos, sc_grid, _ = sh_synthesis_uv_and_scalars_3d(
+                self.grid, s.vor_hat.data, s.div_hat.data, scalars_pnm=sc_hat,
+            )
+        theta_p, jrho_p, w, jrho_q = jnp.split(
+            sc_grid, [nlev, 2 * nlev, 3 * nlev + 1], axis=-1,
+        )
         cos_lat = self.grid.cos_lat[:, None, None]
-        u, v = (x / cos_lat for x in uv_from_vordiv_3d(
-            self.grid, s.vor_hat.data, s.div_hat.data))
         return theta_p, jrho_p, w, jrho_q.reshape(
-            *theta_p.shape, tr_hat.shape[-1]), u, v
+            *theta_p.shape, tr_hat.shape[-1]), u_cos / cos_lat, v_cos / cos_lat
+
+    def _grid_fields_pair(self, s0, s1):
+        """Synthesize ``(s0, s1)`` grid fields in ONE batched SH synthesis."""
+        nlev = s0.theta_prime_hat.data.shape[-1]
+        n_tr = s0.tracers_hat.data.shape[-1]
+        n_sh = s0.theta_prime_hat.data.shape[0]
+        sc0 = jnp.concatenate(
+            [s0.theta_prime_hat.data, s0.jrho_prime_hat.data, s0.w_hat.data,
+             s0.tracers_hat.data.reshape(n_sh, -1)], axis=-1,
+        )
+        sc1 = jnp.concatenate(
+            [s1.theta_prime_hat.data, s1.jrho_prime_hat.data, s1.w_hat.data,
+             s1.tracers_hat.data.reshape(n_sh, -1)], axis=-1,
+        )
+        n_sc = sc0.shape[-1]
+        if (
+            jax.default_backend() != "cpu"
+            and sc0.dtype == sc1.dtype
+            and s0.vor_hat.data.dtype == s1.vor_hat.data.dtype
+            and s0.div_hat.data.dtype == s1.div_hat.data.dtype
+        ):
+            vor_pair = jnp.concatenate([s0.vor_hat.data, s1.vor_hat.data], axis=-1)
+            div_pair = jnp.concatenate([s0.div_hat.data, s1.div_hat.data], axis=-1)
+            u_cos_p, v_cos_p, sc_pair, _ = sh_synthesis_uv_and_scalars_3d(
+                self.grid, vor_pair, div_pair,
+                scalars_pnm=jnp.concatenate([sc0, sc1], axis=-1),
+            )
+            cos_lat = self.grid.cos_lat[:, None, None]
+            u_p, v_p = u_cos_p / cos_lat, v_cos_p / cos_lat
+            t0, r0, w0, q0 = jnp.split(
+                sc_pair[..., :n_sc], [nlev, 2 * nlev, 3 * nlev + 1], axis=-1,
+            )
+            t1, r1, w1, q1 = jnp.split(
+                sc_pair[..., n_sc:], [nlev, 2 * nlev, 3 * nlev + 1], axis=-1,
+            )
+            return (
+                (t0, r0, w0, q0.reshape(*t0.shape, n_tr), u_p[..., :nlev], v_p[..., :nlev]),
+                (t1, r1, w1, q1.reshape(*t1.shape, n_tr), u_p[..., nlev:], v_p[..., nlev:]),
+            )
+        return self._grid_fields(s0), self._grid_fields(s1)
 
     def _thermal(self, theta_p, jrho_p, jrho_q):
         """``(J rho, T_rho)``: the energy of this core is
@@ -2144,7 +2439,7 @@ class SpectralCompressibleEulerModel:
         p_s = p * jnp.exp(0.5 * self.config.g * jrho[..., -1] * self.height_coord.dz[-1] / p)
         return -(p_s * self._uphill * self.grid.grid_area).astype(conservation_accumulator(p))
 
-    def _close_budgets(self, old, new, ledger, dt):
+    def _close_budgets(self, old, new, ledger, dt, *, grad_h=None):
         """``new`` with the uniform rotation that closes the angular momentum about
         the planet's axis (``conserve_momentum``) and then the heat that closes every
         cell's total-energy budget (``conserve_energy``)::
@@ -2159,9 +2454,9 @@ class SpectralCompressibleEulerModel:
         new = match_leaf_dtypes(new, old)       # as stored: rounding heats too
         cfg, cvd = self.config, constants.c_vd
         gamma = constants.c_pd / cvd
-        theta_p, jrho_p, w, jrho_q, u, v = self._grid_fields(old)
-        d_theta, d_jrho, d_w, d_jrho_q, d_u, d_v = self._grid_fields(
-            jax.tree.map(jnp.subtract, new, old))
+        (theta_p, jrho_p, w, jrho_q, u, v), (
+            d_theta, d_jrho, d_w, d_jrho_q, d_u, d_v
+        ) = self._grid_fields_pair(old, jax.tree.map(jnp.subtract, new, old))
         theta = self.height_coord.theta_ref + theta_p
         jrho, T = self._thermal(theta_p, jrho_p, jrho_q)
         jrho_new = jrho + d_jrho
@@ -2231,7 +2526,8 @@ class SpectralCompressibleEulerModel:
             if self._uphill is not None:        # the air at the ground follows it
                 w_hat = new.w_hat.data
                 new = _with_ground_w(new, self.grid, self.height_coord,
-                                     self.terrain_metric, self._dealias_state)
+                                     self.terrain_metric, self._dealias_state,
+                                     grad_h=grad_h)
                 d_w = d_w.at[..., -1:].add(sh_synthesis_3d(
                     self.grid, new.w_hat.data[:, -1:] - w_hat[:, -1:]))
         if not cfg.conserve_energy:
@@ -2312,10 +2608,18 @@ class SpectralCompressibleEulerModel:
         band-limited.  n=0 is kept: masses unchanged.  What the truncation takes
         is in the budget too."""
         state = self._apply_state_truncation(start)
+        grad_h = (
+            _terrain_gradient(self.grid, self.terrain_metric)
+            if has_terrain(self.terrain_metric) else None
+        )
         ledger = ({"outflow": [], "physics": []}
                   if self.config.conserve_energy or self.config.conserve_momentum else None)
-        slow_tendency_fn, acoustic_update_fn = self._build_se_functions(
-            physics_fn, ledger)
+        slow_tendency_fn, acoustic_update_fn = (
+            self._build_se_functions(physics_fn, ledger, grad_h=grad_h)
+            if type(self)._build_se_functions is _ORIG_BUILD_SE_FUNCTIONS
+            and "_build_se_functions" not in self.__dict__
+            else self._build_se_functions(physics_fn, ledger)
+        )
         slow_tendency_fn = _pin_stage_terrain(slow_tendency_fn, state.phis_hat)
         # static terrain (#2704): the SSP-RK stage combinations move phis_hat by
         # ULPs; the step returns the input bytes
@@ -2325,10 +2629,12 @@ class SpectralCompressibleEulerModel:
         )._replace(phis_hat=state.phis_hat)
         new = _with_ground_w(
             self._damp_w(new, dt, state.w_hat.data.dtype), self.grid,
-            self.height_coord, self.terrain_metric, self._dealias_state)
+            self.height_coord, self.terrain_metric, self._dealias_state,
+            grad_h=grad_h)
         if target_mass is not None:
             new = self._apply_mass_fixer(new, target_mass)
-        return new if ledger is None else self._close_budgets(start, new, ledger, dt)
+        return new if ledger is None else self._close_budgets(
+            start, new, ledger, dt, grad_h=grad_h)
 
     @partial(jax.jit, static_argnums=(0, 3))
     def _step_jit(self, state: SpectralNHState, dt: float,
@@ -2424,6 +2730,9 @@ class SpectralCompressibleEulerModel:
             jax.device_put(s, self._default_device) for s in trajectory_cpu
         ]
         return state_out, trajectory_out
+
+
+_ORIG_BUILD_SE_FUNCTIONS = SpectralCompressibleEulerModel._build_se_functions
 
 
 # =============================================================================

@@ -3931,8 +3931,7 @@ class ModelDriver:
         shallow-water state, so a SW dycore would be handed a PE state and
         crash cryptically at the first step.  Reject LOUDLY at the public
         entry points (setup/run) and as an _init_state backstop (codex M2
-        review).  The component factory still builds the correct
-        ``FV3EdgeShallowWaterModel`` for component-registry / build-time use.
+        review).
         """
         if self.config.dycore.model_type == "shallow_water":
             raise NotImplementedError(
@@ -9088,8 +9087,7 @@ class ModelDriver:
     # entry performs on EVERY step.  That projection is a measured eddy
     # damper: one paired 200-day C36 Held-Suarez run with this as the only
     # change moved the equilibrated max wind 13.0 -> 38.6 m/s (sigma) and
-    # 12.6 -> 40.9 (hybrid) (PR #1462, docs/atmosphere/
-    # cube_structural_gaps_vs_fv3.md).  What was missing was a production
+    # 12.6 -> 40.9 (hybrid) (PR #1462).  What was missing was a production
     # driver that CARRIES the D state; this is that wiring.
     #
     # Everything that reads winds as cell-centred (physics inputs, CFL,

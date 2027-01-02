@@ -266,7 +266,7 @@ from legoesm.parallel.sharded_dynamics import (
     sharded_integrate_scan, sharded_step_with_halo, CompiledShardedStep, StepCacheKey,
 )
 from legoesm.parallel.mesh import create_device_mesh
-from legoesm.atmosphere.dynamics.shallow_water_fv3_cdgrid import CDGridShallowWaterModel, CDGridShallowWaterConfig
+from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel, FV3DuoConfig
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 ```
 
@@ -444,7 +444,7 @@ Tests that verify TPU-readiness (can run on CPU by checking XLA compatibility pa
 import jax
 import jax.numpy as jnp
 from legoesm.driver.compiled_segments import SegmentCarry, run_segment, build_segment_fn
-from legoesm.atmosphere.dynamics.shallow_water_fv3_cdgrid import CDGridShallowWaterModel
+from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel, FV3DuoConfig
 ```
 
 Read `src/legoesm/driver/compiled_segments.py` and `src/legoesm/driver/physics_pipeline.py` first.
@@ -489,7 +489,7 @@ Read `src/legoesm/driver/compiled_segments.py` and `src/legoesm/driver/physics_p
 - Assert: no float64 arrays remain on Metal device after spectral routing.
 
 **9g) Cubed-sphere dynamics on Metal**
-- Run CDGridShallowWaterModel.step() on C4 grid.
+- Run FV3DuoDynamicsModel.step() on C4 grid.
 - On Metal: should work in float32 (no spectral transforms needed).
 - Assert: output is finite.
 
@@ -760,7 +760,7 @@ from legoesm.runtime import configure_backend
 These tests verify that complete model runs produce correct results under different parallelism configurations.
 
 **15a) Shallow water — single vs multi-device**
-- Run CDGridShallowWaterModel for 20 steps on C8 grid.
+- Run FV3DuoDynamicsModel for 20 steps on C8 grid.
 - Single device: collect trajectory.
 - If multi-device available: run with face sharding, collect trajectory.
 - Assert: trajectories match within 1e-8.
@@ -810,7 +810,7 @@ Parametrize over all grid types and verify compilation succeeds:
 
 **Key imports:**
 ```python
-from legoesm.atmosphere.dynamics.shallow_water_fv3_cdgrid import CDGridShallowWaterModel
+from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoDynamicsModel, FV3DuoConfig
 from legoesm.atmosphere.dynamics.primitive_eq_cdgrid import CDGridPrimitiveEquationModel
 from legoesm.atmosphere.dynamics.spectral_sw import SpectralShallowWaterModel
 from legoesm.atmosphere.dynamics.shallow_water_mpas import MPASShallowWaterModel

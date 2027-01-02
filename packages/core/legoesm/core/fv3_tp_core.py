@@ -27,24 +27,6 @@ Every numeric constant used here is IMPORTED from the NumPy twin's
 module (``fv3_native_d_sw``) rather than restated, so a constant cannot
 drift between the two lanes (R2).
 
-Two OTHER JAX implementations of this material already exist and are a
-DIFFERENT LANE -- do not confuse them with this one, and do not merge
-them:
-
-* ``legoesm.core.fv_tp_2d.fv_tp_2d`` (:1122) and
-* ``legoesm.core.fv3_sw_core.ppm_transport_1d`` (:2927).
-
-Those are cdgrid-signature research solvers: they take a ``cdgrid``
-object, do their own ``pad_halo`` cross-face exchanges, are written for
-the six-face batched (6, N, M) layout, and were tuned against our own
-shallow-water suite.  They are NOT loop-faithful mirrors of the duo
-NumPy lane -- their index windows, their halo model and their branch
-coverage all differ.  This module exists because the duo campaign needs
-a twin whose only permitted difference from ``fv3_native_d_sw`` is
-mechanical; reusing a differently-shaped solver would forfeit exactly
-the property (any divergence is a port bug) that makes the port
-debuggable.
-
 Mirror doctrine (R1-R5 of the strategy doc):
 
 * **Functional**: the NumPy lane mutates ``flux``/``fx``/``fy``/``q``
