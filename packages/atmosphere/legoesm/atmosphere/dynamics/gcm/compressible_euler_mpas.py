@@ -80,6 +80,7 @@ References
 from __future__ import annotations
 
 from functools import partial
+import inspect
 from typing import NamedTuple
 
 import jax
@@ -104,6 +105,7 @@ from legoesm.core.operators_3d import vertical_transport_mass_flux
 from legoesm.core.operators_voronoi import (
     # 3D-native operators (loop-free per-level computation).
     divergence_cell_3d,
+    divergence_cell_pair_3d,
     gradient_edge_3d,
     kinetic_energy_cell_3d,
     potential_vorticity_vertex_3d,
@@ -251,9 +253,12 @@ def _terrain_projection(u_3d, rho_e_3d, z_half_3d, dz, mesh):
     eoc = mesh.edgesOnCell
     eoc_safe = jnp.maximum(eoc, 0)
     weight = mesh.edgeSignOnCell * (eoc >= 0) * mesh.dvEdge[eoc_safe]
-    zb = z_edge[eoc_safe] - z_half_3d[None]
-    return (jnp.sum(weight[..., None] * zb * F_int[eoc_safe], axis=0)
-            / mesh.areaCell[:, None])
+    acc = (weight[0][:, None] * (z_edge[eoc_safe[0]] - z_half_3d)
+           * F_int[eoc_safe[0]])
+    for k in range(1, eoc.shape[0]):
+        idx = eoc_safe[k]
+        acc = acc + weight[k][:, None] * (z_edge[idx] - z_half_3d) * F_int[idx]
+    return acc / mesh.areaCell[:, None]
 
 
 def cross_surface_velocity(u_3d, w, rho_total, z_half_3d, dz, mesh):
@@ -375,8 +380,9 @@ def mpas_compressible_euler_slow_tendencies(
     # Theta advection and diffusion are in the acoustic loop, on its mass flux.
     dtheta_p_dt = jnp.zeros_like(theta_p)
     if damping is not None or config.K_h > 0:
-        _, loading, _, _, T_m = mpas_nh_energy_terms(
-            _energy_fields(state), height_coord, terrain_metric, mesh, config)
+        # Only loading and T_m are needed here (skip kinetic_energy_cell_3d + z).
+        loading, T_m = _nh_thermo_loading_Tm(
+            theta_p, rho_p, tracers, height_coord, config)
         theta = theta_0 + theta_p
         heat_capacity = (constants.c_pd * T_m / theta).astype(theta_p.dtype)
     if damping is not None:
@@ -387,12 +393,12 @@ def mpas_compressible_euler_slow_tendencies(
         # The acoustic loop's K_h flux F keeps the content of theta.  Its energy
         # C div(F), C = c_p T_m / theta, is not a flux where pressure varies along
         # the level; with the work F.grad(C) returned to the air it is div(C F).
-        nlev, J_edge = theta_p.shape[-1], 0.5 * (J[c1] + J[c2])
+        J_edge = 0.5 * (J[c1] + J[c2])
         F = (config.K_h * J_edge[:, None] * rho_e_3d
              * gradient_edge_3d(theta_p, mesh))
-        both = divergence_cell_3d(jnp.concatenate(
-            [F * cell_to_edge_avg_3d(heat_capacity, mesh), F], axis=-1), mesh)
-        dtheta_p_dt = dtheta_p_dt + (both[:, :nlev] / heat_capacity - both[:, nlev:]) / (
+        div_CF, div_F = divergence_cell_pair_3d(
+            F * cell_to_edge_avg_3d(heat_capacity, mesh), F, mesh)
+        dtheta_p_dt = dtheta_p_dt + (div_CF / heat_capacity - div_F) / (
             J[:, None] * rho_total)
 
     # --- 2. Vertical advection of u ---
@@ -502,10 +508,9 @@ def _w_transport(w, u, omega, rho_total, rho_e, dz, J, mesh, coefs, coef_3rd, wi
     F = 0.5 * (m_e[:, :-1] * u[:, :-1] + m_e[:, 1:] * u[:, 1:])
     m_e = 0.5 * (m_e[:, :-1] + m_e[:, 1:])
     q4, q3 = mpas_edge_reconstruction(w[:, 1:-1], coefs)
-    div = divergence_cell_3d(jnp.concatenate(
-        [F * q4 + coef_3rd * m_e * _smooth_abs(F / m_e, width) * q3, F], axis=-1), mesh)
-    n = F.shape[-1]
-    dw_h = -(div[:, :n] - w[:, 1:-1] * div[:, n:]) / (0.5 * (m[:, :-1] + m[:, 1:]))
+    div_Fw, div_F = divergence_cell_pair_3d(
+        F * q4 + coef_3rd * m_e * _smooth_abs(F / m_e, width) * q3, F, mesh)
+    dw_h = -(div_Fw - w[:, 1:-1] * div_F) / (0.5 * (m[:, :-1] + m[:, 1:]))
 
     flux = jnp.pad(0.5 * (rho_total[:, :-1] + rho_total[:, 1:]) * omega[:, 1:-1],
                    ((0, 0), (1, 1)))
@@ -741,6 +746,27 @@ def mpas_acoustic_substeps(
         damping_speed = (sound_damping * reference_sound_speed(height_coord)).astype(dtype)
         cell_width = jnp.sqrt(mesh.areaCell)[:, None].astype(dtype)
 
+    # Precompute loop-invariant grid/moisture factors once outside fori_loop.
+    # Water tracers are held fixed throughout the acoustic substeps.
+    dc_e = mesh.dcEdge[:, None].astype(dtype)
+    dz_half_e = (0.5 * (dz[:-1] + dz[1:])).astype(dtype)
+    theta_0_half = (0.5 * (theta_0[..., :-1] + theta_0[..., 1:])).astype(dtype)
+    buoy_coef = buoyancy_coefficient(theta_0, gravity=g).astype(dtype) if terrain else None
+
+    _vslot = euler_config.water_vapour_slot
+    _has_moist = (_vslot is not None and tracers.ndim == 3 and tracers.shape[-1] > _vslot)
+    if _has_moist:
+        _qv = tracers[..., _vslot]
+        _qt = _qv
+        for _k in euler_config.condensate_slots:
+            if _k < tracers.shape[-1]:
+                _qt = _qt + tracers[..., _k]
+        _rv_rd_qv = ((constants.R_v / constants.R_d) * _qv).astype(dtype)
+        _moist_loading = (1.0 + _qt).astype(dtype)
+    else:
+        _rv_rd_qv = None
+        _moist_loading = 1.0
+
     # MPAS-A adds the large-step tendencies in every acoustic substep
     # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
     # update: wind with the pressure force (forward), density and
@@ -768,44 +794,36 @@ def mpas_acoustic_substeps(
         # dry hydrostatic reference (dpi_0/dz = -g/(c_p theta_0)) that is
         # -c_p theta_eff dpi'/dz + g (theta' + delta)/theta_0, delta =
         # theta_m/(1+q_t) - theta (vapour lightens, condensate loads).
-        _moist = moist_theta_factors(theta_total, tracers,
-                                     euler_config.water_vapour_slot,
-                                     euler_config.condensate_slots)
-        if _moist is None:
+        if not _has_moist:
             pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
             theta_pgf = theta_total
             theta_b = theta_p_c
             loading = 1.0
         else:
+            dtheta_v = theta_total * _rv_rd_qv
             pi_p = compute_exner_perturbation(
-                rho_p_c, theta_p_c + _moist[0], height_coord)
-            theta_pgf = _moist[1]
-            theta_b = theta_p_c + (_moist[1] - theta_total)
-            loading = (theta_total + _moist[0]) / _moist[1]       # 1 + q_t
+                rho_p_c, theta_p_c + dtheta_v, height_coord)
+            theta_pgf = (theta_total + dtheta_v) / _moist_loading
+            theta_b = theta_p_c + (theta_pgf - theta_total)
+            loading = _moist_loading
 
         # --- Forward: update u ---
-        # du/dt = -c_p theta_eff grad_z pi'.  On sloping levels grad_z pi' =
-        # grad_z* pi' - s dpi'/dz, so the force gains +c_p theta_eff s dpi'/dz;
-        # MPAS-A (tend_u_euler) takes the hydrostatic part of dpi'/dz, which
-        # for this Exner perturbation is g theta_b/theta_0, averaged over the
-        # two cells.
-        du_dt = (-c_p * cell_to_edge_avg_3d(theta_pgf, mesh)
-                 * gradient_edge_3d(pi_p, mesh))
+        # Share pi_p[c1], pi_p[c2] between grad(pi') and energy-flux pi_e.
+        pi_c1, pi_c2 = pi_p[c1], pi_p[c2]
+        grad_pi = (pi_c2 - pi_c1) / dc_e
+        du_dt = -c_p * (0.5 * (theta_pgf[c1] + theta_pgf[c2])) * grad_pi
         if terrain:
-            buoy = buoyancy_coefficient(theta_0, gravity=g) * theta_b
-            du_dt = du_dt + slope_e * 0.5 * (buoy[c1] + buoy[c2])
+            buoy = buoy_coef * theta_b
+            du_dt = du_dt + slope_e * (0.5 * (buoy[c1] + buoy[c2]))
         if slow_in_loop:
             du_dt = du_dt + s_u
         u_new = u_c + dt_s * du_dt
 
         # Exner gradient at half levels
-        dpi_dz_inner = (pi_p[:, :-1] - pi_p[:, 1:]) / (
-            0.5 * (dz[:-1] + dz[1:])
-        )
+        dpi_dz_inner = (pi_p[:, :-1] - pi_p[:, 1:]) / dz_half_e
 
         theta_half_inner = 0.5 * (theta_pgf[:, :-1] + theta_pgf[:, 1:])
         theta_p_half = 0.5 * (theta_b[:, :-1] + theta_b[:, 1:])
-        theta_0_half = 0.5 * (theta_0[..., :-1] + theta_0[..., 1:])
         buoyancy = g * theta_p_half / theta_0_half
 
         dw_dt_inner = (
@@ -832,15 +850,13 @@ def mpas_acoustic_substeps(
             rho_w = jnp.pad(rho_half * w_new[:, 1:-1], ((0, 0), (1, 1)))
 
         vert_div = (rho_w[:, :-1] - rho_w[:, 1:]) / dz
-        rho_J_edge = J_edge * cell_to_edge_avg_3d(rho_total, mesh)
+        rho_J_edge = J_edge * (0.5 * (rho_total[c1] + rho_total[c2]))
         mass_flux = rho_J_edge * u_new
         theta_flux = (mass_flux * theta_q4
                       + rho_J_edge * _smooth_abs(u_new, upwind_width) * theta_q3)
         if euler_config.K_h > 0:                      # down-gradient
             theta_flux = theta_flux - rho_J_edge * euler_config.K_h * grad_theta
-        div = divergence_cell_3d(jnp.concatenate(
-            [mass_flux, theta_flux], axis=-1), mesh)  # > 0 for outflow
-        div_h, div_h_theta = div[:, :nlev], div[:, nlev:]
+        div_h, div_h_theta = divergence_cell_pair_3d(mass_flux, theta_flux, mesh)
 
         rho_p_new = rho_p_c - dt_s * (vert_div + div_h) / J[:, None]
         if slow_in_loop:
@@ -862,7 +878,7 @@ def mpas_acoustic_substeps(
                 s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         if return_energy_fluxes:
-            pi_e, pi_h = cell_to_edge_avg_3d(pi_p, mesh), _interface_mean(pi_p)
+            pi_e, pi_h = 0.5 * (pi_c1 + pi_c2), _interface_mean(pi_p)
             energy_c = tuple(a + dt_s * b for a, b in zip(energy_c, (
                 theta_flux, rho_w, rho_w_theta, theta_flux * pi_e,
                 rho_w_theta * pi_h, mass_flux * pi_e, rho_w * pi_h), strict=True))
@@ -924,6 +940,22 @@ def _with_surface_w(u_3d, w, theta_p, rho_p, height_coord, terrain_metric,
 # Total energy
 # ============================================================================
 
+def _nh_thermo_loading_Tm(theta_p, rho_p, tracers, height_coord, config):
+    """Lightweight ``(loading, T_m)`` subset of :func:`mpas_nh_energy_terms`
+    skipping ``kinetic_energy_cell_3d`` and geopotential ``g * z``."""
+    acc = conservation_accumulator()
+    theta = height_coord.theta_ref.astype(acc) + theta_p.astype(acc)
+    rho = height_coord.rho_ref.astype(acc) + rho_p.astype(acc)
+    moist = moist_theta_factors(theta, tracers.astype(acc),
+                                config.water_vapour_slot,
+                                config.condensate_slots)
+    theta_m = theta if moist is None else theta + moist[0]
+    loading = jnp.ones_like(theta) if moist is None else theta_m / moist[1]
+    T_m = theta_m * (constants.R_d * rho * theta_m / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+    return loading, T_m
+
+
 def mpas_nh_energy_terms(fields, height_coord, terrain_metric, mesh, config):
     """``(KE + g z [J/kg], 1 + q_t, rho_d [kg/m^3], theta_m, T_m [K])`` per cell
     and layer, ``T_m = theta_m pi``.
@@ -956,7 +988,7 @@ def _interface_mean(x):
 
 def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
                               energy_fluxes, height_coord, terrain_metric, mesh,
-                              config):
+                              config, *, ke_in=None, static_geom=None):
     """Total energy [J/m^3 of ``J dz dA``] that leaves each cell in one RK stage::
 
         div(F_theta_m c_p pi + F_water_and_air (K + g z))
@@ -970,7 +1002,6 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
     half = _interface_mean                      # nothing through lid and ground
     c1, c2 = mesh.cellsOnEdge[0], mesh.cellsOnEdge[1]
     dtype = mass_flux.dtype
-    z_half = terrain_metric.z_half_3d.astype(dtype)
 
     def edge(x):
         return 0.5 * (x[c1] + x[c2])
@@ -980,9 +1011,17 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
         return kinetic_energy_cell_3d(u, mesh) + 0.25 * (
             w[:, :-1] ** 2 + w[:, 1:] ** 2)
 
-    ke = 0.5 * (kinetic(stage_in) + kinetic(stage_out))
-    exner_ref = jnp.broadcast_to(height_coord.exner_ref, ke.shape)
-    exner_e, exner_h = edge(exner_ref), half(exner_ref)
+    ke_a = kinetic(stage_in) if ke_in is None else ke_in.astype(dtype)
+    ke = 0.5 * (ke_a + kinetic(stage_out))
+    if static_geom is None:
+        z_half = terrain_metric.z_half_3d.astype(dtype)
+        exner_ref = jnp.broadcast_to(height_coord.exner_ref.astype(dtype), ke.shape)
+        exner_e, exner_h = edge(exner_ref), half(exner_ref)
+        z = 0.5 * (z_half[:, :-1] + z_half[:, 1:])
+        gz_e = config.g * edge(z)
+        gz_h = config.g * z_half
+    else:
+        exner_e, exner_h, gz_e, gz_h = static_geom
     heat = theta_flux * exner_e + theta_work
     up_heat = up_theta * exner_h + up_theta_work
     air, up_air = mass_flux, up_mass
@@ -1007,9 +1046,8 @@ def mpas_stage_energy_outflow(stage_in, eval_state, stage_out, mass_flux,
             if k < tracers.shape[-1]:
                 q, up_q = water(k)
                 air, up_air = air + q, up_air + up_q
-    z = 0.5 * (z_half[:, :-1] + z_half[:, 1:])
-    flux = constants.c_pd * heat + air * (edge(ke) + config.g * edge(z))
-    up = constants.c_pd * up_heat + up_air * (half(ke) + config.g * z_half)
+    flux = constants.c_pd * heat + air * (edge(ke) + gz_e)
+    up = constants.c_pd * up_heat + up_air * (half(ke) + gz_h)
     return divergence_cell_3d(flux.astype(dtype), mesh) + (
         up[:, :-1] - up[:, 1:]) / height_coord.dz
 
@@ -1274,6 +1312,38 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             )
 
         outflow = []    # energy leaving each cell [W/m^3], the mean of each RK stage
+        _outflow_static_geom = None
+        _ke_state0 = None
+        if config.conserve_energy:
+            # Precompute step-static geometry for mpas_stage_energy_outflow once
+            # (reused across all 3 RK stages); also cache KE(state) for ws_rk3
+            # where every stage starts from the step's initial state.
+            _ac_dt = jnp.result_type(
+                state.u.data, state.w.data, state.theta_prime.data,
+                state.rho_prime.data, self._hc_dyn.theta_ref,
+                self._hc_dyn.rho_ref, self._hc_dyn.dz,
+                self.terrain_metric.jacobian, self.mesh.dcEdge, dt,
+            )
+            _c1, _c2 = self.mesh.cellsOnEdge[0], self.mesh.cellsOnEdge[1]
+            _zh = self.terrain_metric.z_half_3d.astype(_ac_dt)
+            _exr = jnp.broadcast_to(
+                self._hc_dyn.exner_ref.astype(_ac_dt), state.theta_prime.data.shape)
+            _z = 0.5 * (_zh[:, :-1] + _zh[:, 1:])
+            _outflow_static_geom = (
+                0.5 * (_exr[_c1] + _exr[_c2]),
+                _interface_mean(_exr),
+                config.g * (0.5 * (_z[_c1] + _z[_c2])),
+                config.g * _zh,
+            )
+            if se_config.slow_in_acoustic:
+                _u0 = state.u.data.astype(_ac_dt)
+                _w0 = state.w.data.astype(_ac_dt)
+                _ke_state0 = kinetic_energy_cell_3d(_u0, self.mesh) + 0.25 * (
+                    _w0[:, :-1] ** 2 + _w0[:, 1:] ** 2)
+
+        _outflow_accepts_cache = (
+            "ke_in" in inspect.signature(mpas_stage_energy_outflow).parameters
+        )
 
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg, eval_state):
             out = mpas_acoustic_substeps(
@@ -1285,9 +1355,17 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 return_energy_fluxes=config.conserve_energy,
             )
             if config.conserve_energy:
-                outflow.append(mpas_stage_energy_outflow(
-                    s, eval_state, *out, self._hc_dyn, self.terrain_metric,
-                    self.mesh, config) / (n_sub * dt_s))
+                if _outflow_accepts_cache:
+                    _of = mpas_stage_energy_outflow(
+                        s, eval_state, *out, self._hc_dyn, self.terrain_metric,
+                        self.mesh, config,
+                        ke_in=_ke_state0 if s is state else None,
+                        static_geom=_outflow_static_geom)
+                else:
+                    _of = mpas_stage_energy_outflow(
+                        s, eval_state, *out, self._hc_dyn, self.terrain_metric,
+                        self.mesh, config)
+                outflow.append(_of / (n_sub * dt_s))
             return out[:2]
 
         # RK blends act on rho*theta' and rho*tracer, theta' riding as the last
@@ -1366,39 +1444,74 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             q = q.at[..., -1].add(theta_ref * (ratio - 1.0))
             state_new = with_mass_fields(state_new, q)
 
+        # Pre-step energy terms computed once when needed by conserve_momentum
+        # or conserve_energy/energy_fixer (avoids evaluating state twice).
+        _e0 = None
+        if config.conserve_energy or config.energy_fixer:
+            _e0 = energy_terms(_energy_fields(state))
+
         # after the mass fixer, whose air carries the planet's rotation
         if config.conserve_momentum:
+            acc = conservation_accumulator()
             depth = (self.terrain_metric.jacobian[:, None] * self._hc_dyn.dz)
-            (_, load, rho, _, T_m) = jax.vmap(energy_terms)(tuple(
-                jnp.stack([a, b, jnp.zeros_like(b)]) for a, b in zip(
-                    _energy_fields(state), _energy_fields(state_new))))
-            mass = layer_mass(load, rho)[:2]
-            # hydrostatic from the lowest full level, exact if isothermal
-            p = constants.R_d * (rho * T_m)[..., -1]
-            p_s = p * jnp.exp(0.5 * config.g * (rho * load)[..., -1] * depth[:, -1] / p)
-            turn = voronoi_rotation_wind(self.mesh, self.planet[0])
-            old, new, rest = (voronoi_mountain_push(
-                x, constants.g * self.terrain_metric.z_half_3d[:, -1], self.mesh, turn)
-                for x in p_s)
-            # a pressure that is a function of height turns nothing: what the sum
-            # over the edges gives for the reference state is truncation
-            push = 0.5 * dt * (old + new) - dt * rest
+            if _e0 is not None:
+                _, load0, rho0, _, Tm0 = _e0
+            else:
+                load0, Tm0 = _nh_thermo_loading_Tm(
+                    state.theta_prime.data, state.rho_prime.data,
+                    state.tracers.data, self._hc_dyn, config)
+                rho0 = self._hc_dyn.rho_ref.astype(acc) + state.rho_prime.data.astype(acc)
+            load1, Tm1 = _nh_thermo_loading_Tm(
+                state_new.theta_prime.data, state_new.rho_prime.data,
+                state_new.tracers.data, self._hc_dyn, config)
+            rho1 = self._hc_dyn.rho_ref.astype(acc) + state_new.rho_prime.data.astype(acc)
+            mass0 = layer_mass(load0, rho0)
+            mass1 = layer_mass(load1, rho1)
+            if self._terrain:
+                # hydrostatic from the lowest full level, exact if isothermal
+                def _ps_bot(r_bot, l_bot, t_bot):
+                    p = constants.R_d * r_bot * t_bot
+                    return p * jnp.exp(0.5 * config.g * r_bot * l_bot * depth[:, -1] / p)
+
+                # Reference-state bottom level only (no full 3D energy_terms on zeros)
+                th_ref_bot = self._hc_dyn.theta_ref.astype(acc)[..., -1]
+                rho_ref_bot = self._hc_dyn.rho_ref.astype(acc)[..., -1]
+                Tm_ref_bot = th_ref_bot * (
+                    constants.R_d * rho_ref_bot * th_ref_bot / constants.p_ref
+                ) ** (constants.R_d / constants.c_vd)
+                ps_old = _ps_bot(rho0[..., -1], load0[..., -1], Tm0[..., -1])
+                ps_new = _ps_bot(rho1[..., -1], load1[..., -1], Tm1[..., -1])
+                ps_rest = _ps_bot(
+                    jnp.broadcast_to(rho_ref_bot, rho0[..., -1].shape),
+                    jnp.ones_like(rho0[..., -1]),
+                    jnp.broadcast_to(Tm_ref_bot, rho0[..., -1].shape),
+                )
+                turn = voronoi_rotation_wind(self.mesh, self.planet[0])
+                phis_bot = constants.g * self.terrain_metric.z_half_3d[:, -1]
+                old = voronoi_mountain_push(ps_old, phis_bot, self.mesh, turn)
+                new = voronoi_mountain_push(ps_new, phis_bot, self.mesh, turn)
+                rest = voronoi_mountain_push(ps_rest, phis_bot, self.mesh, turn)
+                # a pressure that is a function of height turns nothing: what the sum
+                # over the edges gives for the reference state is truncation
+                push = 0.5 * dt * (old + new) - dt * rest
+            else:
+                push = jnp.zeros((), dtype=acc)
             if physics_torque:
                 push = push + dt * over_stages(physics_torque)
             u, cost = voronoi_momentum_return(
-                *mass, state.u.data, state_new.u.data, push, self.mesh, self.planet)
+                mass0, mass1, state.u.data, state_new.u.data, push, self.mesh, self.planet)
             theta_p = state_new.theta_prime.data
-            warm = warmer(theta_ref + theta_p, T_m[1], -load[1] * cost / constants.c_vd)
+            warm = warmer(theta_ref + theta_p, Tm1, -load1 * cost / constants.c_vd)
             state_new = state_new._replace(
                 u=state_new.u.replace(data=u), theta_prime=state_new.theta_prime.replace(
                     data=theta_p + warm.astype(theta_p.dtype)))
 
         if options:
             # Match the conservative transport measure J * dz * rho * area.
-            layer_mass = ((self._hc_dyn.rho_ref + state_new.rho_prime.data)
-                          * self.terrain_metric.jacobian[..., None] * self._hc_dyn.dz)
+            layer_mass_opt = ((self._hc_dyn.rho_ref + state_new.rho_prime.data)
+                              * self.terrain_metric.jacobian[..., None] * self._hc_dyn.dz)
             tracers = apply_packed_option_positivity(
-                state_new.tracers.data, options, layer_mass,
+                state_new.tracers.data, options, layer_mass_opt,
                 width_rel=(physics_fn.icon_2mom_lwf_bound_width_rel
                            if "qgl" in options or "qhl" in options else None),
                 area=self.mesh.areaCell)
@@ -1414,30 +1527,29 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         # Last, so the mass fixer and the positivity step are energy-neutral too.
         # In the dtypes the state is stored in: the wind's rounding heats too.
         state_new = match_leaf_dtypes(state_new, state)
-        phi, load, rho, theta_m, T_m = jax.vmap(energy_terms)(tuple(
-            jnp.stack([a, b]) for a, b in zip(
-                _energy_fields(state), _energy_fields(state_new))))
+        phi0, load0, rho0, theta_m0, T_m0 = _e0
+        phi1, load1, rho1, theta_m1, T_m1 = energy_terms(_energy_fields(state_new))
         # Old minus new from the change of each factor: exactly 0 at rest, where a
         # difference of two rounded products or powers is not.
         # Internal energy ~ (rho theta_m)^(c_p/c_v).
-        ratio = (rho[1] / rho[0]) * (theta_m[1] / theta_m[0])
-        deficit = (rho[0] * load[0] * (phi[0] - phi[1])
-                   + phi[1] * (rho[0] * (load[0] - load[1])
-                               + load[1] * (rho[0] - rho[1]))
-                   - constants.c_vd * rho[0] * T_m[0] * jnp.expm1(
+        ratio = (rho1 / rho0) * (theta_m1 / theta_m0)
+        deficit = (rho0 * load0 * (phi0 - phi1)
+                   + phi1 * (rho0 * (load0 - load1)
+                             + load1 * (rho0 - rho1))
+                   - constants.c_vd * rho0 * T_m0 * jnp.expm1(
                        constants.c_pd / constants.c_vd * jnp.log(ratio)))
         if physics_power:
             deficit = deficit + dt * over_stages(physics_power)
         jacobian = self.terrain_metric.jacobian.astype(deficit.dtype)[:, None]
         if config.conserve_energy:
             dT = (deficit - dt * over_stages(outflow) / jacobian) / (
-                constants.c_vd * rho[1])
+                constants.c_vd * rho1)
         else:
             depth = jacobian * self._hc_dyn.dz.astype(deficit.dtype)
             dT = nh_energy_fixer_dT_mpas((deficit * depth).sum(-1),
-                                         (rho[1] * depth).sum(-1), self.mesh)
+                                         (rho1 * depth).sum(-1), self.mesh)
         theta_p = state_new.theta_prime.data
-        warm = warmer(theta_ref + theta_p, T_m[1], dT)
+        warm = warmer(theta_ref + theta_p, T_m1, dT)
         return state_new._replace(theta_prime=state_new.theta_prime.replace(
             data=theta_p + warm.astype(theta_p.dtype)))
 
