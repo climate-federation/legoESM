@@ -724,6 +724,73 @@ def _pad_last(x: jax.Array, before: int, after: int) -> jax.Array:
     return jnp.pad(x, ((0, 0),) * (x.ndim - 1) + ((before, after),), mode="edge")
 
 
+@jax.custom_jvp
+def _smooth_median_0_delta(c, delta, s):
+    """Exact algebraic simplification of
+    ``c + delta - (smooth_max(smooth_max(c, 0, s), delta, s)
+                   + smooth_min(smooth_min(c, 0, s), delta, s))``.
+
+    With ``(m1, m2, m3) = sort(c, 0, delta)``, ``p = exp(-s*(m2 - m1))``,
+    ``q = exp(-s*(m3 - m2))``, this collapses 4 nested LSE calls (4 exp +
+    4 log1p) into 2 exp + 1 log1p:
+    ``m2 + log1p((p - q) / (1 + q + p*q)) / s``, with exact tie-symmetric JVP.
+    """
+    lo0 = jnp.minimum(delta, 0.0)
+    hi0 = jnp.maximum(delta, 0.0)
+    m1 = jnp.minimum(c, lo0)
+    m3 = jnp.maximum(c, hi0)
+    m2 = jnp.clip(c, lo0, hi0)
+    p = jnp.exp(-s * (m2 - m1))
+    q = jnp.exp(-s * (m3 - m2))
+    return m2 + jnp.log1p((p - q) / (1.0 + q + p * q)) / s
+
+
+def _smooth_median_0_delta_jvp(primals, tangents):
+    from jax.custom_derivatives import SymbolicZero
+
+    c, delta, s = primals
+    tc, td, ts = tangents
+    f = _smooth_median_0_delta(c, delta, s)
+    # Overflow-free C-infinity softmax weights for max(c, 0, delta) and
+    # min(c, 0, delta): shifting by stop_gradient(m3) / stop_gradient(m1)
+    # cancels identically from the softmax ratio and stays smooth to ALL
+    # derivative orders (including order>=2 at plateaus where c == delta == 0).
+    lo0 = jnp.minimum(delta, 0.0)
+    hi0 = jnp.maximum(delta, 0.0)
+    m1_sg = jax.lax.stop_gradient(jnp.minimum(c, lo0))
+    m3_sg = jax.lax.stop_gradient(jnp.maximum(c, hi0))
+    ec_u = jnp.exp(s * (c - m3_sg))
+    e0_u = jnp.exp(-s * m3_sg)
+    ed_u = jnp.exp(s * (delta - m3_sg))
+    sum_u = ec_u + e0_u + ed_u
+    wc_u = ec_u / sum_u
+    wd_u = ed_u / sum_u
+    ec_l = jnp.exp(s * (m1_sg - c))
+    e0_l = jnp.exp(s * m1_sg)
+    ed_l = jnp.exp(s * (m1_sg - delta))
+    sum_l = ec_l + e0_l + ed_l
+    wc_l = ec_l / sum_l
+    wd_l = ed_l / sum_l
+    df = jnp.zeros_like(f)
+    if not isinstance(tc, SymbolicZero):
+        df = df + (1.0 - wc_u - wc_l) * tc
+    if not isinstance(td, SymbolicZero):
+        df = df + (1.0 - wd_u - wd_l) * td
+    if not isinstance(ts, SymbolicZero):
+        # du/ds = (wc_u*(c - m3_sg) + w0_u*(-m3_sg) + wd_u*(delta - m3_sg) - log(sum_u)/s) / s
+        w0_u = e0_u / sum_u
+        w0_l = e0_l / sum_l
+        du_ds = (wc_u * (c - m3_sg) + w0_u * (-m3_sg) + wd_u * (delta - m3_sg)
+                 - jnp.log(sum_u) / s) / s
+        dl_ds = (wc_l * (c - m1_sg) + w0_l * (-m1_sg) + wd_l * (delta - m1_sg)
+                 + jnp.log(sum_l) / s) / s
+        df = df - (du_ds + dl_ds) * ts
+    return f, df
+
+
+_smooth_median_0_delta.defjvp(_smooth_median_0_delta_jvp, symbolic_zeros=True)
+
+
 def _van_leer_face_values(
     field: jax.Array,
     dc_full: jax.Array,
@@ -775,7 +842,7 @@ def _van_leer_face_values(
     d_sum = d_above + d_below
 
     if smoothing_width > 0.0:
-        from legoesm.core.smooth import smooth_abs, smooth_max, smooth_min
+        from legoesm.core.smooth import smooth_abs
 
         # Work in mixing-ratio increments, avoiding singular slope ratios at
         # plateaus. The harmonic mean tends to the hard van Leer slope as
@@ -788,17 +855,14 @@ def _van_leer_face_values(
         abs_below = smooth_abs(below, smoothing_width**2)
         slope_pos = (above * abs_delta + delta * abs_above) / (abs_above + abs_delta)
         slope_neg = (below * abs_delta + delta * abs_below) / (abs_below + abs_delta)
-        corrections = jnp.stack(((d_above / d_sum) * slope_pos,
-                                 (d_below / d_sum) * slope_neg))
+        c_pos = (d_above / d_sum) * slope_pos
+        c_neg = (d_below / d_sum) * slope_neg
         # median(c, 0, delta) is clip(c, min(0,delta), max(0,delta)).
-        # Smooth max/min of the SAME three values are opposite at c=delta=0:
-        # their sum cancels exactly, preserving a constant field. This also
-        # approaches the hard stretched-grid clip as width tends to zero.
-        sharpness = 1.0 / smoothing_width
-        upper = smooth_max(smooth_max(corrections, 0.0, sharpness), delta, sharpness)
-        lower = smooth_min(smooth_min(corrections, 0.0, sharpness), delta, sharpness)
-        bounded = corrections + delta - (upper + lower)
-        return f_jm1 + bounded[0], f_j - bounded[1]
+        # Exact 2-exp + 1-log1p reduction of c + delta - (upper + lower).
+        sharpness = jnp.asarray(1.0 / smoothing_width, dtype=jnp.result_type(c_pos, delta))
+        b_pos = _smooth_median_0_delta(c_pos, delta, sharpness)
+        b_neg = _smooth_median_0_delta(c_neg, delta, sharpness)
+        return f_jm1 + b_pos, f_j - b_neg
 
     eps = 1e-30
     t_grad = ratio_grad_floor(jnp.result_type(field))

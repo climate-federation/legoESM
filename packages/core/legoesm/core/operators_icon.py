@@ -26,6 +26,15 @@ def nsum(coef, f, idx):
     return jnp.sum(coef.reshape(coef.shape + ex).astype(f.dtype) * g, axis=1)
 
 
+def nsum_pair(c1, c2, f, idx):
+    """Shared-gather pair ``(nsum(c1, f, idx), nsum(c2, f, idx))``."""
+    ex = (1,) * (f.ndim - 1)
+    g = jnp.where((idx >= 0).reshape(idx.shape + ex), f[jnp.maximum(idx, 0)], 0.0)
+    w1 = c1.reshape(c1.shape + ex).astype(f.dtype)
+    w2 = c2.reshape(c2.shape + ex).astype(f.dtype)
+    return jnp.sum(w1 * g, axis=1), jnp.sum(w2 * g, axis=1)
+
+
 def divergence(vn, grid):
     """Cell divergence ``sum geofac_div * vn(C2E)`` (icon4py ``divergence``)."""
     return nsum(grid.geofac_div, vn, grid.c2e)
@@ -85,7 +94,7 @@ def nabla2_cell(psi_c, grid):
 
 def grad_green_gauss(psi_c, grid):
     """Cell gradient (east, north) by Green-Gauss (``geofac_grg``)."""
-    return nsum(grid.geofac_grg_x, psi_c, grid.c2e2co), nsum(grid.geofac_grg_y, psi_c, grid.c2e2co)
+    return nsum_pair(grid.geofac_grg_x, grid.geofac_grg_y, psi_c, grid.c2e2co)
 
 
 def graddiv(vn, grid):
@@ -100,12 +109,12 @@ def flux_average(f_e, grid):
 
 def rbf_vertex(vn, grid):
     """Vertex (u, v) from the 6 surrounding edges (``rbf_vec_coeff_v``)."""
-    return nsum(grid.rbf_vec_coeff_v1, vn, grid.v2e), nsum(grid.rbf_vec_coeff_v2, vn, grid.v2e)
+    return nsum_pair(grid.rbf_vec_coeff_v1, grid.rbf_vec_coeff_v2, vn, grid.v2e)
 
 
 def rbf_cell(vn, grid):
     """Cell (u, v) from the 9 edges of the neighbour cells (``rbf_vec_interpol_cell``)."""
-    return nsum(grid.rbf_vec_coeff_c1, vn, grid.c2e2c2e), nsum(grid.rbf_vec_coeff_c2, vn, grid.c2e2c2e)
+    return nsum_pair(grid.rbf_vec_coeff_c1, grid.rbf_vec_coeff_c2, vn, grid.c2e2c2e)
 
 
 def laplacian_on_edge(vn, u_vert, v_vert, grid):

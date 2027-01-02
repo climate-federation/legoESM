@@ -441,9 +441,126 @@ class TracerTransportMPASModel(IntegrationMixin):
     # integrate() and integrate_scan() inherited from IntegrationMixin
 
 
+def _fct_in_out_sums_voronoi(anti, mesh, dtype, width, *, use_scan: bool = False):
+    """Voronoi cell inflow/outflow sums matching
+    ``fct_in_out_sums(fct_cell_outflow(anti, mesh, dtype), width)`` without
+    materializing the ``(maxEdges, nCells, nlev, ntr)`` intermediate gather.
+
+    ``use_scan=True`` folds the stencil taps into ``jax.lax.scan`` (keeps HLO
+    small on CPU so XLA-CPU stays vectorized); ``use_scan=False`` unrolls the
+    small fixed stencil for single-kernel GPU fusion.
+    """
+    eoc = mesh.edgesOnCell
+    eoc_s = jnp.maximum(eoc, 0)
+    acc_dtype = jnp.result_type(dtype, anti.dtype, width)
+    w = (jnp.where(eoc >= 0, mesh.edgeSignOnCell, 0).astype(acc_dtype)
+         * mesh.dvEdge[eoc_s].astype(acc_dtype)
+         / mesh.areaCell[None, :].astype(acc_dtype))
+    anti_a = anti.astype(acc_dtype)
+    n_slots = eoc.shape[0]
+
+    if use_scan:
+        z = jnp.zeros((eoc.shape[1],) + anti_a.shape[1:], dtype=acc_dtype)
+        if width == 0:
+            def _hard_step(carry, xs):
+                pi, po = carry
+                idx, wk = xs
+                ok = wk[:, None, None] * anti_a[idx]
+                return (pi + jnp.maximum(-ok, 0.0), po + jnp.maximum(ok, 0.0)), None
+
+            (p_in, p_out), _ = jax.lax.scan(_hard_step, (z, z), (eoc_s, w))
+            return p_in, p_out
+
+        def _top_step(top, xs):
+            idx, wk = xs
+            return jnp.maximum(top, jnp.abs(wk[:, None, None] * anti_a[idx])), None
+
+        top, _ = jax.lax.scan(_top_step, z, (eoc_s, w))
+        top = jax.lax.stop_gradient(top)
+        some = top > 0.0
+        unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1),
+                         jnp.ones((), dtype=acc_dtype))
+        inv_unit = jnp.ones((), dtype=acc_dtype) / unit
+
+        def _sq_step(ssq, xs):
+            idx, wk = xs
+            ok = (wk[:, None, None] * anti_a[idx]) * inv_unit
+            return ssq + ok * ok, None
+
+        sum_sq, _ = jax.lax.scan(_sq_step, z, (eoc_s, w))
+        band = width * jnp.sqrt(jnp.where(some, sum_sq, jnp.ones((), dtype=acc_dtype)))
+
+        def _part_up(x):
+            inside = some & (jnp.abs(x) < band)
+            wb = jnp.where(inside, band, jnp.ones((), dtype=acc_dtype))
+            return jnp.where(inside, (x + wb) ** 2 / (4.0 * wb), jnp.maximum(x, 0.0))
+
+        def _io_step(carry, xs):
+            pi, po = carry
+            idx, wk = xs
+            ok = (wk[:, None, None] * anti_a[idx]) * inv_unit
+            return (pi + _part_up(-ok), po + _part_up(ok)), None
+
+        (p_in, p_out), _ = jax.lax.scan(_io_step, (z, z), (eoc_s, w))
+        return unit * p_in, unit * p_out
+
+    outs = [w[k][:, None, None] * anti_a[eoc_s[k]] for k in range(n_slots)]
+    if width == 0:
+        p_in = jnp.maximum(-outs[0], 0.0)
+        p_out = jnp.maximum(outs[0], 0.0)
+        for k in range(1, n_slots):
+            p_in = p_in + jnp.maximum(-outs[k], 0.0)
+            p_out = p_out + jnp.maximum(outs[k], 0.0)
+        return p_in, p_out
+    top = jnp.abs(outs[0])
+    for k in range(1, n_slots):
+        top = jnp.maximum(top, jnp.abs(outs[k]))
+    top = jax.lax.stop_gradient(top)
+    some = top > 0.0
+    unit = jnp.where(some, jnp.ldexp(jnp.ones_like(top), jnp.frexp(top)[1] - 1), 1.0)
+    inv_unit = 1.0 / unit  # exact: unit is a power of two
+    s_outs = [o * inv_unit for o in outs]
+    sum_sq = s_outs[0] * s_outs[0]
+    for k in range(1, n_slots):
+        sum_sq = sum_sq + s_outs[k] * s_outs[k]
+    band = width * jnp.sqrt(jnp.where(some, sum_sq, 1.0))
+
+    def part_up(x):
+        inside = some & (jnp.abs(x) < band)
+        wb = jnp.where(inside, band, 1.0)
+        return jnp.where(inside, (x + wb) ** 2 / (4.0 * wb), jnp.maximum(x, 0.0))
+
+    p_in = part_up(-s_outs[0])
+    p_out = part_up(s_outs[0])
+    for k in range(1, n_slots):
+        p_in = p_in + part_up(-s_outs[k])
+        p_out = p_out + part_up(s_outs[k])
+    return unit * p_in, unit * p_out
+
+
+def _mpas_edge_reconstruction_scan(q_cell, coefs):
+    """Scan-folded :func:`mpas_edge_reconstruction` for XLA-CPU op-count control."""
+    q_cell = jnp.asarray(q_cell)
+    ac = coefs.adv_cells
+    w4 = coefs.adv_coefs.astype(q_cell.dtype)
+    w3 = coefs.adv_coefs_3rd.astype(q_cell.dtype)
+    extra = (None,) * (q_cell.ndim - 1)
+    z = jnp.zeros((ac.shape[1],) + q_cell.shape[1:], dtype=q_cell.dtype)
+
+    def _step(carry, xs):
+        a4, a3 = carry
+        idx, wk4, wk3 = xs
+        gk = q_cell[idx]
+        return (a4 + wk4[(slice(None),) + extra] * gk,
+                a3 + wk3[(slice(None),) + extra] * gk), None
+
+    (q4, q3), _ = jax.lax.scan(_step, (z, z), (ac, w4, w3))
+    return q4, q3
+
+
 def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
                                upwind_width_ms=1.0e-3, adv_coefs=None,
-                               coef_3rd_order=1.0):
+                               coef_3rd_order=1.0, div_fm=None):
     """Flux-form, mass-consistent horizontal tracer tendency with Zalesak FCT.
 
     The layer tracer mass ``q dp`` obeys ``d(q dp)/dt = -div(u dp_e q_e)``,
@@ -500,6 +617,7 @@ def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
     if not 0.0 <= width <= FCT_MAX_SMOOTHING_WIDTH:
         raise ValueError(f"tracer_horizontal_flux_fct width must be in [0, sqrt(5)-1] "
                          f"(limiter factors stay >= 0); got {width!r}")
+    q = jnp.asarray(q)
     nC, nlev, ntr = q.shape
     nE = u_edge.shape[0]
 
@@ -518,27 +636,43 @@ def tracer_horizontal_flux_fct(q, u_edge, dp, dp_edge, mesh, dt, width=1.0e-4,
     q1, q2 = q[c1], q[c2]
     f_low = 0.5 * fm * (q1 + q2) - 0.5 * a * (q2 - q1)   # upwind at a = |fm|
     anti = 0.5 * a * (q2 - q1)                           # centred minus low order
+    use_scan = jax.default_backend() == "cpu"
     if adv_coefs is not None:
         # fm (q4 - centred) + coef |fm| q3; every part scales with a, so the limiter's
         # bands (relative to a) stay finite where the wind passes zero
-        q4, q3 = mpas_edge_reconstruction(q, adv_coefs)
+        q4, q3 = (_mpas_edge_reconstruction_scan(q, adv_coefs) if use_scan
+                  else mpas_edge_reconstruction(q, adv_coefs))
         anti = anti + a * (s * (q4 - 0.5 * (q1 + q2)) + coef_3rd_order * q3)
-    div_fm = div(fm)
+    if div_fm is None:
+        div_fm = div(fm)
+    else:
+        div_fm = div_fm[..., None] if div_fm.ndim == 2 else div_fm
     q_td = q + dt * (q * div_fm - div(f_low)) / dp_c
     # bounds: q and the low-order update over the cell and its neighbours
     coc = mesh.cellsOnCell
-    ok = (coc >= 0)[..., None, None]
     coc_s = jnp.maximum(coc, 0)
     # smooth extrema from INSIDE the hard interval (fct_bound_toward), folded
-    # from q_td so the rooms stay >= 0; max_rel/min_rel (from outside) let a
-    # 0/1 plateau creep up (measured: 1.0081 after 200 steps, 1.0 now)
+    # from q_td so the rooms stay >= 0; scan on CPU to stay under XLA-CPU's
+    # de-vectorization op-count threshold, unroll on GPU for single-kernel fusion.
     lo, hi = fct_bound_toward(q_td, q, -1, width), fct_bound_toward(q_td, q, 1, width)
-    nb_lo, nb_hi = jnp.where(ok, lo[coc_s], lo), jnp.where(ok, hi[coc_s], hi)
-    q_min, q_max = lo, hi
-    for k in range(coc.shape[0]):
-        q_min = fct_bound_toward(q_min, nb_lo[k], -1, width)
-        q_max = fct_bound_toward(q_max, nb_hi[k], 1, width)
-    p_in, p_out = fct_in_out_sums(fct_cell_outflow(anti, mesh, q.dtype), width)
+    if use_scan:
+        ok_all = coc >= 0
+
+        def _bnd_step(carry, xs):
+            qmin, qmax = carry
+            idx, ok_k = xs
+            ok_m = ok_k[:, None, None]
+            return (fct_bound_toward(qmin, jnp.where(ok_m, lo[idx], lo), -1, width),
+                    fct_bound_toward(qmax, jnp.where(ok_m, hi[idx], hi), 1, width)), None
+
+        (q_min, q_max), _ = jax.lax.scan(_bnd_step, (lo, hi), (coc_s, ok_all))
+    else:
+        q_min, q_max = lo, hi
+        for k in range(coc.shape[0]):
+            ok_k = (coc[k] >= 0)[:, None, None]
+            q_min = fct_bound_toward(q_min, jnp.where(ok_k, lo[coc_s[k]], lo), -1, width)
+            q_max = fct_bound_toward(q_max, jnp.where(ok_k, hi[coc_s[k]], hi), 1, width)
+    p_in, p_out = _fct_in_out_sums_voronoi(anti, mesh, q.dtype, width, use_scan=use_scan)
     # rooms are >= 0: the bounds are folded from q_td and only move outward
     # from it (never past the hard extremes)
     room_in = (q_max - q_td) * dp_c / dt

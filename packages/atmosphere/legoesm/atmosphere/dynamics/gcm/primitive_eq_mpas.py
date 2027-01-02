@@ -64,11 +64,13 @@ from legoesm.core.operators_voronoi import (
     gradient_edge,
     gradient_edge_3d,
     kinetic_energy_cell_3d,
+    kinetic_energy_rate_cell_3d,
     mpas_advection_coefficients,
     potential_vorticity_vertex_3d,
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
     vector_laplacian_del2_3d,
+    vector_laplacian_del2_with_grad_div_3d,
     vector_laplacian_del4_3d,
     vector_laplacian_row_sum,
 )
@@ -694,20 +696,38 @@ def mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config, scales=None):
         def _nu2x(x):
             return _nu2[None, :] * x
     _del2_on = config.nu_del2 > 0 or _sponge_own
+    _grad_div = None
     if _del2_on and config.nu_del4 > 0:
-        _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
+        if config.nu_div4 > 0:
+            _del2_u, _grad_div = vector_laplacian_del2_with_grad_div_3d(u_3d, mesh)
+        else:
+            _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
         du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
         du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
     elif _del2_on:
-        du_dt_3d = du_dt_3d + _nu2x(_s2(vector_laplacian_del2_3d(u_3d, mesh)))
+        if config.nu_div4 > 0:
+            _del2_u, _grad_div = vector_laplacian_del2_with_grad_div_3d(u_3d, mesh)
+        else:
+            _del2_u = vector_laplacian_del2_3d(u_3d, mesh)
+        du_dt_3d = du_dt_3d + _nu2x(_s2(_del2_u))
     elif config.nu_del4 > 0:
-        du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
+        if config.nu_div4 > 0:
+            _del2_u, _grad_div = vector_laplacian_del2_with_grad_div_3d(u_3d, mesh)
+            du_dt_3d = du_dt_3d - config.nu_del4 * _s4(vector_laplacian_del2_3d(_del2_u, mesh))
+        else:
+            du_dt_3d = du_dt_3d + config.nu_del4 * _s4(vector_laplacian_del4_3d(u_3d, mesh))
 
     # Divergence-selective biharmonic damping (CAM-FV ldiv4).  Same sign
     # convention as the vector biharmonic above: the del4 term enters with a
-    # minus sign, del2 with a plus.
+    # minus sign, del2 with a plus.  When del2/del4 already computed
+    # grad_div = grad(div(u)), reuse it directly: div_damp_del4_3d(u) ==
+    # grad(div(grad(div(u)))) == grad(div(grad_div)).
     if config.nu_div4 > 0:
-        du_dt_3d = du_dt_3d - config.nu_div4 * _s4(div_damp_del4_3d(u_3d, mesh))
+        if _grad_div is not None:
+            _div4 = gradient_edge_3d(divergence_cell_3d(_grad_div, mesh), mesh)
+        else:
+            _div4 = div_damp_del4_3d(u_3d, mesh)
+        du_dt_3d = du_dt_3d - config.nu_div4 * _s4(_div4)
     return du_dt_3d
 
 
@@ -721,19 +741,20 @@ def mpas_damping_with_heat(u_3d, mesh, config, scales=None):
     du = mpas_momentum_dissipation(still, u_3d, mesh, config, scales)
     if du is still:
         return None, None
-    # a float64 mesh promotes the tendency of a float32 wind
-    return du, -jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh),
-                        (u_3d.astype(du.dtype),), (du,))[1]
+    # a float64 mesh promotes the tendency of a float32 wind; exact closed-form
+    # directional derivative of kinetic_energy_cell_3d avoids tracing jax.jvp.
+    return du, -kinetic_energy_rate_cell_3d(u_3d.astype(du.dtype), du, mesh)
 
 
 def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                             mass_flux, sigma_dot, p_s, _dps_del4,
                             _filter_weight, physics_tendency=None, dt=0.0,
-                            dp=None, dp_edge=None, adv_coefs=None):
+                            dp=None, dp_edge=None, adv_coefs=None, div_dp=None):
     """Tracer tendency dict (``None`` for a dry state).  ``dp``/``dp_edge``:
     the continuity's layer thicknesses, read by ``tracer_horizontal_scheme
     = "flux_fct"`` and ``"flux_fct3"``; ``adv_coefs``: the latter's edge stencil
-    (the model's own; built here when absent, seconds on a coarse mesh)."""
+    (the model's own; built here when absent, seconds on a coarse mesh);
+    ``div_dp``: optional precomputed ``div(u_3d * dp_edge)``."""
     _vert_scheme = config.vert_advection_scheme
     if config.tracer_vertical_scheme not in ("sb", "van_leer", "ppm"):
         raise ValueError(f"unknown tracer vertical scheme {config.tracer_vertical_scheme!r}")
@@ -760,7 +781,8 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
             dq = tracer_horizontal_flux_fct(q, u_3d, dp, dp_edge, mesh, dt,
                                             config.fct_smoothing_width,
                                             config.fct_upwind_width_ms, adv_coefs,
-                                            config.tracer_coef_3rd_order)
+                                            config.tracer_coef_3rd_order,
+                                            div_fm=div_dp)
         elif config.tracer_horizontal_scheme == "advective":
             dq = tracer_horizontal_advection(q, u_3d, mesh)
         else:
@@ -777,13 +799,17 @@ def mpas_tracer_tendencies(tracers, u_3d, mesh, sigma_coord, config, _hybrid,
                     flux_smoothing_width=config.tracer_van_leer_flux_width),
                 in_axes=-1, out_axes=-1)(q)
         else:
-            dq = dq + jax.vmap(
-                lambda qk: vertical_advection_tracer(
-                    qk, mass_flux if _hybrid else sigma_dot, sigma_coord, p_s,
-                    scheme=config.tracer_vertical_scheme,
-                    smoothing_width=config.tracer_van_leer_width,
-                    flux_smoothing_width=config.tracer_van_leer_flux_width),
-                in_axes=-1, out_axes=-1)(q)
+            # Broadcast (n_tr, nCells, nlev) over shared vertical metric/flux
+            # so dp, dc, and smooth |mass_flux| are computed once for all tracers.
+            _q_lead = jnp.moveaxis(q, -1, 0)
+            _vv = mass_flux if _hybrid else sigma_dot
+            _dv_lead = vertical_advection_tracer(
+                _q_lead, _vv[None, :, :], sigma_coord, p_s[None, :],
+                scheme=config.tracer_vertical_scheme,
+                smoothing_width=config.tracer_van_leer_width,
+                flux_smoothing_width=config.tracer_van_leer_flux_width,
+            )
+            dq = dq + jnp.moveaxis(_dv_lead, 0, -1)
         if _dps_del4 is not None:
             # The p_s hyperdiffusion moves layer mass dB_k * _dps_del4 that no
             # tracer flux accompanies; count it as dry air so each tracer's

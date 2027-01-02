@@ -69,6 +69,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.core import operators_icon as op
@@ -242,12 +243,26 @@ def diagnostics_from_vn(vn, grid, m, nflatlev):
     return vt, kin, vn_ie, vt_ie, wcc_me
 
 
+def _is_static_int(x) -> bool:
+    """True when ``x`` is a concrete Python/NumPy integer (not a JAX tracer)."""
+    return isinstance(x, (int, np.integer)) and not isinstance(x, bool)
+
+
 def w_concorr_cells(wcc_me, grid, m, nflatlev):
     """Contravariant correction at cell half levels (icon4py
     ``_interpolate_contravariant_correction_from_edges_..._half_levels``):
     nonzero for ``k >= nflatlev + 1``; surface by quadratic extrapolation."""
-    wcc_mc = op.edge_to_cell(wcc_me, grid)
-    nlev = wcc_mc.shape[1]
+    nlev = wcc_me.shape[1]
+    if _is_static_int(nflatlev):
+        k0 = max(0, min(int(nflatlev), nlev - 3))
+        if k0 > 0:
+            wcc_hi = op.edge_to_cell(wcc_me[:, k0:], grid)
+            wcc_mc = jnp.concatenate(
+                [jnp.zeros((grid.n_cells, k0), wcc_hi.dtype), wcc_hi], axis=1)
+        else:
+            wcc_mc = op.edge_to_cell(wcc_me, grid)
+    else:
+        wcc_mc = op.edge_to_cell(wcc_me, grid)
     inner = interp_half(wcc_mc, m.wgtfac_c) * _mask_from(nflatlev + 1, nlev + 1, wcc_mc)[1:-1]
     return _half(jnp.zeros_like(wcc_mc[:, 0]), inner, extrap_surface(wcc_mc, m.wgtfacq_c))
 
@@ -258,9 +273,12 @@ def w_advection(w, wcc_c, vn_ie, vt_ie, grid, m, dt, cfg: ICONNHConfig):
     icon4py ``_compute_advection_in_vertical_momentum``."""
     nlev = m.nlev
     nrdmax = m.nrdmax
+    static_nrd = _is_static_int(nrdmax)
+    k_lo = max(2, int(nrdmax) - 2) if static_nrd else jnp.maximum(2, nrdmax - 2)
+    k_hi = nlev - 3
     w_con = w - wcc_c
     k = jnp.arange(nlev + 1)
-    in_cfl = ((k >= max(2, nrdmax - 2)) & (k < nlev - 3)).astype(w.dtype)
+    in_cfl = ((k >= k_lo) & (k < k_hi)).astype(w.dtype)
     cfl_s = w_con * dt / m.ddqz_z_half
     # clip in CFL units; adding the (exactly zero when unclipped) excess keeps
     # unclipped values bit-identical to the reference
@@ -271,19 +289,32 @@ def w_advection(w, wcc_c, vn_ie, vt_ie, grid, m, dt, cfg: ICONNHConfig):
     c2 = m.coeff2_dwdz[:, 1:]
     wi = w[:, 1:-1]
     vadv = -w_con[:, 1:-1] * (w[:, :-2] * c1 - w[:, 2:] * c2 + wi * (c2 - c1))
-    # horizontal advection at edges -> cells
-    w_v = op.cell_to_vertex(w, grid)
+    # horizontal advection at edges -> cells (interior half levels 1..nlev-1 only)
+    w_v = op.cell_to_vertex(wi, grid)
     e2c, e2v = grid.e2c, grid.e2v
-    hadv_e = (vn_ie * _col(grid.inv_dual_edge_length, vn_ie) * (w[e2c[:, 0]] - w[e2c[:, 1]])
-              + vt_ie * _col(grid.inv_primal_edge_length * grid.tangent_orientation, vt_ie)
+    vn_i = vn_ie[:, 1:-1]
+    vt_i = vt_ie[:, 1:-1]
+    hadv_e = (vn_i * _col(grid.inv_dual_edge_length, vn_i) * (wi[e2c[:, 0]] - wi[e2c[:, 1]])
+              + vt_i * _col(grid.inv_primal_edge_length * grid.tangent_orientation, vt_i)
               * (w_v[e2v[:, 0]] - w_v[e2v[:, 1]]))
-    hadv = op.edge_to_cell(hadv_e, grid)[:, 1:-1]
-    # extra diffusion where |cfl| > W_LIMIT
-    cfl = jnp.abs(w_con) * dt / m.ddqz_z_half
-    ramp = _clip(cfl - _W_LIMIT, 0.0, _W_MAX - _W_LIMIT, cfg.cfl_width)
-    difcoef = (_EXTRA_DIFFUSION_SCALING / dt) * ramp * in_cfl
-    extra = difcoef * _col(grid.cell_area, w) * op.nabla2_cell(w, grid)
-    ddt = vadv + hadv + extra[:, 1:-1]
+    hadv = op.edge_to_cell(hadv_e, grid)
+    # extra diffusion where |cfl| > W_LIMIT (active only on [k_lo, k_hi))
+    if static_nrd:
+        if k_lo < k_hi:
+            cfl_act = jnp.abs(w_con[:, k_lo:k_hi]) * dt / m.ddqz_z_half[:, k_lo:k_hi]
+            ramp = _clip(cfl_act - _W_LIMIT, 0.0, _W_MAX - _W_LIMIT, cfg.cfl_width)
+            difcoef = (_EXTRA_DIFFUSION_SCALING / dt) * ramp
+            extra_act = difcoef * _col(grid.cell_area, w) * op.nabla2_cell(w[:, k_lo:k_hi], grid)
+            ddt = vadv + hadv
+            ddt = ddt.at[:, k_lo - 1:k_hi - 1].add(extra_act)
+        else:
+            ddt = vadv + hadv
+    else:
+        cfl = jnp.abs(w_con) * dt / m.ddqz_z_half
+        ramp = _clip(cfl - _W_LIMIT, 0.0, _W_MAX - _W_LIMIT, cfg.cfl_width)
+        difcoef = (_EXTRA_DIFFUSION_SCALING / dt) * ramp * in_cfl
+        extra = difcoef * _col(grid.cell_area, w) * op.nabla2_cell(w, grid)
+        ddt = vadv + hadv + extra[:, 1:-1]
     z = jnp.zeros_like(w[:, 0])
     ddt_w = _half(z, ddt, z)
     w_con_full = jnp.concatenate([0.5 * (w_con[:, :nlev - 1] + w_con[:, 1:nlev]),
@@ -291,12 +322,13 @@ def w_advection(w, wcc_c, vn_ie, vt_ie, grid, m, dt, cfg: ICONNHConfig):
     return ddt_w, w_con_full
 
 
-def vn_advection(vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg: ICONNHConfig):
+def vn_advection(vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg: ICONNHConfig,
+                 *, _graddiv_vn=None, _kin_c=None):
     """Advective vn tendency (icon4py ``_compute_advection_in_horizontal_momentum``,
     extra diffusion on)."""
     nlev = m.nlev
     zeta = op.curl(vn, grid)
-    kin_c = op.edge_to_cell(kin, grid)
+    kin_c = op.edge_to_cell(kin, grid) if _kin_c is None else _kin_c
     e2c, e2v = grid.e2c, grid.e2v
     cg0 = _col(grid.coeff_gradekin[:, 0], vn)
     cg1 = _col(grid.coeff_gradekin[:, 1], vn)
@@ -312,7 +344,8 @@ def vn_advection(vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg: ICONNHConfig)
     difcoef = (_EXTRA_DIFFUSION_SCALING / dt) * ramp * in_rng
     gradvort = _col(grid.tangent_orientation * grid.inv_primal_edge_length, vn) * (
         zeta[e2v[:, 1]] - zeta[e2v[:, 0]])
-    extra = difcoef * _col(grid.edge_area, vn) * (op.graddiv(vn, grid) + gradvort)
+    gd_vn = op.graddiv(vn, grid) if _graddiv_vn is None else _graddiv_vn
+    extra = difcoef * _col(grid.edge_area, vn) * (gd_vn + gradvort)
     return ddt + extra
 
 
@@ -323,8 +356,14 @@ def vn_advection(vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg: ICONNHConfig)
 def miura_rho_theta_e(vn, vt, rho_pr, th_pr, grid, m, dt, width):
     """Miura 2nd-order upwind rho / theta_v at edges (icon4py
     ``_compute_horizontal_advection_of_rho_and_theta``)."""
-    gr_x, gr_y = op.grad_green_gauss(rho_pr, grid)
-    gt_x, gt_y = op.grad_green_gauss(th_pr, grid)
+    if rho_pr.dtype == th_pr.dtype:
+        nlev = rho_pr.shape[1]
+        gx_both, gy_both = op.grad_green_gauss(jnp.concatenate([rho_pr, th_pr], axis=1), grid)
+        gr_x, gt_x = gx_both[:, :nlev], gx_both[:, nlev:]
+        gr_y, gt_y = gy_both[:, :nlev], gy_both[:, nlev:]
+    else:
+        gr_x, gr_y = op.grad_green_gauss(rho_pr, grid)
+        gt_x, gt_y = op.grad_green_gauss(th_pr, grid)
     half = 0.5 * dt
     out = []
     for side in (0, 1):
@@ -354,20 +393,44 @@ def pressure_gradient(ex_pr, ddz_ex, d2dz2_ex, z_hydro_corr, grid, m):
     ``_compute_horizontal_pressure_gradient``, igradp_method = 3)."""
     nlev = m.nlev
     e2c = grid.e2c
-    inv = _col(grid.inv_dual_edge_length, ex_pr[e2c[:, 0]])
-    flat = inv * (ex_pr[e2c[:, 1]] - ex_pr[e2c[:, 0]])
-    nonflat = flat - m.ddxn_z_full * op.cell_to_edge(ddz_ex, grid)
-    lv = m.vertidx_gradp
-    zd = m.zdiff_gradp
-    ex = _at_levels(ex_pr, e2c, lv)
-    d1 = _at_levels(ddz_ex, e2c, lv)
-    d2 = _at_levels(d2dz2_ex, e2c, lv)
-    tay = ex + zd * (d1 + zd * d2)
-    multi = inv * (tay[:, 1] - tay[:, 0])
-    k = jnp.arange(nlev)
-    is_flat = (k < m.nflatlev).astype(flat.dtype)
-    is_multi = (k >= m.nflat_gradp + 1).astype(flat.dtype)
-    g = is_flat * flat + (1 - is_flat) * (is_multi * multi + (1 - is_multi) * nonflat)
+    inv = _col(grid.inv_dual_edge_length, ex_pr)
+    if _is_static_int(m.nflatlev) and _is_static_int(m.nflat_gradp):
+        k_flat = max(0, min(int(m.nflatlev), nlev))
+        k_multi = max(k_flat, min(int(m.nflat_gradp) + 1, nlev))
+        parts = []
+        if k_multi > 0:
+            ex0 = ex_pr[:, :k_multi]
+            flat = inv * (ex0[e2c[:, 1]] - ex0[e2c[:, 0]])
+            if k_flat > 0:
+                parts.append(flat[:, :k_flat])
+            if k_multi > k_flat:
+                nonflat = (flat[:, k_flat:]
+                           - m.ddxn_z_full[:, k_flat:k_multi]
+                           * op.cell_to_edge(ddz_ex[:, k_flat:k_multi], grid))
+                parts.append(nonflat)
+        if k_multi < nlev:
+            lv = m.vertidx_gradp[:, :, k_multi:]
+            zd = m.zdiff_gradp[:, :, k_multi:]
+            ex = _at_levels(ex_pr, e2c, lv)
+            d1 = _at_levels(ddz_ex, e2c, lv)
+            d2 = _at_levels(d2dz2_ex, e2c, lv)
+            tay = ex + zd * (d1 + zd * d2)
+            parts.append(inv * (tay[:, 1] - tay[:, 0]))
+        g = parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=1)
+    else:
+        flat = inv * (ex_pr[e2c[:, 1]] - ex_pr[e2c[:, 0]])
+        nonflat = flat - m.ddxn_z_full * op.cell_to_edge(ddz_ex, grid)
+        lv = m.vertidx_gradp
+        zd = m.zdiff_gradp
+        ex = _at_levels(ex_pr, e2c, lv)
+        d1 = _at_levels(ddz_ex, e2c, lv)
+        d2 = _at_levels(d2dz2_ex, e2c, lv)
+        tay = ex + zd * (d1 + zd * d2)
+        multi = inv * (tay[:, 1] - tay[:, 0])
+        k = jnp.arange(nlev)
+        is_flat = (k < m.nflatlev).astype(flat.dtype)
+        is_multi = (k >= m.nflat_gradp + 1).astype(flat.dtype)
+        g = is_flat * flat + (1 - is_flat) * (is_multi * multi + (1 - is_multi) * nonflat)
     return jnp.where(m.pg_exdist != 0.0, g + z_hydro_corr[:, None] * m.pg_exdist, g)
 
 
@@ -399,8 +462,12 @@ def implicit_solve(w_now, rho_now, exner_now, theta_now, exner_pr, w_expl, wcc_c
     impl = m.vwind_impl_wgt[:, None]
     expl = 1.0 - impl
     inv_dz = m.inv_ddqz_z_full
-    div_mass = op.divergence(mass_fl, grid)
-    div_theta = op.divergence(theta_fl, grid)
+    if mass_fl.dtype == theta_fl.dtype:
+        div_both = op.divergence(jnp.concatenate([mass_fl, theta_fl], axis=1), grid)
+        div_mass, div_theta = div_both[:, :nlev], div_both[:, nlev:]
+    else:
+        div_mass = op.divergence(mass_fl, grid)
+        div_theta = op.divergence(theta_fl, grid)
     k = jnp.arange(nlev + 1)
     inner = ((k >= 1) & (k < nlev)).astype(w_now.dtype)
     contr = rho_ic * (-wcc_c + expl * w_now) * inner
@@ -431,6 +498,9 @@ def implicit_solve(w_now, rho_now, exner_now, theta_now, exner_pr, w_expl, wcc_c
 def _thomas(a, b, c, d):
     """Tridiagonal solve along axis 1 (icon4py mixed-precision forward sweep +
     back substitution; ``a[:, 0]`` and ``c[:, -1]`` are not used)."""
+    nlev_m1 = b.shape[1]
+    unroll = min(nlev_m1, 8) if jax.default_backend() != "cpu" else 1
+
     def fwd(carry, x):
         q_m, d_m = carry
         a_k, b_k, c_k, d_k = x
@@ -439,13 +509,13 @@ def _thomas(a, b, c, d):
         dp = (d_k - a_k * d_m) * norm
         return (q, dp), (q, dp)
     z = jnp.zeros_like(b[:, 0])
-    _, (q, dp) = jax.lax.scan(fwd, (z, z), (a.T, b.T, c.T, d.T))
+    _, (q, dp) = jax.lax.scan(fwd, (z, z), (a.T, b.T, c.T, d.T), unroll=unroll)
 
     def bwd(x_p, y):
         q_k, dp_k = y
         x = dp_k + x_p * q_k
         return x, x
-    _, x = jax.lax.scan(bwd, z, (q, dp), reverse=True)
+    _, x = jax.lax.scan(bwd, z, (q, dp), reverse=True, unroll=unroll)
     return x.T
 
 
@@ -532,12 +602,15 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
     rayl = jnp.where((jnp.arange(nlev + 1) > 0) & (jnp.arange(nlev + 1) <= m.nrdmax), rayl, 1.0)
 
     # ---------------- predictor
+    kin_c_old = None
     if first:
         vt, kin, vn_ie, vt_ie, wcc_me = diagnostics_from_vn(c.vn, grid, m, m.nflatlev)
         wcc_c = w_concorr_cells(wcc_me, grid, m, m.nflatlev)
         ddt_w_own, w_con_full = w_advection(c.w, wcc_c, vn_ie, vt_ie, grid, m, dt, cfg)
         ddt_w_pred = w_adv_from_carry * c.ddt_w_corr + (1.0 - w_adv_from_carry) * ddt_w_own
-        ddt_vn_pred = vn_advection(c.vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg)
+        kin_c_old = op.edge_to_cell(kin, grid)
+        ddt_vn_pred = vn_advection(c.vn, vt, kin, vn_ie, w_con_full, grid, m, dt, cfg,
+                                   _kin_c=kin_c_old)
     else:
         vt = c.vt
         ddt_w_pred = c.ddt_w_corr
@@ -566,7 +639,8 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
 
     # ---------------- corrector
     ddt_w_corr, w_con_full = w_advection(w_p, wcc_c, vn_ie_p, vt_ie_p, grid, m, dt, cfg)
-    ddt_vn_corr = vn_advection(vn_p, vt_p, kin_p, vn_ie_p, w_con_full, grid, m, dt, cfg)
+    ddt_vn_corr = vn_advection(vn_p, vt_p, kin_p, vn_ie_p, w_con_full, grid, m, dt, cfg,
+                               _graddiv_vn=graddiv_vn)
     rho_ic, th_ic, buoy = corrector_interpolation(
         w_p, wcc_c, c.rho, rho_p, c.theta_v, th_p, p["exner_pr"], p["rho_ic"], p["th_ic"], m, dt,
         wn_rth, wi_rth)
@@ -594,8 +668,9 @@ def solve_nonhydro_substep(c: _SubCarry, *, grid, m, cfg: ICONNHConfig, dt, firs
     owed = c.owed
     mass_flx_ic = contr + rho_ic * (jnp.arange(nlev + 1) < nlev) * m.vwind_impl_wgt[:, None] * w_c
     if cfg.conserve_energy:
-        th_c, ex_c, owed = close_energy(c, (vn_c, w_c, rho_c, ex_c, th_c), mass_fl_c, th_e,
-                                        mass_flx_ic, th_ic, grid, m, dt)
+        th_c, ex_c, owed = close_energy(
+            c, (vn_c, w_c, rho_c, ex_c, th_c), mass_fl_c, th_e,
+            mass_flx_ic, th_ic, grid, m, dt, k_h_old=kin_c_old)
 
     new = _SubCarry(vn=vn_c, w=w_c, rho=rho_c, exner=ex_c, theta_v=th_c, exner_pr=p["exner_pr"],
                     vt=vt_p, ddt_vn_corr=ddt_vn_corr, ddt_w_corr=ddt_w_corr, owed=owed)
@@ -621,17 +696,32 @@ def diffusion_coefficients(cfg: ICONNHConfig):
 
 def smagorinsky_coefficient(vn, u_vert, v_vert, diff_multfac_smag, grid):
     """icon4py ``_calculate_nabla2_and_smag_coefficients_for_vn``."""
+    return _smag_and_laplacian_vn(vn, u_vert, v_vert, diff_multfac_smag, grid)[0]
+
+
+def _smag_and_laplacian_vn(vn, u_vert, v_vert, diff_multfac_smag, grid):
+    """Shared e2c2v vertex-wind gather for ``smagorinsky_coefficient`` and
+    ``laplacian_on_edge`` (identical arithmetic, half the e2c2v gathers)."""
     ex = (1,) * (vn.ndim - 1)
     ev = grid.e2c2v
-    vn_v = (u_vert[ev] * grid.primal_normal_vert_x.reshape(ev.shape + ex)
-            + v_vert[ev] * grid.primal_normal_vert_y.reshape(ev.shape + ex))
-    vt_v = (u_vert[ev] * grid.dual_normal_vert_x.reshape(ev.shape + ex)
-            + v_vert[ev] * grid.dual_normal_vert_y.reshape(ev.shape + ex))
+    u_ev = u_vert[ev]
+    v_ev = v_vert[ev]
+    px = grid.primal_normal_vert_x.reshape(ev.shape + ex)
+    py = grid.primal_normal_vert_y.reshape(ev.shape + ex)
+    dx = grid.dual_normal_vert_x.reshape(ev.shape + ex)
+    dy = grid.dual_normal_vert_y.reshape(ev.shape + ex)
+    vn_v = u_ev * px + v_ev * py
+    vt_v = u_ev * dx + v_ev * dy
+    ilp = grid.inv_primal_edge_length.reshape((-1,) + ex)
+    ivv = grid.inv_vert_vert_length.reshape((-1,) + ex)
     lp = _col(grid.tangent_orientation * grid.inv_primal_edge_length, vn)
     lvv = _col(grid.inv_vert_vert_length, vn)
     p1 = (vn_v[:, 3] - vn_v[:, 2]) * lvv - (vt_v[:, 1] - vt_v[:, 0]) * lp
     p2 = (vn_v[:, 1] - vn_v[:, 0]) * lp + (vt_v[:, 3] - vt_v[:, 2]) * lvv
-    return diff_multfac_smag[None, :] * sqrt_c1(p1 * p1 + p2 * p2, 0.0)
+    kh_raw = diff_multfac_smag[None, :] * sqrt_c1(p1 * p1 + p2 * p2, 0.0)
+    lap = 4.0 * ((vn_v[:, 0] + vn_v[:, 1] - 2.0 * vn) * ilp * ilp
+                 + (vn_v[:, 2] + vn_v[:, 3] - 2.0 * vn) * ivv * ivv)
+    return kh_raw, lap
 
 
 def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
@@ -666,13 +756,20 @@ def diffused_heat(theta_v, exner, rho, kh_e, grid, m, cfg: ICONNHConfig):
         from_lo, from_hi = exchange(lo, f_lo), exchange(hi, 1.0 - f_lo)
         given = jnp.zeros_like(from_lo).at[cell, side, lo].add(from_lo).at[
             cell, side, hi].add(from_hi)
-        looks_back = (nb[nb] == cell).astype(given.dtype)    # (nC, 3, 3)
-        gain = gain + (jnp.sum(from_lo + from_hi, axis=1) - jnp.einsum(
-            "cjs,cjsk->ck", looks_back, given[nb], precision="highest")) / area
+        looks_back = nb[nb] == cell                          # (nC, 3, 3) bool
+        # Every triangle has 3 distinct neighbours, so at most one slot s in
+        # nb[nb[c, j]] equals c; gathering given[nb, back_s] reads (nC, 3, nlev)
+        # instead of materializing (nC, 3, 3, nlev) given[nb].
+        has_back = jnp.any(looks_back, axis=2)               # (nC, 3)
+        back_s = jnp.argmax(looks_back, axis=2)              # (nC, 3)
+        recv = jnp.sum(
+            jnp.where(has_back[:, :, None], given[nb, back_s], 0.0), axis=1)
+        gain = gain + (jnp.sum(from_lo + from_hi, axis=1) - recv) / area
     return gain / (rho * m.ddqz_z_full)
 
 
-def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=None, owed=0.0):
+def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=None, owed=0.0,
+                    *, _k_h_in=None, _return_kh: bool = False):
     """One ICON horizontal-diffusion call (regular step, global grid).
     ``rho`` is needed by ``cfg.conserve_energy``; ``owed`` [J/kg] is heat to add
     with it, and comes back last with what is still owed."""
@@ -680,8 +777,7 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
     co = diffusion_coefficients(cfg)
     diff_multfac_smag = m.enh_smag_fac * dt
     u_v, v_v = op.rbf_vertex(vn, grid)
-    kh_raw = smagorinsky_coefficient(vn, u_v, v_v, diff_multfac_smag, grid)
-    nabla2 = op.laplacian_on_edge(vn, u_v, v_v, grid)
+    kh_raw, nabla2 = _smag_and_laplacian_vn(vn, u_v, v_v, diff_multfac_smag, grid)
     u2, v2 = op.rbf_vertex(nabla2, grid)
     nabla4 = op.laplacian_on_edge(nabla2, u2, v2, grid)
     kh = _clip(kh_raw - co["smag_offset"], 0.0, co["smag_limit"], cfg.smag_width)
@@ -721,10 +817,15 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
     if cfg.conserve_energy:
         if rho is None:
             raise ValueError("conserve_energy needs rho")
+        kh_old = cell_kinetic_energy_h(vn, grid) if _k_h_in is None else _k_h_in
+        kh_new = cell_kinetic_energy_h(vn_new, grid)
         dE = (owed + diffused_heat(theta_v, exner, rho, kh_t, grid, m, cfg)
-              + (cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_new, grid))
+              + (kh_old - kh_new)
               + (cell_kinetic_energy_w(w) - cell_kinetic_energy_w(w_new)))
-        return (vn_new, w_new, *add_heat_at_fixed_density(theta_v, exner, dE))
+        th_n, ex_n, ow_n = add_heat_at_fixed_density(theta_v, exner, dE)
+        if _return_kh:
+            return vn_new, w_new, th_n, ex_n, ow_n, kh_new
+        return vn_new, w_new, th_n, ex_n, ow_n
     z_temp = op.divergence(kh_t * op.normal_gradient(theta_v, grid), grid)
     if cfg.apply_zdiffusion_t:
         n2s = grid.geofac_n2s
@@ -742,6 +843,8 @@ def apply_diffusion(vn, w, theta_v, exner, grid, m, dt, cfg: ICONNHConfig, rho=N
         z_temp = jnp.where(m.zd_diffcoef != 0.0, z_temp + m.zd_diffcoef * tsum, z_temp)
     th_new = theta_v + area[:, :1] * z_temp
     ex_new = exner * (1.0 + constants.R_d / constants.c_vd * (th_new / theta_v - 1.0))
+    if _return_kh:
+        return vn_new, w_new, th_new, ex_new, owed, None
     return vn_new, w_new, th_new, ex_new, owed
 
 
@@ -798,15 +901,19 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
         c, acc = _refresh_carry(halo, c, acc)
     prep = ICONPrepAdv(*(a / nsub for a in acc))
     vn, w, th, ex, owed = c.vn, c.w, c.theta_v, c.exner, c.owed
+    kh_vn = None
     if cfg.apply_diffusion:
-        vn, w, th, ex, owed = apply_diffusion(vn, w, th, ex, grid, m, dt, cfg, c.rho, owed)
+        vn, w, th, ex, owed, kh_vn = apply_diffusion(
+            vn, w, th, ex, grid, m, dt, cfg, c.rho, owed,
+            _return_kh=True)
     if cfg.conserve_momentum:
         if halo is not None and totals is None:
             raise ValueError("conserve_momentum on a device-local grid needs totals")
         vn_kept = close_momentum(state, c._replace(vn=vn, exner=ex), grid, m, dt, totals)
         if cfg.conserve_energy:
+            kh_before = cell_kinetic_energy_h(vn, grid) if kh_vn is None else kh_vn
             th, ex, owed = add_heat_at_fixed_density(th, ex, owed + (
-                cell_kinetic_energy_h(vn, grid) - cell_kinetic_energy_h(vn_kept, grid)))
+                kh_before - cell_kinetic_energy_h(vn_kept, grid)))
         vn = vn_kept
     tracers, even = state.tracers, state.marchuk_even
     if tracers is not None:
@@ -816,7 +923,7 @@ def icon_nh_step(state: ICONNHState, dt, *, grid, metrics, cfg: ICONNHConfig,
             advect_tracers, guard_inadmissible, inadmissible_transport_step)
         m_now, m_new = state.rho * m.ddqz_z_full, c.rho * m.ddqz_z_full
         tracers = advect_tracers(tracers, prep, m_now, m_new, dt, even, grid, m, lsq_pinv,
-                                 tracer_cfg)
+                                 tracer_cfg, _guard=False)
         bad = inadmissible_transport_step(prep, m_now, m_new, dt, even, grid, tracer_cfg)
         even = 1.0 - even
     new = ICONNHState(vn=vn, w=w, rho=c.rho, exner=ex, theta_v=th, exner_pr=c.exner_pr,
@@ -872,7 +979,39 @@ class ICONNonhydrostaticModel:
         return total_energy(state, self.grid, self.metrics)
 
 
-def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
+def _close_energy_with_kh(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt,
+                          *, k_h_old=None):
+    """Internal energy closure returning ``(theta_v, exner, owed, k_h_new)``."""
+    vn, w, rho, ex, th = new
+    kh_old = cell_kinetic_energy_h(old.vn, grid) if k_h_old is None else k_h_old
+    kh_new = cell_kinetic_energy_h(vn, grid)
+    k_old = kh_old + cell_kinetic_energy_w(old.w)
+    k_new = kh_new + cell_kinetic_energy_w(w)
+    ex_m = 0.5 * (old.exner + ex)
+    mech = 0.5 * (k_old + k_new) + constants.g * m.z_mc
+    nlev = rho.shape[1]
+    if ex_m.dtype == mech.dtype:
+        e_both = op.cell_to_edge(jnp.concatenate([ex_m, mech], axis=1), grid)
+        ex_m_e, mech_e = e_both[:, :nlev], e_both[:, nlev:]
+    else:
+        ex_m_e = op.cell_to_edge(ex_m, grid)
+        mech_e = op.cell_to_edge(mech, grid)
+    flux_e = mass_fl * (constants.c_pd * th_e * ex_m_e + mech_e)
+    z = jnp.zeros_like(rho[:, 0])
+    flux_ic = mass_flx_ic * (constants.c_pd * th_ic * _half(z, interp_half(ex_m, m.wgtfac_c), z)
+                             + _half(z, interp_half(mech, m.wgtfac_c), z))
+    flux_ic = flux_ic * _mask_range(1, m.nlev, m.nlev + 1, flux_ic)
+    cvd = constants.c_vd
+    gained = (rho * (cvd * th * ex + k_new) - old.rho * (cvd * old.theta_v * old.exner + k_old)
+              + (rho - old.rho) * constants.g * m.z_mc)
+    due = -dt * m.inv_ddqz_z_full * (op.divergence(flux_e, grid)
+                                     + flux_ic[:, :-1] - flux_ic[:, 1:])
+    th_o, ex_o, ow_o = add_heat_at_fixed_density(th, ex, (due - gained + old.rho * old.owed) / rho)
+    return th_o, ex_o, ow_o, kh_new
+
+
+def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt,
+                 *, k_h_old=None):
     """``(theta_v, exner, heat still owed)`` of ``new`` for which every cell keeps its total
     energy budget in flux form over one substep::
 
@@ -883,23 +1022,9 @@ def close_energy(old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt):
     the total energy is conserved to rounding; what ICON's wind equations do
     not pay back (advection, averaging, damping) becomes heat where it
     arises."""
-    vn, w, rho, ex, th = new
-    k_old = cell_kinetic_energy_h(old.vn, grid) + cell_kinetic_energy_w(old.w)
-    k_new = cell_kinetic_energy_h(vn, grid) + cell_kinetic_energy_w(w)
-    ex_m = 0.5 * (old.exner + ex)
-    mech = 0.5 * (k_old + k_new) + constants.g * m.z_mc
-    flux_e = mass_fl * (constants.c_pd * th_e * op.cell_to_edge(ex_m, grid)
-                        + op.cell_to_edge(mech, grid))
-    z = jnp.zeros_like(rho[:, 0])
-    flux_ic = mass_flx_ic * (constants.c_pd * th_ic * _half(z, interp_half(ex_m, m.wgtfac_c), z)
-                             + _half(z, interp_half(mech, m.wgtfac_c), z))
-    flux_ic = flux_ic * _mask_range(1, m.nlev, m.nlev + 1, flux_ic)
-    cvd = constants.c_vd
-    gained = (rho * (cvd * th * ex + k_new) - old.rho * (cvd * old.theta_v * old.exner + k_old)
-              + (rho - old.rho) * constants.g * m.z_mc)
-    due = -dt * m.inv_ddqz_z_full * (op.divergence(flux_e, grid)
-                                     + flux_ic[:, :-1] - flux_ic[:, 1:])
-    return add_heat_at_fixed_density(th, ex, (due - gained + old.rho * old.owed) / rho)
+    return _close_energy_with_kh(
+        old, new, mass_fl, th_e, mass_flx_ic, th_ic, grid, m, dt,
+        k_h_old=k_h_old)[:3]
 
 
 def close_momentum(old, new, grid, m, dt, totals=None):
