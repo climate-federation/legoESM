@@ -95,51 +95,67 @@ def _move_vertical_to_back(field_zyx: jax.Array) -> jax.Array:
     return jnp.moveaxis(field_zyx, 0, -1)
 
 
-def grad_x_vlast(phi_yxz: jax.Array, grid: PlaneGrid) -> jax.Array:
-    """``grad_x`` on a vertical-last ``(ny, nx, nlev)`` scalar.
+def _check_vlast_horizontal_shape(arr: jax.Array, grid: PlaneGrid, name: str) -> None:
+    """Validate ``ndim >= 3`` and leading ``(ny, nx)`` axes matching ``plane_operators``."""
+    if arr.ndim < 3:
+        raise ValueError(
+            f"{name} must have ndim >= 3 (ny, nx, ...); got ndim={arr.ndim}, "
+            f"shape={arr.shape}"
+        )
+    if arr.shape[:2] != (grid.ny, grid.nx):
+        raise ValueError(
+            f"{name} leading axes must be (ny={grid.ny}, nx={grid.nx}); "
+            f"got shape {arr.shape}"
+        )
 
-    Returns x-face values with the same shape as the input. Delegates
-    to :func:`plane_operators.grad_x_3d` via two
-    :func:`jax.numpy.moveaxis` calls; XLA folds these into the kernel.
-    """
-    return _move_vertical_to_back(
-        _plane_ops.grad_x_3d(_move_vertical_to_front(phi_yxz), grid)
-    )
+
+def grad_x_vlast(phi_yxz: jax.Array, grid: PlaneGrid) -> jax.Array:
+    """``grad_x`` on a vertical-last ``(ny, nx, nlev)`` scalar."""
+    _check_vlast_horizontal_shape(phi_yxz, grid, "phi")
+    return (phi_yxz - jnp.roll(phi_yxz, 1, axis=1)) / grid.dx
 
 
 def grad_y_vlast(phi_yxz: jax.Array, grid: PlaneGrid) -> jax.Array:
     """``grad_y`` on a vertical-last scalar."""
-    return _move_vertical_to_back(
-        _plane_ops.grad_y_3d(_move_vertical_to_front(phi_yxz), grid)
-    )
+    _check_vlast_horizontal_shape(phi_yxz, grid, "phi")
+    return (phi_yxz - jnp.roll(phi_yxz, 1, axis=0)) / grid.dy
 
 
 def divergence_vlast(
     u_yxz: jax.Array, v_yxz: jax.Array, grid: PlaneGrid
 ) -> jax.Array:
     """``divergence`` of an Arakawa-C face vector field, vertical-last."""
-    u_zyx = _move_vertical_to_front(u_yxz)
-    v_zyx = _move_vertical_to_front(v_yxz)
-    return _move_vertical_to_back(
-        _plane_ops.divergence_3d(u_zyx, v_zyx, grid)
-    )
+    _check_vlast_horizontal_shape(u_yxz, grid, "u")
+    _check_vlast_horizontal_shape(v_yxz, grid, "v")
+    if u_yxz.shape != v_yxz.shape:
+        raise ValueError(
+            f"u and v must have equal shape; got {u_yxz.shape} and {v_yxz.shape}"
+        )
+    du_dx = (jnp.roll(u_yxz, -1, axis=1) - u_yxz) / grid.dx
+    dv_dy = (jnp.roll(v_yxz, -1, axis=0) - v_yxz) / grid.dy
+    return du_dx + dv_dy
 
 
 def curl_vlast(
     u_yxz: jax.Array, v_yxz: jax.Array, grid: PlaneGrid
 ) -> jax.Array:
     """``curl`` at SW corners, vertical-last."""
-    u_zyx = _move_vertical_to_front(u_yxz)
-    v_zyx = _move_vertical_to_front(v_yxz)
-    return _move_vertical_to_back(
-        _plane_ops.curl_3d(u_zyx, v_zyx, grid)
-    )
+    _check_vlast_horizontal_shape(u_yxz, grid, "u")
+    _check_vlast_horizontal_shape(v_yxz, grid, "v")
+    if u_yxz.shape != v_yxz.shape:
+        raise ValueError(
+            f"u and v must have equal shape; got {u_yxz.shape} and {v_yxz.shape}"
+        )
+    dv_dx = (v_yxz - jnp.roll(v_yxz, 1, axis=1)) / grid.dx
+    du_dy = (u_yxz - jnp.roll(u_yxz, 1, axis=0)) / grid.dy
+    return dv_dx - du_dy
 
 
 def laplacian_vlast(phi_yxz: jax.Array, grid: PlaneGrid) -> jax.Array:
     """5-point scalar Laplacian, vertical-last."""
-    return _move_vertical_to_back(
-        _plane_ops.laplacian_3d(_move_vertical_to_front(phi_yxz), grid)
+    _check_vlast_horizontal_shape(phi_yxz, grid, "phi")
+    return _plane_ops.horizontal_laplacian(
+        phi_yxz, grid.dx, grid.dy, x_axis=1, y_axis=0,
     )
 
 
@@ -789,10 +805,11 @@ _weno5_advection_y = functools.partial(_weno5_advection, axis=0)
 # --------------------------------------------------------------------- #
 
 
-def _face_value(f, flux, axis, scheme):
+def _face_value(f, flux, axis, scheme, *, f_im1=None):
     """Value on the faces between points ``i-1`` and ``i`` along ``axis``
     (periodic), upwinded by the sign of the transporting ``flux``."""
-    f_im1 = jnp.roll(f, 1, axis=axis)
+    if f_im1 is None:
+        f_im1 = jnp.roll(f, 1, axis=axis)
     if scheme == "centered":
         return 0.5 * (f_im1 + f)
     if scheme == "upwind1":
@@ -826,7 +843,7 @@ def _flux_transport(f, flux_x, flux_y, grid, scheme):
     gain, lost = 0.0, []
     for axis, flux, d in ((1, flux_x, grid.dx), (0, flux_y, grid.dy)):
         low = jnp.roll(f, 1, axis=axis)
-        face = _face_value(f, flux, axis, scheme)
+        face = _face_value(f, flux, axis, scheme, f_im1=low)
         # what cell i gains and what cell i-1 loses through their common face
         gain = gain + (flux * (face - f)
                        - jnp.roll(flux * (face - low), -1, axis=axis)) / d
@@ -915,6 +932,41 @@ def _interface_to_full(a, height_coord):
             + jnp.pad(half, (*pad, (0, 1)))) / height_coord.dz
 
 
+def _variable_K_diffusion_core(
+    field: jax.Array, K_yxz: jax.Array, grid: PlaneGrid,
+    return_dissipation: bool = False,
+) -> jax.Array:
+    """Shared conservative horizontal variable-K stencil for 3D ``(ny, nx, nz)``
+    or 4D ``(ny, nx, nz, n_tr)`` fields sharing ``K_yxz``.
+
+    Reuses the +1/2 face flux via ``roll(1)`` for the -1/2 face (bit-identical by
+    commutativity of ``K_i + K_{i+1}``, halving roll/multiply work).
+    """
+    K_xface_plus = 0.5 * (K_yxz + jnp.roll(K_yxz, -1, axis=1))
+    K_yface_plus = 0.5 * (K_yxz + jnp.roll(K_yxz, -1, axis=0))
+    if field.ndim == K_yxz.ndim + 1:
+        K_xface_plus = K_xface_plus[..., None]
+        K_yface_plus = K_yface_plus[..., None]
+
+    df_xp = jnp.roll(field, -1, axis=1) - field
+    df_yp = jnp.roll(field, -1, axis=0) - field
+    flux_xp = K_xface_plus * df_xp
+    flux_yp = K_yface_plus * df_yp
+    flux_xm = jnp.roll(flux_xp, 1, axis=1)
+    flux_ym = jnp.roll(flux_yp, 1, axis=0)
+
+    tend = (flux_xp - flux_xm) / (grid.dx ** 2) + (
+        flux_yp - flux_ym
+    ) / (grid.dy ** 2)
+    if not return_dissipation:
+        return tend
+    lost_xp = flux_xp * df_xp
+    lost_yp = flux_yp * df_yp
+    return tend, 0.5 * (
+        (jnp.roll(lost_xp, 1, axis=1) + lost_xp) / grid.dx ** 2
+        + (jnp.roll(lost_yp, 1, axis=0) + lost_yp) / grid.dy ** 2)
+
+
 def _variable_K_diffusion_vlast(
     field_yxz: jax.Array, K_yxz: jax.Array, grid: PlaneGrid,
     return_dissipation: bool = False,
@@ -954,27 +1006,27 @@ def _variable_K_diffusion_vlast(
             f"{field_yxz.shape}; pre-interpolate K to the right "
             "vertical layout (full level vs half level)."
         )
-    # Face-averaged K (axis 1 = nx, axis 0 = ny in vlast layout).
-    K_xface_plus = 0.5 * (K_yxz + jnp.roll(K_yxz, -1, axis=1))
-    K_xface_minus = 0.5 * (K_yxz + jnp.roll(K_yxz, 1, axis=1))
-    K_yface_plus = 0.5 * (K_yxz + jnp.roll(K_yxz, -1, axis=0))
-    K_yface_minus = 0.5 * (K_yxz + jnp.roll(K_yxz, 1, axis=0))
+    return _variable_K_diffusion_core(
+        field_yxz, K_yxz, grid, return_dissipation=return_dissipation,
+    )
 
-    flux_xp = K_xface_plus * (jnp.roll(field_yxz, -1, axis=1) - field_yxz)
-    flux_xm = K_xface_minus * (field_yxz - jnp.roll(field_yxz, 1, axis=1))
-    flux_yp = K_yface_plus * (jnp.roll(field_yxz, -1, axis=0) - field_yxz)
-    flux_ym = K_yface_minus * (field_yxz - jnp.roll(field_yxz, 1, axis=0))
 
-    tend = (flux_xp - flux_xm) / (grid.dx ** 2) + (
-        flux_yp - flux_ym
-    ) / (grid.dy ** 2)
-    if not return_dissipation:
-        return tend
-    lost_x = flux_xm * (field_yxz - jnp.roll(field_yxz, 1, axis=1))
-    lost_y = flux_ym * (field_yxz - jnp.roll(field_yxz, 1, axis=0))
-    return tend, 0.5 * (
-        (lost_x + jnp.roll(lost_x, -1, axis=1)) / grid.dx ** 2
-        + (lost_y + jnp.roll(lost_y, -1, axis=0)) / grid.dy ** 2)
+def _variable_K_diffusion_vlast_tracers(
+    tracers_yxzt: jax.Array, K_yxz: jax.Array, grid: PlaneGrid,
+) -> jax.Array:
+    """Batched conservative variable-K diffusion across all tracers sharing ``K_yxz``.
+
+    Precomputes ``K_xface_plus`` and ``K_yface_plus`` once instead of once per
+    tracer slot (exact match to ``vmap(_variable_K_diffusion_vlast)``).
+    """
+    if tracers_yxzt.ndim != 4 or K_yxz.shape != tracers_yxzt.shape[:-1]:
+        raise ValueError(
+            f"K_yxz shape {K_yxz.shape} must equal tracers spatial shape "
+            f"{tracers_yxzt.shape[:-1]} (4D tracers (ny, nx, nlev, n_tr))."
+        )
+    return _variable_K_diffusion_core(
+        tracers_yxzt, K_yxz, grid, return_dissipation=False,
+    )
 
 
 def vertical_K_diffusion_full(
@@ -1927,6 +1979,19 @@ def vertical_advection_van_leer_plane(
 # --------------------------------------------------------------------- #
 
 
+def _fast_hmean(f: jax.Array) -> jax.Array:
+    """Horizontal mean over ``(y, x)`` with GPU barriers preventing slow XLA GPU
+    ``kCustom`` column-reduction fusion across large upstream/downstream graphs.
+
+    Preserves exact identity semantics and exact forward/reverse AD (JVP/VJP).
+    """
+    if jax.default_backend() == "cpu":
+        return jnp.mean(f, axis=(0, 1), keepdims=True)
+    return jax.lax.optimization_barrier(
+        jnp.mean(jax.lax.optimization_barrier(f), axis=(0, 1), keepdims=True)
+    )
+
+
 def moisture_buoyancy_w_half(
     tracers: jax.Array,
     theta_prime: jax.Array,
@@ -2027,12 +2092,17 @@ def moisture_buoyancy_w_half(
         q_cond = q_cond + tracers[..., hail_slot]
 
     eps_v = 1.0 / constants.epsilon - 1.0
-    qv_bar = hmean_fn(q_v)                     # (1,1,nlev) — SAM qv0
-    qcond_bar = hmean_fn(q_cond)              # (1,1,nlev) — SAM qn0+qp0
-    # Moist thermal-coefficient correction: (θ′−⟨θ′⟩)/θ₀ · (ε_v·q̄_v − q̄_cond).
-    # θ′−⟨θ′⟩ = θ − ⟨θ⟩ = SAM's T′ relative to the horizontal-mean base
-    # state; keeps the whole term zero-mean.
-    theta_dev = theta_prime - hmean_fn(theta_prime)
+    if hmean_fn is _fast_hmean and q_v.dtype == q_cond.dtype == theta_prime.dtype:
+        nlev = q_v.shape[-1]
+        means = _fast_hmean(jnp.concatenate([q_v, q_cond, theta_prime], axis=-1))
+        qv_bar = means[..., :nlev]
+        qcond_bar = means[..., nlev:2 * nlev]
+        theta_bar = means[..., 2 * nlev:]
+        theta_dev = theta_prime - theta_bar
+    else:
+        qv_bar = hmean_fn(q_v)                     # (1,1,nlev) — SAM qv0
+        qcond_bar = hmean_fn(q_cond)               # (1,1,nlev) — SAM qn0+qp0
+        theta_dev = theta_prime - hmean_fn(theta_prime)
     thermal_coef = eps_v * qv_bar - qcond_bar
     b_full = constants.g * (
         eps_v * (q_v - qv_bar) - (q_cond - qcond_bar)
@@ -2082,8 +2152,7 @@ def _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout=None):
             return global_sum_mpi(
                 jnp.sum(f, axis=(0, 1), keepdims=True)) / _gn
     else:
-        def _hmean(f):
-            return jnp.mean(f, axis=(0, 1), keepdims=True)
+        _hmean = _fast_hmean
     return moisture_buoyancy_w_half(
         state.tracers.data, state.theta_prime.data, height_coord, _hmean,
         condensate_slots=euler_config.condensate_slots,
@@ -2340,8 +2409,7 @@ def plane_compressible_euler_slow_tendencies(
             config, "acoustic_moist_buoyancy", True):
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
-            horizontal_mean or (
-                lambda f: jnp.mean(f, axis=(0, 1), keepdims=True)),
+            horizontal_mean or _fast_hmean,
             condensate_slots=config.condensate_slots,
             hail_slot=getattr(config, "hail_slot", None),
         )
@@ -2546,10 +2614,9 @@ def plane_compressible_euler_slow_tendencies(
         # advection and this diffusion together). The VERTICAL leg is added below
         # when sgs_vertical_diffusion is on (SGS-VERT #81 — now wired, was a gap).
         if state.tracers.data.shape[-1] > 0:
-            tracer_sgs_tend = jax.vmap(
-                lambda q: _variable_K_diffusion_vlast(q, K_h, grid),
-                in_axes=-1, out_axes=-1,
-            )(state.tracers.data)
+            tracer_sgs_tend = _variable_K_diffusion_vlast_tracers(
+                state.tracers.data, K_h, grid,
+            )
             if config.sgs_vertical_diffusion:
                 tracer_sgs_tend = tracer_sgs_tend + vertical_K_diffusion_full(
                     state.tracers.data, K_h, height_coord,
@@ -2810,27 +2877,23 @@ def plane_acoustic_substeps(
     # what a face needs of the slow force on its wind
     slow_x, slow_y = (pad(slow_u, slow_v) if horizontal and slow_tend is not None
                       else (0.0, 0.0))
-    pi_last = None
-    sums = [jnp.zeros_like(u)] * 4      # Fx, Fy, x and y pressure push
-    # A Python loop: n_substeps is static, and straight-line code lets XLA
-    # fuse across substeps.
-    for _ in range(int(n_substeps)):
+    n_sub = int(n_substeps)
+    sums = tuple(jnp.zeros_like(u) for _ in range(4)) if return_mass_flux else ()
+    local = crop if horizontal else (lambda a: a)
+
+    def _one_substep(carry, *, use_pi_last: bool):
+        u_c, v_c, w_c, theta_p_c, rho_p_c, pi_last_c, sums_c = carry
         theta_p_pad, rho_p_pad = (
-            pad(theta_p, rho_p) if horizontal else (theta_p, rho_p))
+            pad(theta_p_c, rho_p_c) if horizontal else (theta_p_c, rho_p_c))
         pi_p = compute_exner_perturbation(rho_p_pad, theta_p_pad, height_coord)
-        local = crop if horizontal else (lambda a: a)
         exner = height_coord.exner_ref + local(pi_p)
-        pi_damp = (None if beta == 0.0 or pi_last is None
-                   else beta * (pi_p - pi_last))
+        pi_damp = (None if beta == 0.0 or not use_pi_last
+                   else beta * (pi_p - pi_last_c))
         # rho * (theta_new - theta) = -dt (div(F theta_face) - theta div F):
         # the increment, so that fp32 keeps it.
         div, gain, dtheta = -slow_rho, 0.0, slow_theta
-        theta, rho = theta_0 + theta_p, rho_0 + rho_p
+        theta, rho = theta_0 + theta_p_c, rho_0 + rho_p_c
         slow_rt = dt_s * (slow_rho * theta + rho * slow_theta)
-        # Energy [J/m^3] the substep would lose. The pressure force p takes
-        # rho u_new p from the internal energy and gives the wind
-        # rho (u_old + u_new) p / 2, the share of p in the kinetic energy;
-        # damping takes its work. rho theta: see the end of the substep.
         heat = 0.0
         if horizontal:
             rho_pad = sanitize_theta_rho(
@@ -2841,67 +2904,78 @@ def plane_acoustic_substeps(
             dpi_y = grad_y_vlast(pi_p, pgrid)
             du = -c_p * (theta_0 + theta_x) * dpi_x
             dv = -c_p * (theta_0 + theta_y) * dpi_y
-            # c_p rho theta: dp = c_p rho theta dpi
-            dp_dpi = c_p * rho_pad * (theta_0 + theta_p_pad)
-            exner_pad = height_coord.exner_ref + pi_p
-            push_x = -dpi_x * interp_cell_to_xface_vlast(dp_dpi, pgrid) * (
-                1.0 + _chord_excess(exner_pad, 1))
-            push_y = -dpi_y * interp_cell_to_yface_vlast(dp_dpi, pgrid) * (
-                1.0 + _chord_excess(exner_pad, 0))
+            exner_pad = exner if layout is None else (height_coord.exner_ref + pi_p)
+            need_dp_dpi = return_mass_flux or (pi_damp is not None)
+            if need_dp_dpi:
+                # c_p rho theta: dp = c_p rho theta dpi
+                dp_dpi = c_p * rho_pad * (theta_0 + theta_p_pad)
+            if return_mass_flux:
+                push_x = -dpi_x * interp_cell_to_xface_vlast(dp_dpi, pgrid) * (
+                    1.0 + _chord_excess(exner_pad, 1))
+                push_y = -dpi_y * interp_cell_to_yface_vlast(dp_dpi, pgrid) * (
+                    1.0 + _chord_excess(exner_pad, 0))
             damp_x = damp_y = 0.0
             if pi_damp is not None:
                 damp_x = -grad_x_vlast(dp_dpi * pi_damp, pgrid)
                 damp_y = -grad_y_vlast(dp_dpi * pi_damp, pgrid)
-                push_x, push_y = push_x + damp_x, push_y + damp_y
+                if return_mass_flux:
+                    push_x, push_y = push_x + damp_x, push_y + damp_y
                 damp_x, damp_y = damp_x / rho_x, damp_y / rho_y
                 du, dv = du + damp_x, dv + damp_y
-            u = u + dt_s * (crop(du) + slow_u)
-            v = v + dt_s * (crop(dv) + slow_v)
+            u_c = u_c + dt_s * (crop(du) + slow_u)
+            v_c = v_c + dt_s * (crop(dv) + slow_v)
             # backward: density at the start of the substep, new winds
-            fx = crop(rho_x) * u
-            fy = crop(rho_y) * v
+            fx = crop(rho_x) * u_c
+            fy = crop(rho_y) * v_c
             fx_pad, fy_pad = pad(fx, fy)
             div_flux = crop(divergence_vlast(fx_pad, fy_pad, pgrid))
             div = div + div_flux
-            gain = theta_p * div_flux - crop(divergence_vlast(
+            gain = theta_p_c * div_flux - crop(divergence_vlast(
                 fx_pad * theta_x, fy_pad * theta_y, pgrid))
             if scheme != "centered":
                 gain = gain + crop(_enthalpy_flux_gain(
                     _upwind_flux(fx_pad, dev_x), _upwind_flux(fy_pad, dev_y),
                     exner_pad, pgrid))
+            # Energy [J/m^3] the substep would lose. The pressure force p takes
+            # rho u_new p from the internal energy and gives the wind
+            # rho (u_old + u_new) p / 2, the share of p in the kinetic energy;
+            # damping takes its work. rho theta: see the end of the substep.
             lost_x = 0.5 * dt_s * rho_x * du * (du + slow_x) - fx_pad * damp_x
             lost_y = 0.5 * dt_s * rho_y * dv * (dv + slow_y) - fy_pad * damp_y
             heat = dt_s * crop(interp_xface_to_cell_vlast(lost_x, pgrid)
                                + interp_yface_to_cell_vlast(lost_y, pgrid))
             if return_mass_flux:
-                sums = [a + dt_s * b for a, b in zip(
-                    sums, (fx, fy, crop(push_x), crop(push_y)))]
+                sums_c = tuple(
+                    a + dt_s * b for a, b in zip(
+                        sums_c, (fx, fy, crop(push_x), crop(push_y)),
+                    )
+                )
         else:
-            u, v = u + dt_s * slow_u, v + dt_s * slow_v
+            u_c, v_c = u_c + dt_s * slow_u, v_c + dt_s * slow_v
         if implicit:
             # The implicit w answers the pressure AFTER the horizontal flow
             # (WRF, MPAS-A, ICON). Solved on the old pressure it fights a
             # vertical convergence the horizontal flow has already carried
             # off: a vertical viscosity of c_s^2 dt_s on every updraft.
             moved_rt = dt_s * (gain - (div + slow_rho) * theta)
-            rho_p = rho_p - dt_s * div
-            theta_p = theta_p + dt_s * (gain / (rho_0 + rho_p) + dtheta)
+            rho_p_c = rho_p_c - dt_s * div
+            theta_p_c = theta_p_c + dt_s * (gain / (rho_0 + rho_p_c) + dtheta)
             div, gain, dtheta = 0.0, 0.0, 0.0
-            theta, rho = theta_0 + theta_p, rho_0 + rho_p
+            theta, rho = theta_0 + theta_p_c, rho_0 + rho_p_c
         if w_force is not None:     # before the kernel: the mass flux feels it
-            w = (w + dt_s * w_force).at[..., 0].set(0.0).at[..., -1].set(0.0)
-        w_slow = w
+            w_c = (w_c + dt_s * w_force).at[..., 0].set(0.0).at[..., -1].set(0.0)
+        w_slow = w_c
         explicit_damp = ({} if pi_damp is None or implicit
                          else {"pi_damp": local(pi_damp)})
-        w, rho_w, rho_p_new, lost = kernel(
-            w, theta_p, rho_p, height_coord, J, dt_s, 0.0, g, flux_form=True,
-            **explicit_damp)
+        w_c, rho_w, rho_p_new, lost = kernel(
+            w_c, theta_p_c, rho_p_c, height_coord, J, dt_s, 0.0, g,
+            flux_form=True, **explicit_damp)
         rho_p_new = rho_p_new - dt_s * div
         gain = gain + _vertical_flux_transport(
             theta, rho_w[..., 1:-1], dz) / J[..., None]
         if w_force is not None:
             lost = lost + 0.5 * dt_s * (
-                interface_mean(rho, dz) * (w - w_slow)[..., 1:-1]
+                interface_mean(rho, dz) * (w_c - w_slow)[..., 1:-1]
                 * w_force[..., 1:-1])
         heat = heat + _interface_to_full(lost, height_coord)
         if van_leer:
@@ -2911,21 +2985,64 @@ def plane_acoustic_substeps(
                 - 0.5 * (theta[..., :-1] + theta[..., 1:]))
             enthalpy = jnp.pad(
                 departure * 0.5 * (exner[..., :-1] + exner[..., 1:]),
-                ((0, 0),) * (w.ndim - 1) + ((1, 1),))
+                ((0, 0),) * (w_c.ndim - 1) + ((1, 1),))
             gain = gain + (enthalpy[..., 1:] - enthalpy[..., :-1]) / (
                 exner * dz * J[..., None])
         # A flux takes c_p pi drt at the pressure its force is taken at: the
         # old one, for the implicit w the new one, for a slow source the mean.
         # The internal energy changes by the curve between the two.
-        drt = (rho_p_new - rho_p) * theta + dt_s * (gain + rho * dtheta)
+        drt = (rho_p_new - rho_p_c) * theta + dt_s * (gain + rho * dtheta)
         total, old_less_new = (
             (moved_rt + slow_rt + drt, moved_rt - drt) if implicit
             else (drt, drt - slow_rt))
         heat = heat - _internal_energy_curvature(
             total * old_less_new, rho * theta, exner)
-        theta_p = theta_p + (dt_s * gain + heat / (c_p * exner)) / (
+        theta_p_c = theta_p_c + (dt_s * gain + heat / (c_p * exner)) / (
             rho_0 + rho_p_new) + dt_s * dtheta
-        rho_p, pi_last = rho_p_new, pi_p
+        return (u_c, v_c, w_c, theta_p_c, rho_p_new, pi_p, sums_c)
+
+    if n_sub > 0:
+        # Peel substep 0 (where pi_last is None / damping inactive) so
+        # subsequent substeps carry uniform shapes/dtypes inside lax.fori_loop
+        # (cutting compile time & generated code size on serial runs; multi-rank
+        # keeps the Python loop for mpi4jax token threading, and mixed-dtype
+        # states whose carry dtypes can promote on later substeps fall back to
+        # the Python loop safely).
+        carry = _one_substep(
+            (u, v, w, theta_p, rho_p, None, sums), use_pi_last=False,
+        )
+        if n_sub > 1:
+            carry_leaves = jax.tree.leaves(carry)
+            dt0 = carry_leaves[0].dtype
+            uniform_carry = all(a.dtype == dt0 for a in carry_leaves)
+            if uniform_carry:
+                inv_refs = [
+                    theta_0, rho_0, height_coord.exner_ref, J, dt_s, beta,
+                    c_p, g, dz,
+                    slow_u, slow_v, slow_theta, slow_rho, w_force,
+                ]
+                if horizontal:
+                    inv_refs.extend([pgrid.dx, pgrid.dy, theta_x, theta_y, slow_x, slow_y])
+                    inv_refs.extend(dev_x)
+                    inv_refs.extend(dev_y)
+                for ref in inv_refs:
+                    # Pass ``ref`` (not ``ref.dtype``) so JAX weak-typed scalars
+                    # (e.g. a dynamic Python float dt under x64 with an fp32
+                    # state) do not falsely force fallback, while strong NumPy /
+                    # JAX fp64 scalars (e.g. np.float64 damping beta) do.
+                    if hasattr(ref, "dtype") and jnp.result_type(dt0, ref) != dt0:
+                        uniform_carry = False
+                        break
+            if layout is None and uniform_carry:
+                carry = jax.lax.fori_loop(
+                    1, n_sub,
+                    lambda _i, c: _one_substep(c, use_pi_last=True),
+                    carry,
+                )
+            else:
+                for _ in range(1, n_sub):
+                    carry = _one_substep(carry, use_pi_last=True)
+        u, v, w, theta_p, rho_p, _pi_last, sums = carry
 
     out = state._replace(
         u=state.u.replace(data=u),
@@ -3068,8 +3185,10 @@ def plane_conservative_stage(
         # wrongly, and the interior divergence never reads it.
         tx = fx * _face_value(q_pad, fx, 1, h_scheme)
         ty = fy * _face_value(q_pad, fy, 0, h_scheme)
-        div_h = crop(jax.vmap(lambda a, b: divergence_vlast(a, b, pgrid),
-                              in_axes=-1, out_axes=-1)(tx, ty))
+        div_h = crop(
+            (jnp.roll(tx, -1, axis=1) - tx) / pgrid.dx
+            + (jnp.roll(ty, -1, axis=0) - ty) / pgrid.dy
+        )
         gq = g_flux * tracer_vertical_face_value(q, g_flux, v_scheme)
         return (gq[..., 1:, :] - gq[..., :-1, :]) / dz[:, None] - div_h + source
 

@@ -80,10 +80,10 @@ FROZEN_LEGACY: dict[str, tuple] = {
         (3e-12, 5.6e-08, 1e-13)),
     "nh_plane": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-        "20x4x20 cfg=b5cc94a0d4"),
+        "20x4x20 cfg=6adb63553a"),
     "nh_plane_spectral": (1e-13, 1.9e-10,
         "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
-        "20x4x20 cfg=a925e302a6"),
+        "20x4x20 cfg=ce237b47b5"),
 }
 
 #: the reviewed exemptions (registry key -> category); a new exemption is a

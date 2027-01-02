@@ -467,7 +467,11 @@ def _planar_mean(f, g: SpectralLESGrid, keepdims=False):
     global reduction: ``global_sum_mpi(Σ_slab) / (ny_global·nx)`` (AD-safe SUM
     collective — keeps the wall model / buoyancy differentiable)."""
     if g.layout is None:
-        return jnp.mean(f, axis=(0, 1), keepdims=keepdims)
+        if jax.default_backend() == "cpu":
+            return jnp.mean(f, axis=(0, 1), keepdims=keepdims)
+        return jax.lax.optimization_barrier(
+            jnp.mean(jax.lax.optimization_barrier(f), axis=(0, 1), keepdims=keepdims)
+        )
     from legoesm.parallel.reductions import global_sum_mpi
     local_sum = jnp.sum(f, axis=(0, 1), keepdims=keepdims)
     # Reduce over the LAYOUT's communicator (same one the distributed FFT uses) —
@@ -490,6 +494,13 @@ def ddy(f, g: SpectralLESGrid):
 def grad_h(f, g: SpectralLESGrid):
     """``(∂f/∂x, ∂f/∂y)`` — equal to ``(ddx(f), ddy(f))``, from ONE forward FFT."""
     fh = _fft(f, g)
+    if g.layout is None:
+        nz = f.shape[-1]
+        both = jnp.concatenate(
+            [fh * (1j * g.kx[..., None]), fh * (1j * g.ky[..., None])], axis=-1,
+        )
+        xy = _ifft(both, g, 2 * nz)
+        return xy[..., :nz], xy[..., nz:]
     return (_ifft(fh * (1j * g.kx[..., None]), g, f.shape[-1]),
             _ifft(fh * (1j * g.ky[..., None]), g, f.shape[-1]))
 
@@ -498,6 +509,12 @@ def div_h(fx, fy, g: SpectralLESGrid):
     """Horizontal divergence ``∂fx/∂x + ∂fy/∂y`` (spectral, exact) — equal to
     ``ddx(fx) + ddy(fy)`` up to round-off, summed in spectral space so it costs
     ONE inverse FFT instead of two."""
+    if g.layout is None and fx.dtype == fy.dtype:
+        nz = fx.shape[-1]
+        both_h = _fft(jnp.concatenate([fx, fy], axis=-1), g)
+        fh = (both_h[..., :nz] * (1j * g.kx[..., None])
+              + both_h[..., nz:] * (1j * g.ky[..., None]))
+        return _ifft(fh, g, nz)
     fh = (_fft(fx, g) * (1j * g.kx[..., None])
           + _fft(fy, g) * (1j * g.ky[..., None]))
     return _ifft(fh, g, fx.shape[-1])
@@ -633,6 +650,26 @@ def horizontal_velocity_gradients(u, v, w, g: SpectralLESGrid):
     computes them once per call and hands them to :func:`advection`,
     :func:`eddy_viscosity` and :func:`sgs_and_wall` (identical values to each
     of those computing its own; ``hg=None`` there does exactly that)."""
+    if g.layout is None and jax.default_backend() != "cpu" and u.dtype == v.dtype == w.dtype:
+        nz = u.shape[-1]
+        nzw = w.shape[-1]
+        n_tot = 2 * nz + nzw
+        uvw_h = _fft(jnp.concatenate([u, v, w], axis=-1), g)
+        both_h = jnp.concatenate(
+            [uvw_h * (1j * g.kx[..., None]), uvw_h * (1j * g.ky[..., None])],
+            axis=-1,
+        )
+        all_g = _ifft(both_h, g, 2 * n_tot)
+        dx_all = all_g[..., :n_tot]
+        dy_all = all_g[..., n_tot:]
+        return dict(
+            dudx=dx_all[..., :nz],
+            dudy=dy_all[..., :nz],
+            dvdx=dx_all[..., nz:2 * nz],
+            dvdy=dy_all[..., nz:2 * nz],
+            dwdx_f=dx_all[..., 2 * nz:],
+            dwdy_f=dy_all[..., 2 * nz:],
+        )
     dudx, dudy = grad_h(u, g)
     dvdx, dvdy = grad_h(v, g)
     dwdx_f, dwdy_f = grad_h(w, g)
@@ -689,7 +726,7 @@ def _vreman_nu_t(u, v, w, g: SpectralLESGrid, hg=None):
         bbeta_guard_width=g.cfg.vreman_bbeta_guard_width)
 
 
-def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None):
+def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None, *, strain=None):
     """Wall-damped constant-coefficient Smagorinsky ``ν_t=(C_s l)²|S|`` at centres.
 
     ``l = min(C_s Δ, κ z)`` (Mason 1989) with ``Δ=(Δx Δy Δz)^⅓``. This is a
@@ -700,7 +737,9 @@ def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None):
     (``smagorinsky_dynamic``) replaces the constant ``C_s`` + κz cap with the
     per-(x,y,z) ``C_s²`` from :func:`lasd_core.lasd_cs2` (β IS the near-wall
     scale correction, so no Mason cap)."""
-    S_tuple, Smag = _strain(u, v, w, g, hg)
+    if (not g.cfg.smagorinsky_dynamic) and g.cfg.sgs_model == "vreman":
+        return _vreman_nu_t(u, v, w, g, hg)
+    S_tuple, Smag = _strain(u, v, w, g, hg) if strain is None else strain
     delta = (g.dx * g.dy * g.dz) ** (1.0 / 3.0)
     if g.cfg.smagorinsky_dynamic:
         nz = u.shape[-1]
@@ -709,8 +748,6 @@ def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None):
                        jnp.full(nz, delta, dtype=u.dtype), cs_max=g.cfg.cs_max,
                        layout=g.layout)
         return cs2 * (delta ** 2) * Smag + g.cfg.nu_floor   # ν_t = C_s²·Δ²·|S|
-    if g.cfg.sgs_model == "vreman":
-        return _vreman_nu_t(u, v, w, g, hg)
     if g.cfg.sgs_model != "smagorinsky":
         raise ValueError(
             f"unknown sgs_model {g.cfg.sgs_model!r}; "
@@ -724,7 +761,8 @@ def eddy_viscosity(u, v, w, g: SpectralLESGrid, hg=None):
     return (l_m ** 2) * Smag + g.cfg.nu_floor               # (ny,nx,nz)
 
 
-def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
+def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None,
+                        *, strain=None):
     """Lilly (1962) stable-stratification suppression factor for the SGS eddy
     viscosity, at CENTRES: ``f = √(max(0, 1 − Ri/Pr_t))`` with ``Ri = N²/|S|²``.
 
@@ -741,7 +779,9 @@ def sgs_buoyancy_factor(theta, tracers, u, v, w, g: SpectralLESGrid, hg=None):
     from the shared gradients ``hg`` rather than threading ``Smag`` out — only
     runs when ``sgs_buoyancy`` is on.
     """
-    (S11, S22, S33, S12, S13, S23), _Smag = _strain(u, v, w, g, hg)
+    (S11, S22, S33, S12, S13, S23), _Smag = (
+        _strain(u, v, w, g, hg) if strain is None else strain
+    )
     theta_v = (virtual_theta(theta, tracers, g.hail_slot,
                              condensate_slots=g.cfg.condensate_slots)
                if tracers is not None else theta)
@@ -793,15 +833,43 @@ def advection(u, v, w, g: SpectralLESGrid, hg=None):
     # the chained rotational form. ``w·ω`` products are formed at the FACES then
     # averaged (StagGridAvg-on-the-product).
     if g.cfg.dealias:
-        pf = lambda x: _pad_to_fine(x, g)                  # noqa: E731
-        tf = lambda x: _truncate_from_fine(x, ny, nx, g)   # noqa: E731
-        u_F, v_F, w_F = pf(u), pf(v), pf(w)
-        omz_F, omx_F, omy_F = pf(omega_z), pf(omega_x_f), pf(omega_y_f)
-        Cu = tf(omz_F * v_F + f2c(w_F * omy_F))             # centres
-        Cv = tf(-omz_F * u_F - f2c(w_F * omx_F))
-        uf_F = jnp.pad(c2f(u_F), ((0, 0), (0, 0), (1, 1)))  # faces, 0 at walls
-        vf_F = jnp.pad(c2f(v_F), ((0, 0), (0, 0), (1, 1)))
-        Cw = tf(vf_F * omx_F - uf_F * omy_F)               # faces (nz+1)
+        if (g.layout is None
+                and jax.default_backend() != "cpu"
+                and u.dtype == v.dtype == w.dtype == omega_z.dtype
+                == omega_x_f.dtype == omega_y_f.dtype):
+            nz = u.shape[-1]
+            nzw = w.shape[-1]
+            packed = jnp.concatenate(
+                [u, v, omega_z, w, omega_x_f, omega_y_f], axis=-1,
+            )
+            p_F = _pad_to_fine(packed, g)
+            c1, c2, c3 = nz, 2 * nz, 3 * nz
+            c4, c5 = c3 + nzw, c3 + 2 * nzw
+            u_F = p_F[..., :c1]
+            v_F = p_F[..., c1:c2]
+            omz_F = p_F[..., c2:c3]
+            w_F = p_F[..., c3:c4]
+            omx_F = p_F[..., c4:c5]
+            omy_F = p_F[..., c5:]
+            Cu_f = omz_F * v_F + f2c(w_F * omy_F)
+            Cv_f = -omz_F * u_F - f2c(w_F * omx_F)
+            uf_F = jnp.pad(c2f(u_F), ((0, 0), (0, 0), (1, 1)))
+            vf_F = jnp.pad(c2f(v_F), ((0, 0), (0, 0), (1, 1)))
+            Cw_f = vf_F * omx_F - uf_F * omy_F
+            out_c = _truncate_from_fine(
+                jnp.concatenate([Cu_f, Cv_f, Cw_f], axis=-1), ny, nx, g,
+            )
+            Cu, Cv, Cw = out_c[..., :nz], out_c[..., nz:2 * nz], out_c[..., 2 * nz:]
+        else:
+            pf = lambda x: _pad_to_fine(x, g)                  # noqa: E731
+            tf = lambda x: _truncate_from_fine(x, ny, nx, g)   # noqa: E731
+            u_F, v_F, w_F = pf(u), pf(v), pf(w)
+            omz_F, omx_F, omy_F = pf(omega_z), pf(omega_x_f), pf(omega_y_f)
+            Cu = tf(omz_F * v_F + f2c(w_F * omy_F))             # centres
+            Cv = tf(-omz_F * u_F - f2c(w_F * omx_F))
+            uf_F = jnp.pad(c2f(u_F), ((0, 0), (0, 0), (1, 1)))  # faces, 0 at walls
+            vf_F = jnp.pad(c2f(v_F), ((0, 0), (0, 0), (1, 1)))
+            Cw = tf(vf_F * omx_F - uf_F * omy_F)               # faces (nz+1)
     else:
         Cu = omega_z * v + f2c(w * omega_y_f)
         Cv = -omega_z * u - f2c(w * omega_x_f)
@@ -873,7 +941,7 @@ def most_surface_flux(spd_mean, th_air_mean, t_sfc, z1, z0, theta_ref, n_iter=10
 # SGS stress divergence + MOST wall model                                      #
 # --------------------------------------------------------------------------- #
 def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None,
-                 hg=None):
+                 hg=None, *, strain=None):
     """SGS force ``∂_j(2 ν_t S_ij)`` with the surface vertical momentum flux
     replaced by the Monin–Obukhov (neutral) wall stress.
 
@@ -883,13 +951,11 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None,
     kappa = constants.kappa_von_karman
     if hg is None:
         hg = horizontal_velocity_gradients(u, v, w, g)
-    (S11, S22, S33, S12, S13, S23), _ = _strain(u, v, w, g, hg)
+    (S11, S22, S33, S12, S13, S23), _ = (
+        _strain(u, v, w, g, hg) if strain is None else strain
+    )
     tau11, tau22, tau33 = 2 * nu_t * S11, 2 * nu_t * S22, 2 * nu_t * S33
     tau12 = 2 * nu_t * S12
-    _tau13, _tau23 = 2 * nu_t * S13, 2 * nu_t * S23           # centres
-    # Horizontal divergence of the stress (spectral, exact).
-    Fu = div_h(tau11, tau12, g)
-    Fv = div_h(tau12, tau22, g)
     # Vertical SGS momentum flux on FACES: τ_i3 = 2 ν_t S_i3, interpolated to
     # faces; the SURFACE face value is the MOST wall stress (not the interior
     # closure), the rigid-lid top is no-stress.
@@ -902,6 +968,41 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None,
     dwdy_i = hg["dwdy_f"][..., 1:-1]
     tau13_f = nu_t_f * (dudz_f + dwdx_i)                    # interior faces (nz-1)
     tau23_f = nu_t_f * (dvdz_f + dwdy_i)
+    # Horizontal divergence of the stress (spectral, exact). On non-CPU serial
+    # backends, batch all 5 stress tensors into ONE rfft2 + ONE irfft2
+    # (tau12 transformed once; CPU keeps per-field FFTs for L2 cache locality).
+    if (g.layout is None
+            and jax.default_backend() != "cpu"
+            and tau11.dtype == tau22.dtype == tau12.dtype
+            == tau13_f.dtype == tau23_f.dtype):
+        nz = tau11.shape[-1]
+        nzi = tau13_f.shape[-1]
+        ikx = 1j * g.kx[..., None]
+        iky = 1j * g.ky[..., None]
+        t_all_h = _fft(
+            jnp.concatenate([tau11, tau22, tau12, tau13_f, tau23_f], axis=-1), g,
+        )
+        t11_h = t_all_h[..., :nz]
+        t22_h = t_all_h[..., nz:2 * nz]
+        t12_h = t_all_h[..., 2 * nz:3 * nz]
+        t13_h = t_all_h[..., 3 * nz:3 * nz + nzi]
+        t23_h = t_all_h[..., 3 * nz + nzi:]
+        div_all = _ifft(
+            jnp.concatenate(
+                [ikx * t11_h + iky * t12_h,
+                 ikx * t12_h + iky * t22_h,
+                 ikx * t13_h + iky * t23_h],
+                axis=-1,
+            ),
+            g, 2 * nz + nzi,
+        )
+        Fu = div_all[..., :nz]
+        Fv = div_all[..., nz:2 * nz]
+        Fw_hdiv = div_all[..., 2 * nz:]
+    else:
+        Fu = div_h(tau11, tau12, g)
+        Fv = div_h(tau12, tau22, g)
+        Fw_hdiv = div_h(tau13_f, tau23_f, g)
     # MOST neutral wall stress at the first centre level z_c[0], Moeng (1984)
     # formulation: the drag uses the PLANAR-MEAN speed ⟨|u₁|⟩, not the local
     # instantaneous |u₁|. Using the local speed makes τ_w ∝ u₁² over-respond to
@@ -932,8 +1033,7 @@ def sgs_and_wall(u, v, w, nu_t, g: SpectralLESGrid, u_geo, cd_surf=None,
     Fv = Fv + ddz_f2c(tau23_full, dz)
     # Vertical SGS force on interior FACES: ∂_x τ13 + ∂_y τ23 + ∂_z τ33.
     #   τ13_f, τ23_f live on interior faces (nz-1); τ33 at centres (nz).
-    Fw_int = (div_h(tau13_f, tau23_f, g)
-              + ddz_c2f(tau33, dz))                        # (ny, nx, nz-1)
+    Fw_int = Fw_hdiv + ddz_c2f(tau33, dz)                  # (ny, nx, nz-1)
     Fw = jnp.pad(Fw_int, ((0, 0), (0, 0), (1, 1)))         # 0 at the walls → nz+1
     return Fu, Fv, Fw, u_star
 
@@ -953,12 +1053,34 @@ def scalar_rhs(theta, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux):
     dthdx, dthdy = grad_h(theta, g)                        # centres
     dthdz_f = jnp.pad(ddz_c2f(theta, dz), ((0, 0), (0, 0), (1, 1)))  # faces, 0 walls
     if g.cfg.dealias:
-        # Pass g so the 3/2 pad/truncate use the DISTRIBUTED global-y transform
-        # under MPI (theta.shape[0] is ny_LOCAL on a slab). (codex 2026-06-09.)
-        pf = lambda x: _pad_to_fine(x, g)                  # noqa: E731
-        tf = lambda x: _truncate_from_fine(x, g.cfg.ny, g.cfg.nx, g)  # noqa: E731
-        adv = tf(pf(u) * pf(dthdx) + pf(v) * pf(dthdy)
-                 + f2c(pf(w) * pf(dthdz_f)))
+        if (g.layout is None
+                and jax.default_backend() != "cpu"
+                and u.dtype == v.dtype == w.dtype
+                and dthdx.dtype == dthdy.dtype == dthdz_f.dtype):
+            nz = theta.shape[-1]
+            # Pad velocities separately from scalar gradients so jax.vmap over
+            # multiple tracers pads (u, v, w) once instead of once per tracer.
+            vel_F = _pad_to_fine(jnp.concatenate([u, v, w], axis=-1), g)
+            grad_F = _pad_to_fine(
+                jnp.concatenate([dthdx, dthdy, dthdz_f], axis=-1), g,
+            )
+            u_F = vel_F[..., :nz]
+            v_F = vel_F[..., nz:2 * nz]
+            w_F = vel_F[..., 2 * nz:]
+            dthdx_F = grad_F[..., :nz]
+            dthdy_F = grad_F[..., nz:2 * nz]
+            dthdz_F = grad_F[..., 2 * nz:]
+            adv = _truncate_from_fine(
+                u_F * dthdx_F + v_F * dthdy_F + f2c(w_F * dthdz_F),
+                g.cfg.ny, g.cfg.nx, g,
+            )
+        else:
+            # Pass g so the 3/2 pad/truncate use the DISTRIBUTED global-y transform
+            # under MPI (theta.shape[0] is ny_LOCAL on a slab). (codex 2026-06-09.)
+            pf = lambda x: _pad_to_fine(x, g)                  # noqa: E731
+            tf = lambda x: _truncate_from_fine(x, g.cfg.ny, g.cfg.nx, g)  # noqa: E731
+            adv = tf(pf(u) * pf(dthdx) + pf(v) * pf(dthdy)
+                     + f2c(pf(w) * pf(dthdz_f)))
     else:
         adv = u * dthdx + v * dthdy + f2c(w * dthdz_f)
     # Horizontal SGS scalar flux divergence (spectral).
@@ -975,7 +1097,7 @@ def scalar_rhs(theta, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux):
     return -adv + Hsgs + Vsgs
 
 
-def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
+def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid, *, u_xf=None, v_yf=None):
     """Conservative van-Leer (TVD, monotone) flux-form advection divergence
     ``∇·(u φ)`` of a cell-centred scalar. u, v at centres, w at faces, ∇·u=0
     (post-projection) so the flux form equals ``u·∇φ``. Periodic in x, y; rigid
@@ -987,7 +1109,8 @@ def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     nz = phi.shape[-1]
 
     # --- x faces (axis=1, periodic). Face i+1/2 from the 4-cell x-stencil. ---
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))             # u at i+1/2
+    if u_xf is None:
+        u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))         # u at i+1/2
     pp, pn = van_leer_face_values(
         jnp.roll(phi, 1, axis=1), phi,
         jnp.roll(phi, -1, axis=1), jnp.roll(phi, -2, axis=1))
@@ -996,7 +1119,8 @@ def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx            # F[i+1/2]-F[i-1/2]
 
     # --- y faces (axis=0, periodic). ---
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+    if v_yf is None:
+        v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     pp, pn = van_leer_face_values(
         jnp.roll(phi, 1, axis=0), phi,
         jnp.roll(phi, -1, axis=0), jnp.roll(phi, -2, axis=0))
@@ -1015,7 +1139,7 @@ def _vanleer_flux_div(phi, u, v, w, g: SpectralLESGrid):
     return divx + divy + divz
 
 
-def _vanleer_fv_velocity_divergence(u, v, w, g: SpectralLESGrid):
+def _vanleer_fv_velocity_divergence(u, v, w, g: SpectralLESGrid, *, u_xf=None, v_yf=None):
     """Finite-volume divergence seen by :func:`_vanleer_flux_div`.
 
     The pressure projection enforces the SPECTRAL divergence
@@ -1026,15 +1150,17 @@ def _vanleer_fv_velocity_divergence(u, v, w, g: SpectralLESGrid):
     """
     dx, dy, dz = g.dx, g.dy, g.dz
     nz = u.shape[-1]
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
+    if u_xf is None:
+        u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
     divx = (u_xf - jnp.roll(u_xf, 1, axis=1)) / dx
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+    if v_yf is None:
+        v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     divy = (v_yf - jnp.roll(v_yf, 1, axis=0)) / dy
     divz = (w[..., 1:nz + 1] - w[..., 0:nz]) / dz
     return divx + divy + divz
 
 
-def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid):
+def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid, *, u_xf=None, v_yf=None):
     """Conservative WENO5-Z flux-form advection divergence ``∇·(uφ)``.
 
     Identical flux-form structure to :func:`_vanleer_flux_div` (same arithmetic
@@ -1058,13 +1184,15 @@ def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid):
         return weno5_z(st)                                 # (f_plus, f_minus)
 
     # x faces (axis=1)
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
+    if u_xf is None:
+        u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
     fp, fm = faces_periodic(1)
     Fx = u_xf * weno_upwind(fp, fm, u_xf)
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx
 
     # y faces (axis=0)
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+    if v_yf is None:
+        v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     fp, fm = faces_periodic(0)
     Fy = v_yf * weno_upwind(fp, fm, v_yf)
     divy = (Fy - jnp.roll(Fy, 1, axis=0)) / dy
@@ -1078,7 +1206,7 @@ def _weno5_flux_div(phi, u, v, w, g: SpectralLESGrid):
     return divx + divy + divz
 
 
-def _weno5_hv_flux_div(phi, u, v, w, g: SpectralLESGrid):
+def _weno5_hv_flux_div(phi, u, v, w, g: SpectralLESGrid, *, u_xf=None, v_yf=None):
     """HYBRID scalar advection divergence: 5th-order WENO-Z in the HORIZONTAL
     (x, y) + 2nd-order van-Leer in the VERTICAL (z).
 
@@ -1094,11 +1222,13 @@ def _weno5_hv_flux_div(phi, u, v, w, g: SpectralLESGrid):
     dx, dy, dz = g.dx, g.dy, g.dz
     nz = phi.shape[-1]
     # x, y: WENO5
-    u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
+    if u_xf is None:
+        u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
     fp, fm = weno5_z([jnp.roll(phi, s, axis=1) for s in (2, 1, 0, -1, -2, -3)])
     Fx = u_xf * weno_upwind(fp, fm, u_xf)
     divx = (Fx - jnp.roll(Fx, 1, axis=1)) / dx
-    v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+    if v_yf is None:
+        v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
     fp, fm = weno5_z([jnp.roll(phi, s, axis=0) for s in (2, 1, 0, -1, -2, -3)])
     Fy = v_yf * weno_upwind(fp, fm, v_yf)
     divy = (Fy - jnp.roll(Fy, 1, axis=0)) / dy
@@ -1113,7 +1243,8 @@ def _weno5_hv_flux_div(phi, u, v, w, g: SpectralLESGrid):
 
 
 def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
-                        scheme=None):
+                        scheme=None, *, u_xf=None, v_yf=None, div_fv=None,
+                        Kh=None, Kh_f=None):
     """Scalar tendency with MONOTONE (van-Leer TVD) advection + the SAME SGS
     diffusion + surface-flux BC as :func:`scalar_rhs`.
 
@@ -1133,12 +1264,19 @@ def scalar_rhs_monotone(phi, u, v, w, nu_t, g: SpectralLESGrid, sfc_flux,
     scheme = g.cfg.scalar_advection if scheme is None else scheme
     flux_div = {"weno5": _weno5_flux_div, "weno5_hv": _weno5_hv_flux_div,
                 "van_leer": _vanleer_flux_div}[scheme]
-    adv = (flux_div(phi, u, v, w, g)
-           - phi * _vanleer_fv_velocity_divergence(u, v, w, g))
+    if u_xf is None:
+        u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
+    if v_yf is None:
+        v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+    if div_fv is None:
+        div_fv = _vanleer_fv_velocity_divergence(u, v, w, g, u_xf=u_xf, v_yf=v_yf)
+    adv = flux_div(phi, u, v, w, g, u_xf=u_xf, v_yf=v_yf) - phi * div_fv
     dthdx, dthdy = grad_h(phi, g)
-    Kh = nu_t / g.cfg.pr_sgs
+    if Kh is None:
+        Kh = nu_t / g.cfg.pr_sgs
     Hsgs = div_h(Kh * dthdx, Kh * dthdy, g)
-    Kh_f = c2f(Kh)
+    if Kh_f is None:
+        Kh_f = c2f(Kh)
     flux_int = Kh_f * ddz_c2f(phi, dz)
     z = jnp.zeros_like(phi[..., :1])
     flux_full = jnp.concatenate([-sfc_flux + z, flux_int, z], axis=-1)
@@ -1202,10 +1340,17 @@ def project(u_s, v_s, w_s, dt, g: SpectralLESGrid):
     # sliced to this rank's kx columns), NOT from the physical slab u_s.
     nyk, nxr = g.kx.shape
     dz = g.dz
-    uh = _fft(u_s, g) * (1j * g.kx[..., None])
-    vh = _fft(v_s, g) * (1j * g.ky[..., None])
-    # divergence at centres: i kx û + i ky v̂ + ∂w/∂z|_c
-    wzh = _fft(ddz_f2c(w_s, dz), g)
+    dwdz = ddz_f2c(w_s, dz)
+    if g.layout is None and u_s.dtype == v_s.dtype == dwdz.dtype:
+        uvw_h = _fft(jnp.concatenate([u_s, v_s, dwdz], axis=-1), g)
+        uh = uvw_h[..., :nz] * (1j * g.kx[..., None])
+        vh = uvw_h[..., nz:2 * nz] * (1j * g.ky[..., None])
+        wzh = uvw_h[..., 2 * nz:]
+    else:
+        uh = _fft(u_s, g) * (1j * g.kx[..., None])
+        vh = _fft(v_s, g) * (1j * g.ky[..., None])
+        # divergence at centres: i kx û + i ky v̂ + ∂w/∂z|_c
+        wzh = _fft(dwdz, g)
     div_h = uh + vh + wzh                                   # (nyk, nxr, nz) complex
     rhs = div_h / dt
     k2_2d = g.k2
@@ -1256,10 +1401,22 @@ def project(u_s, v_s, w_s, dt, g: SpectralLESGrid):
                                       n_ranks_x=zn, comm_row=zcomm)
     # u = u* - dt ∇φ.  Horizontal grad spectral; vertical grad to faces.
     # Horizontal gradient straight from phi_h (not irfft -> rfft of phi): same
-    # values to round-off, one forward FFT fewer.
-    phi = _ifft(phi_h, g, nz)
-    u_new = u_s - dt * _ifft(phi_h * (1j * g.kx[..., None]), g, nz)
-    v_new = v_s - dt * _ifft(phi_h * (1j * g.ky[..., None]), g, nz)
+    # values to round-off, one forward FFT fewer. On serial, batch all 3 into ONE irfft2.
+    if g.layout is None:
+        p3 = _ifft(
+            jnp.concatenate(
+                [phi_h, phi_h * (1j * g.kx[..., None]), phi_h * (1j * g.ky[..., None])],
+                axis=-1,
+            ),
+            g, 3 * nz,
+        )
+        phi = p3[..., :nz]
+        u_new = u_s - dt * p3[..., nz:2 * nz]
+        v_new = v_s - dt * p3[..., 2 * nz:]
+    else:
+        phi = _ifft(phi_h, g, nz)
+        u_new = u_s - dt * _ifft(phi_h * (1j * g.kx[..., None]), g, nz)
+        v_new = v_s - dt * _ifft(phi_h * (1j * g.ky[..., None]), g, nz)
     dphidz_f = jnp.pad(ddz_c2f(phi, dz), ((0, 0), (0, 0), (1, 1)))    # 0 at walls
     w_new = w_s - dt * dphidz_f
     w_new = w_new.at[..., 0].set(0.0).at[..., -1].set(0.0)
@@ -1324,7 +1481,8 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
     # by advection, the eddy viscosity, the buoyancy factor and the SGS force.
     hg = horizontal_velocity_gradients(u, v, w, g)
     Cu, Cv, Cw = advection(u, v, w, g, hg)
-    nu_t = eddy_viscosity(u, v, w, g, hg)
+    strain = _strain(u, v, w, g, hg)
+    nu_t = eddy_viscosity(u, v, w, g, hg, strain=strain)
     if g.cfg.sgs_buoyancy and theta is not None:
         # Suppress the strain-based ν_t across stable stratification (Lilly 1962);
         # the SAME factor damps momentum (sgs_and_wall) and scalar (K_h=ν_t/Pr)
@@ -1334,7 +1492,7 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         # keeps the background floor UNsuppressed — a molecular-like minimum that
         # must survive f→0, else the inviscid inversion grows the 2Δ KH/gravity-
         # wave mode nu_floor exists to damp. No-op when nu_floor=0 (the default).
-        f_buoy = sgs_buoyancy_factor(theta, tracers, u, v, w, g, hg)
+        f_buoy = sgs_buoyancy_factor(theta, tracers, u, v, w, g, hg, strain=strain)
         nu_t = f_buoy * nu_t + (1.0 - f_buoy) * g.cfg.nu_floor
     cd_surf, sfc_flux = None, sfc_theta_flux
     if t_sfc is not None and theta is not None:
@@ -1345,7 +1503,7 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
             spd_mean, th1_mean, t_sfc, g.z_c[0], g.cfg.z0, g.cfg.theta_ref0,
             zeta_cap_width=g.cfg.most_zeta_cap_width)
     Fu, Fv, Fw, u_star = sgs_and_wall(u, v, w, nu_t, g, u_geo, cd_surf=cd_surf,
-                                      hg=hg)
+                                      hg=hg, strain=strain)
     ug, vg = u_geo
     Ru = Cu + Fu + f_cor * (v - vg) + force[0]
     Rv = Cv + Fv - f_cor * (u - ug) + force[1]
@@ -1358,13 +1516,24 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
     if g.cfg.div_damping_coeff > 0.0:
         dRu, dRv, dRw = _divergence_damping(u, v, w, g, hg)
         Ru = Ru + dRu; Rv = Rv + dRv; Rw = Rw + dRw
-    scalar_fn = scalar_rhs_monotone if g.cfg.monotone_scalars else scalar_rhs
     _has_water = tracers is not None and tracers.shape[-1] >= 1
     if _has_water and g.cfg.moist is not False and (theta is None or not g.cfg.buoyancy):
         # water carried without a buoyancy (no theta / buoyancy off) would be
         # passive (codex r5 HIGH); an explicit moist=False declares it passive
         raise ValueError("water tracers need theta and buoyancy=True: "
                          "moisture must enter the buoyancy.")
+    if g.cfg.monotone_scalars and (theta is not None or _has_water):
+        _u_xf = 0.5 * (u + jnp.roll(u, -1, axis=1))
+        _v_yf = 0.5 * (v + jnp.roll(v, -1, axis=0))
+        _div_fv = _vanleer_fv_velocity_divergence(u, v, w, g, u_xf=_u_xf, v_yf=_v_yf)
+        _Kh = nu_t / g.cfg.pr_sgs
+        _Kh_f = c2f(_Kh)
+        _mono_kw = dict(u_xf=_u_xf, v_yf=_v_yf, div_fv=_div_fv, Kh=_Kh, Kh_f=_Kh_f)
+        scalar_fn = lambda phi_, u_, v_, w_, nu_, g_, flx_: scalar_rhs_monotone(  # noqa: E731
+            phi_, u_, v_, w_, nu_, g_, flx_, **_mono_kw)
+    else:
+        _mono_kw = {}
+        scalar_fn = scalar_rhs_monotone if g.cfg.monotone_scalars else scalar_rhs
     Rtheta = None
     if theta is not None:
         Rtheta = scalar_fn(theta, u, v, w, nu_t, g, sfc_flux)
@@ -1402,18 +1571,19 @@ def rhs(u, v, w, g: SpectralLESGrid, u_geo, f_cor, force=(0.0, 0.0),
         # POSITIVITY GUARD (port of the CRM #966 guard,
         # compressible_euler_plane.py: `if scheme == "weno5": tadv = van_leer`):
         # WENO5-Z is 5th-order but NOT positivity-preserving, so it drives the
-        # positive-definite water tracers (q_v, q_c, q_r, N_c, N_r, …) negative;
+        # positive-definite water tracers (q_v, q_c, q_r, N_c, N_r, ...) negative;
         # the negative undershoot then feeds the microphysics as a spurious
         # source and the water-positivity clip blows up (~7 vs 0.5 kg/kg on
-        # weno5 f64).  Advect the TRACERS with the monotone van_leer limiter
-        # when weno5 is selected; the signed θ′ keeps weno5 for its dispersion
-        # (handled at its own scalar_fn call above).  van_leer's 2-cell halo ⊆
-        # weno5's 3-cell halo ⇒ never under-halos, and van_leer is the MPI-safe
-        # tracer path.  Only bites the monotone path (weno5 lives there).
+        # weno5 f64). Advect the TRACERS with the monotone van_leer limiter
+        # when weno5 is selected; the signed theta' keeps weno5 for its
+        # dispersion (handled at its own scalar_fn call above). van_leer's
+        # 2-cell halo <= weno5's 3-cell halo => never under-halos, and van_leer
+        # is the MPI-safe tracer path. Only bites the monotone path (weno5 lives
+        # there).
         if g.cfg.monotone_scalars and g.cfg.scalar_advection in (
                 "weno5", "weno5_hv"):
             tracer_fn = lambda q, f: scalar_rhs_monotone(  # noqa: E731
-                q, u, v, w, nu_t, g, f, scheme="van_leer")
+                q, u, v, w, nu_t, g, f, scheme="van_leer", **_mono_kw)
         else:
             tracer_fn = lambda q, f: scalar_fn(q, u, v, w, nu_t, g, f)  # noqa: E731
         if g.layout is None:
@@ -1472,9 +1642,6 @@ def _filt_state(u, v, w, th, tr, g):
     preserving (mask uniform in z); re-zeros the w walls."""
     if not g.cfg.spectral_filter:
         return u, v, w, th, tr
-    u = _apply_filter(u, g)
-    v = _apply_filter(v, g)
-    w = _apply_filter(w, g).at[..., 0].set(0.0).at[..., -1].set(0.0)
     # When scalars are intentionally transported by the monotone FV path,
     # do not follow that update with a non-monotone spectral cutoff: the
     # cutoff rings at q_v/q_c edges, creates negatives, and hands the
@@ -1484,15 +1651,53 @@ def _filt_state(u, v, w, th, tr, g):
     filter_theta = (
         (not g.cfg.monotone_scalars) or g.cfg.filter_monotone_scalars
         or g.cfg.filter_monotone_theta)
+    filter_qv = (
+        (not filter_tracers)
+        and g.cfg.monotone_scalars
+        and g.cfg.filter_monotone_qv
+    )
+    if g.layout is None and jax.default_backend() != "cpu" and u.dtype == v.dtype == w.dtype:
+        base_dt = u.dtype
+        parts = [u, v, w]
+        nz, nzw = u.shape[-1], w.shape[-1]
+        th_batched = (th is not None) and filter_theta and (th.dtype == base_dt)
+        if th_batched:
+            parts.append(th)
+        tr_has = tr is not None and tr.shape[-1] > 0
+        tr_all_batched = tr_has and filter_tracers and (tr.dtype == base_dt)
+        tr_qv_batched = tr_has and filter_qv and (tr.dtype == base_dt)
+        if tr_all_batched:
+            ny, nx, nz_t, nt = tr.shape
+            parts.append(tr.reshape(ny, nx, nz_t * nt))
+        elif tr_qv_batched:
+            parts.append(tr[..., 0])
+        filt = _apply_filter(jnp.concatenate(parts, axis=-1), g)
+        u = filt[..., :nz]
+        v = filt[..., nz:2 * nz]
+        w = filt[..., 2 * nz:2 * nz + nzw].at[..., 0].set(0.0).at[..., -1].set(0.0)
+        pos = 2 * nz + nzw
+        if th_batched:
+            th = filt[..., pos:pos + nz]
+            pos += nz
+        elif th is not None and filter_theta:
+            th = _apply_filter(th, g)
+        if tr_all_batched:
+            tr = filt[..., pos:].reshape(tr.shape)
+        elif tr_qv_batched:
+            tr = tr.at[..., 0].set(filt[..., pos:])
+        elif tr_has and filter_tracers:
+            tr = jax.vmap(
+                lambda q: _apply_filter(q, g), in_axes=-1, out_axes=-1,
+            )(tr)
+        elif tr_has and filter_qv:
+            tr = tr.at[..., 0].set(_apply_filter(tr[..., 0], g))
+        return u, v, w, th, tr
+    u = _apply_filter(u, g)
+    v = _apply_filter(v, g)
+    w = _apply_filter(w, g).at[..., 0].set(0.0).at[..., -1].set(0.0)
     th = None if th is None else (_apply_filter(th, g) if filter_theta else th)
 
-    if tr is not None and tr.shape[-1] > 0 and (
-        filter_tracers or (g.cfg.monotone_scalars and g.cfg.filter_monotone_qv)
-    ):
-        # _apply_filter contracts over the horizontal axes. Two static
-        # cases replace the per-slot Python loop: all slots filtered
-        # (vmap — one batched kernel; serial only, the distributed FFT
-        # has no vmap batching rule), or exactly slot 0 (q_v).
+    if tr is not None and tr.shape[-1] > 0 and (filter_tracers or filter_qv):
         if filter_tracers:
             if g.layout is None:
                 tr = jax.vmap(
