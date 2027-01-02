@@ -19,8 +19,6 @@ References
 from __future__ import annotations
 
 import contextlib
-import importlib
-import importlib.util
 
 import jax
 import jax.numpy as jnp
@@ -758,77 +756,6 @@ def pad_halo(
     return padded
 
 
-def pad_halo_pair_h2(
-    q1: jax.Array,
-    q2: jax.Array,
-    interp_offsets: jax.Array | None = None,
-    duogrid=None,
-    monotone_clip: bool = False,
-    monotone_clip_slack: float = 0.0,
-) -> tuple[jax.Array, jax.Array]:
-    """Halo=2 exchange a pair of independent ``(6, n, n)`` fields.
-
-    Under the SPMD backend, the two fields ride a single
-    ``packed_pad_halo_4d(halo=2)`` collective — dropping per-call halo=2
-    cross-device collective count from 2 → 1 when both fields can be
-    exchanged together (e.g. PPM transport's ``q_i`` and ``q_j``,
-    which depend only on the already-padded ``q``).  Under the
-    local / MPI backends this falls through to two sequential
-    ``pad_halo(halo=2)`` calls — same arithmetic, no extra overhead.
-
-    Parameters
-    ----------
-    q1, q2 : jax.Array, shape ``(6, n, n)``
-    interp_offsets : optional
-        Forwarded to the underlying SPMD / local kernels (3D h2
-        offsets shaped ``(6, 4, 2, n)`` when ``duogrid is None``).
-    duogrid : DuoGridData or None
-
-    Returns
-    -------
-    (q1_pad, q2_pad) : tuple of jax.Array, each shape ``(6, n+4, n+4)``.
-    """
-    if _halo_backend == "spmd" and _spmd_mesh is not None:
-        from legoesm.parallel.cubesphere_exchange import packed_pad_halo_4d
-        offsets = None if duogrid is not None else interp_offsets
-        # Add a singleton trailing axis so the SPMD packed kernel —
-        # which targets 4D ``(6, n, n, C)`` inputs — can ride the same
-        # all_gather.  Squeeze the channel axis off on return.
-        q1_4d = q1[..., None]
-        q2_4d = q2[..., None]
-        q1_pad_4d, q2_pad_4d = packed_pad_halo_4d(
-            q1_4d, q2_4d, mesh=_spmd_mesh,
-            duogrid=duogrid, interp_offsets=offsets, halo=2,
-        )
-        return q1_pad_4d[..., 0], q2_pad_4d[..., 0]
-    if _halo_backend == "mpi" and _mpi_topology is not None:
-        # MPI: ``packed_pad_halo_mpi_4d`` supports halo=2 and halves the
-        # MPI message count from 2 → 1 by stacking the two fields along
-        # the trailing axis.  FV3_3D iter-1041: also threads
-        # ``interp_offsets``, so the single packed exchange handles both
-        # the no-offsets path and the duogrid Lagrange-remap path.
-        from legoesm.parallel.halo_exchange import packed_pad_halo_mpi_4d
-        q1_4d = q1[..., None]
-        q2_4d = q2[..., None]
-        q1_pad_4d, q2_pad_4d = packed_pad_halo_mpi_4d(
-            q1_4d, q2_4d, topology=_mpi_topology,
-            halo=2, duogrid=duogrid,
-            interp_offsets=interp_offsets,
-        )
-        return q1_pad_4d[..., 0], q2_pad_4d[..., 0]
-    # Local backend (or MPI-with-offsets — handled above): two
-    # sequential pad_halo calls with identical arithmetic.
-    q1_pad = pad_halo(q1, halo=2, interp_offsets=interp_offsets,
-                      duogrid=duogrid,
-                      monotone_clip=monotone_clip,
-                      monotone_clip_slack=monotone_clip_slack)
-    q2_pad = pad_halo(q2, halo=2, interp_offsets=interp_offsets,
-                      duogrid=duogrid,
-                      monotone_clip=monotone_clip,
-                      monotone_clip_slack=monotone_clip_slack)
-    return q1_pad, q2_pad
-
-
 def pad_halo_4d(
     data: jax.Array,
     halo: int = 1,
@@ -878,8 +805,7 @@ def pad_halo_4d(
             f"pad_halo_4d expects square (n, n) data on each face, "
             f"got shape {tuple(data.shape)} with data.shape[1] != "
             f"data.shape[2].  Non-square halo is a known iter-1046 "
-            f"follow-up — see FV3_3D.md iter-1072 for the silent-"
-            f"corruption probe.  Workaround: extend non-square data "
+            f"follow-up.  Workaround: extend non-square data "
             f"to square via jnp.pad before calling pad_halo_4d, then "
             f"trim back, OR disable use_fv3_cross_face_du_proj."
         )
@@ -1180,8 +1106,7 @@ def pad_halo_vector_4d(
     ``cos_theta``/``sin_theta`` (2026-08-04): COVARIANT components on
     non-orthogonal cells, same semantics as :func:`pad_halo_vector`.  The
     4D covariant branch requires ``cos_theta_padded``/``sin_theta_padded``
-    (the faithful signed metric halo, e.g. from
-    ``legoesm.grids.dgrid_halo.pad_halo_dgrid_cell_scalar_4d``) — there is
+    (the faithful signed metric halo) — there is
     no legacy sign-blind fallback here, deliberately.
 
     Returns
@@ -1205,12 +1130,12 @@ def pad_halo_vector_4d(
     if u_data.shape[1] != u_data.shape[2]:
         raise ValueError(
             f"pad_halo_vector_4d u_data expects square (n, n), got "
-            f"shape {tuple(u_data.shape)}.  See FV3_3D.md iter-1072."
+            f"shape {tuple(u_data.shape)}."
         )
     if v_data.shape[1] != v_data.shape[2]:
         raise ValueError(
             f"pad_halo_vector_4d v_data expects square (n, n), got "
-            f"shape {tuple(v_data.shape)}.  See FV3_3D.md iter-1072."
+            f"shape {tuple(v_data.shape)}."
         )
     # SPMD dispatch: pack both components into a single collective.
     if _halo_backend == "spmd" and _spmd_mesh is not None and halo == 1:
@@ -1346,9 +1271,6 @@ def pad_halo_local(
         # which lowers the gradient error at face boundaries from O(dx)
         # to O(dx^2) — matching interior accuracy and reducing (but not
         # eliminating) edge artifacts in the Arakawa-Lamb gradient.
-        # Full visual elimination of edge artifacts also requires the
-        # boundary_fix option in fv3_sw_tendencies (see iteration 15 in
-        # cubed_sphere_edge_artifacts.md).
         flat_offsets = interp_offsets.reshape(-1)
         n_int = int(n)
         strip_base = jnp.repeat(jnp.arange(24) * n_int, n_int)  # (24*n,)
@@ -1721,7 +1643,6 @@ def set_corner_fill_mode(mode: str) -> None:
           along the XDir direction.  Reduces HS C36 mid-level cube
           imprint by 41 % at day 30 AND reduces max-over-all-levels
           max abs v by 15 %.  **Cleanest win** of the three modes.
-          See FV3_3D.md iter 10.
     """
     global _corner_fill_mode
     if mode not in CORNER_FILL_MODES:
@@ -1804,7 +1725,7 @@ def fill_corners_h1(padded: jax.Array) -> jax.Array:
           NE (n+1, n+1)     ← (n+1, n)
       This restores the FV3 directional preference and reduces the 3D
       atmospheric cube imprint on Held-Suarez C36 hybrid by ~47 percent
-      (max abs v, day 30).  See FV3_3D.md iter 7.
+      (max abs v, day 30).
 
     Vectorised: all 24 corners (6 faces × 4 corners) in a single
     gather + scatter.
@@ -2293,7 +2214,6 @@ def pad_halo_vector(
         # that flip (its "matches Fortran cos_sg(:,:,5) semantics" claim
         # was prose, never certified).  Callers wanting the faithful
         # signed halo pass `cos_theta_padded`/`sin_theta_padded`
-        # (e.g. from legoesm.grids.dgrid_halo.pad_halo_dgrid_cell_scalar_4d)
         # which take precedence; the legacy exchange remains the default
         # for byte-compatibility.
         if cos_theta_padded is not None and sin_theta_padded is not None:
@@ -2785,508 +2705,6 @@ def _extract_cgrid_boundary(fx, fy, face, edge, n):
         return fy[face, :, 0]
     else:  # NORTH
         return fy[face, :, n]
-
-
-def synchronize_corner_scalar(field, n):
-    """Average a scalar corner field at shared face boundaries and cube vertices.
-
-    For a field at D-grid corner positions (6, n+1, n+1):
-    1. Average boundary edges between adjacent face pairs.
-    2. Average cube-vertex corners where 3 faces meet (8 vertices).
-
-    Parameters
-    ----------
-    field : jax.Array, shape (6, n+1, n+1)
-    n : int — number of cells per face edge
-
-    Returns
-    -------
-    jax.Array, shape (6, n+1, n+1) — with averaged boundary values
-    """
-    def _bdy(f, edge):
-        if edge == WEST:
-            return field[f, 0, :]      # (n+1,)
-        elif edge == EAST:
-            return field[f, n, :]
-        elif edge == SOUTH:
-            return field[f, :, 0]
-        else:
-            return field[f, :, n]
-
-    # --- Save original vertex values before any modification ---
-    # Each cube vertex connects 3 faces. We need the ORIGINAL (unaveraged)
-    # values to compute the true 3-face mean, not edge-averaged intermediates.
-    orig_corners = {}
-    for face in range(6):
-        for ci in (0, n):
-            for cj in (0, n):
-                orig_corners[(face, ci, cj)] = field[face, ci, cj]
-
-    # --- Pass 1: edge-pairwise averaging (read all before write) ---
-    avgs = {}
-    for face in range(6):
-        for edge in (WEST, EAST, SOUTH, NORTH):
-            nbr_face, nbr_edge, rev = CONNECTIVITY[face][edge]
-            local = _bdy(face, edge)
-            nbr = _bdy(nbr_face, nbr_edge)
-            if rev:
-                nbr = nbr[::-1]
-            avgs[(face, edge)] = 0.5 * (local + nbr)
-
-    for face in range(6):
-        for edge in (WEST, EAST, SOUTH, NORTH):
-            avg = avgs[(face, edge)]
-            if edge == WEST:
-                field = field.at[face, 0, :].set(avg)
-            elif edge == EAST:
-                field = field.at[face, n, :].set(avg)
-            elif edge == SOUTH:
-                field = field.at[face, :, 0].set(avg)
-            else:
-                field = field.at[face, :, n].set(avg)
-
-    # --- Pass 2: cube-vertex averaging (3 faces share each vertex) ---
-    # Each face has 4 corners at (i,j) ∈ {0,n}×{0,n}. Each corner is a
-    # cube vertex shared by exactly 3 faces. After edge averaging, the 3
-    # face values may be inconsistent because each was averaged from a
-    # different edge pair. Replace with the 3-face mean.
-
-    def _neighbor_corner(face_a, ci, cj, edge):
-        """Find the neighbor face corner reached via the given edge."""
-        nbr_f, nbr_e, rev = CONNECTIVITY[face_a][edge]
-        # Position along face_a's edge
-        if edge in (WEST, EAST):
-            pos = cj  # position along vertical edge
-        else:
-            pos = ci  # position along horizontal edge
-        if rev:
-            pos = n - pos
-        # Map to neighbor face corner
-        if nbr_e == WEST:
-            return nbr_f, 0, pos
-        elif nbr_e == EAST:
-            return nbr_f, n, pos
-        elif nbr_e == SOUTH:
-            return nbr_f, pos, 0
-        else:  # NORTH
-            return nbr_f, pos, n
-
-    _edge_for_i = {0: WEST, n: EAST}
-    _edge_for_j = {0: SOUTH, n: NORTH}
-
-    visited = set()
-    for face_a in range(6):
-        for ci in (0, n):
-            for cj in (0, n):
-                fb, bi, bj = _neighbor_corner(face_a, ci, cj, _edge_for_i[ci])
-                fc, ci_c, cj_c = _neighbor_corner(face_a, ci, cj, _edge_for_j[cj])
-
-                key = tuple(sorted([(face_a, ci, cj), (fb, bi, bj), (fc, ci_c, cj_c)]))
-                if key in visited:
-                    continue
-                visited.add(key)
-
-                # Use ORIGINAL (pre-edge-averaged) values for unbiased 3-face mean
-                avg3 = (orig_corners[(face_a, ci, cj)]
-                        + orig_corners[(fb, bi, bj)]
-                        + orig_corners[(fc, ci_c, cj_c)]) / 3.0
-                field = field.at[face_a, ci, cj].set(avg3)
-                field = field.at[fb, bi, bj].set(avg3)
-                field = field.at[fc, ci_c, cj_c].set(avg3)
-
-    return field
-
-
-def synchronize_bgrid_ne_corner_geo(u, v, z11, z12, z21, z22, n):
-    """BGRID_NE vector corner sync via the (exact) geographic frame.
-
-    FV3 reference: `dyn_core.F90:968-1009` performs the BGRID_NE corner
-    sync as `mpp_get_boundary(gridtype=BGRID_NE)` (exact discrete panel-
-    to-panel rotation into the buffers) followed by a plain 0.5 average
-    in the grid-local frame.  Because a physical vector has the same
-    (east, north) components on every face that shares a corner, that
-    discrete-rotation-then-average is mathematically identical to:
-    convert each face's local components to the INVARIANT geographic
-    frame, average, convert back — PROVIDED the local→geographic
-    conversion is exact.
-
-    iter3 FIX (cube-faithfulness): the previous conversion used the
-    ORTHOGONAL rotation `u_east = cos·u − sin·v`, which silently assumes
-    the two grid tangents are perpendicular.  At the 8 cube vertices the
-    inter-tangent angle is non-orthogonal by an O(1) amount that does NOT
-    vanish with resolution (|cos θ| ≈ 0.47), so the orthogonal form
-    corrupted a constant geographic wind by ≈0.35 there (resolution-
-    independent) — the residual W5 vertex mode.  The synced (u, v) are
-    FV3's B-grid Courant components ub = V·x̂′, vb = V·ŷ′ with x̂′ ⊥ e2,
-    ŷ′ ⊥ e1 (from `vb = dt5·(vc − uc·cosa)·rsina`); equivalently
-    V = (u·e1 + v·e2)/sinθ.  The exact non-orthogonal conversion uses the
-    corner c2l z-matrix M = [[z11, z21], [z12, z22]] (rows = (ec1,ec2) ·
-    (east, north)), det M = sinθ > 0::
-
-        u_east  = (z11·u + z21·v) / detM
-        u_north = (z12·u + z22·v) / detM
-        # ... average geographic scalars across faces ...
-        u_sync  =  z22·u_east − z21·u_north      # adjugate (det folds out)
-        v_sync  = −z12·u_east + z11·u_north
-
-    Round-trips to the identity exactly (verified) and reduces to the old
-    orthogonal form on perpendicular axes (z21→−sin, z22→cos, detM→1).
-
-    Parameters
-    ----------
-    u, v : jax.Array, shape (6, n+1, n+1)
-        Face-local corner-stagger B-grid components (ubb, vbbtemp).
-    z11, z12 : jax.Array, shape (6, n+1, n+1)
-        ec1·east, ec1·north = cdgrid.cos_angle_corner / sin_angle_corner.
-    z21, z22 : jax.Array, shape (6, n+1, n+1)
-        ec2·east, ec2·north = cdgrid.z21_corner / z22_corner.
-    n : int
-
-    Returns
-    -------
-    u_sync, v_sync : jax.Array, shape (6, n+1, n+1)
-    """
-    # Pointwise local→geo, cross-face scalar sync, pointwise geo→local.  The
-    # two pointwise conversions are factored (bgrid_ne_corner_to_geo /
-    # _from_geo) so a sub-face tiled corner-sync stage can run them PER TILE
-    # (approach-C) around the cross-tile scalar sync (task #3 cube tiling
-    # U3e); this global path is bit-identical (pure extraction).
-    u_east, u_north = bgrid_ne_corner_to_geo(u, v, z11, z12, z21, z22)
-    u_east = synchronize_corner_scalar(u_east, n)
-    u_north = synchronize_corner_scalar(u_north, n)
-    return bgrid_ne_corner_from_geo(u_east, u_north, z11, z12, z21, z22)
-
-
-def bgrid_ne_corner_to_geo(u, v, z11, z12, z21, z22):
-    """Pointwise exact non-orthogonal local→geographic corner conversion
-    (the forward half of :func:`synchronize_bgrid_ne_corner_geo`, factored
-    for sub-face tiling — task #3 U3e).  ``u_east = (z11·u + z21·v)/detM``,
-    ``u_north = (z12·u + z22·v)/detM`` with ``detM = z11·z22 − z21·z12``.
-    Shape-generic (global ``(6,n+1,n+1)`` or a per-tile corner block); each
-    corner reads ONLY its own ``(u,v,z*)`` → tiles with no halo."""
-    _EPS = float(jnp.finfo(jnp.float32).eps)
-    det = z11 * z22 - z21 * z12  # = sin(inter-axis angle) > 0
-    inv = 1.0 / jnp.where(jnp.abs(det) > _EPS, det, 1.0)
-    return (z11 * u + z21 * v) * inv, (z12 * u + z22 * v) * inv
-
-
-def bgrid_ne_corner_from_geo(u_east, u_north, z11, z12, z21, z22):
-    """Pointwise exact geo→local corner conversion (the inverse half;
-    adjugate of M, the det cancels the forward 1/det).  ``u_sync =
-    z22·u_east − z21·u_north``, ``v_sync = −z12·u_east + z11·u_north``.
-    Shape-generic; no halo (per-corner)."""
-    u_sync = z22 * u_east - z21 * u_north
-    v_sync = -z12 * u_east + z11 * u_north
-    return u_sync, v_sync
-
-
-@contextlib.contextmanager
-def _swap_module_attr(target: str, new_value):
-    """Temporarily rebind the attribute named by dotted ``target``.
-
-    Behaviour-preserving stand-in for ``unittest.mock.patch(target,
-    new_value)`` so this shippable library carries no test-framework
-    dependency at runtime (slopbuster Pass 11).  Like ``mock.patch``, it
-    resolves ``target`` by importing the longest importable module prefix
-    and then walking any remaining (class/attribute) components with
-    ``getattr`` to reach the owner of the final attribute, which is
-    swapped on enter and restored on exit.  Raises the same exceptions
-    the callers already guard: ``ModuleNotFoundError`` when no module
-    prefix imports and ``AttributeError`` when an intermediate or final
-    attribute is absent.  Deciding which of those means "optional
-    component not installed" (skip) versus "patch target drifted"
-    (fail loudly) is the CALLER's policy — see
-    ``monotone_halo_clip_context``.
-    """
-    parent_path, _, attr = target.rpartition(".")
-    parts = parent_path.split(".")
-    # Import the longest importable prefix (mock-style deepest module).
-    module = None
-    split = len(parts)
-    while split > 0:
-        try:
-            module = importlib.import_module(".".join(parts[:split]))
-            break
-        except ModuleNotFoundError:
-            split -= 1
-    if module is None:
-        raise ModuleNotFoundError(parent_path)
-    parent = module
-    for name in parts[split:]:  # walk class/attribute components, if any
-        parent = getattr(parent, name)  # AttributeError if absent
-    old_value = getattr(parent, attr)  # AttributeError if attr is absent
-    setattr(parent, attr, new_value)
-    try:
-        yield new_value
-    finally:
-        setattr(parent, attr, old_value)
-
-
-def monotone_halo_clip_context(slack: float = 0.5):
-    """FV3_3D iter 505: context manager that monkey-patches 13
-    known halo import aliases in NH/PE/SW dycore + operator
-    modules to use ``monotone_clip=True`` with the given ``slack``.
-
-    Per iter-504, enabling this around a dycore step reduces
-    the duogrid-induced cube-edge θ′ variance ratio by ~65%
-    when combined with iter-466's ``make_legoesm_nh_min_edge_
-    config`` factory.  At smooth atmospheric ICs, the iter-553
-    ``make_fv3_component_fidelity_nh_config`` factory alone gives 89.5%
-    reduction without needing this context.  Use this context
-    when iters>2 boost is enabled (iter-562) for additional
-    edge suppression.
-
-    See also:
-    - ``make_clipped_step(model, state, dt, slack)`` (iter-526):
-      JIT-safe variant that bakes the clip into a cached compiled
-      function.  Required for ``jax.jit`` users.
-    - ``make_clipped_scan_step(model, state, dt, n_steps, slack)``
-      (iter-544): multi-step ``jax.lax.scan`` variant for low
-      Python-overhead long runs.
-
-    Usage::
-
-        from legoesm.grids.halo import monotone_halo_clip_context
-
-        with monotone_halo_clip_context(slack=0.5):
-            new_state = model.step(state, dt)
-
-    Parameters
-    ----------
-    slack : float, default 0.5
-        ``monotone_clip_slack`` value (see ``fill_corner_
-        region`` docs).  0.0 = strict clip; 0.5 = optimal per
-        iter-504; ≥1.0 = over-relaxed.
-
-    Returns
-    -------
-    contextlib.ExitStack
-        Context manager.  Patches are removed on exit.
-
-    Notes
-    -----
-    Implementation: ``_swap_module_attr`` rebinds 13 targets:
-    * scalar 4D halo: 4 (compressible_euler_cdgrid, operators_3d,
-      operators_cdgrid, primitive_eq_cdgrid).
-    * vector 4D halo: 3 (operators_cdgrid, operators_3d,
-      primitive_eq_cdgrid).
-    * scalar 3D ``pad_halo``: 3 (operators_cdgrid, fv_tp_2d, fv3_sw_core).
-    * ``pad_halo_pair_h2``: 1 (fv_tp_2d).
-    * vector 3D ``pad_halo_vector``: 2 (fv3_sw_core, primitive_eq_cdgrid).
-
-    May not catch every halo call site in the dycore (e.g.,
-    SPMD ``packed_pad_halo_4d`` is not patched); these cover the
-    dominant single-rank paths.
-
-    A target whose MODULE is absent is skipped (partial federation install —
-    e.g. legoesm-core without legoesm-atmosphere).  A target whose module
-    imports but whose ATTRIBUTE is gone raises: that is patch-target drift
-    (a rename/move), and swallowing it would silently leave a halo call
-    unclamped while the callers still believe the clip is active.
-    """
-    import functools
-
-    scalar_targets = [
-        "legoesm.core.operators_3d.pad_halo_4d",
-        "legoesm.core.operators_cdgrid.pad_halo_4d",
-        # FV3_3D iter 527: PE-side import alias.  Only the module-level
-        # ``_pad_halo_4d_module`` is patchable — ``_pad_halo_4d`` is a
-        # function-LOCAL alias bound inside ``fv3_hydrostatic_tendencies``
-        # (primitive_eq_cdgrid.py:875) from this same module global, so
-        # patching the global already reaches it.
-    ]
-    vector_targets = [
-        "legoesm.core.operators_cdgrid.pad_halo_vector_4d",
-        "legoesm.core.operators_3d.pad_halo_vector_4d",
-        # FV3_3D iter 527: PE-side import alias.
-    ]
-    pad_halo_3d_targets = [
-        # FV3_3D iter 513: pad_halo (3D) is used by pad_halo_pair_h2
-        # in fv_tp_2d transport, an unpatched leak in iter-505/512.
-        "legoesm.core.operators_cdgrid.pad_halo",
-        "legoesm.core.fv_tp_2d.pad_halo",
-        "legoesm.core.fv3_sw_core.pad_halo",
-    ]
-    pair_h2_targets = [
-        "legoesm.core.fv_tp_2d.pad_halo_pair_h2",
-    ]
-    pad_halo_vector_3d_targets = [
-        # FV3_3D iter 514: pad_halo_vector (3D) is used in fv3_sw_core
-        # at 3 sites (line 602, 1194, 1430), called from NH dycore
-        # via C-D coupling. NH residual leaks through this path.
-        "legoesm.core.fv3_sw_core.pad_halo_vector",
-        # FV3_3D iter 527: PE-side import alias.
-    ]
-
-    clipped_scalar = functools.partial(
-        pad_halo_4d,
-        monotone_clip=True,
-        monotone_clip_slack=slack,
-    )
-    clipped_vector = functools.partial(
-        pad_halo_vector_4d,
-        monotone_clip=True,
-        monotone_clip_slack=slack,
-    )
-    clipped_pad_halo_3d = functools.partial(
-        pad_halo,
-        monotone_clip=True,
-        monotone_clip_slack=slack,
-    )
-    clipped_pair_h2 = functools.partial(
-        pad_halo_pair_h2,
-        monotone_clip=True,
-        monotone_clip_slack=slack,
-    )
-    clipped_pad_halo_vector_3d = functools.partial(
-        pad_halo_vector,
-        monotone_clip=True,
-        monotone_clip_slack=slack,
-    )
-
-    def _optional_component_absent(target: str) -> bool:
-        """True only when *target*'s top-level component is not installed.
-
-        The substrate (``legoesm.core``/``legoesm.grids``) always ships with
-        this module, so a resolution failure there is drift, never a partial
-        install.  Everything else (``legoesm.atmosphere``, ...) is an optional
-        federation member: absent => legitimately skip the patch.
-        """
-        root = ".".join(target.split(".")[:2])
-        if root in ("legoesm.core", "legoesm.grids"):
-            return False
-        try:
-            return importlib.util.find_spec(root) is None
-        except (ImportError, ValueError):
-            return True
-
-    stack = contextlib.ExitStack()
-    patch_groups = (
-        (scalar_targets, clipped_scalar),
-        (vector_targets, clipped_vector),
-        (pad_halo_3d_targets, clipped_pad_halo_3d),
-        (pair_h2_targets, clipped_pair_h2),
-        (pad_halo_vector_3d_targets, clipped_pad_halo_vector_3d),
-    )
-    try:
-        for targets, replacement in patch_groups:
-            for tgt in targets:
-                try:
-                    stack.enter_context(_swap_module_attr(tgt, replacement))
-                except (ModuleNotFoundError, AttributeError):
-                    # Skip ONLY when the optional component is not installed.
-                    # Anything else (renamed symbol, missing class in a
-                    # ``module.Class.attr`` target, a broken transitive import)
-                    # is patch-target drift and must be loud — swallowing it
-                    # leaves a halo call site silently unclipped while callers
-                    # believe the clip is active.
-                    if not _optional_component_absent(tgt):
-                        raise
-    except BaseException:
-        # Patch-target drift (AttributeError) or anything else: undo the swaps
-        # already applied before propagating, so a partial failure cannot leave
-        # the process with half the halo call sites permanently clipped.
-        stack.close()
-        raise
-    return stack
-
-
-def make_clipped_step(model, state_template, dt: float, slack: float = 0.5):
-    """FV3_3D iter 526: return a JIT-compiled ``model.step`` with the
-    iter-505 clip baked into the compiled graph.
-
-    Solves the iter-525 limitation that ``jax.jit(model.step)`` only
-    picks up the clip if traced inside the context.  This helper
-    enters the context, JIT-compiles ``model.step``, FORCES TRACING by
-    calling the JIT once with ``state_template`` and ``dt``, then exits
-    the context and returns the cached-compiled function.  Subsequent
-    calls reuse the cached compilation (with clip permanently baked
-    into the lowered HLO).
-
-    Parameters
-    ----------
-    model : object
-        Anything with a ``.step(state, dt)`` method (NH or PE dycore).
-    state_template : pytree
-        Example state used to force trace (shapes/dtypes must match
-        all later calls).
-    dt : float
-        Step size used to force trace.
-    slack : float
-        ``monotone_clip_slack``.  Default 0.5 (iter-504 optimum).
-
-    Returns
-    -------
-    callable
-        ``step(state, dt) -> new_state``, JIT-compiled with clip baked in.
-
-    Usage
-    -----
-    ::
-
-        from legoesm.grids.halo import make_clipped_step
-
-        model = CDGridCompressibleEulerModel(grid, hc, tm, cfg)
-        step = make_clipped_step(model, state, dt=10.0, slack=0.5)
-        for _ in range(100):
-            state = step(state, dt=10.0)
-    """
-    with monotone_halo_clip_context(slack=slack):
-        step_jit = jax.jit(model.step)
-        # Force trace + compilation NOW, while context is active.
-        _ = step_jit(state_template, dt)
-    return step_jit
-
-
-def make_clipped_scan_step(
-    model, state_template, dt: float, n_steps: int, slack: float = 0.5,
-):
-    """FV3_3D iter 544: ``jax.lax.scan``-based multi-step with clip baked in.
-
-    Faster than a Python ``for`` loop over ``make_clipped_step``
-    because the n-step loop is JIT-compiled as a single graph
-    (no Python overhead per step).
-
-    Parameters
-    ----------
-    model : object
-        Has ``.step(state, dt)`` method.
-    state_template : pytree
-        Example state used to force trace.
-    dt : float
-        Per-step size.  Static (baked into the compiled scan).
-    n_steps : int
-        Number of steps in the scan loop.  Static.
-    slack : float
-        ``monotone_clip_slack``.  Default 0.5.
-
-    Returns
-    -------
-    callable
-        ``scan_step(state) -> final_state`` after ``n_steps`` steps.
-
-    Usage
-    -----
-    ::
-
-        scan_step = make_clipped_scan_step(model, state, dt=10.0,
-                                           n_steps=100, slack=0.5)
-        final_state = scan_step(state)
-
-    Differentiable via ``jax.grad`` end-to-end.
-    """
-    with monotone_halo_clip_context(slack=slack):
-        def _body(s, _):
-            return model.step(s, dt), None
-
-        @jax.jit
-        def scan_step(s):
-            final, _ = jax.lax.scan(_body, s, jnp.arange(n_steps))
-            return final
-
-        # Force trace + compilation NOW, while context is active.
-        _ = scan_step(state_template)
-    return scan_step
 
 
 def compute_edge_artifact_metric(field_data):

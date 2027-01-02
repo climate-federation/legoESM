@@ -512,13 +512,16 @@ def sqrt_c1(x: jax.Array, width: float) -> jax.Array:
     return jnp.where(above, jnp.sqrt(jnp.where(above, x, width)), bridge)
 
 
-def _unit_ramp(x: jax.Array, wabs: jax.Array) -> jax.Array:
+def unit_ramp(x: jax.Array, wabs: jax.Array) -> jax.Array:
     """``clip(x / wabs, 0, 1)`` for ``x > 0`` and 0 for ``x <= 0`` (also when
     ``wabs = 0``), with the division taken only inside ``0 < x < wabs`` (double
     where) and through :func:`stable_div`, so no ``1/wabs**2`` reaches the gradient."""
     inside = (x > 0) & (x < wabs)
     t = stable_div(x, jnp.where(inside, wabs, 1.0))      # derivative (dx - t dw)/w: no w**-2 in float32
     return jnp.where(inside, t, jnp.where((x > 0) & (x >= wabs), 1.0, 0.0))
+
+
+_unit_ramp = unit_ramp
 
 
 def step_rel(x: jax.Array, scale: jax.Array, width: float) -> jax.Array:

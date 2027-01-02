@@ -21,6 +21,40 @@ import numpy as np
 
 
 # ============================================================================
+# Unrolled gather-reduce helpers (zero intermediate stencil buffers)
+# ============================================================================
+
+def _gather_weighted_sum(arr, idx, weights):
+    """Unrolled ``sum_k weights[k] * arr[idx[k]]`` along static axis 0 of ``idx``.
+
+    Unrolling the small fixed stencil dimension (3, 6, or 10–12) lets XLA fuse
+    the indirect gathers directly into a single register-accumulating kernel
+    instead of materializing a ``(maxEdges, nTarget, nlev, ...)`` intermediate
+    buffer in memory.
+    """
+    extra = (None,) * (arr.ndim - 1)
+    acc = weights[0][(slice(None),) + extra] * arr[idx[0]]
+    for k in range(1, idx.shape[0]):
+        acc = acc + weights[k][(slice(None),) + extra] * arr[idx[k]]
+    return acc
+
+
+def _gather_weighted_sum_pair(arr1, arr2, idx, weights):
+    """Simultaneous unrolled weighted sums of two arrays sharing ``(idx, weights)``."""
+    extra = (None,) * (arr1.ndim - 1)
+    w0 = weights[0][(slice(None),) + extra]
+    i0 = idx[0]
+    acc1 = w0 * arr1[i0]
+    acc2 = w0 * arr2[i0]
+    for k in range(1, idx.shape[0]):
+        wk = weights[k][(slice(None),) + extra]
+        ik = idx[k]
+        acc1 = acc1 + wk * arr1[ik]
+        acc2 = acc2 + wk * arr2[ik]
+    return acc1, acc2
+
+
+# ============================================================================
 # Primary operators
 # ============================================================================
 
@@ -51,12 +85,10 @@ def divergence_cell(u_edge, mesh):
 
     # Gather edge values and dvEdge
     eoc_safe = jnp.maximum(eoc, 0)  # clamp for safe indexing
-    u_gathered = u_edge[eoc_safe]  # (maxEdges, nCells)
-    dv_gathered = mesh.dvEdge[eoc_safe]  # (maxEdges, nCells)
+    weights = sign * mesh.dvEdge[eoc_safe] * mask  # (maxEdges, nCells)
 
     # Sum contributions
-    flux = sign * u_gathered * dv_gathered * mask  # (maxEdges, nCells)
-    div = jnp.sum(flux, axis=0) / mesh.areaCell  # (nCells,)
+    div = _gather_weighted_sum(u_edge, eoc_safe, weights) / mesh.areaCell  # (nCells,)
     return div
 
 
@@ -103,12 +135,9 @@ def curl_vertex(u_edge, mesh):
 
     mask = (eov >= 0).astype(u_edge.dtype)
     eov_safe = jnp.maximum(eov, 0)
+    weights = sign * mesh.dcEdge[eov_safe] * mask
 
-    u_gathered = u_edge[eov_safe]  # (vertexDegree, nVertices)
-    dc_gathered = mesh.dcEdge[eov_safe]  # (vertexDegree, nVertices)
-
-    circ = sign * u_gathered * dc_gathered * mask
-    curl = jnp.sum(circ, axis=0) / mesh.areaTriangle
+    curl = _gather_weighted_sum(u_edge, eov_safe, weights) / mesh.areaTriangle
     return curl
 
 
@@ -134,8 +163,8 @@ def tangential_velocity(u_edge, mesh):
     mask = (eoe >= 0).astype(u_edge.dtype)
     eoe_safe = jnp.maximum(eoe, 0)
 
-    u_gathered = u_edge[eoe_safe]  # (maxEdges2, nEdges)
-    vt = jnp.sum(woe * u_gathered * mask, axis=0)
+    weights = woe * mask
+    vt = _gather_weighted_sum(u_edge, eoe_safe, weights)
     return vt
 
 
@@ -200,8 +229,8 @@ def vertex_thickness(h_cell, mesh):
     mask = (cov >= 0).astype(h_cell.dtype)
     cov_safe = jnp.maximum(cov, 0)
 
-    h_gathered = h_cell[cov_safe]  # (vertexDegree, nVertices)
-    h_v = jnp.sum(ka * h_gathered * mask, axis=0) / mesh.areaTriangle
+    weights = ka * mask
+    h_v = _gather_weighted_sum(h_cell, cov_safe, weights) / mesh.areaTriangle
     return h_v
 
 
@@ -229,12 +258,10 @@ def kinetic_energy_cell(u_edge, mesh):
     mask = (eoc >= 0).astype(u_edge.dtype)
     eoc_safe = jnp.maximum(eoc, 0)
 
-    u_sq = u_edge[eoc_safe] ** 2  # (maxEdges, nCells)
-    dc = mesh.dcEdge[eoc_safe]
-    dv = mesh.dvEdge[eoc_safe]
-    area_e = dc * dv  # edge "area"
+    u_sq = u_edge ** 2  # (nEdges,) — square once before gather
+    weights = 0.25 * (mesh.dcEdge[eoc_safe] * mesh.dvEdge[eoc_safe]) * mask
 
-    ke = jnp.sum(0.25 * area_e * u_sq * mask, axis=0) / mesh.areaCell
+    ke = _gather_weighted_sum(u_sq, eoc_safe, weights) / mesh.areaCell
     return ke
 
 
@@ -310,13 +337,19 @@ def pv_flux_energy_conserving(u_edge, h_cell, q_vertex, mesh):
     mask = (eoe >= 0).astype(u_edge.dtype)
     eoe_safe = jnp.maximum(eoe, 0)
 
-    # Gather quantities at stencil edges
-    u_g = u_edge[eoe_safe]
-    h_g = h_e[eoe_safe]
-    q_g = 0.5 * (q_e[None, :] + q_e[eoe_safe])
-
-    flux = jnp.sum(woe * q_g * h_g * u_g * mask, axis=0)
-    return flux
+    # Exact algebraic split:
+    #   sum_e' w(e,e') * 0.5*(q_e(e) + q_e(e')) * (h_e(e') * u(e'))
+    # = 0.5 * (q_e(e) * sum_e' w * F(e') + sum_e' w * (q_e(e') * F(e')))
+    # Promote operands to their common computation dtype before forming F and
+    # qF so mixed-precision (e.g. fp32 velocity/thickness with fp64 PV/weights)
+    # preserves full precision without premature fp32 rounding.
+    dt = jnp.result_type(u_edge, h_e, q_e, woe)
+    weights = woe.astype(dt) * (eoe >= 0).astype(dt)
+    q_e_d = q_e.astype(dt)
+    F = h_e.astype(dt) * u_edge.astype(dt)
+    qF = q_e_d * F
+    sF, sqF = _gather_weighted_sum_pair(F, qF, eoe_safe, weights)
+    return 0.5 * (q_e_d * sF + sqF)
 
 
 def pv_flux_enstrophy_conserving(u_edge, h_cell, q_vertex, mesh):
@@ -520,12 +553,28 @@ def divergence_cell_3d(u_edge_3d, mesh):
     mask = (eoc >= 0).astype(u_edge_3d.dtype)
     eoc_safe = jnp.maximum(eoc, 0)
 
-    u_gathered = u_edge_3d[eoc_safe]          # (maxEdges, nCells, nlev)
-    dv_gathered = mesh.dvEdge[eoc_safe]        # (maxEdges, nCells)
+    weights = sign * mesh.dvEdge[eoc_safe] * mask  # (maxEdges, nCells)
+    return _gather_weighted_sum(u_edge_3d, eoc_safe, weights) / mesh.areaCell[:, None]
 
-    flux = (sign[:, :, None] * u_gathered
-            * dv_gathered[:, :, None] * mask[:, :, None])
-    return jnp.sum(flux, axis=0) / mesh.areaCell[:, None]
+
+def divergence_cell_pair_3d(u1_edge_3d, u2_edge_3d, mesh):
+    """Simultaneous cell-center divergence of two ``(nEdges, nlev)`` edge fields.
+
+    Shares one ``edgesOnCell`` stencil walk and weight table without
+    concatenating the two fields along the level axis.
+    """
+    eoc = mesh.edgesOnCell
+    sign = mesh.edgeSignOnCell
+    dtype = jnp.result_type(u1_edge_3d, u2_edge_3d)
+    mask = (eoc >= 0).astype(dtype)
+    eoc_safe = jnp.maximum(eoc, 0)
+
+    weights = sign * mesh.dvEdge[eoc_safe] * mask
+    s1, s2 = _gather_weighted_sum_pair(
+        u1_edge_3d.astype(dtype), u2_edge_3d.astype(dtype), eoc_safe, weights,
+    )
+    inv_area = mesh.areaCell[:, None]
+    return s1 / inv_area, s2 / inv_area
 
 
 def gradient_edge_3d(phi_cell_3d, mesh):
@@ -562,12 +611,8 @@ def curl_vertex_3d(u_edge_3d, mesh):
     mask = (eov >= 0).astype(u_edge_3d.dtype)
     eov_safe = jnp.maximum(eov, 0)
 
-    u_gathered = u_edge_3d[eov_safe]   # (vertexDegree, nVertices, nlev)
-    dc_gathered = mesh.dcEdge[eov_safe]
-
-    circ = (sign[:, :, None] * u_gathered
-            * dc_gathered[:, :, None] * mask[:, :, None])
-    return jnp.sum(circ, axis=0) / mesh.areaTriangle[:, None]
+    weights = sign * mesh.dcEdge[eov_safe] * mask  # (vertexDegree, nVertices)
+    return _gather_weighted_sum(u_edge_3d, eov_safe, weights) / mesh.areaTriangle[:, None]
 
 
 def tangential_velocity_3d(u_edge_3d, mesh):
@@ -587,8 +632,8 @@ def tangential_velocity_3d(u_edge_3d, mesh):
     mask = (eoe >= 0).astype(u_edge_3d.dtype)
     eoe_safe = jnp.maximum(eoe, 0)
 
-    u_gathered = u_edge_3d[eoe_safe]  # (maxEdges2, nEdges, nlev)
-    return jnp.sum(woe[:, :, None] * u_gathered * mask[:, :, None], axis=0)
+    weights = woe * mask
+    return _gather_weighted_sum(u_edge_3d, eoe_safe, weights)
 
 
 def coriolis_pair_weights(h_edge_3d, mesh, *, min_rule, depth_sum=False):
@@ -644,7 +689,11 @@ def coriolis_predictor_corrector(u, force, dt, coriolis, f_edge, mask):
 def apply_edge_weights(weights, u_edge, mesh):
     """``sum_e' weights(e, e') u_e'`` over ``edgesOnEdge``, for ``(nEdges,)`` or
     ``(nEdges, nlev)``; unused slots must carry weight zero."""
-    return jnp.sum(weights * u_edge[jnp.maximum(mesh.edgesOnEdge, 0)], axis=0)
+    eoe_safe = jnp.maximum(mesh.edgesOnEdge, 0)
+    acc = weights[0] * u_edge[eoe_safe[0]]
+    for k in range(1, eoe_safe.shape[0]):
+        acc = acc + weights[k] * u_edge[eoe_safe[k]]
+    return acc
 
 
 def centred_coriolis(u_star, u_old, dt, force, edge_mask, refresh_edges=None):
@@ -717,9 +766,8 @@ def vertex_thickness_3d(h_cell_3d, mesh):
     mask = (cov >= 0).astype(h_cell_3d.dtype)
     cov_safe = jnp.maximum(cov, 0)
 
-    h_gathered = h_cell_3d[cov_safe]  # (vertexDegree, nVertices, nlev)
-    return (jnp.sum(ka[:, :, None] * h_gathered * mask[:, :, None], axis=0)
-            / mesh.areaTriangle[:, None])
+    weights = ka * mask
+    return _gather_weighted_sum(h_cell_3d, cov_safe, weights) / mesh.areaTriangle[:, None]
 
 
 def kinetic_energy_cell_3d(u_edge_3d, mesh):
@@ -738,13 +786,27 @@ def kinetic_energy_cell_3d(u_edge_3d, mesh):
     mask = (eoc >= 0).astype(u_edge_3d.dtype)
     eoc_safe = jnp.maximum(eoc, 0)
 
-    u_sq = u_edge_3d[eoc_safe] ** 2   # (maxEdges, nCells, nlev)
-    dc = mesh.dcEdge[eoc_safe]
-    dv = mesh.dvEdge[eoc_safe]
-    area_e = dc * dv
+    u_sq = u_edge_3d ** 2   # (nEdges, nlev) — square once before gather
+    weights = 0.25 * (mesh.dcEdge[eoc_safe] * mesh.dvEdge[eoc_safe]) * mask
 
-    return (jnp.sum(0.25 * area_e[:, :, None] * u_sq * mask[:, :, None], axis=0)
-            / mesh.areaCell[:, None])
+    return _gather_weighted_sum(u_sq, eoc_safe, weights) / mesh.areaCell[:, None]
+
+
+def kinetic_energy_rate_cell_3d(u_edge_3d, du_edge_3d, mesh):
+    """Exact directional derivative of :func:`kinetic_energy_cell_3d` along ``du_edge_3d``.
+
+    Returns ``d/dt [KE(c)] = (1 / A_c) * sum_e (0.5 * dcEdge * dvEdge * mask) * (u_e * du_e)``.
+    Matches ``jax.jvp(lambda u: kinetic_energy_cell_3d(u, mesh), (u,), (du,))[1]``
+    to round-off without tracing a JVP.
+    """
+    eoc = mesh.edgesOnCell
+    dtype = jnp.result_type(u_edge_3d, du_edge_3d)
+    mask = (eoc >= 0).astype(dtype)
+    eoc_safe = jnp.maximum(eoc, 0)
+
+    u_du = u_edge_3d.astype(dtype) * du_edge_3d.astype(dtype)
+    weights = 0.5 * (mesh.dcEdge[eoc_safe] * mesh.dvEdge[eoc_safe]) * mask
+    return _gather_weighted_sum(u_du, eoc_safe, weights) / mesh.areaCell[:, None]
 
 
 def potential_vorticity_vertex_3d(u_edge_3d, h_cell_3d, f_vertex, mesh):
@@ -804,11 +866,16 @@ def pv_flux_energy_conserving_3d(
     mask = (eoe >= 0).astype(u_edge_3d.dtype)
     eoe_safe = jnp.maximum(eoe, 0)
 
-    u_g = u_edge_3d[eoe_safe]   # (maxEdges2, nEdges, nlev)
-    h_g = h_e[eoe_safe]
-    q_g = 0.5 * (q_e[None, :, :] + q_e[eoe_safe])  # symmetric pair average
-
-    return jnp.sum(woe[:, :, None] * q_g * h_g * u_g * mask[:, :, None], axis=0)
+    # Exact algebraic split (see 2D pv_flux_energy_conserving): 2 shared
+    # unrolled gathers instead of 3 separate (maxEdges2, nEdges, nlev) buffers,
+    # promoted to the common operand dtype so mixed precision never rounds early.
+    dt = jnp.result_type(u_edge_3d, h_e, q_e, woe)
+    weights = woe.astype(dt) * (eoe >= 0).astype(dt)
+    q_e_d = q_e.astype(dt)
+    F = h_e.astype(dt) * u_edge_3d.astype(dt)
+    qF = q_e_d * F
+    sF, sqF = _gather_weighted_sum_pair(F, qF, eoe_safe, weights)
+    return 0.5 * (q_e_d * sF + sqF)
 
 
 def pv_flux_enstrophy_conserving_3d(
@@ -839,17 +906,12 @@ def pv_flux_enstrophy_conserving_3d(
     return q_e * F_tangential
 
 
-def vector_laplacian_del2_3d(u_edge_3d, mesh):
-    """Vector Laplacian del2 for all levels.
+def vector_laplacian_del2_with_grad_div_3d(u_edge_3d, mesh):
+    """Return ``(del2_u, grad_div)`` for all levels.
 
-    Parameters
-    ----------
-    u_edge_3d : jax.Array, shape (nEdges, nlev)
-    mesh : VoronoiMesh
-
-    Returns
-    -------
-    jax.Array, shape (nEdges, nlev)
+    Callers that apply both vector-Laplacian viscosity and divergence-selective
+    ``div_damp_del4_3d`` can reuse ``grad_div = grad(div(u))`` to skip a
+    redundant ``divergence_cell_3d(u)`` + ``gradient_edge_3d(div_c)`` pair.
     """
     div_c = divergence_cell_3d(u_edge_3d, mesh)
     curl_v = curl_vertex_3d(u_edge_3d, mesh)
@@ -863,7 +925,23 @@ def vector_laplacian_del2_3d(u_edge_3d, mesh):
     grad_curl_tangent = (curl_v[v1] - curl_v[v0]) / jnp.where(
         mesh.dvEdge > 0, mesh.dvEdge, 1.0)[:, None]
 
-    return grad_div - grad_curl_tangent
+    return grad_div - grad_curl_tangent, grad_div
+
+
+def vector_laplacian_del2_3d(u_edge_3d, mesh):
+    """Vector Laplacian del2 for all levels.
+
+    Parameters
+    ----------
+    u_edge_3d : jax.Array, shape (nEdges, nlev)
+    mesh : VoronoiMesh
+
+    Returns
+    -------
+    jax.Array, shape (nEdges, nlev)
+    """
+    del2_u, _ = vector_laplacian_del2_with_grad_div_3d(u_edge_3d, mesh)
+    return del2_u
 
 
 def nemo_vertex_shlat_factor_3d(is_active_3d, mesh, rn_shlat: float):
@@ -1803,11 +1881,18 @@ def mpas_edge_reconstruction(q_cell, coefs: MPASAdvectionCoefs):
     ``(sum adv_coefs q, sum adv_coefs_3rd q)``, each (nEdges, ...) for
     ``q_cell`` (nCells, ...).  The 3rd-order edge value for a flow of sign
     ``s`` is ``first + s * coef_3rd_order * second``."""
-    g = q_cell[coefs.adv_cells]                                  # (nAdv, nEdges, ...)
+    ac = coefs.adv_cells                                         # (nAdv, nEdges)
     extra = (None,) * (q_cell.ndim - 1)
-    w4 = coefs.adv_coefs.astype(q_cell.dtype)[(...,) + extra]
-    w3 = coefs.adv_coefs_3rd.astype(q_cell.dtype)[(...,) + extra]
-    return jnp.sum(w4 * g, axis=0), jnp.sum(w3 * g, axis=0)
+    w4 = coefs.adv_coefs.astype(q_cell.dtype)
+    w3 = coefs.adv_coefs_3rd.astype(q_cell.dtype)
+    g0 = q_cell[ac[0]]
+    acc4 = w4[0][(slice(None),) + extra] * g0
+    acc3 = w3[0][(slice(None),) + extra] * g0
+    for k in range(1, ac.shape[0]):
+        gk = q_cell[ac[k]]
+        acc4 = acc4 + w4[k][(slice(None),) + extra] * gk
+        acc3 = acc3 + w3[k][(slice(None),) + extra] * gk
+    return acc4, acc3
 
 
 def edge_normal_velocity_from_streamfunction(psi_vertex, mesh):

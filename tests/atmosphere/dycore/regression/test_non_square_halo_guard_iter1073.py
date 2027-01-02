@@ -10,8 +10,8 @@ buggy helpers via direct calls.
 
 iter-1073 added the same guard to each sibling entry.  This file
 pins the contract by directly exercising every guarded entry point
-with non-square input and asserting it raises ``ValueError`` with
-the expected iter-1072 pointer in the error message.
+with non-square input and asserting it raises ``ValueError`` that
+names the square requirement.
 
 Run with::
 
@@ -42,13 +42,9 @@ def non_square_4d(request):
     return data, n_x, n_y
 
 
-def _assert_iter1072_msg(exc: ValueError) -> None:
-    """Every iter-1073 guard cites iter-1072 in its error message."""
+def _assert_names_square(exc: ValueError) -> None:
+    """Every guard names the square requirement in its error message."""
     msg = str(exc)
-    assert "iter-1072" in msg, (
-        f"ValueError missing iter-1072 pointer for archaeology.  "
-        f"Got: {msg!r}"
-    )
     assert "square" in msg.lower(), (
         f"ValueError should mention the square requirement.  "
         f"Got: {msg!r}"
@@ -65,7 +61,7 @@ class TestNonSquareHaloGuards:
         data, _, _ = non_square_4d
         with pytest.raises(ValueError) as exc_info:
             pad_halo_4d(data)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
 
     def test_pad_halo_vector_4d_rejects_non_square_u(self, non_square_4d):
         """iter-1073 vector u_data guard."""
@@ -79,7 +75,7 @@ class TestNonSquareHaloGuards:
         ang_p = jnp.zeros((6, n_x + 2, n_y + 2), dtype=jnp.float64)
         with pytest.raises(ValueError) as exc_info:
             pad_halo_vector_4d(u_data, v_data, ang, ang, ang_p, ang_p)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
         assert "u_data" in str(exc_info.value)
 
     def test_pad_halo_vector_4d_rejects_non_square_v(self, non_square_4d):
@@ -92,7 +88,7 @@ class TestNonSquareHaloGuards:
         ang_p = jnp.zeros((6, n_x + 2, n_y + 2), dtype=jnp.float64)
         with pytest.raises(ValueError) as exc_info:
             pad_halo_vector_4d(u_data, v_data, ang, ang, ang_p, ang_p)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
         assert "v_data" in str(exc_info.value)
 
     def test_explicit_pad_halo_4d_rejects_non_square(self, non_square_4d):
@@ -103,7 +99,7 @@ class TestNonSquareHaloGuards:
         # mesh=None is fine — the guard fires before mesh is dispatched.
         with pytest.raises(ValueError) as exc_info:
             explicit_pad_halo_4d(data, mesh=None)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
 
     def test_packed_pad_halo_4d_rejects_non_square(self, non_square_4d):
         """iter-1073 SPMD packed entry-point guard."""
@@ -112,7 +108,7 @@ class TestNonSquareHaloGuards:
         data, _, _ = non_square_4d
         with pytest.raises(ValueError) as exc_info:
             packed_pad_halo_4d(data, mesh=None)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
 
     def test_packed_pad_halo_4d_rejects_mixed_fields(self, non_square_4d):
         """iter-1073 multi-field packed guard: even one bad field
@@ -125,7 +121,7 @@ class TestNonSquareHaloGuards:
         with pytest.raises(ValueError) as exc_info:
             # Bad field at index 1.
             packed_pad_halo_4d(good_data, bad_data, mesh=None)
-        _assert_iter1072_msg(exc_info.value)
+        _assert_names_square(exc_info.value)
         assert "field 1" in str(exc_info.value), (
             f"ValueError should identify the offending field index.  "
             f"Got: {exc_info.value}"

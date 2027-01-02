@@ -15,8 +15,6 @@ import warnings as _warnings
 # Mapping from public name -> (module path, attribute name in that module).
 # When a name appears here it is resolved lazily via __getattr__ below.
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
-    # --- C-D grid cubed-sphere cores (FV3-style) ---
-    "iter1009_dual_target_config": ("legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid", "iter1009_dual_target_config"),
     # --- Spectral cores ---
     "SpectralShallowWaterModel": ("legoesm.atmosphere.dynamics.gcm.spectral_sw", "SpectralShallowWaterModel"),
     "spectral_sw_tendencies": ("legoesm.atmosphere.dynamics.gcm.spectral_sw", "spectral_sw_tendencies"),

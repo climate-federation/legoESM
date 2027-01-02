@@ -99,6 +99,17 @@ All notable changes to legoESM. Format roughly follows
 
 ### Removed
 
+- **The historical FV3 cube cores, with their tests and notes.** FV3 duo is the
+  only cube atmosphere core; the cube ocean is unchanged. `CDGridShallowWaterModel`,
+  `FV3FBShallowWaterModel`, `FV3EdgeShallowWaterModel`, `legoesm.core.fv3_sw_core`,
+  `legoesm.core.fv_tp_2d`, `legoesm.grids.dgrid_halo` and the
+  `legoesm.sw_barotropics` entry points no longer exist; importing them fails.
+  No driver could select them since 2026-12-01, so no driver run changes. The
+  matrix options `--sw-core`, `--fv3-native-grid` and `--fv3-native-angles`, the
+  `cube_ah01` arm of the baroclinic-growth job and the old core's batch jobs are
+  gone too. See
+  `docs/architecture/cube_duo_only_retirement.md`.
+
 - **`legoesm test` and `legoesm benchmark` CLI subcommands (#2780).** Both
   drove the retired legacy cubed-sphere core and had been left as stubs that
   always raised `ValueError`; argparse now rejects them (exit code 2). For

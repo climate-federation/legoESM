@@ -3,8 +3,7 @@
 User decision: 2026-11-13. FV3 duo is the only supported cubed-sphere
 atmosphere dynamical core. Retired selectors raise ValueError naming fv3_duo,
 including registered plugins using the twelve retired flat names. Other plugin
-names retain their existing registry precedence. Passive tracer transport is
-retained: it prescribes winds rather than implementing an atmosphere dycore.
+names retain their existing registry precedence.
 
 ## Defaults changed
 
@@ -59,23 +58,20 @@ all cube labels explicitly selecting fv3_duo.
 No physics, numerics, tolerance, non-cube production default, forcing, or
 vertical table is ported or changed.
 
-## Shared and ambiguous modules retained
+## Deleted on 2027-01-01
 
-- atmosphere/dynamics/gcm/shallow_water_fv3_cdgrid.py, including its classes:
-  OceanModel uses its fv3sw/fv3edge provider builders. Atmosphere dispatch and
-  re-exports are removed; explicit ocean provider imports remain.
-- core/fv3_sw_core.py, core/fv3_del6_vt_flux.py and
-  core/_fv3_divergence_corner.py: shared SW/ocean dependencies.
-- atmosphere/_future/_fv3_lin_pgf.py: quarantined research helper with separate
-  tests, retained as ambiguous rather than expanding the retirement scope.
-- Shared cubed-sphere/CD-grid/duogrid grids, halos, native FV3 kernels,
-  operators, vertical coordinates, precision, field/state and reductions.
+User decision: everything of the historical FV3 goes, tests and notes included.
+Gone are the C/D-grid and forward-backward shallow-water cores
+(`shallow_water_fv3_cdgrid`, `fv3_sw_core`), their transport (`fv_tp_2d`,
+`flux_form_tracer_transport`), their damping and corner kernels, the staggered
+D-grid halos (`dgrid_halo`) and the `legoesm.sw_barotropics` provider registry.
+Kept, because the FV3 duo or the cube ocean runs them: the grids, the cell halos,
+the C-grid operators of `operators_cdgrid`, and the NumPy lane `fv3_native_*`,
+which is the duo's reference.
 
 ## Side decisions
 
 - User-directed: reject retired selections instead of aliasing them silently.
-- User-directed: retain shared/ambiguous modules; the ocean registry is the
-  verified source dependency requiring the shallow-water module to stay.
 - User-directed: refuse unported matrix/benchmark adapters instead of adding
   physics coupling, vertical tables or numerical ports.
 - Preserve existing accumulated config diagnostics; factory lookup refuses

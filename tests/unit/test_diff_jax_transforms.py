@@ -85,39 +85,6 @@ def assert_gradient_ok(grad_array, name="", min_nonzero_frac=0.1):
 #
 # All adapters share the *same* transform assertions below.
 
-def _make_cdgrid_sw():
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-        CDGridShallowWaterModel,
-        CDGridShallowWaterConfig,
-        CDGridShallowWaterState,
-    )
-
-    n = 4
-    base = create_cubed_sphere(n)
-    model = CDGridShallowWaterModel(base, CDGridShallowWaterConfig())
-    h0 = 1000.0 * jnp.ones((6, n, n))
-    h0 = h0 + 10.0 * jax.random.normal(jax.random.PRNGKey(0), (6, n, n))
-    state = CDGridShallowWaterState(
-        h=h0,
-        u_d=jnp.zeros((6, n + 1, n + 1)),
-        v_d=jnp.zeros((6, n + 1, n + 1)),
-        h_s=jnp.zeros((6, n, n)),
-    )
-    dt = 60.0
-
-    def step(s, _dt):
-        return model.step(s, _dt)
-
-    def wrap(x):
-        return state._replace(h=x)
-
-    def readout(s):
-        return s.h
-
-    return _build_adapter(state, state.h, dt, step, wrap, readout)
-
-
 def _make_latlon_cgrid_sw():
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
@@ -327,7 +294,6 @@ def _build_adapter(state, x0, dt, step, wrap, readout):
 # Registry of component adapters.  Built lazily (module-scoped cache) so
 # grid construction (~hundreds of ms each) is amortised across tests.
 _ADAPTER_FACTORIES = {
-    "cdgrid_sw": _make_cdgrid_sw,
     "latlon_cgrid_sw": _make_latlon_cgrid_sw,
     "spectral_sw": _make_spectral_sw,
     "mpas_sw": _make_mpas_sw,
@@ -522,52 +488,3 @@ class TestCheckpointing:
 # complex128 (x64-only by construction) and the mass-fixer accumulator in
 # the lat-lon / cube cores promotes to fp64 internally, so a clean fp32
 # vs fp64 contrast lives on the CD-grid float-state core.
-
-class TestMixedPrecision:
-    """fp32 and fp64 gradients must both be finite.  Catches dtype
-    promotion bugs in ``lax.cond`` branches (e.g., one branch returns
-    fp32 while the other returns fp64, breaking the cond's same-shape
-    invariant under AD)."""
-
-    @pytest.fixture(scope="class")
-    def cdgrid(self):
-        return _make_cdgrid_sw()
-
-    def _grad_at_dtype(self, cdgrid, dtype):
-        state, dt = cdgrid["state"], cdgrid["dt"]
-        step, readout = cdgrid["step"], cdgrid["readout"]
-        s_dtype = state._replace(
-            h=state.h.astype(dtype),
-            u_d=state.u_d.astype(dtype),
-            v_d=state.v_d.astype(dtype),
-            h_s=state.h_s.astype(dtype),
-        )
-
-        def loss(h_init):
-            s = s_dtype._replace(h=h_init)
-            return jnp.sum(readout(step(s, dt)) ** 2)
-
-        return jax.grad(loss)(s_dtype.h)
-
-    def test_grad_finite_in_fp64(self, cdgrid):
-        g64 = self._grad_at_dtype(cdgrid, jnp.float64)
-        assert g64.dtype == jnp.float64
-        assert_gradient_ok(g64, "fp64")
-
-    def test_grad_finite_in_fp32(self, cdgrid):
-        g32 = self._grad_at_dtype(cdgrid, jnp.float32)
-        assert g32.dtype == jnp.float32
-        assert_gradient_ok(g32, "fp32")
-
-    def test_fp32_fp64_signs_agree(self, cdgrid):
-        """Different precisions may differ in magnitude, but the sign of
-        each dominant gradient entry should agree with the fp64 ref."""
-        g64 = self._grad_at_dtype(cdgrid, jnp.float64)
-        g32 = self._grad_at_dtype(cdgrid, jnp.float32).astype(jnp.float64)
-        thresh = jnp.quantile(jnp.abs(g64), 0.75)
-        mask = jnp.abs(g64) > thresh
-        sign_match = jnp.mean(jnp.sign(g32[mask]) == jnp.sign(g64[mask])).item()
-        assert sign_match > 0.95, (
-            f"fp32 vs fp64 gradient signs disagree on {(1 - sign_match) * 100:.1f}% "
-            f"of dominant entries — possible dtype promotion bug in cond/scan"
-        )

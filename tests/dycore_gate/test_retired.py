@@ -1,68 +1,48 @@
 """Retired atmosphere solvers (user decision 2026-12-01: the cube ATMOSPHERE
 is FV3 duo only -- FV3DuoDynamicsModel, wrapped by FV3DuoColumnModel).
 
-No driver / factory / solver-catalogue route and no atmosphere-matrix source
-may build a RETIRED_ATMOSPHERE registry class as the atmosphere dycore (the
-classes may remain as cube-OCEAN barotropic internals).  The tier-2 shim
-also records every stepped core, and dycore_gate.identity_failures fails a
-matrix case that steps a retired one.
+The historical FV3 C/D-grid cores were deleted on 2027-01-01: their modules
+must not come back, and no source may name their classes.
 """
 from __future__ import annotations
 
-import ast
-import importlib
+import importlib.util
 from pathlib import Path
 
-from tests.dycore_gate.registry import DRIVER_ROWS, GATED, REGISTRY, RETIRED
-from tests.dycore_gate.test_registry import (
-    DRIVER_SOURCES,
-    MATRIX_SOURCES,
-    _driver_imported_dycores,
-)
+from tests.dycore_gate.registry import DRIVER_ROWS, GATED, REGISTRY
 
 REPO = Path(__file__).resolve().parents[2]
-RETIRED_KEYS = {k for k, e in REGISTRY.items() if e.status == RETIRED}
-RETIRED_SHORT = {k.rsplit(".", 1)[1] for k in RETIRED_KEYS}
+DELETED_MODULES = (
+    "legoesm.atmosphere._future._fv3_lin_pgf",
+    "legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid",
+    "legoesm.atmosphere.dynamics.shared.flux_form_tracer_transport",
+    "legoesm.core._fv3_divergence_corner",
+    "legoesm.core._smagorinsky_visc",
+    "legoesm.core.fv3_del6_vt_flux",
+    "legoesm.core.fv3_rayleigh_fast",
+    "legoesm.core.fv3_sponge_boost",
+    "legoesm.core.fv3_sw_core",
+    "legoesm.core.fv_tp_2d",
+    "legoesm.core.operators_fv_cubed",
+    "legoesm.core.shallow_water_state",
+    "legoesm.grids._fv3_dgrid_corner_fill",
+    "legoesm.grids.dgrid_halo",
+    "legoesm.grids.duogrid_bgrid_ring",
+)
+DELETED_CLASSES = {"CDGridShallowWaterModel", "FV3FBShallowWaterModel",
+                   "FV3EdgeShallowWaterModel"}
 FV3_DUO = "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel"
 
 
-def _names_used(paths) -> set[str]:
-    """Every Name / Attribute / imported symbol in ``paths`` (AST)."""
-    used = set()
-    for path in paths:
-        for node in ast.walk(ast.parse(Path(path).read_text())):
-            if isinstance(node, ast.Name):
-                used.add(node.id)
-            elif isinstance(node, ast.Attribute):
-                used.add(node.attr)
-            elif isinstance(node, ast.alias):
-                used.add(node.name.rsplit(".", 1)[-1])
-    return used
-
-
-def test_the_cube_solvers_are_retired():
-    assert RETIRED_SHORT == {"CDGridShallowWaterModel",
-                             "FV3FBShallowWaterModel",
-                             "FV3EdgeShallowWaterModel"}
-
-
-def test_driver_rows_never_build_a_retired_solver():
-    bad = {row: key for row, (key, _) in DRIVER_ROWS.items()
-           if key in RETIRED_KEYS}
-    assert not bad, bad
-
-
-def test_solver_catalogues_never_list_a_retired_solver():
-    from legoesm.atmosphere import dynamics
-
-    from legoesm.supported_matrix import SUPPORTED_MATRIX
-    listed = {f"{e.module}.{e.class_name}" for e in SUPPORTED_MATRIX}
-    assert not listed & RETIRED_KEYS
-    # the name -> class table behind create_dycore / get_solver_class
-    import inspect
-    src = inspect.getsource(dynamics)
-    assert not any(f'"{c}"' in src for c in RETIRED_SHORT), (
-        "legoesm.atmosphere.dynamics still exports a retired solver")
+def test_the_historical_fv3_is_gone():
+    found = [m for m in DELETED_MODULES if importlib.util.find_spec(m)]
+    assert not found, found
+    sources = [p for root in ("packages", "scripts")
+               for p in (REPO / root).rglob("*.py")]
+    assert len(sources) > 500
+    named = [str(p.relative_to(REPO)) for p in sources
+             if any(c in p.read_text() for c in DELETED_CLASSES)]
+    assert not named, named
 
 
 def test_every_public_factory_solver_is_registered():
@@ -189,29 +169,10 @@ def test_public_factory_routes_are_plain_classes():
 
 def test_create_dycore_refuses_every_retired_solver():
     import pytest
-    from legoesm.atmosphere.dynamics import AVAILABLE_SOLVERS
-
     from legoesm.dycore_factory import create_dycore
-    for name in AVAILABLE_SOLVERS:
-        mod = importlib.import_module("legoesm.atmosphere.dynamics")
-        cls = mod.get_solver_class(name)
-        assert f"{cls.__module__}.{cls.__qualname__}" not in RETIRED_KEYS, name
     for name in ("cdgrid_shallow_water", "fv_shallow_water", "shallow_water"):
         with pytest.raises(ValueError, match="Retired"):
             create_dycore(name)
-
-
-def test_driver_never_imports_or_constructs_a_retired_solver():
-    assert not _driver_imported_dycores(DRIVER_SOURCES) & RETIRED_KEYS
-    used = _names_used(DRIVER_SOURCES + [REPO / "src/legoesm/dycore_factory.py"])
-    assert not used & RETIRED_SHORT, sorted(used & RETIRED_SHORT)
-
-
-def test_atmosphere_matrix_never_references_a_retired_solver():
-    used = _names_used(MATRIX_SOURCES)
-    assert not used & RETIRED_SHORT, sorted(used & RETIRED_SHORT)
-    # renamed re-exports resolve to the defining class
-    assert not _driver_imported_dycores(list(MATRIX_SOURCES)) & RETIRED_KEYS
 
 
 def test_cube_atmosphere_gate_is_duo_only():
@@ -232,11 +193,3 @@ def test_cube_atmosphere_gate_is_duo_only():
             for p in names:
                 if p.endswith("_cubed_sphere") and not p.startswith("ocean_"):
                     assert k in duo, (p, k)
-
-
-def test_planted_retired_reference_is_seen(tmp_path):
-    f = tmp_path / "m.py"
-    f.write_text("from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid "
-                 "import FV3EdgeShallowWaterModel as M\nm = M(grid)\n")
-    assert "FV3EdgeShallowWaterModel" in _names_used([f])
-    assert _driver_imported_dycores([f]) & RETIRED_KEYS

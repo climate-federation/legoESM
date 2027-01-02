@@ -132,7 +132,7 @@ from legoesm.core.fv3_native_mapz import (
     ppm_profile_is_unported,
 )
 from legoesm.core.fv3_phase3d_common import (
-    remap_kscan_unroll, require_uniform_float_jax)
+    geopk_kscan_unroll, remap_kscan_unroll, require_uniform_float_jax)
 from legoesm.core.precision import divide
 
 __all__ = [
@@ -362,7 +362,8 @@ def _edge_solve_iv_m2(a4, delp, km: int, qs):
     # k = 2 .. km-1  (the oracle's `do k=2,km-1`)
     xs = (delp[:, 1:km - 1].T, delp[:, 2:km].T,
           a1[:, 1:km - 1].T, a1[:, 2:km].T)
-    (q_last, gam_km), (q_mid, gam_mid) = lax.scan(_fwd, (q1, gam2), xs)
+    (q_last, gam_km), (q_mid, gam_mid) = lax.scan(
+        _fwd, (q1, gam2), xs, unroll=geopk_kscan_unroll())
 
     grat = delp[:, km - 1] / delp[:, km]                    # :1893
     q_km = (3.0 * (a1[:, km - 1] + a1[:, km]) - grat * qs - q_last) \
@@ -380,7 +381,8 @@ def _edge_solve_iv_m2(a4, delp, km: int, qs):
         q_k = q_k_raw - gam_kp1 * q_next
         return q_k, q_k
 
-    _, q_head = lax.scan(_bwd, q_km, (q_raw.T, gam.T), reverse=True)
+    _, q_head = lax.scan(_bwd, q_km, (q_raw.T, gam.T), reverse=True,
+                         unroll=geopk_kscan_unroll())
     return jnp.concatenate(
         [_zeros_like_col(a1), q_head.T, q_km[:, None], q_kmp1[:, None]],
         axis=1)
@@ -414,7 +416,8 @@ def _edge_solve_default(a4, delp, km: int):
     # k = 2 .. km
     xs = (delp[:, 1:km].T, delp[:, 2:km + 1].T,
           a1[:, 1:km].T, a1[:, 2:km + 1].T)
-    (q_km, gam_km), (q_tail, gam_tail, d4s) = lax.scan(_fwd, (q1, gam1), xs)
+    (q_km, gam_km), (q_tail, gam_tail, d4s) = lax.scan(
+        _fwd, (q1, gam1), xs, unroll=geopk_kscan_unroll())
 
     d4 = d4s[-1]                                            # the k=km value
     a_bot = 1.0 + d4 * (d4 + 1.5)                           # :1918
@@ -430,7 +433,8 @@ def _edge_solve_default(a4, delp, km: int):
         q_k = q_k_raw - gam_k * q_next
         return q_k, q_k
 
-    _, q_head = lax.scan(_bwd, q_kmp1, (q_raw.T, gam.T), reverse=True)
+    _, q_head = lax.scan(_bwd, q_kmp1, (q_raw.T, gam.T), reverse=True,
+                         unroll=geopk_kscan_unroll())
     return jnp.concatenate(
         [_zeros_like_col(a1), q_head.T, q_kmp1[:, None]], axis=1)
 
@@ -865,198 +869,220 @@ def _build_q4(q1, pe1, km: int):
     return q4, dp1
 
 
+def _first_bracket_vec(x, lo_2d, hi_2d, start, ms_row):
+    """First ``idx`` in ``[start, km]`` with ``lo[idx] <= x <= hi[idx]``.
+
+    ``jnp.argmax`` on a boolean mask returns the lowest (first) True index in
+    both NumPy and JAX/XLA, preserving exact first-match tie-breaking.
+    """
+    mask = ((ms_row >= start[:, None])
+            & (x[:, None] >= lo_2d)
+            & (x[:, None] <= hi_2d))
+    found = jnp.any(mask, axis=1)
+    sel = jnp.where(found, jnp.argmax(mask, axis=1).astype(_IDX) + 1,
+                    jnp.zeros(x.shape, _IDX))
+    return found, sel
+
+
+def _rezone_plan(pe1, pe2, dp1, km: int, kn: int, dp2=None):
+    """Precompute the coordinate-only rezone schedule and interface fractions.
+
+    Separates the sequential ``k0`` bracket search (which depends ONLY on
+    ``pe1``/``pe2``) from the field integration so that:
+    1. All ``kn`` target layers integrate in parallel once ``ell``/``m_end``
+       are known, while preserving the exact ascending ``m`` addition order.
+    2. Only the single terminating partial layer ``m_end`` divides by
+       ``dp1_m`` (1 division per target layer instead of ``km``).
+    3. Multiple fields sharing ``(pe1, pe2)`` (tracers, ``w``, ``delz``)
+       reuse one plan instead of repeating the search per field.
+    """
+    im = pe1.shape[0]
+    unroll = remap_kscan_unroll()
+    pe1_l_2d = pe1[:, 1:km + 1]                  # (im, km)
+    pe1_r_2d = pe1[:, 2:km + 2]                  # (im, km)
+    dp1_2d = dp1[:, 1:km + 1]                    # (im, km)
+    ms_row = jnp.arange(1, km + 1, dtype=_IDX)[None, :]  # (1, km)
+
+    top = pe2[:, 1:kn + 1]                       # (im, kn)
+    bot = pe2[:, 2:kn + 2]                       # (im, kn)
+    # :1449 vs :1754 -- the divisor is the caller's choice, and the two
+    # expressions are NOT interchangeable in floating point.
+    if dp2 is None:
+        denom = bot - top
+    else:
+        denom = dp2[:, 1:kn + 1]
+        if denom.shape != top.shape:
+            raise ValueError(
+                f"_rezone_plan: dp2[:, 1:kn+1] must have shape {top.shape}, "
+                f"got {denom.shape} (dp2 shape {dp2.shape})")
+
+    def _sched_step(k0, xs):
+        pe2k, pe2kp1 = xs
+        found, ell = _first_bracket_vec(pe2k, pe1_l_2d, pe1_r_2d, k0, ms_row)
+        pe1_r_l = _gather_k(pe1_r_2d, ell - 1)
+        inside = pe2kp1 <= pe1_r_l
+        # First m > ell with pe2(k+1) <= pe1(m+1) (exact first-match argmax).
+        mask_m = (found[:, None]
+                  & (ms_row > ell[:, None])
+                  & (~(pe2kp1[:, None] > pe1_r_2d)))
+        has_end = jnp.any(mask_m, axis=1)
+        m_end = jnp.where(has_end, jnp.argmax(mask_m, axis=1).astype(_IDX) + 1,
+                          k0)
+        k0_new = jnp.where(found, jnp.where(inside, ell, m_end), k0)
+        return k0_new, (found, ell, inside, has_end, m_end)
+
+    k0_0 = jnp.ones((im,), _IDX)                 # :1413
+    _, (found_t, ell_t, inside_t, has_end_t, m_end_t) = lax.scan(
+        _sched_step, k0_0, (top.T, bot.T), unroll=unroll)
+    found = found_t.T                            # (im, kn)
+    ell = ell_t.T
+    inside = inside_t.T
+    has_end = has_end_t.T
+    m_end = m_end_t.T
+
+    ell_idx = jnp.minimum(jnp.maximum(ell - 1, 0), km - 1)
+    m_end_idx = jnp.minimum(jnp.maximum(m_end - 1, 0), km - 1)
+    pe1_l = jnp.take_along_axis(pe1_l_2d, ell_idx, axis=1)
+    pe1_r = jnp.take_along_axis(pe1_r_2d, ell_idx, axis=1)
+    dpl = jnp.take_along_axis(dp1_2d, ell_idx, axis=1)
+
+    # TOTALITY (codex #1/#2): mask each divisor to 1.0 ONLY where its
+    # quotient is discarded.
+    dpl_safe = jnp.where(found, dpl, jnp.ones_like(dpl))
+    pl = (top - pe1_l) / dpl_safe                # :1418
+    pr = (bot - pe1_l) / dpl_safe
+    head_dp = pe1_r - top
+
+    pe1_m_end = jnp.take_along_axis(pe1_l_2d, m_end_idx, axis=1)
+    dp1_end = jnp.take_along_axis(dp1_2d, m_end_idx, axis=1)
+    dp_end = bot - pe1_m_end                     # :1437
+    use_end = found & (~inside) & has_end
+    dp1_end_safe = jnp.where(use_end, dp1_end, jnp.ones_like(dp1_end))
+    esl_end = dp_end / dp1_end_safe
+
+    den_safe = jnp.where(inside | (~found), jnp.ones_like(denom), denom)
+    m_end_eff = jnp.where(has_end, m_end, jnp.asarray(km + 1, _IDX))
+    return {
+        "found": found, "ell": ell, "inside": inside, "has_end": has_end,
+        "ell_idx": ell_idx, "m_end_idx": m_end_idx, "m_end_eff": m_end_eff,
+        "pl": pl, "pr": pr, "head_dp": head_dp,
+        "dp_end": dp_end, "esl_end": esl_end, "den_safe": den_safe,
+        "dp1_2d": dp1_2d, "km": km, "kn": kn, "ok": jnp.all(found),
+    }
+
+
+def _rezone_apply(q4, plan: dict, *, mapn: bool = False):
+    """Integrate ``q4`` (shape ``(5, im, km+1)`` or ``(B, 5, im, km+1)``)
+    over a precomputed :func:`_rezone_plan` in exact ascending ``m`` order."""
+    batched = (q4.ndim == 4)
+    km = plan["km"]
+    unroll = remap_kscan_unroll()
+    found = plan["found"]
+    ell = plan["ell"]
+    inside = plan["inside"]
+    has_end = plan["has_end"]
+    ell_idx = plan["ell_idx"]
+    m_end_idx = plan["m_end_idx"]
+    m_end_eff = plan["m_end_eff"]
+    pl = plan["pl"]
+    pr = plan["pr"]
+    head_dp = plan["head_dp"]
+    dp_end = plan["dp_end"]
+    esl_end = plan["esl_end"]
+    den_safe = plan["den_safe"]
+    dp1_2d = plan["dp1_2d"]
+
+    if batched:
+        q4_1 = q4[:, 1, :, 1:km + 1]
+        q4_2 = q4[:, 2, :, 1:km + 1]
+        q4_3 = q4[:, 3, :, 1:km + 1]
+        q4_4 = q4[:, 4, :, 1:km + 1]
+        ell_g = ell_idx[None, :, :]
+        end_g = m_end_idx[None, :, :]
+        pl_b, pr_b, hdp_b = pl[None], pr[None], head_dp[None]
+        dpe_b, esl_b, den_b = dp_end[None], esl_end[None], den_safe[None]
+        dp1_b = dp1_2d[None]
+        found_b, inside_b, has_end_b = found[None], inside[None], has_end[None]
+        ell_b, mend_b = ell[None], m_end_eff[None]
+    else:
+        q4_1 = q4[1, :, 1:km + 1]
+        q4_2 = q4[2, :, 1:km + 1]
+        q4_3 = q4[3, :, 1:km + 1]
+        q4_4 = q4[4, :, 1:km + 1]
+        ell_g = ell_idx
+        end_g = m_end_idx
+        pl_b, pr_b, hdp_b = pl, pr, head_dp
+        dpe_b, esl_b, den_b = dp_end, esl_end, den_safe
+        dp1_b = dp1_2d
+        found_b, inside_b, has_end_b = found, inside, has_end
+        ell_b, mend_b = ell, m_end_eff
+
+    a2l = jnp.take_along_axis(q4_2, ell_g, axis=-1)
+    a3l = jnp.take_along_axis(q4_3, ell_g, axis=-1)
+    a6l = jnp.take_along_axis(q4_4, ell_g, axis=-1)
+
+    # :1421-1423 -- entire target cell inside source cell l.
+    if mapn:                                             # :1808-1813
+        fac1 = pr_b + pl_b
+        fac2 = R3 * (pr_b * fac1 + pl_b * pl_b)
+        q_in = a2l + (a6l + a3l - a2l) * (0.5 * fac1) - a6l * fac2
+    else:
+        q_in = (a2l + 0.5 * (a6l + a3l - a2l) * (pr_b + pl_b)
+                - a6l * R3 * (pr_b * (pr_b + pl_b) + pl_b ** 2))
+
+    # :1428-1430 -- the fractional head of a spanning cell.
+    if mapn:                                             # :1818-1824
+        fac1_h = 1.0 + pl_b
+        fac2_h = R3 * (1.0 + pl_b * fac1_h)
+        qsum0 = hdp_b * (
+            a2l + (a6l + a3l - a2l) * (0.5 * fac1_h) - a6l * fac2_h)
+    else:
+        qsum0 = hdp_b * (
+            a2l + 0.5 * (a6l + a3l - a2l) * (1.0 + pl_b)
+            - a6l * (R3 * (1.0 + pl_b * (1.0 + pl_b))))
+
+    # :1431-1436 -- whole layers m in (ell, m_end) in exact ascending m order.
+    # Use IEEE-754 negative-zero additive identity (`qsum + (-0.0) == qsum`
+    # bitwise, including preserving `-0.0` sign bit under round-to-nearest-even)
+    # and cap the unroll factor at 8 so reverse-mode AD keeps an identity
+    # cotangent path on `qsum` instead of building a 32-deep select-add tree.
+    prod = dp1_b * q4_1                                  # (..., im, km)
+    prod_t = jnp.moveaxis(prod, -1, 0)                   # (km, ..., im)
+    ms = jnp.arange(1, km + 1, dtype=_IDX)
+    neg_zero_s = jnp.asarray(-0.0, dtype=qsum0.dtype)
+
+    def _whole_step(qsum, mx):
+        m, prod_m = mx
+        is_whole = (~inside_b) & (m > ell_b) & (m < mend_b)
+        return qsum + jnp.where(is_whole, prod_m[..., None], neg_zero_s), None
+
+    qsum, _ = lax.scan(_whole_step, qsum0, (ms, prod_t),
+                       unroll=min(unroll, 8))
+
+    # :1437-1441 -- single terminating partial layer m_end (1 division total).
+    a2e = jnp.take_along_axis(q4_2, end_g, axis=-1)
+    a3e = jnp.take_along_axis(q4_3, end_g, axis=-1)
+    a6e = jnp.take_along_axis(q4_4, end_g, axis=-1)
+    inc_end = dpe_b * (a2e + 0.5 * esl_b
+                       * (a3e - a2e + a6e * (1.0 - R23 * esl_b)))
+    qsum = jnp.where(has_end_b, qsum + inc_end, qsum)
+
+    q_span = divide(qsum, den_b)                         # :1449
+    out = jnp.where(found_b, jnp.where(inside_b, q_in, q_span), jnp.nan)
+    z = jnp.zeros(out.shape[:-1] + (1,), out.dtype)
+    return jnp.concatenate([z, out], axis=-1), plan["ok"]
+
+
 def _rezone(q4, dp1, pe1, pe2, km: int, kn: int, dp2=None, *,
             mapn: bool = False):
     """fv_mapz.F90:1412-1451, and :1715-1754 with ``dp2`` supplied;
-    ``mapn=True`` is :1795-1836 (``mapn_tracer``): the SAME integration
-    with that routine's product association (``fac1 = 0.5*(pr+pl)``
-    first, then ``(a4+a3-a2)*fac1``), a rounding-level difference from
-    ``map1_q2``'s ``0.5*(...)*(pr+pl)``.  Static: it selects which
-    expression is traced.
-
-    THE hardest node of the port.  Structure, stated explicitly because
-    every part of it is load-bearing:
-
-    * **The target-layer loop is a SEQUENTIAL ``lax.scan``, not a
-      vectorised one.**  ``k0`` (``:1413``, updated at ``:1424`` and
-      ``:1441``) is a monotone search hint threaded FROM one target layer
-      TO the next.  Vectorising the target loop would change both the
-      traversal and the tie behaviour, because every layer would restart
-      the search at 1.
-    * **State.** ``k0`` is the ONLY component that crosses a target
-      layer; ``found`` (did any source interval bracket the top edge),
-      ``qsum`` (the sequential partial integral) and ``out`` (the layer's
-      answer) are per-layer and live inside the step.  All four are
-      explicit below.
-    * **Both inner loops are STATIC-LENGTH ``lax.scan``s over
-      ``1 .. km``** with a ``>= k0`` / ``> l`` mask, never a
-      ``lax.while_loop`` (a data-dependent while_loop is not
-      reverse-mode differentiable, and this lane exists for the adjoint)
-      and never a vectorised interval mask or ``searchsorted`` (either
-      would change which layer wins a tie).  The masked steps leave the
-      accumulator EXACTLY unchanged (``where(active, qsum+inc, qsum)``,
-      not ``qsum + where(active, inc, 0)``, which differs on a -0.0
-      accumulator).
-    * **``qsum`` accumulates in ascending ``m``**, one addition per step,
-      so the association order is the Fortran's.  No ``cumsum``, no
-      ``associative_scan``.
-    * **The two formulas are written differently ON PURPOSE**: a target
-      cell wholly inside one source cell gets the closed-form parabola
-      mean with NO division by the target thickness, while a spanning
-      cell accumulates and divides once (``:1449``).  Reproducing that
-      split is what makes bit-exactness reachable.
-    * **TOTALITY of the selects.**  A static-length scan performs every
-      division the dynamic Fortran loop would SKIP, so an operand that
-      is harmless there (a thickness in a layer the Fortran never
-      visits, a target cell whose quotient the contained-cell branch
-      never forms) becomes a NaN here -- in the primal select AND in
-      the adjoint of the arm that was actually taken.  The rule applied
-      at all three divisors below is therefore: **mask the divisor to 1
-      exactly where its quotient is DISCARDED, never where it is
-      used.**  That declines to form a division the authority never
-      performs; it does NOT invent a value for one whose result is
-      used.  Where the quotient IS used the divisor is the same
-      quantity the NumPy lane divides by, so degenerate input is
-      equally undefined in both lanes, by design.  The gathers at the
-      selected layer are index-CLAMPED so they are always in range.
-    * **THE NO-BRACKET PATH.**  The NumPy lane RAISES
-      ``FloatingPointError`` when ``pe2(i,k)`` is bracketed by no source
-      interval (the Fortran falls through to label 123 with ``qsum``
-      UNDEFINED).  A data-dependent raise cannot survive ``jit``, so this
-      twin does two things instead, and NEITHER is a plausible number:
-      it writes ``NaN`` into that target layer, and it RETURNS an
-      explicit ``ok`` flag (all layers of all columns bracketed).  The
-      public map routines surface that flag on request
-      (``return_ok=True``) and always write the NaN.
-
-    ``dp2`` is the ONLY difference between ``map_scalar``/``map1_ppm``
-    (which divide by ``pe2(k+1)-pe2(k)``) and ``map1_q2`` (which divides
-    by the driver's precomputed ``dp2``).  Those are equal in exact
-    arithmetic and not in floating point, so the caller must pass the one
-    its oracle counterpart uses.
+    ``mapn=True`` is :1795-1836 (``mapn_tracer``).
 
     Returns ``(q2, ok)`` -- ``q2`` 1-based ``(im, kn+1)``, ``ok`` a
     scalar bool.
     """
-    im = q4.shape[1]
-    q4_1, q4_2, q4_3, q4_4 = q4[1], q4[2], q4[3], q4[4]
-    # Transposed once, reused by both inner scans (k-major for lax.scan).
-    pe1_l_t = pe1[:, 1:km + 1].T                 # pe1(l)   , l = 1..km
-    pe1_r_t = pe1[:, 2:km + 2].T                 # pe1(l+1) , l = 1..km
-    dp1_t = dp1[:, 1:km + 1].T
-    q1_t, q2_t, q3_t, q4_t = (q4_1[:, 1:km + 1].T, q4_2[:, 1:km + 1].T,
-                              q4_3[:, 1:km + 1].T, q4_4[:, 1:km + 1].T)
-    ms = jnp.arange(1, km + 1, dtype=_IDX)
-
-    top_t = pe2[:, 1:kn + 1].T                   # pe2(k)  , k = 1..kn
-    bot_t = pe2[:, 2:kn + 2].T                   # pe2(k+1)
-    # :1449 vs :1754 -- the divisor is the caller's choice, and the two
-    # expressions are NOT interchangeable in floating point.
-    den_t = (bot_t - top_t) if dp2 is None else dp2[:, 1:kn + 1].T
-
-    def _target_step(k0, xs):
-        pe2k, pe2kp1, denom = xs
-
-        # --- locate the top edge: first l >= k0 with pe1(l) <= pe2(k)
-        #     <= pe1(l+1)  (:1415-1417), sequential, first match wins.
-        found, ell = _first_bracket_scan(pe2k, pe1_l_t, pe1_r_t, k0, km,
-                                         unroll=remap_kscan_unroll())
-
-        pe1_l = _gather_k(pe1[:, 1:km + 1], ell - 1)      # pe1(l)
-        pe1_r = _gather_k(pe1[:, 2:km + 2], ell - 1)      # pe1(l+1)
-        dpl = _gather_k(dp1[:, 1:km + 1], ell - 1)
-        a2l = _gather_k(q4_2[:, 1:km + 1], ell - 1)
-        a3l = _gather_k(q4_3[:, 1:km + 1], ell - 1)
-        a6l = _gather_k(q4_4[:, 1:km + 1], ell - 1)
-
-        # TOTALITY, and the ONE rule that governs every divisor here
-        # (codex #1/#2): a divisor is masked to 1 EXACTLY where its
-        # quotient is DISCARDED, and never where the quotient is used.
-        # That is not inventing a value -- it is declining to FORM a
-        # division the NumPy authority never performs -- and it keeps
-        # the discarded arm out of both the primal select and its
-        # adjoint.  Where the quotient IS used, the divisor is the same
-        # one the NumPy lane divides by, so a degenerate thickness is
-        # equally undefined in both lanes, by design.
-        dpl_safe = jnp.where(found, dpl, jnp.ones_like(dpl))
-        pl = (pe2k - pe1_l) / dpl_safe                   # :1418
-        inside = pe2kp1 <= pe1_r                         # :1419
-
-        # :1421-1423 -- entire target cell inside source cell l.
-        pr = (pe2kp1 - pe1_l) / dpl_safe
-        if mapn:                                         # :1808-1813
-            fac1 = pr + pl
-            fac2 = R3 * (pr * fac1 + pl * pl)
-            q_in = a2l + (a6l + a3l - a2l) * (0.5 * fac1) - a6l * fac2
-        else:
-            q_in = (a2l + 0.5 * (a6l + a3l - a2l) * (pr + pl)
-                    - a6l * R3 * (pr * (pr + pl) + pl ** 2))
-
-        # :1428-1430 -- the fractional head of a spanning cell.
-        if mapn:                                         # :1818-1824
-            fac1 = 1.0 + pl
-            fac2 = R3 * (1.0 + pl * fac1)
-            qsum0 = ((pe1_r - pe2k)
-                     * (a2l + (a6l + a3l - a2l) * (0.5 * fac1) - a6l * fac2))
-        else:
-            qsum0 = ((pe1_r - pe2k)
-                     * (a2l + 0.5 * (a6l + a3l - a2l) * (1.0 + pl)
-                        - a6l * (R3 * (1.0 + pl * (1.0 + pl)))))
-
-        # :1431-1444 -- walk m = l+1 .. km, whole layers then the last
-        # partial one.  Sequential accumulation, ascending m.
-        def _m_step(carry, mx):
-            qsum, mdone, k0m = carry
-            m, pe1_m, pe1_mp1, dp1_m, a1m, a2m, a3m, a6m = mx
-            active = (~mdone) & (m > ell)
-            whole = pe2kp1 > pe1_mp1                     # :1433
-            dp = pe2kp1 - pe1_m                          # :1437
-            # The Fortran loop starts at l+1 and STOPS at its first
-            # partial layer, so it never divides by dp1 outside
-            # [l+1, terminating m]; this static-length scan visits every
-            # m, so the divisor is masked wherever the quotient is
-            # discarded (codex #2).  `whole` uses dp1_m only as a
-            # multiplier, which is total.
-            dp1_safe = jnp.where(active & (~whole), dp1_m,
-                                 jnp.ones_like(dp1_m))
-            esl = dp / dp1_safe
-            inc = jnp.where(
-                whole,
-                dp1_m * a1m,                             # :1435
-                dp * (a2m + 0.5 * esl                    # :1439-1440
-                      * (a3m - a2m + a6m * (1.0 - R23 * esl))))
-            qsum = jnp.where(active, qsum + inc, qsum)
-            hit = active & (~whole)                      # :1441 k0 = m
-            return (qsum, mdone | hit, jnp.where(hit, m, k0m)), None
-
-        (qsum, _, k0m), _ = lax.scan(
-            _m_step, (qsum0, jnp.zeros((im,), bool), k0),
-            (ms, pe1_l_t, pe1_r_t, dp1_t, q1_t, q2_t, q3_t, q4_t),
-            unroll=remap_kscan_unroll())
-
-        # The contained-cell branch RETURNS at fv3_native_mapz.py:624
-        # WITHOUT ever dividing by the target thickness, so forming this
-        # quotient there is a divergence in its own right: a
-        # zero-thickness target lying wholly inside one source layer is
-        # a legal input on which NumPy returns a finite q_in, while an
-        # unmasked 0/0 would poison the select AND the adjoint of the
-        # branch that WAS taken.  Masked where discarded (codex #1).
-        den_safe = jnp.where(inside | (~found), jnp.ones_like(denom),
-                             denom)
-        q_span = divide(qsum, den_safe)                  # :1449
-        out = jnp.where(found, jnp.where(inside, q_in, q_span), jnp.nan)
-        # k0 advances to l on the contained branch (:1424) and to the
-        # terminating m on the spanning branch (:1441); if the m walk
-        # never terminates the Fortran reaches 123 with k0 UNCHANGED,
-        # which is what k0m carries.
-        k0_new = jnp.where(found, jnp.where(inside, ell, k0m), k0)
-        return k0_new, (out, found)
-
-    k0_0 = jnp.ones((im,), _IDX)                         # :1413
-    _, (out_t, found_t) = lax.scan(
-        _target_step, k0_0, (top_t, bot_t, den_t))
-    q2 = jnp.concatenate([_zeros_like_col(pe2), out_t.T], axis=1)
-    return q2, jnp.all(found_t)
+    plan = _rezone_plan(pe1, pe2, dp1, km, kn, dp2=dp2)
+    return _rezone_apply(q4, plan, mapn=mapn)
 
 
 def _map_common(pe1, q1, pe2, km: int, kn: int, name: str):
@@ -1193,27 +1219,74 @@ def fillz(q, dp, km: int):
     return q
 
 
+def _map_batch_with_plan(q_list, pe1, plan, km: int, iv: int, kord: int,
+                         q_min: float | None, *, mapn: bool = False,
+                         fill: bool = False, dp2=None):
+    """Batch-profile and batch-rezone a list of 1-based ``(im, km+1)`` fields
+    sharing one ``(pe1, pe2)`` :func:`_rezone_plan` and identical ``(iv, kord)``.
+    """
+    n_fields = len(q_list)
+    if n_fields == 0:
+        return []
+    dp1 = jnp.concatenate([_zeros_like_col(pe1), pe1[:, 2:km + 2] - pe1[:, 1:km + 1]],
+                          axis=1)
+    if n_fields == 1:
+        q4, _ = _build_q4(q_list[0], pe1, km)
+        q4 = _profile(q4, dp1, km, iv, kord, q_min, None)
+        q2, _ = _rezone_apply(q4, plan, mapn=mapn)
+        if fill:
+            q2 = fillz(q2, dp2, km)
+        return [q2]
+
+    q_stack = jnp.stack(q_list, axis=0)                  # (B, im, km+1)
+    im = q_stack.shape[1]
+    z = jnp.zeros((n_fields, im, 1), q_stack.dtype)
+    q4_1 = jnp.concatenate([z, q_stack[:, :, 1:km + 1]], axis=2)
+    z_full = jnp.zeros_like(q4_1)
+    q4_all = jnp.stack([z_full, q4_1, z_full, z_full, z_full], axis=1)  # (B, 5, im, km+1)
+    # Profile all B fields together via vmap (identical (iv, kord), shared dp1).
+    q4_all = jax.vmap(lambda q4_i: _profile(q4_i, dp1, km, iv, kord, q_min, None))(q4_all)
+    q2_all, _ = _rezone_apply(q4_all, plan, mapn=mapn)   # (B, im, kn+1)
+    if fill:
+        q2_all = jax.vmap(lambda q2_i: fillz(q2_i, dp2, km))(q2_all)
+    return [q2_all[i] for i in range(n_fields)]
+
+
 def mapn_tracer(pe1, q1: list, pe2, dp2, km: int, kords: list,
                 q_min: float, fill: bool = False) -> list:
     """fv_mapz.F90:1758-1848 -- the nq > 5 tracer remap (:327), the JAX
     twin of :func:`fv3_native_mapz.mapn_tracer`: per tracer
     ``scalar_profile`` (always, ``iv=0``, its own ``kord``) then
-    :func:`_rezone` with ``mapn=True``.  The tracers share only the
-    edges, so this is the per-tracer routine applied in turn (a Python
-    loop over nq <= 9; each is one scan chain).  ``fill``: fillz per
+    :func:`_rezone` with ``mapn=True``.  ``fill``: fillz per
     tracer at the end (:1840)."""
-    out = []
     if len(q1) != len(kords):
         raise ValueError(f"mapn_tracer: {len(q1)} tracers but {len(kords)} "
                          "kord entries (zip would silently drop tracers)")
-    for qt, kord in zip(q1, kords):
+    if not q1:
+        return []
+    dp2_ = jnp.asarray(dp2)
+    validated = []
+    for qt in q1:
         pe1_, qt_, pe2_ = _map_common(pe1, qt, pe2, km, km, "mapn_tracer")
-        dp2_ = jnp.asarray(dp2)
         require_uniform_float_jax("mapn_tracer", {
             "pe1": pe1_, "q1": qt_, "pe2": pe2_, "dp2": dp2_})
-        q4, dp1 = _build_q4(qt_, pe1_, km)
+        if dp2_.shape != (qt_.shape[0], km + 1):
+            raise ValueError(
+                f"mapn_tracer: dp2 must be 1-based (im, km+1) = "
+                f"({qt_.shape[0]}, {km + 1}), got {dp2_.shape}")
+        validated.append(qt_)
+    dp1 = jnp.concatenate([_zeros_like_col(pe1_), pe1_[:, 2:km + 2] - pe1_[:, 1:km + 1]],
+                          axis=1)
+    plan = _rezone_plan(pe1_, pe2_, dp1, km, km, dp2=dp2_)
+    if len(set(kords)) == 1:
+        return _map_batch_with_plan(
+            validated, pe1_, plan, km, 0, kords[0], q_min,
+            mapn=True, fill=fill, dp2=dp2_)
+    out = []
+    for qt_, kord in zip(validated, kords):
+        q4, _ = _build_q4(qt_, pe1_, km)
         q4 = scalar_profile(q4, dp1, km, 0, kord, q_min)
-        q2, _ok = _rezone(q4, dp1, pe1_, pe2_, km, km, dp2=dp2_, mapn=True)
+        q2, _ok = _rezone_apply(q4, plan, mapn=True)
         out.append(fillz(q2, dp2_, km) if fill else q2)
     return out
 
@@ -1335,7 +1408,8 @@ def _w_limiter_column(w2, d2, km: int, *, return_pre_escape=False):
 
     w_bot, w_head = lax.scan(
         _down, w2[:, 0],
-        (w2[:, 1:km].T, d2[:, 0:km - 1].T, d2[:, 1:km].T))
+        (w2[:, 1:km].T, d2[:, 0:km - 1].T, d2[:, 1:km].T),
+        unroll=geopk_kscan_unroll())
     w_down = jnp.concatenate([w_head.T, w_bot[:, None]], axis=1)
 
     def _up(w_cur, xs):                                    # :391-407
@@ -1346,7 +1420,7 @@ def _w_limiter_column(w2, d2, km: int, *, return_pre_escape=False):
     w_top, w_tail = lax.scan(
         _up, w_down[:, km - 1],
         (w_down[:, 0:km - 1].T, d2[:, 1:km].T, d2[:, 0:km - 1].T),
-        reverse=True)
+        reverse=True, unroll=geopk_kscan_unroll())
     w_new = jnp.concatenate([w_top[:, None], w_tail.T], axis=1)
 
     # :408-416 -- top escape valve at 2x the bounds; the momentum spilled
@@ -1371,23 +1445,25 @@ def _omega_interp(mid, pe0_old, pe3_om, om_in, km: int):
     ``where`` (both arms total: the gathers are index-clamped and the
     divisor is a log-pressure layer thickness).
     """
-    lo_t = pe0_old[:, 1:km + 1].T
-    hi_t = pe0_old[:, 2:km + 2].T
+    lo_2d = pe0_old[:, 1:km + 1]
+    hi_2d = pe0_old[:, 2:km + 2]
+    ms_row = jnp.arange(1, km + 1, dtype=_IDX)[None, :]
 
-    def _step(k_next, xs):
-        x, om_old = xs
-        found, kk = _first_bracket_scan(x, lo_t, hi_t, k_next, km)
-        p_k = _gather_k(pe0_old[:, 1:km + 1], kk - 1)
-        p_kp1 = _gather_k(pe0_old[:, 2:km + 2], kk - 1)
-        e_k = _gather_k(pe3_om[:, 1:km + 1], kk - 1)
-        e_kp1 = _gather_k(pe3_om[:, 2:km + 2], kk - 1)
-        val = e_k + (e_kp1 - e_k) * (x - p_k) / (p_kp1 - p_k)
-        return (jnp.where(found, kk, k_next),
-                jnp.where(found, val, om_old))
+    def _step(k_next, x):
+        found, kk = _first_bracket_vec(x, lo_2d, hi_2d, k_next, ms_row)
+        return jnp.where(found, kk, k_next), (found, kk)
 
-    _, om_t = lax.scan(_step, jnp.ones(mid.shape[:1], _IDX),
-                       (mid.T, om_in.T))
-    return om_t.T
+    _, (found_t, kk_t) = lax.scan(
+        _step, jnp.ones(mid.shape[:1], _IDX), mid.T,
+        unroll=remap_kscan_unroll())
+    found = found_t.T                                    # (im, km)
+    kk_idx = jnp.minimum(jnp.maximum(kk_t.T - 1, 0), km - 1)
+    p_k = jnp.take_along_axis(lo_2d, kk_idx, axis=1)
+    p_kp1 = jnp.take_along_axis(hi_2d, kk_idx, axis=1)
+    e_k = jnp.take_along_axis(pe3_om[:, 1:km + 1], kk_idx, axis=1)
+    e_kp1 = jnp.take_along_axis(pe3_om[:, 2:km + 2], kk_idx, axis=1)
+    val = e_k + (e_kp1 - e_k) * (mid - p_k) / (p_kp1 - p_k)
+    return jnp.where(found, val, om_in)
 
 
 def _refuse_unported_lane(*, consv: float, fill: bool, kord_tm: int,
@@ -1717,19 +1793,42 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
                             abs_kord_tm, T_MIN))
 
     # :327-343 -- nq > 5 through mapn_tracer (:328), else one tracer at
-    # a time (:332); both with the literal 0. q_min
+    # a time (:332); both with the literal 0. q_min.
+    # Share ONE coordinate plan across all tracers (and w/delz on the NH arm
+    # via the same (pe1, pe2) grid, noting map1_ppm uses denom = pe2(k+1)-pe2(k)
+    # whereas map1_q2 uses dp2 = pe2(k+1)-pe2(k) -- identical here since dp2 IS
+    # pe2[:, 2:] - pe2[:, 1:-1] at line 1681!).
+    dp1_p = jnp.concatenate([z1, pe1[:, 2:km + 2] - pe1[:, 1:km + 1]], axis=1)
+    p_plan = (_rezone_plan(pe1, pe2, dp1_p, km, km, dp2=dp2)
+              if (nq > 0 or not hydrostatic) else None)
     if nq > 5:
         qws = [pad1(_ijk_cols(q[iq][ia:ia + n, ia:ia + n, :]))
                for iq in range(nq)]
-        q_out = [unpad1(a) for a in mapn_tracer(
-            pe1, qws, pe2, dp2, km, [kords_tr[iq] for iq in range(nq)], 0.0,
-            fill=fill)]
+        if mapn_tracer is _ORIG_MAPN_TRACER and len(set(kords_tr)) == 1:
+            q_out = [unpad1(a) for a in _map_batch_with_plan(
+                qws, pe1, p_plan, km, 0, kords_tr[0], 0.0,
+                mapn=True, fill=fill, dp2=dp2)]
+        else:
+            q_out = [unpad1(a) for a in mapn_tracer(
+                pe1, qws, pe2, dp2, km, [kords_tr[iq] for iq in range(nq)], 0.0,
+                fill=fill)]
+    elif nq > 0 and map1_q2 is _ORIG_MAP1_Q2 and len(set(kords_tr)) == 1:
+        qws = [pad1(_ijk_cols(q[iq][ia:ia + n, ia:ia + n, :]))
+               for iq in range(nq)]
+        q_out = [unpad1(a) for a in _map_batch_with_plan(
+            qws, pe1, p_plan, km, 0, kords_tr[0], 0.0,
+            mapn=False, fill=fill, dp2=dp2)]
     else:
         q_out = []
         for iq in range(nq):
             qw = _ijk_cols(q[iq][ia:ia + n, ia:ia + n, :])
-            q2 = map1_q2(pe1, pad1(qw), pe2, dp2, km, km, 0,
-                         kords_tr[iq], 0.0)              # :335 literal 0.
+            if map1_q2 is _ORIG_MAP1_Q2:
+                q4_t, _ = _build_q4(pad1(qw), pe1, km)
+                q4_t = scalar_profile(q4_t, dp1_p, km, 0, kords_tr[iq], 0.0)
+                q2, _ = _rezone_apply(q4_t, p_plan, mapn=False)
+            else:
+                q2 = map1_q2(pe1, pad1(qw), pe2, dp2, km, km, 0,
+                             kords_tr[iq], 0.0)
             if fill:                                     # :336
                 q2 = fillz(q2, dp2, km)
             q_out.append(unpad1(q2))
@@ -1741,10 +1840,16 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         # :347-355 -- w in LINEAR p; kord_wz=9 selects iv=-2, whose bottom
         # BC is the D-stage surface velocity ws.
         ww = _ijk_cols(jnp.asarray(w)[ia:ia + n, ia:ia + n, :])
-        ww = unpad1(map1_ppm(pe1, pad1(ww), pe2, km, km, -2,
-                             abs(int(kord_wz)), qs=_ij_cols(jnp.asarray(ws))))
+        q4_w, _ = _build_q4(pad1(ww), pe1, km)
+        q4_w = cs_profile(q4_w, dp1_p, km, -2, abs(int(kord_wz)),
+                          qs=_ij_cols(jnp.asarray(ws)))
+        ww, _ = _rezone_apply(q4_w, p_plan, mapn=False)
+        ww = unpad1(ww)
         # :357-360 -- delz (specific volume) with iv=1, kord_tm.
-        dzw = unpad1(map1_ppm(pe1, pad1(dzw), pe2, km, km, 1, abs_kord_tm))
+        q4_dz, _ = _build_q4(pad1(dzw), pe1, km)
+        q4_dz = cs_profile(q4_dz, dp1_p, km, 1, abs_kord_tm)
+        dzw, _ = _rezone_apply(q4_dz, p_plan, mapn=False)
+        dzw = unpad1(dzw)
         dzw = -dzw * delp_w                                  # :361-365
         if w_limiter:                                        # :368-418
             ww_in = ww
@@ -1804,7 +1909,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
         mid = 0.5 * (peln_w[:, :-1] + peln_w[:, 1:])         # :507
         omw = _omega_interp(mid, pe0_old, pe3_om, omw, km)
 
-    # ---------------- :528-549 -- map u, rows j = 1..n+1 ----------------
+    # ---------------- :528-569 -- map u and v together (same iv=-1, kord_mt)
     nbu = (n + 1) * n
     pe_u_self = _ikj_cols(pe[ipe:ipe + n, :, 1:n + 2])
     pe_u_prev = _ikj_cols(pe[ipe:ipe + n, :, 0:n + 1])
@@ -1818,9 +1923,7 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
          + bkh[1:km + 2][None, :]
          * (pe_u_prev[:, km] + pe_u_self[:, km])[:, None]], axis=1)
     uw = _ijk_cols(u[ia:ia + n, ia:ia + n + 1, :])
-    uw = unpad1(map1_ppm(pe0_u, pad1(uw), pe3_u, km, km, -1, int(kord_mt)))
 
-    # ---------------- :551-569 -- map v, rows j = 1..n ------------------
     npv = n + 1
     nbv = n * npv
     pe_v_left = _ikj_cols(pe[ipe - 1:ipe - 1 + npv, :, 1:1 + n])
@@ -1835,7 +1938,14 @@ def lagrangian_to_eulerian(*, pe, peln, pk, pkz, delp, pt, u, v, ps,
          + bkh[2:km + 2][None, :]
          * (pe_v_left[:, km] + pe_v_self[:, km])[:, None]], axis=1)
     vw = _ijk_cols(v[ia:ia + npv, ia:ia + n, :])
-    vw = unpad1(map1_ppm(pe0_v, pad1(vw), pe3_v, km, km, -1, int(kord_mt)))
+
+    uv_mapped = unpad1(map1_ppm(
+        jnp.concatenate([pe0_u, pe0_v], axis=0),
+        pad1(jnp.concatenate([uw, vw], axis=0)),
+        jnp.concatenate([pe3_u, pe3_v], axis=0),
+        km, km, -1, int(kord_mt)))
+    uw = uv_mapped[:nbu]
+    vw = uv_mapped[nbu:]
 
     # ---------------- :964-1004 -- close out pt -------------------------
     if last_step and defer_close:
@@ -1982,3 +2092,7 @@ def make_lagrangian_to_eulerian_jit(fn=lagrangian_to_eulerian):
 
 
 lagrangian_to_eulerian_jit = make_lagrangian_to_eulerian_jit()
+
+# Sentinel references so monkeypatched test spies still intercept dispatch.
+_ORIG_MAP1_Q2 = map1_q2
+_ORIG_MAPN_TRACER = mapn_tracer

@@ -118,4 +118,4 @@ secondary gate there).
 
 Working notes, plans, audits, and review trackers live in
 [`docs/dev-notes/`](../dev-notes/README.md). They are referenced from code by **basename**
-(e.g. `see fv3_faithful.md`) so comments survive the move out of the published nav.
+(e.g. `see faithful_latlon_FV.md`) so comments survive the move out of the published nav.

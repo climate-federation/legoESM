@@ -69,6 +69,9 @@ from legoesm.grids.fv3_duo_halos import (
     ext_scalar_sixface_allk,
 )
 
+# Sentinel reference so monkeypatched test spies observe per-tracer calls.
+_ORIG_AVG_CGRID = average_shared_edge_cgrid
+
 # fv_tracer2d.F90:243 -- `if (trdm > 1.e-4)` gates the dp1 halo
 # pre-exchange; this port refuses that arm (D6).
 TRDM_ACTIVE_MIN = 1.0e-4
@@ -578,39 +581,37 @@ def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
                bool(fl["nw_corner"]), bool(fl["ne_corner"]))
 
     # ---- xfx/yfx from the Courant capacitors (:191-215) + cmax
-    # (:217-231): the loop path's per-(t, k) expressions VERBATIM inside
-    # a per-face function, vmapped over the face axis.  max/abs/where
-    # are exact (no rounding), so neither the batching nor the reduction
-    # regrouping in cmax can change a value.
+    # (:217-231): fully vectorized over (face, i, j, k).
+    k_cut = max(0, km // 6 - 1)   # levels k with (k + 1) < (km // 6)
+
     def _face_flux(cx, cy, dxa_g, dya_g, dx_g, dy_g, sin_g):
-        xks, yks, cms = [], [], []
-        for k in range(km):
-            cxk = cx[:, :, k]
-            cyk = cy[:, :, k]
-            xfx = jnp.where(
-                cxk > 0.0,
-                cxk * dxa_g[ng - 1:ng + n, :] * dy_g[ng:ng + n + 1, :]
-                * sin_g[ng - 1:ng + n, :, 2],
-                cxk * dxa_g[ng:ng + n + 1, :] * dy_g[ng:ng + n + 1, :]
-                * sin_g[ng:ng + n + 1, :, 0])
-            yfx = jnp.where(
-                cyk > 0.0,
-                cyk * dya_g[:, ng - 1:ng + n] * dx_g[:, ng:ng + n + 1]
-                * sin_g[:, ng - 1:ng + n, 3],
-                cyk * dya_g[:, ng:ng + n + 1] * dx_g[:, ng:ng + n + 1]
-                * sin_g[:, ng:ng + n + 1, 1])
-            cxi = jnp.abs(cxk[0:n, ng:ng + n])
-            cyi = jnp.abs(cyk[ng:ng + n, 0:n])
-            if (k + 1) < (km // 6):
-                cm = jnp.maximum(cxi.max(), cyi.max())
-            else:
-                cm = (jnp.maximum(cxi, cyi)
-                      + 1.0 - sin_g[ng:ng + n, ng:ng + n, 4]).max()
-            xks.append(xfx)
-            yks.append(yfx)
-            cms.append(cm)
-        return (jnp.stack(xks, axis=-1), jnp.stack(yks, axis=-1),
-                jnp.stack(cms))
+        xfx = jnp.where(
+            cx > 0.0,
+            ((cx * dxa_g[ng - 1:ng + n, :, None])
+             * dy_g[ng:ng + n + 1, :, None])
+            * sin_g[ng - 1:ng + n, :, 2:3],
+            ((cx * dxa_g[ng:ng + n + 1, :, None])
+             * dy_g[ng:ng + n + 1, :, None])
+            * sin_g[ng:ng + n + 1, :, 0:1])
+        yfx = jnp.where(
+            cy > 0.0,
+            ((cy * dya_g[:, ng - 1:ng + n, None])
+             * dx_g[:, ng:ng + n + 1, None])
+            * sin_g[:, ng - 1:ng + n, 3:4],
+            ((cy * dya_g[:, ng:ng + n + 1, None])
+             * dx_g[:, ng:ng + n + 1, None])
+            * sin_g[:, ng:ng + n + 1, 1:2])
+        cxi = jnp.abs(cx[0:n, ng:ng + n, :])
+        cyi = jnp.abs(cy[ng:ng + n, 0:n, :])
+        cm_hi = ((jnp.maximum(cxi, cyi) + 1.0)
+                 - sin_g[ng:ng + n, ng:ng + n, 4:5]).max(axis=(0, 1))
+        if k_cut > 0:
+            cm_lo = jnp.maximum(cxi[:, :, :k_cut].max(axis=(0, 1)),
+                                cyi[:, :, :k_cut].max(axis=(0, 1)))
+            cm = jnp.concatenate([cm_lo, cm_hi[k_cut:]], axis=0)
+        else:
+            cm = cm_hi
+        return xfx, yfx, cm
 
     xfx6, yfx6, cm6 = jax.vmap(_face_flux, in_axes=(0,) * 7)(
         cx6, cy6, gs["dxa"], gs["dya"], gs["dx"], gs["dy"],
@@ -680,33 +681,55 @@ def _tracer_2d_1l_sixface_batched(ctx, q6, dp1_6, mfx6, mfy6, cx6, cy6, *,
     vtpk = jax.vmap(vtp, in_axes=(-1, -1, -1, -1, -1, None, None, None,
                                   None, None, None, None, -1, -1, -1, -1),
                     out_axes=-1)
+    vtpkq = jax.vmap(vtpk, in_axes=(1,) + (None,) * 15, out_axes=1)
     run_q = lambda m: m[None, None, None, None, :]
     run_d = lambda m: m[None, None, None, :]
+    has_window_comm = getattr(tab, "window_comm", None) is not None
 
     def work(carry, it):
         qn2, dp1i, qfin = carry
         run = (it + 1) < nsplt_f                        # (km,)
         last = (it + 1) == nsplt_f
         dp2 = dp1i + div6
-        base = jnp.zeros_like(qn2)
-        for iq in range(nq):
-            qm6, fx6, fy6 = vtpk(qn2[:, iq], cx6, cy6, xf6, yf6,
-                                 gs["dxa"], gs["dya"], gs["area"],
-                                 gs["del6_v"], gs["del6_u"],
-                                 gs["rarea"], da6, ra_x6, ra_y6,
-                                 mxk6, myk6)
-            # flux_adj (:310-312): cross-face blend, verbatim, all
-            # levels in one barrier (trailing axis).
-            fx6, fy6 = average_shared_edge_cgrid(fx6, fy6, tab)
-            d6 = ((fx6[:, 0:n, :, :] - fx6[:, 1:n + 1, :, :]
-                   + fy6[:, :, 0:n, :] - fy6[:, :, 1:n + 1, :])
-                  * rarea_win[..., None])
-            u6 = divide(qn2[:, iq, ng:ng + n, ng:ng + n, :] * dp1i + d6, dp2)
-            base = base.at[:, iq].set(
-                qm6.at[:, ng:ng + n, ng:ng + n, :].set(u6))
+        nb_ = qn2.shape[0]
+        if (nq > 1 and not has_window_comm
+                and average_shared_edge_cgrid is _ORIG_AVG_CGRID):
+            # Batch all nq tracers in ONE vmap + ONE CGRID_NE barrier call.
+            qm_all, fx_all, fy_all = vtpkq(
+                qn2, cx6, cy6, xf6, yf6,
+                gs["dxa"], gs["dya"], gs["area"],
+                gs["del6_v"], gs["del6_u"],
+                gs["rarea"], da6, ra_x6, ra_y6, mxk6, myk6)
+            fx_flat = jnp.moveaxis(fx_all, 1, -1).reshape(nb_, npx, n, km * nq)
+            fy_flat = jnp.moveaxis(fy_all, 1, -1).reshape(nb_, n, npx, km * nq)
+            fx_flat, fy_flat = average_shared_edge_cgrid(fx_flat, fy_flat, tab)
+            fx_all = jnp.moveaxis(fx_flat.reshape(nb_, npx, n, km, nq), -1, 1)
+            fy_all = jnp.moveaxis(fy_flat.reshape(nb_, n, npx, km, nq), -1, 1)
+            d_all = ((fx_all[:, :, 0:n, :, :] - fx_all[:, :, 1:n + 1, :, :]
+                      + fy_all[:, :, :, 0:n, :] - fy_all[:, :, :, 1:n + 1, :])
+                     * rarea_win[:, None, :, :, None])
+            u_all = divide(
+                qn2[:, :, ng:ng + n, ng:ng + n, :] * dp1i[:, None] + d_all,
+                dp2[:, None])
+            base = qm_all.at[:, :, ng:ng + n, ng:ng + n, :].set(u_all)
+        else:
+            base = jnp.zeros_like(qn2)
+            for iq in range(nq):
+                qm6, fx6, fy6 = vtpk(qn2[:, iq], cx6, cy6, xf6, yf6,
+                                     gs["dxa"], gs["dya"], gs["area"],
+                                     gs["del6_v"], gs["del6_u"],
+                                     gs["rarea"], da6, ra_x6, ra_y6,
+                                     mxk6, myk6)
+                fx6, fy6 = average_shared_edge_cgrid(fx6, fy6, tab)
+                d6 = ((fx6[:, 0:n, :, :] - fx6[:, 1:n + 1, :, :]
+                       + fy6[:, :, 0:n, :] - fy6[:, :, 1:n + 1, :])
+                      * rarea_win[..., None])
+                u6 = divide(
+                    qn2[:, iq, ng:ng + n, ng:ng + n, :] * dp1i + d6, dp2)
+                base = base.at[:, iq].set(
+                    qm6.at[:, ng:ng + n, ng:ng + n, :].set(u6))
         # :361-379 qn2 halo refresh, verbatim cross-face exchange, all
         # levels and tracers in one call.
-        nb_ = base.shape[0]
         exch = jnp.moveaxis(
             ext_scalar_sixface_allk(
                 jnp.moveaxis(base, 1, -1).reshape(nb_, m_a, m_a, km * nq),

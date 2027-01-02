@@ -394,7 +394,8 @@ def test_planted_range_waiver_failures(tmp_path):
 
 
 def test_planted_identity_failures():
-    from tests.dycore_gate.registry import REGISTRY
+    from tests.dycore_gate.registry import REGISTRY, RETIRED, Entry
+    REGISTRY = {**REGISTRY, "legoesm.x.OldModel": Entry(RETIRED, reason="r")}
     recs = [dict(r) for r in BASE[:2]]
     assert dg.identity_failures(recs, GRID, REGISTRY) == []
     # no identity recorded
@@ -406,7 +407,7 @@ def test_planted_identity_failures():
         GRID, REGISTRY)
     assert any("no solver_steps recorded" in e for e in errs)
     # `solvers` lists an approved core while the count map hides another one
-    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    retired = "legoesm.x.OldModel|"
     errs = dg.identity_failures(
         [dict(recs[0], solver_steps={**recs[0]["solver_steps"], retired: 5})]
         + recs[1:], GRID, REGISTRY)
@@ -429,7 +430,7 @@ def test_planted_identity_failures():
         GRID, REGISTRY)
     assert any("unregistered core legoesm.x.NewCore" in e for e in errs)
     # a retired solver stepped, then the case SKIPs
-    retired = (_LL + "shallow_water_fv3_cdgrid.CDGridShallowWaterModel|")
+    retired = "legoesm.x.OldModel|"
     errs = dg.identity_failures(
         recs + [_case("nonhydrostatic", "dcmip_tc1", "height", "SKIP",
                       solvers=[retired])], GRID, REGISTRY)
@@ -439,7 +440,8 @@ def test_planted_identity_failures():
 def test_planted_same_grid_swap_without_frozen_identity():
     """Before any identity is frozen, the reviewed case families still catch
     a SW case stepping the PE core (and vice versa)."""
-    from tests.dycore_gate.registry import REGISTRY
+    from tests.dycore_gate.registry import REGISTRY, RETIRED, Entry
+    REGISTRY = {**REGISTRY, "legoesm.x.OldModel": Entry(RETIRED, reason="r")}
     recs = [dict(r) for r in BASE[:2]]
     sw, pe = recs[0]["solvers"], recs[1]["solvers"]
     swapped = [dict(recs[0], **_ids(pe)), dict(recs[1], **_ids(sw))]

@@ -324,29 +324,6 @@ def check_sfno_gated_by_ml_extra(wheels: dict[str, Path], tmp: Path) -> None:
     print("  SFNO gating OK (base atmosphere imports; sfno_sw needs the [ml] extra)")
 
 
-def check_entry_point_sharing(wheels: dict[str, Path], tmp: Path) -> None:
-    target = tmp / "ep_share"
-    r = _run([
-        sys.executable, "-m", "pip", "install", "--quiet", "--target", str(target),
-        "--no-deps", str(wheels["legoesm-core"]), str(wheels["legoesm-atmosphere"]),
-        str(wheels["legoesm-ocean"]),
-    ])
-    if r.returncode != 0:
-        _fail(f"installing core+atmosphere+ocean:\n{r.stderr}")
-    code = (
-        "from legoesm.registry import SW_BAROTROPIC_REGISTRY\n"
-        "fn = SW_BAROTROPIC_REGISTRY.get('fv3sw')\n"
-        "assert 'atmosphere' in fn.__module__, fn.__module__\n"
-        "print('OK')\n"
-    )
-    env = {"PYTHONPATH": f"{target}:{_site_packages()}", "JAX_PLATFORMS": "cpu",
-           "PATH": "/usr/bin:/bin"}
-    r = _run([sys.executable, "-S", "-c", code], env=env)
-    if r.returncode != 0 or "OK" not in r.stdout:
-        _fail(f"entry-point dycore sharing (root-absent):\n{r.stdout}\n{r.stderr}")
-    print("  entry-point sharing OK (ocean resolves atmosphere fv3sw, root-absent)")
-
-
 def main() -> int:
     try:
         import build  # noqa: F401
@@ -369,8 +346,6 @@ def main() -> int:
         check_land_standalone_uses_core_surface_albedo(wheels, tmp)
         print("SFNO gated by [ml] extra...")
         check_sfno_gated_by_ml_extra(wheels, tmp)
-        print("Entry-point dycore sharing...")
-        check_entry_point_sharing(wheels, tmp)
     print("PASS: federation packaging validated (wheels + root-absent install).")
     return 0
 

@@ -2,12 +2,12 @@
 uniform :func:`create_grid` factory, constructs BOTH an atmosphere dycore AND an
 ocean dycore.
 
-Confirms the design claim that lat-lon FV, cubed-sphere C-D, MPAS/Voronoi
+Confirms the design claim that lat-lon FV, MPAS/Voronoi
 (TRiSK), spectral Gaussian and SFNO grids are shared between the atmosphere and
 the ocean — not re-implemented per component.  What each case asserts:
 
-* cubed-sphere / MPAS — the atmosphere and ocean dycores hold the *same* grid
-  object (``is`` identity); each derives its staggered C-D / edge geometry from
+* MPAS — the atmosphere and ocean dycores hold the *same* grid
+  object (``is`` identity); each derives its edge geometry from
   that one base internally.
 * lat-lon — the atmosphere holds the base grid directly; the ocean derives a
   ``LatLonCGridGeometry`` from it, so we assert the derived T-point latitudes
@@ -39,26 +39,6 @@ def _assert_same_gaussian_grid(model_grid, base) -> None:
     assert (model_grid.n_lat, model_grid.n_lon) == (base.n_lat, base.n_lon)
     assert jnp.allclose(jnp.asarray(model_grid.lat), jnp.asarray(base.lat))
     assert jnp.allclose(jnp.asarray(model_grid.lon), jnp.asarray(base.lon))
-
-
-def test_cubed_sphere_grid_shared_by_atmosphere_and_ocean() -> None:
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-        CDGridShallowWaterConfig,
-        CDGridShallowWaterModel,
-    )
-    from legoesm.ocean import OceanModel
-    from legoesm.ocean.state import OceanConfig
-    from legoesm.ocean.vertical import create_ocean_z_star
-
-    grid = create_grid("cubed_sphere", 8, gnomonic="ed")  # built ONCE
-
-    atm = CDGridShallowWaterModel(grid, CDGridShallowWaterConfig())
-    ocn = OceanModel(grid=grid, z_coord=create_ocean_z_star(n_levels=4),
-                     config=OceanConfig())
-
-    assert hasattr(atm, "step") and hasattr(ocn, "step")
-    assert atm.grid is grid          # the SAME grid object feeds the atmosphere ...
-    assert ocn.grid is grid          # ... and the ocean (each derives its own C-D)
 
 
 def test_latlon_grid_shared_by_atmosphere_and_ocean() -> None:

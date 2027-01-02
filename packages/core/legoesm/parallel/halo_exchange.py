@@ -1307,8 +1307,7 @@ def pad_halo_mpi_4d(
     if data.shape[1] != data.shape[2]:
         raise ValueError(
             f"pad_halo_mpi_4d expects square (n, n) data on each "
-            f"face, got shape {tuple(data.shape)}.  See FV3_3D.md "
-            f"iter-1072 for the silent-corruption probe."
+            f"face, got shape {tuple(data.shape)}."
         )
 
     if interp_offsets is not None and topology.tiling != (1, 1):

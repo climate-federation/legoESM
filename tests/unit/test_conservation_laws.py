@@ -13,99 +13,12 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.core.field import Field
-from legoesm.grids.cubed_sphere import create_cubed_sphere
-from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm import constants
 
 
 # =====================================================================
 # 4e) Energy conservation (shallow water, C-D grid cubed-sphere)
 # =====================================================================
-
-class TestEnergyConservation:
-    """Total energy (KE + PE) should be approximately conserved in inviscid
-    shallow water with balanced initial condition (Williamson TC2)."""
-
-    @pytest.fixture(autouse=True)
-    def setup(self):
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterModel,
-            CDGridShallowWaterConfig,
-            CDGridShallowWaterState,
-        )
-
-        n = 8
-        self.grid = create_cubed_sphere(n)
-        self.cdgrid = create_cubed_sphere_cdgrid(self.grid)
-
-        g = constants.g
-        Omega = constants.Omega
-        R = constants.R_earth
-        u0 = 38.61068276698372
-        h0 = 29400.0 / g
-
-        # Williamson TC2 initial condition on C-D grid
-        lat_c = self.grid.lat  # (6, n, n)
-        h = h0 - (R * Omega * u0 + 0.5 * u0**2) * jnp.sin(lat_c)**2 / g
-
-        lat_corner = self.cdgrid.lat_corner
-        u_geo = u0 * jnp.cos(lat_corner)
-        u_d = u_geo * self.cdgrid.cos_angle_corner
-        v_d = u_geo * self.cdgrid.sin_angle_corner
-        h_s = jnp.zeros_like(h)
-
-        self.state0 = CDGridShallowWaterState(h=h, u_d=u_d, v_d=v_d, h_s=h_s)
-
-        # No viscosity, no energy fixer
-        config = CDGridShallowWaterConfig(
-            A_h=0.0,
-            hyperdiff_coeff=0.0,
-            use_conservation_fixer=True,
-            fix_mass=True,
-        )
-        self.model = CDGridShallowWaterModel(self.grid, config)
-        self.dt = 300.0
-        self.n_steps = 100
-        self.g = g
-
-    def _total_energy(self, state):
-        """Compute total energy KE + PE."""
-        area = self.cdgrid.base.area
-        # D-grid to cell center average
-        u_c = 0.25 * (state.u_d[..., :-1, :-1] + state.u_d[..., 1:, :-1]
-                       + state.u_d[..., :-1, 1:] + state.u_d[..., 1:, 1:])
-        v_c = 0.25 * (state.v_d[..., :-1, :-1] + state.v_d[..., 1:, :-1]
-                       + state.v_d[..., :-1, 1:] + state.v_d[..., 1:, 1:])
-        # For 2D arrays: shape is (6, n, n)
-        # Need to handle the case where u_d is (6, n+1, n+1)
-        ke = 0.5 * state.h * (u_c**2 + v_c**2)
-        pe = 0.5 * self.g * (state.h + state.h_s)**2
-        return float(jnp.sum((ke + pe) * area))
-
-    def test_energy_conserved(self):
-        """Relative energy change should be < 5% after 100 steps."""
-        E0 = self._total_energy(self.state0)
-
-        state = self.state0
-        for _ in range(self.n_steps):
-            state = self.model.step(state, self.dt)
-
-        E_final = self._total_energy(state)
-        rel_change = abs(E_final - E0) / abs(E0)
-        print(f"  Energy: E0={E0:.6e}, E_final={E_final:.6e}, "
-              f"rel_change={rel_change:.4e}")
-        assert rel_change < 0.05, f"Energy change = {rel_change}"
-
-    def test_energy_finite(self):
-        """Energy should stay finite after integration."""
-        state = self.state0
-        for _ in range(self.n_steps):
-            state = self.model.step(state, self.dt)
-
-        assert jnp.all(jnp.isfinite(state.h)), "h has non-finite values"
-        assert jnp.all(jnp.isfinite(state.u_d)), "u_d has non-finite values"
-        assert jnp.all(jnp.isfinite(state.v_d)), "v_d has non-finite values"
-
 
 # =====================================================================
 # 4i) Enstrophy budget (MPAS, energy-conserving vs enstrophy-conserving)

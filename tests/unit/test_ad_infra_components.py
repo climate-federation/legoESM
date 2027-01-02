@@ -44,31 +44,6 @@ def _pack(x0, step_fn, set_leaf, reduce):
     return {"x0": x0, "loss": loss, "step_loss": step_loss}
 
 
-def _make_atmosphere():
-    from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-        CDGridShallowWaterConfig,
-        CDGridShallowWaterModel,
-        CDGridShallowWaterState,
-    )
-    from legoesm.grids.cubed_sphere import create_cubed_sphere
-
-    n = 4
-    base = create_cubed_sphere(n)
-    model = CDGridShallowWaterModel(base, CDGridShallowWaterConfig())
-    h0 = 1000.0 * jnp.ones((6, n, n)) + 10.0 * jax.random.normal(
-        jax.random.PRNGKey(0), (6, n, n))
-    template = CDGridShallowWaterState(
-        h=h0,
-        u_d=jnp.zeros((6, n + 1, n + 1)),
-        v_d=jnp.zeros((6, n + 1, n + 1)),
-        h_s=jnp.zeros((6, n, n)),
-    )
-    step_fn = lambda s: model.step(s, 60.0)
-    return _pack(template.h, step_fn,
-                 lambda x: template._replace(h=x),
-                 lambda s: jnp.sum(s.h ** 2))
-
-
 def _make_ocean():
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.ocean.dynamics.ocean_model_latlon_cgrid import LatLonCGridOceanModel
@@ -152,7 +127,6 @@ def _make_sea_ice():
 
 
 COMPONENTS = {
-    "atmosphere_cubed_sphere": _make_atmosphere,
     "ocean_latlon_cgrid": _make_ocean,
     "land_soil_column": _make_land,
     "sea_ice_slab": _make_sea_ice,

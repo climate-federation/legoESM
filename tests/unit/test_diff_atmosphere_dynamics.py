@@ -72,55 +72,6 @@ def assert_ad_correct(loss, xs, name="", jit=True):
 # 1a  Shallow Water — CD-grid (cubed-sphere C4)
 # ============================================================================
 
-class TestCDGridShallowWater:
-
-    @pytest.fixture(autouse=True)
-    def setup(self):
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
-            CDGridShallowWaterModel, CDGridShallowWaterConfig,
-            CDGridShallowWaterState,
-        )
-        n = 4
-        base = create_cubed_sphere(n)
-        config = CDGridShallowWaterConfig()
-        self.model = CDGridShallowWaterModel(base, config)
-        # Initial state: rest + Gaussian perturbation in h
-        h0 = 1000.0 * jnp.ones((6, n, n))
-        key = jax.random.PRNGKey(0)
-        h0 = h0 + 10.0 * jax.random.normal(key, (6, n, n))
-        u_d = jnp.zeros((6, n + 1, n + 1))
-        v_d = jnp.zeros((6, n + 1, n + 1))
-        h_s = jnp.zeros((6, n, n))
-        self.state = CDGridShallowWaterState(h=h0, u_d=u_d, v_d=v_d, h_s=h_s)
-        self.dt = 60.0
-        self.n = n
-
-    def test_grad_single_step(self):
-        model, state, dt = self.model, self.state, self.dt
-
-        def loss(h_init):
-            s = state._replace(h=h_init)
-            out = model.step(s, dt)
-            return jnp.sum(out.h ** 2)
-
-        grad = jax.grad(loss)(state.h)
-        assert_gradient_ok(grad, "CDGrid SW single step")
-
-    def test_grad_5_steps(self):
-        model, state, dt = self.model, self.state, self.dt
-
-        def loss(h_init):
-            s = state._replace(h=h_init)
-            def body(carry, _):
-                return model.step(carry, dt), None
-            s_final, _ = jax.lax.scan(body, s, None, length=5)
-            return jnp.sum(s_final.h ** 2)
-
-        grad = jax.grad(loss)(state.h)
-        assert_gradient_ok(grad, "CDGrid SW 5 steps")
-
-
 # ============================================================================
 # 1a  Shallow Water — lat-lon C-grid (8x16)
 # ============================================================================

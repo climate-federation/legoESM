@@ -111,18 +111,6 @@ class Registry:
 DYCORE_REGISTRY = Registry("dycore")
 
 
-# Builders for the shallow-water core a 3-D ocean's barotropic (free-surface)
-# substep runs through.  The atmosphere SW dycore module REGISTERS its
-# ``"fv3sw"`` / ``"fv3edge"`` builders here on import; ``ocean.dynamics.ocean_model``
-# RESOLVES one by name -> so the ocean reuses the shared shallow-water core
-# WITHOUT importing the atmosphere component (the barotropic ocean is a
-# shallow-water problem, but the dependency flows through this foundational
-# registry, not a component->component import).  Each builder has signature
-# ``builder(grid, cdgrid, ocean_config) -> sw_model``.
-SW_BAROTROPIC_REGISTRY = Registry("sw_barotropic")
-
-
 # ``create_dycore`` (registry/plugin -> built-in atmosphere fallback) lives in
 # ``legoesm.dycore_factory`` so THIS module carries no atmosphere import and stays
-# importable by every component (the ocean barotropic resolves an SW core from
-# ``SW_BAROTROPIC_REGISTRY`` here without transitively reaching the atmosphere).
+# importable by every component.
