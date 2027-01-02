@@ -77,7 +77,9 @@ from legoesm.core.precision import cast
 from legoesm.core.field import Field
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
 from legoesm.ocean.eos import c_sw
-from legoesm.ocean.vertical import compute_layer_thickness
+from legoesm.ocean.vertical import (
+    OceanPartialCellCoordinate, compute_layer_thickness, compute_ocean_jacobian,
+)
 
 __all__ = ["DuoBarotropicCore", "barotropic_substeps_fv3duo",
            "round_trip_ke_loss",
@@ -311,6 +313,19 @@ class DuoBarotropicCore:
                                                n=self.n, ng=self.ng, km=1)
         return self.window(ua[..., 0]), self.window(va[..., 0])
 
+    def to_geo_pair(self, u1, v1, u2, v2):
+        """Batch two D-wind fields into one ``km=2`` ``column_view_sixface_jax`` call."""
+        from legoesm.core.fv3_native_physics_coupling import (
+            column_view_sixface_jax)
+        m = self.m
+        st = {"u": jnp.stack([u1, u2], axis=-1),
+              "v": jnp.stack([v1, v2], axis=-1),
+              "pt": jnp.ones((6, m, m, 2), dtype=u1.dtype)}
+        _, _, ua, va = column_view_sixface_jax(st, self.tab, self.amat6,
+                                               n=self.n, ng=self.ng, km=2)
+        return (self.window(ua[..., 0]), self.window(va[..., 0]),
+                self.window(ua[..., 1]), self.window(va[..., 1]))
+
 
 def _face_maps(to_lego, n):
     """Where each ocean-grid face sits on the duo tiles: flat indices into
@@ -342,10 +357,9 @@ def _face_maps(to_lego, n):
     return (*one(1), *one(2))
 
 
-def _depth_mean(state, grid, z_coord, config, core):
-    """Depth-mean velocity of ``state`` in the ocean's grid-aligned basis
-    ``(U, V)`` and as geographic duo-layout ``(ue, vn)``, plus the grid
-    angle ``(ca, sa)`` and the wet mask."""
+def _depth_mean_with_ref(state, grid, z_coord, config, core):
+    """Depth-mean velocity plus precomputed 2-D reference-thickness sums
+    ``(col, H, ref_H, ref_Hu, ref_Hv)`` for exact 2-D per-substep KE loss."""
     f64 = jnp.float64
     H = jnp.asarray(state.H_bathy.data, f64)
     wet = jnp.asarray(state.land_mask.data, f64)
@@ -356,15 +370,35 @@ def _depth_mean(state, grid, z_coord, config, core):
     h_k = compute_layer_thickness(
         eta, H, z_coord, min_water_column_m=config.min_water_column_m)
     tri = jnp.sum(jnp.stack([h_k, u * h_k, v * h_k], axis=-1), axis=-2)
-    H_tot = jnp.maximum(tri[..., 0], min_col)
+    col = tri[..., 0]
+    H_tot = jnp.maximum(col, min_col)
     U = tri[..., 1] / H_tot * wet
     V = tri[..., 2] / H_tot * wet
+    # Exact 2-D reference-thickness moments: compute_layer_thickness(eta_sub, H, z_coord)
+    # is strictly J(eta_sub)[..., None] * ref for both OceanZStarCoordinate and
+    # OceanPartialCellCoordinate, so sum_k h_k * (u_b - u_a) * (u_b + u_a) collapses
+    # identically to 2-D without materializing any 3-D array inside the substep loop.
+    ref = jnp.asarray(
+        z_coord.h_partial if isinstance(z_coord, OceanPartialCellCoordinate)
+        else z_coord.dz_ref,
+        f64,
+    )
+    ref_H = jnp.sum(ref, axis=-1)
+    ref_Hu = jnp.sum(ref * u, axis=-1)
+    ref_Hv = jnp.sum(ref * v, axis=-1)
     # grid-aligned -> geographic (the ocean's own pad_halo_vector rotation)
     ca = jnp.asarray(grid.cos_angle, f64)
     sa = jnp.asarray(grid.sin_angle, f64)
     ue = core.lego_to_duo(ca * U - sa * V)
     vn = core.lego_to_duo(sa * U + ca * V)
-    return U, V, ue, vn, ca, sa, wet
+    return U, V, ue, vn, ca, sa, wet, col, H, ref_H, ref_Hu, ref_Hv
+
+
+def _depth_mean(state, grid, z_coord, config, core):
+    """Depth-mean velocity of ``state`` in the ocean's grid-aligned basis
+    ``(U, V)`` and as geographic duo-layout ``(ue, vn)``, plus the grid
+    angle ``(ca, sa)`` and the wet mask."""
+    return _depth_mean_with_ref(state, grid, z_coord, config, core)[:7]
 
 
 def round_trip_ke_loss(core, h_col, U, V, ue, vn, u0, v0, ca, sa, wet):
@@ -385,7 +419,35 @@ def round_trip_ke_loss(core, h_col, U, V, ue, vn, u0, v0, ca, sa, wet):
     return 0.5 * h_col * (U * U + V * V - U_rt * U_rt - V_rt * V_rt) * wet
 
 
-def divergence_damping_ke_loss(core, state, out, grid, z_coord, config):
+def _divergence_damping_ke_loss_pre(core, out, z_coord, config, pre):
+    """Exact 2-D algebraic form of :func:`divergence_damping_ke_loss` using
+    precomputed ``(ue, vn, ca, sa, wet, H, ref_H, ref_Hu, ref_Hv)`` and a
+    single ``km=2`` ``to_geo_pair`` call (zero 3-D arrays per substep)."""
+    ue, vn, ca, sa, wet, H, ref_H, ref_Hu, ref_Hv = pre
+    ua, va, ub, vb = core.to_geo_pair(
+        out["u"], out["v"], out["u"] - out["divg_du"], out["v"] - out["divg_dv"])
+    dea, dna = core.duo_to_lego(ua - ue), core.duo_to_lego(va - vn)
+    deb, dnb = core.duo_to_lego(ub - ue), core.duo_to_lego(vb - vn)
+    dUa = (ca * dea + sa * dna) * wet
+    dVa = (-sa * dea + ca * dna) * wet
+    dUb = (ca * deb + sa * dnb) * wet
+    dVb = (-sa * deb + ca * dnb) * wet
+    eta = (core.duo_to_lego(core.window(out["delp"])) / config.g - H) * wet
+    J = compute_ocean_jacobian(
+        eta, H, z_coord, min_water_column_m=config.min_water_column_m)
+    du_diff = dUb - dUa
+    dv_diff = dVb - dVa
+    # Retain wet**3 = (wet from u_before/u_after)**2 * (outer wet) so both
+    # fractional masks and d(loss)/d(wet) match the explicit 3-D formula.
+    return 0.5 * J * (
+        du_diff * (2.0 * ref_Hu + ref_H * (dUb + dUa))
+        + dv_diff * (2.0 * ref_Hv + ref_H * (dVb + dVa))
+    ) * (wet * wet * wet)
+
+
+def divergence_damping_ke_loss(
+    core, state, out, grid, z_coord, config, *, _pre=None,
+):
     """Signed column KE removed by this substep's applied divergence
     damping [m^3/s^2 per rho_0], in the ocean's grid-aligned 3-D norm.
 
@@ -396,33 +458,16 @@ def divergence_damping_ke_loss(core, state, out, grid, z_coord, config):
     sides use the same c2l, coast mask, angle and retained baroclinic shear
     as the ocean update, including non-orthonormal grid-angle factors.
     """
-    _, _, ue, vn, ca, sa, wet = _depth_mean(
-        state, grid, z_coord, config, core)
-    ua, va = core.to_geo(out["u"], out["v"])
-    ub, vb = core.to_geo(out["u"] - out["divg_du"],
-                         out["v"] - out["divg_dv"])
-
-    def ocean_winds(e, n):
-        de, dn = core.duo_to_lego(e - ue), core.duo_to_lego(n - vn)
-        return ((jnp.asarray(state.u.data, jnp.float64)
-                 + ((ca * de + sa * dn) * wet)[..., None]) * wet[..., None],
-                (jnp.asarray(state.v.data, jnp.float64)
-                 + ((-sa * de + ca * dn) * wet)[..., None]) * wet[..., None])
-    u_after, v_after = ocean_winds(ua, va)
-    u_before, v_before = ocean_winds(ub, vb)
-    H = jnp.asarray(state.H_bathy.data, jnp.float64)
-    eta = (core.duo_to_lego(core.window(out["delp"])) / config.g - H) * wet
-    h = compute_layer_thickness(
-        eta, H, z_coord, min_water_column_m=config.min_water_column_m)
-    # Positive KE_before - KE_after is heat into the same wet column.
-    return 0.5 * jnp.sum(h * (
-        (u_before - u_after) * (u_before + u_after)
-        + (v_before - v_after) * (v_before + v_after)), axis=-1) * wet
+    if _pre is None:
+        _, _, ue, vn, ca, sa, wet, _, H, ref_H, ref_Hu, ref_Hv = (
+            _depth_mean_with_ref(state, grid, z_coord, config, core))
+        _pre = (ue, vn, ca, sa, wet, H, ref_H, ref_Hu, ref_Hv)
+    return _divergence_damping_ke_loss_pre(core, out, z_coord, config, _pre)
 
 
 def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
                          beta=0.0, beta_d=0.0, pg_prev=None, boundary=None,
-                         damping_energy):
+                         damping_energy, dry_refill_plan=None):
     """``full_acoustic_step_sixface`` under ``jax.checkpoint``: the forward
     values are the step's own; reverse mode stores only each substep's
     inputs and recomputes the rest, so a gradient through the 30-60
@@ -433,17 +478,18 @@ def _rematerialised_step(ctx, states, dt, *, d_ext, sw_cfg, entry_ascalar,
     exhausted the process's memory mappings after a few compiles)."""
     from legoesm.core.fv3_duo_stepper import full_acoustic_step_sixface
 
-    def f(st, pg, bnd, dt_):
+    def f(st, pg, bnd, dt_, plan):
         out = full_acoustic_step_sixface(
             ctx, st, dt_, d_ext=d_ext, sw_cfg=sw_cfg,
             entry_ascalar=entry_ascalar, beta=beta, beta_d=beta_d,
             pg_prev=pg, boundary=bnd, batched=True,
-            return_divergence_damping=True, return_mass_flux=True)
+            return_divergence_damping=True, return_mass_flux=True,
+            unit_pt=True, dry_refill_plan=plan)
         out["damping_heat"] = st["damping_heat"] + damping_energy(out) / c_sw
         out["mfx"], out["mfy"] = st["mfx"] + out["mfx"], st["mfy"] + out["mfy"]
         del out["divg_du"], out["divg_dv"]
         return out
-    return jax.checkpoint(f)(states, pg_prev, boundary, dt)
+    return jax.checkpoint(f)(states, pg_prev, boundary, dt, dry_refill_plan)
 
 
 def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
@@ -472,7 +518,9 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     volume [m^3] the duo moved through each face of the ocean grid over
     the step, whose divergence is its thickness change to round-off.
     """
-    from legoesm.core.fv3_duo_stepper import advance_duo_outer_step
+    from legoesm.core.fv3_duo_stepper import (
+        advance_duo_outer_step, build_dry_refill_plan,
+    )
 
     f64 = jnp.float64
     g = jnp.asarray(config.g, f64)
@@ -480,7 +528,8 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     u = jnp.asarray(state.u.data, f64)
     v = jnp.asarray(state.v.data, f64)
     min_col = jnp.asarray(config.min_water_column_m, f64)
-    U, V, ue, vn, ca, sa, wet = _depth_mean(state, grid, z_coord, config, core)
+    U, V, ue, vn, ca, sa, wet, col, _, ref_H, ref_Hu, ref_Hv = (
+        _depth_mean_with_ref(state, grid, z_coord, config, core))
     eta = jnp.asarray(state.eta.data, f64) * wet
 
     # Dry cells: depth and surface are the wet side's, extended by
@@ -491,9 +540,9 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
     # gradient.  Dry cells further inland keep max(H, h_min) at eta = 0.
     # Dry depth never enters the wet volume (every face of a dry cell is
     # closed), and is re-set from the wet side every ocean step.
-    H_fill = fill_land_cells(H, wet, grid, n_passes=4)
-    eta_fill = fill_land_cells(eta, wet, grid, n_passes=4)
-    near = fill_land_cells(wet, wet, grid, n_passes=4) > 0.5
+    filled3 = fill_land_cells(jnp.stack([H, eta, wet], axis=-1), wet, grid, n_passes=4)
+    H_fill, eta_fill, near_f = filled3[..., 0], filled3[..., 1], filled3[..., 2]
+    near = near_f > 0.5
     H_dry = jnp.where(near, H_fill, jnp.maximum(H, min_col))
     eta_dry = jnp.where(near, eta_fill, 0.0)
     h_col = jnp.where(wet > 0.0, H + eta, H_dry + eta_dry)
@@ -509,9 +558,15 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
               "damping_heat": jnp.zeros_like(wet),
               "mfx": jnp.zeros((6, core.n + 1, core.n), f64),
               "mfy": jnp.zeros((6, core.n, core.n + 1), f64)}
-    step = partial(_rematerialised_step, damping_energy=partial(
-        divergence_damping_ke_loss, core, state, grid=grid,
-        z_coord=z_coord, config=config))
+    _pre_damp = (ue, vn, ca, sa, wet, H, ref_H, ref_Hu, ref_Hv)
+    _refill_plan = build_dry_refill_plan(bnd.wet6, core.tab)
+    step = partial(
+        _rematerialised_step,
+        damping_energy=lambda out: (
+            divergence_damping_ke_loss(
+                core, state, out, grid, z_coord, config, _pre=_pre_damp)),
+        dry_refill_plan=_refill_plan,
+    )
 
     out = advance_duo_outer_step(
         core.ctx, states, dt, int(n_substeps), d_ext=core.d_ext,
@@ -534,9 +589,6 @@ def barotropic_substeps_fv3duo(state, dt, n_substeps: int, grid, z_coord,
 
     # RULE 0 sink: the round trip's KE loss (measured on the thickness the
     # depth mean was taken with) becomes column heat [K m] in heat_residual
-    col = jnp.sum(compute_layer_thickness(
-        eta, H, z_coord, min_water_column_m=config.min_water_column_m),
-        axis=-1)
     loss = round_trip_ke_loss(core, col, U, V, ue, vn, u0, v0, ca, sa, wet)
     q0 = (jnp.zeros_like(loss) if state.heat_residual is None
           else jnp.asarray(state.heat_residual.data, f64))

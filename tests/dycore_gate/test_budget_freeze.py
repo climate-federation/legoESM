@@ -26,7 +26,7 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_PENDING_TARGET: dict[str, tuple] = {
     "ocean_cubed_sphere": (1e-12, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=5fc34cc407",
+        "C12L8 cfg=e692a9ad75",
         (3e-12, 5.6e-08, 1e-13)),
 }
 
@@ -41,7 +41,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "72x144 cfg=130add7f95"),
     "sw_cubed_sphere": (1e-13, 9e-07,
         "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-        "km=1 C24 cfg=f8766d587a"),
+        "km=1 C24 cfg=7b142436f2"),
     "sw_mpas": (1e-13, 2.8e-13,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
         "ico4 cfg=c33f8e6708"),
@@ -66,7 +66,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         (3e-12, 5.6e-08, 1e-13)),
     "ocean_mpas": (1e-13, 5.6e-08,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=fa7fb3e953",
+        "ico3L8 cfg=df3531b900",
         (3e-12, 5.6e-08, 1e-13)),
     "nh_spectral": (1e-13, 1e-13,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",

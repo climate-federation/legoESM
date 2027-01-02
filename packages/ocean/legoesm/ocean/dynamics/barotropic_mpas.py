@@ -28,6 +28,7 @@ import jax.numpy as jnp
 from legoesm.core.operators_voronoi import (
     apply_edge_weights,
     coriolis_pair_weights,
+    coriolis_pair_weights_2d,
     coriolis_predictor_corrector,
     divergence_cell,
     gradient_edge,
@@ -44,7 +45,11 @@ from legoesm.ocean.dynamics.barotropic_common import (
     compute_filter_weights,
     maxvel_clip,
 )
-from legoesm.grids.mpas_fill import fill_land_cells_mpas
+from legoesm.grids.mpas_fill import (
+    apply_land_fill_mpas,
+    fill_land_cells_mpas,
+    prepare_land_fill_mpas,
+)
 
 
 def barotropic_substeps_mpas(
@@ -57,6 +62,8 @@ def barotropic_substeps_mpas(
     F_slow_eta=None,
     F_slow_u=None,
     halo_refresh=None,
+    *,
+    coriolis_weights=None,
 ):
     """Run barotropic substeps on MPAS Voronoi mesh.
 
@@ -191,11 +198,20 @@ def barotropic_substeps_mpas(
     # --- Fix 1: Neumann fill for eta before gradient ---
     # Fill land-cell eta with nearest-ocean-neighbor average so that
     # gradient_edge sees smooth fields at coastlines instead of the
-    # sharp ocean-to-zero jump from masking.
-    def _fill_land_cells_mpas(field_cell, mask_cell):
-        return fill_land_cells_mpas(field_cell, mask_cell, c1, c2,
-                                    mesh.edgesOnCell, mesh.nEdgesOnCell,
-                                    band_capacity=config.land_fill_band_capacity)
+    # sharp ocean-to-zero jump from masking.  When band_capacity is None,
+    # precompute the neighbour table and mask passes ONCE outside the scan.
+    if config.land_fill_band_capacity is None:
+        _land_fill_plan = prepare_land_fill_mpas(
+            mask, c1, c2, mesh.edgesOnCell, mesh.nEdgesOnCell,
+        )
+
+        def _fill_land_cells_mpas(field_cell):
+            return apply_land_fill_mpas(field_cell, _land_fill_plan)
+    else:
+        def _fill_land_cells_mpas(field_cell):
+            return fill_land_cells_mpas(field_cell, mask, c1, c2,
+                                        mesh.edgesOnCell, mesh.nEdgesOnCell,
+                                        band_capacity=config.land_fill_band_capacity)
 
     # --- Fix 2: Barotropic Laplacian diffusion ---
     baro_alpha_val = config.barotropic_diffusion_alpha
@@ -237,8 +253,15 @@ def barotropic_substeps_mpas(
     use_semi_implicit = config.semi_implicit_coriolis
     # f times the tangential velocity in energy-conserving pairs, at the
     # thickness of the start of the window.
-    coriolis_weights = coriolis_pair_weights(
-        h_e_k, mesh, min_rule=partial_cells, depth_sum=True).astype(u_bar.dtype)
+    if coriolis_weights is None:
+        if partial_cells:
+            coriolis_weights = coriolis_pair_weights(
+                h_e_k, mesh, min_rule=True, depth_sum=True).astype(u_bar.dtype)
+        else:
+            coriolis_weights = coriolis_pair_weights_2d(
+                H_e, mesh).astype(u_bar.dtype)
+    else:
+        coriolis_weights = coriolis_weights.astype(u_bar.dtype)
 
     # Eta floor: prevent water column from going below minimum depth.
     # Matches cubed-sphere and lat-lon barotropic solvers.
@@ -328,7 +351,7 @@ def barotropic_substeps_mpas(
         # the fill+gradient PGF chain below needs a fresh ring.
         if halo_refresh is not None:
             (eta_pgf,) = halo_refresh.cells(eta_pgf)
-        eta_filled = _fill_land_cells_mpas(eta_pgf, mask)
+        eta_filled = _fill_land_cells_mpas(eta_pgf)
         grad_eta = gradient_edge(eta_filled, mesh)
 
         # PGF + evolving Coriolis + slow forcing.
@@ -361,7 +384,7 @@ def barotropic_substeps_mpas(
             if halo_refresh is not None:
                 (u_bar_next,) = halo_refresh.edges(u_bar_next)
             div_ubar = divergence_cell(u_bar_next * edge_mask, mesh) * mask
-            div_filled = _fill_land_cells_mpas(div_ubar, mask)
+            div_filled = _fill_land_cells_mpas(div_ubar)
             grad_div = gradient_edge(div_filled, mesh)
             u_bar_next = (
                 u_bar_next + div_damp_coeff * div_damp_area_edge * grad_div
@@ -403,7 +426,7 @@ def barotropic_substeps_mpas(
             # [stage-halo] fill+grad+div = 3 hops on the updated eta_next.
             if halo_refresh is not None:
                 (eta_next,) = halo_refresh.cells(eta_next)
-            eta_filled = _fill_land_cells_mpas(eta_next, mask)
+            eta_filled = _fill_land_cells_mpas(eta_next)
             grad_e = gradient_edge(eta_filled, mesh)
             diff_flux = nu_dt_edge * grad_e * edge_mask
             eta_next = (

@@ -159,16 +159,17 @@ class OceanModel:
         # Built once (duo context + cell map); see ``barotropic_duo``.
         self._duo_baro = DuoBarotropicCore(grid, self.config)
 
+        self._eos_fn = make_eos_fn(self.config.eos, self.config.eos_linear)
         # Build physics function if configured
         if self.config.physics is not None:
             # The run's EOS for the vertical-mixing closures (#2243), built
             # as the cube dynamics build theirs.
             self._physics_fn = make_ocean_physics(
                 self.config.physics,
-                eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear))
+                eos_fn=self._eos_fn)
             self._surface_tracer_fn = make_ocean_physics(
                 self.config.physics,
-                eos_fn=make_eos_fn(self.config.eos, self.config.eos_linear),
+                eos_fn=self._eos_fn,
                 surface_only=True)
         else:
             self._physics_fn = None
@@ -391,7 +392,7 @@ class OceanModel:
             diffusion_dt=diffusion_dt,
         )
 
-    def _centre_shear_rotation(self, state, u_exp, v_exp, dt):
+    def _centre_shear_rotation(self, state, u_exp, v_exp, dt, *, h=None):
         """Replace the forward-Euler planetary rotation of the shear in
         ``(u_exp, v_exp)`` by the time-centred one.
 
@@ -401,9 +402,10 @@ class OceanModel:
         per cell, the rotation changes no energy.  The depth mean, which the
         barotropic solver rotates, is untouched.
         """
-        h = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, self.z_coord,
-            min_water_column_m=self.config.min_water_column_m)
+        if h is None:
+            h = compute_layer_thickness(
+                state.eta.data, state.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
         H = jnp.maximum(jnp.sum(h, axis=-1, keepdims=True), 1.0e-10)
 
         def mean(q):
@@ -453,6 +455,10 @@ class OceanModel:
         stored = state
         state = cast_pytree(state, None, "compute")
 
+        h_old = compute_layer_thickness(
+            state.eta.data, state.H_bathy.data, self.z_coord,
+            min_water_column_m=self.config.min_water_column_m)
+
         if getattr(self.config, "baroclinic_rk3", False):
             # --- 1-3. Baroclinic explicit update via 3-stage SSP-RK3 ---
             # Forward-Euler (else branch) cannot carry a realistic WOA cold-start
@@ -499,7 +505,7 @@ class OceanModel:
             # --- 3. Update 3D velocity with slow tendency ---
             u_new, v_new = self._centre_shear_rotation(
                 state, state.u.data + dt * tend.du_dt.data,
-                state.v.data + dt * tend.dv_dt.data, dt)
+                state.v.data + dt * tend.dv_dt.data, dt, h=h_old)
 
             rk3_stages = ((state, 1.0),)
             tends = ((tend, 1.0),)
@@ -510,19 +516,17 @@ class OceanModel:
 
         # --- 3b. Friction's exact share of the kinetic energy change, as heat ---
         # (viscosity and drag; the barotropic solver adds its own losses),
-        h_old = compute_layer_thickness(
-            state.eta.data, state.H_bathy.data, self.z_coord,
-            min_water_column_m=self.config.min_water_column_m)
         loss = sum(face_friction_loss(
             getattr(state, x).data, getattr(state_mid, x).data,
             dt * sum(b * getattr(k, f"d{x}_friction") for k, b in tends), h_old)
             for x in ("u", "v"))
         # ... less the potential energy mixing raised
         rest_depth = rest_cell_depth(state.H_bathy.data, self.z_coord)
+        depth_old = layer_depth(h_old, state.eta.data)
         loss = loss - potential_energy_of_mixing(
             state.T.data, state.S.data, *(dt * h_old * sum(
                 b * getattr(k, f"d{x}_mixing") for k, b in tends) for x in ("T", "S")),
-            h_old, layer_depth(h_old, state.eta.data), make_eos_fn(self.config.eos, self.config.eos_linear),
+            h_old, depth_old, self._eos_fn,
             self.config.rho_0, self.config.g)
         slot = (state.heat_residual if state.heat_residual is not None
                 else state.eta.replace(data=jnp.zeros_like(state.eta.data),
@@ -565,7 +569,7 @@ class OceanModel:
             # that solve's damping and its A-D-A round trip too, so it replaces
             # the part of them the solver returned.
             rho_0, g = self.config.rho_0, self.config.g
-            eos_fn = make_eos_fn(self.config.eos, self.config.eos_linear)
+            eos_fn = self._eos_fn
             rho_prime, p_prime = column_pressure_excess(
                 state.T.data, state.S.data, compute_layer_thickness(
                     jnp.zeros_like(state.eta.data), state.H_bathy.data, self.z_coord),
@@ -581,7 +585,7 @@ class OceanModel:
                     work * (old + mid_u) + (new - mid_u) * (new + mid_u)), axis=-1)
             lifted = potential_energy_of_mixing(
                 q_mid[..., 0], q_mid[..., 1], mixing[..., 0], mixing[..., 1], h_old,
-                layer_depth(h_old, state.eta.data), eos_fn, rho_0, g)
+                depth_old, eos_fn, rho_0, g)
             h_new = compute_layer_thickness(
                 state_new.eta.data, state_new.H_bathy.data, self.z_coord,
                 min_water_column_m=self.config.min_water_column_m)
@@ -592,6 +596,8 @@ class OceanModel:
                 heat_residual=state_new.heat_residual.replace(
                     data=state_mid.heat_residual.data
                     + (missed - lifted) * state.land_mask.data / constants.c_sw))
+        else:
+            h_new = None
 
         # --- 5. Conservation fixers ---
         if self.config.use_conservation_fixer:
@@ -609,6 +615,7 @@ class OceanModel:
                 expected_dHeat=expected_dHeat,
                 expected_dSalt=expected_dSalt,
             )
+            h_new = None
 
         # --- 5b. Velocity ceiling (STATIC config gate) ---
         # Pragmatic stabiliser for the quasi-uniform cube: marginal seas
@@ -648,12 +655,13 @@ class OceanModel:
                     + clipped * state.land_mask.data / constants.c_sw))
 
         # The losses above were divided by c_sw; warmer water also stands higher
-        h_new = compute_layer_thickness(
-            state_new.eta.data, state_new.H_bathy.data, self.z_coord,
-            min_water_column_m=self.config.min_water_column_m)
+        if h_new is None:
+            h_new = compute_layer_thickness(
+                state_new.eta.data, state_new.H_bathy.data, self.z_coord,
+                min_water_column_m=self.config.min_water_column_m)
         capacity = column_heat_capacity(
             state_new.T.data, state_new.S.data, h_new, layer_depth(h_new, state_new.eta.data),
-            make_eos_fn(self.config.eos, self.config.eos_linear),
+            self._eos_fn,
             self.config.rho_0, self.config.g)
         state_new = state_new._replace(heat_residual=state_new.heat_residual.replace(
             data=slot.data + (state_new.heat_residual.data - slot.data)

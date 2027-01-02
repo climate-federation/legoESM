@@ -95,36 +95,31 @@ def tvd_tracer_to_edges(
     c1 = mesh.cellsOnEdge[0]  # (nEdges,)
     c2 = mesh.cellsOnEdge[1]  # (nEdges,)
 
-    tr_c1 = tr[c1]            # (nEdges, nlev)
-    tr_c2 = tr[c2]            # (nEdges, nlev)
+    tr_c1 = tr[c1]            # (nEdges, nlev, ...)
+    tr_c2 = tr[c2]            # (nEdges, nlev, ...)
 
-    # --- Positive flow (c1 → c2): donor = c1 ---
-    tr_upup_pos = tr[upup_pos]                       # (nEdges, nlev)
-    # Replace sub-seafloor upup with donor value → r=0 → pure upwind
+    is_pos = mass_flux > 0
+    extra_ndim = tr.ndim - is_pos.ndim
+    if extra_ndim > 0:
+        is_pos = is_pos.reshape(is_pos.shape + (1,) * extra_ndim)
+
+    # Select donor/downstream/upup by flow direction first so the smoothness
+    # ratio and flux limiter are evaluated once per edge instead of twice.
+    tr_donor = jnp.where(is_pos, tr_c1, tr_c2)
+    tr_down = jnp.where(is_pos, tr_c2, tr_c1)
+    tr_upup = jnp.where(is_pos, tr[upup_pos], tr[upup_neg])
     if cell_active is not None:
-        active_upup_pos = cell_active[upup_pos]      # (nEdges, nlev)
-        tr_upup_pos = jnp.where(active_upup_pos > 0.5, tr_upup_pos, tr_c1)
+        ca = cell_active
+        if ca.ndim < tr.ndim:
+            ca = ca.reshape(ca.shape + (1,) * (tr.ndim - ca.ndim))
+        act_upup = jnp.where(is_pos, ca[upup_pos], ca[upup_neg])
+        tr_upup = jnp.where(act_upup > 0.5, tr_upup, tr_donor)
+
     t_grad = ratio_grad_floor(tr.dtype)
-    delta_pos = tr_c2 - tr_c1                        # downstream - donor
-    r_pos = grad_safe_ratio(
-        tr_c1 - tr_upup_pos,
-        jnp.where(jnp.abs(delta_pos) > eps, delta_pos, eps),
-        jnp.abs(delta_pos) > t_grad,
+    delta = tr_down - tr_donor
+    r = grad_safe_ratio(
+        tr_donor - tr_upup,
+        jnp.where(jnp.abs(delta) > eps, delta, eps),
+        jnp.abs(delta) > t_grad,
     )
-    tr_face_pos = tr_c1 + 0.5 * limiter_fn(r_pos) * delta_pos
-
-    # --- Negative flow (c2 → c1): donor = c2 ---
-    tr_upup_neg = tr[upup_neg]                       # (nEdges, nlev)
-    if cell_active is not None:
-        active_upup_neg = cell_active[upup_neg]      # (nEdges, nlev)
-        tr_upup_neg = jnp.where(active_upup_neg > 0.5, tr_upup_neg, tr_c2)
-    delta_neg = tr_c1 - tr_c2                        # downstream - donor
-    r_neg = grad_safe_ratio(
-        tr_c2 - tr_upup_neg,
-        jnp.where(jnp.abs(delta_neg) > eps, delta_neg, eps),
-        jnp.abs(delta_neg) > t_grad,
-    )
-    tr_face_neg = tr_c2 + 0.5 * limiter_fn(r_neg) * delta_neg
-
-    # Select based on mass flux direction
-    return jnp.where(mass_flux > 0, tr_face_pos, tr_face_neg)
+    return tr_donor + 0.5 * limiter_fn(r) * delta

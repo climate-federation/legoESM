@@ -247,7 +247,42 @@ _STEPPER_NQ = 1
 _DRY_REFILL_PASSES = 4
 
 
-def refill_dry_surface(delp6, boundary, tab):
+def _four_nbr_sum(a):
+    """Exact 4-neighbour sum matching the padded halo stencil with zero scatter."""
+    return (
+        jnp.pad(a[:, :-2, :] + a[:, 2:, :], ((0, 0), (1, 1), (0, 0)))
+        + jnp.pad(a[:, :, :-2] + a[:, :, 2:], ((0, 0), (0, 0), (1, 1)))
+    )
+
+
+def build_dry_refill_plan(wet6, tab):
+    """Precompute the static mask passes of :func:`refill_dry_surface` once per ocean step.
+
+    ``wet6`` is constant across all barotropic substeps of a step, so the
+    4-pass dry-cell reachability and neighbour counts only need to be
+    computed once instead of ``n_substeps`` times.
+    """
+    wet = wet6 > 0.5
+    # Always accumulate neighbour counts in a floating dtype so a boolean wet6
+    # computes exact neighbour counts rather than saturating under boolean +.
+    count_dtype = jnp.result_type(wet6.dtype, jnp.float32)
+    m = wet.astype(count_dtype)
+    filled = wet
+    pass_sm = []
+    pass_new = []
+    for _ in range(_DRY_REFILL_PASSES):
+        mx = exchange_agrid_scalar_halos(m, tab)
+        s_m = _four_nbr_sum(mx)
+        new = (~filled) & (s_m > 0.0)
+        pass_sm.append(jnp.maximum(s_m, 1.0))
+        pass_new.append(new)
+        m = jnp.where(new, 1.0, m)
+        filled = filled | new
+    dry_to_write = filled & ~wet
+    return (tuple(pass_sm), tuple(pass_new), dry_to_write)
+
+
+def refill_dry_surface(delp6, boundary, tab, *, dry_refill_plan=None):
     """OCEAN-ONLY (no FV3 counterpart): set the depth of DRY cells near a
     coast so their surface ``gz = hs + delp`` is the zero-gradient extension
     of the CURRENT wet surface (``_DRY_REFILL_PASSES`` passes of the
@@ -258,6 +293,19 @@ def refill_dry_surface(delp6, boundary, tab):
     stencils of open faces near a coast from sampling a stale dry surface.
     """
     wet = boundary.wet6 > 0.5
+    if dry_refill_plan is not None:
+        pass_sm, pass_new, dry_to_write = dry_refill_plan
+        gz = boundary.hs6 + delp6
+        # Branchless (no lax.cond inside the barotropic fori_loop, preserving
+        # XLA GPU CUDA-graph capture): f is 0.0 on all unfilled cells initially
+        # and only written on pass_new[p], so f == f * m on every pass.
+        f = jnp.where(wet, gz, 0.0)
+        for sm_p, new_p in zip(pass_sm, pass_new):
+            fx = exchange_agrid_scalar_halos(f, tab)
+            s_f = _four_nbr_sum(fx)
+            f = jnp.where(new_p, s_f / sm_p.astype(delp6.dtype), f)
+        return jnp.where(dry_to_write, f - boundary.hs6, delp6)
+
     gz = boundary.hs6 + delp6
     f = jnp.where(wet, gz, 0.0)
     m = wet.astype(delp6.dtype)
@@ -265,12 +313,8 @@ def refill_dry_surface(delp6, boundary, tab):
     for _ in range(_DRY_REFILL_PASSES):
         fx = exchange_agrid_scalar_halos(f * m, tab)
         mx = exchange_agrid_scalar_halos(m, tab)
-        s_f = jnp.zeros_like(fx)
-        s_m = jnp.zeros_like(mx)
-        s_f = s_f.at[:, 1:-1, :].add(fx[:, :-2, :] + fx[:, 2:, :])
-        s_f = s_f.at[:, :, 1:-1].add(fx[:, :, :-2] + fx[:, :, 2:])
-        s_m = s_m.at[:, 1:-1, :].add(mx[:, :-2, :] + mx[:, 2:, :])
-        s_m = s_m.at[:, :, 1:-1].add(mx[:, :, :-2] + mx[:, :, 2:])
+        s_f = _four_nbr_sum(fx)
+        s_m = _four_nbr_sum(mx)
         new = (~filled) & (s_m > 0.0)
         f = jnp.where(new, s_f / jnp.maximum(s_m, 1.0), f)
         m = jnp.where(new, 1.0, m)
@@ -971,8 +1015,12 @@ def _state_w(states: dict):
 
 def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
                      *, duogrid: bool = True, boundary=None,
-                     batched: bool = False) -> dict:
+                     batched: bool = False,
+                     unit_pt: bool = False) -> dict:
     """The certified duo ``c_sw`` on every face (``dyn_core.F90:489``).
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     dyn_core's ``divgd`` + ``uc``/``vc`` exchanges happen POST-
     ``p_grad_c`` (``:652``/``:655``), so they are NOT applied here --
@@ -996,7 +1044,8 @@ def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
     def body(gs, fl, delp, pt, w, u, v, cmx, cmy):
         return c_sw(delp, pt, w, u, v, gs, ctx.bd, npx, npx, dt2,
                     duogrid=duogrid, bounded_domain=fl.bounded_domain,
-                    coast_mask=None if cmx is None else (cmx, cmy))
+                    coast_mask=None if cmx is None else (cmx, cmy),
+                    unit_pt=unit_pt)
     return _faces(ctx, batched, body, states["delp"], states["pt"], w6,
                   states["u"], states["v"],
                   None if boundary is None else boundary.cmask_x,
@@ -1005,12 +1054,16 @@ def csw_step_sixface(ctx: DuoStepperContext, states: dict, dt2,
 
 def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                        csw_outs: dict, dt, sw_cfg=None, *,
-                       boundary=None, batched: bool = False) -> dict:
+                       boundary=None, batched: bool = False,
+                       unit_pt: bool = False) -> dict:
     """geopk(SW, km=1) + ``p_grad_c`` per face (``:533``/``:629``), the
     post-``p_grad_c`` duo exchanges (``:652``/``:655``), ``d_sw1`` per
     face, BARRIER 1 (``:872``, ``mpp_get_boundary`` with
     ``gridtype=CGRID_NE`` at ``:874``, then the 0.5*(mine + neighbour)
     blend), then ``d_sw2`` per face on the AVERAGED flux slots.
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     Workspace choice, carried verbatim from the NumPy twin: ``d_sw1``'s
     ``ut``/``vt`` workspaces enter as ZEROS (``workspace_sentinel=0.0``)
@@ -1060,7 +1113,7 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
                          nq=int(ctx.tab.nq),
                          workspace_sentinel=0.0,
                          coast_mask=None if cmx is None else (cmx, cmy),
-                         wet=wet)
+                         wet=wet, unit_pt=unit_pt)
     s1s = _faces(ctx, batched, sw1, states["delp"], states["pt"], w6,
                  uc6, vc6,
                  None if boundary is None else boundary.cmask_x,
@@ -1074,7 +1127,7 @@ def dsw12_step_sixface(ctx: DuoStepperContext, states: dict,
     # --- d_sw2 per face, on the AVERAGED slots -----------------------
     s2s = _faces(ctx, batched,
                  lambda gs, fl, delp, pt, afx, afy: d_sw2_duo(
-                     delp, pt, afx, afy, gs, fl, bd),
+                     delp, pt, afx, afy, gs, fl, bd, unit_pt=unit_pt),
                  s1s["delp"], s1s["pt"], afx6, afy6)
     return {**s1s, "allflux_x": afx6, "allflux_y": afy6,
             "delp": s2s["delp"], "pt": s2s["pt"],
@@ -1085,8 +1138,12 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                           sw_cfg=None, entry_ascalar: bool = True, *,
                           boundary=None, batched: bool = False,
                           return_divergence_damping: bool = False,
-                          return_mass_flux: bool = False) -> dict:
+                          return_mass_flux: bool = False,
+                          unit_pt: bool = False) -> dict:
     """ONE full duo acoustic STAGE CHAIN on all six faces.
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
 
     Entry exchanges (``dyn_core.F90:432-439`` A-scalars, gated on
     ``it == 1``; ``:468-472`` the D-vector, EVERY substep) -> ``c_sw``
@@ -1117,15 +1174,17 @@ def acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     delp6, pt6 = states["delp"], states["pt"]
     if entry_ascalar:
         delp6 = ext_scalar_sixface(delp6, tab, "A")
-        pt6 = ext_scalar_sixface(pt6, tab, "A")
+        if not unit_pt:
+            pt6 = ext_scalar_sixface(pt6, tab, "A")
     u6, v6 = ext_vector_dgrid_sixface(states["u"], states["v"], tab)
     st = {**states, "delp": delp6, "pt": pt6, "u": u6, "v": v6}
 
     # --- c_sw, then the whole C-grid + d_sw1/d_sw2 half --------------
     csw = csw_step_sixface(ctx, st, 0.5 * dt, boundary=boundary,
-                           batched=batched)
+                           batched=batched, unit_pt=unit_pt)
     s12 = dsw12_step_sixface(ctx, st, csw, dt, sw_cfg=cfg,
-                             boundary=boundary, batched=batched)
+                             boundary=boundary, batched=batched,
+                             unit_pt=unit_pt)
 
     # --- d_sw3 per face (R1a: face-independent) ----------------------
     s3 = _faces(ctx, batched,
@@ -1195,8 +1254,15 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
                                pg_prev=None, boundary=None,
                                batched: bool = False,
                                return_divergence_damping: bool = False,
-                               return_mass_flux: bool = False) -> dict:
+                               return_mass_flux: bool = False,
+                               unit_pt: bool = False,
+                               dry_refill_plan=None) -> dict:
     """The complete acoustic step INCLUDING the D-grid tail.
+
+    ``unit_pt`` (STATIC, default ``False``): shallow-water fast path; requires
+    ``pt == 1`` everywhere (halos included); gradients w.r.t. ``pt`` are not valid.
+    ``dry_refill_plan``: optional precomputed mask-pass tuple from
+    :func:`build_dry_refill_plan` forwarded to :func:`refill_dry_surface`.
 
     ``acoustic_step_sixface`` -> the ``delp``/``pt`` halo refresh
     (``dyn_core.F90:1336-1337``) -> per face the D geopk (``:1401``),
@@ -1253,18 +1319,21 @@ def full_acoustic_step_sixface(ctx: DuoStepperContext, states: dict, dt,
     bd, npx, ng, tab = ctx.bd, ctx.npx, ctx.ng, ctx.tab
     if boundary is not None:      # ocean: dry surface = current wet one
         states = {**states,
-                  "delp": refill_dry_surface(states["delp"], boundary, tab)}
+                  "delp": refill_dry_surface(
+                      states["delp"], boundary, tab,
+                      dry_refill_plan=dry_refill_plan)}
 
     stage = acoustic_step_sixface(ctx, states, dt, sw_cfg=sw_cfg,
                                   entry_ascalar=entry_ascalar,
                                   boundary=boundary, batched=batched,
                                   return_divergence_damping=return_divergence_damping,
-                                  return_mass_flux=return_mass_flux)
+                                  return_mass_flux=return_mass_flux,
+                                  unit_pt=unit_pt)
     hs6 = ctx.hs6 if boundary is None else boundary.hs6
 
     # --- post-step delp/pt refresh (dyn_core.F90:1336-1337) ----------
     delp6 = ext_scalar_sixface(stage["delp"], tab, "A")
-    pt6 = ext_scalar_sixface(stage["pt"], tab, "A")
+    pt6 = stage["pt"] if unit_pt else ext_scalar_sixface(stage["pt"], tab, "A")
 
     sl = slice(ng, ng + npx)
     u6, v6 = stage["u"], stage["v"]

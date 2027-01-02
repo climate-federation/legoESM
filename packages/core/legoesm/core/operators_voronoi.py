@@ -673,6 +673,27 @@ def coriolis_pair_weights(h_edge_3d, mesh, *, min_rule, depth_sum=False):
     return wf * jnp.where(h > 0, pair / jnp.where(h > 0, h, 1.0), 0.0)
 
 
+def coriolis_pair_weights_2d(H_edge, mesh):
+    """2-D depth-sum Coriolis pair weights ``(maxEdges2, nEdges)`` for pure-$z^*$ grids.
+
+    When every layer thickness scales uniformly with column depth
+    (``h_e[k] = H_e * dz_ref[k] / H_max``), the harmonic-mean pair thickness
+    ``S(h_e[k], h_nb[k])`` factors out ``dz_ref[k] / H_max``, so summing over
+    levels reproduces :func:`coriolis_pair_weights` with ``min_rule=False,
+    depth_sum=True`` identically without materialising any 3-D
+    ``(maxEdges2, nEdges, nlev)`` temporary.
+    """
+    eoe = mesh.edgesOnEdge
+    eoe_safe = jnp.maximum(eoe, 0)
+    f_e = mesh.fEdge
+    wf = jnp.where(eoe >= 0, mesh.weightsOnEdge * 0.5 * (f_e + f_e[eoe_safe]),
+                   0.0).astype(H_edge.dtype)
+    h, h_nb = H_edge, H_edge[eoe_safe]
+    total = h + h_nb
+    pair = jnp.where(total > 0, 2.0 * h * h_nb / jnp.where(total > 0, total, 1.0), 0.0)
+    return wf * jnp.where(h > 0, pair / jnp.where(h > 0, h, 1.0), 0.0)
+
+
 def coriolis_predictor_corrector(u, force, dt, coriolis, f_edge, mask):
     """One step of ``du/dt = force + coriolis(u)``: predict with the old
     rotation, turn the flow a fraction ``1/2 + (f dt)^2/8`` of the way there.
@@ -690,6 +711,8 @@ def apply_edge_weights(weights, u_edge, mesh):
     """``sum_e' weights(e, e') u_e'`` over ``edgesOnEdge``, for ``(nEdges,)`` or
     ``(nEdges, nlev)``; unused slots must carry weight zero."""
     eoe_safe = jnp.maximum(mesh.edgesOnEdge, 0)
+    if jax.default_backend() != "cpu":
+        return jnp.sum(weights * u_edge[eoe_safe], axis=0)
     acc = weights[0] * u_edge[eoe_safe[0]]
     for k in range(1, eoe_safe.shape[0]):
         acc = acc + weights[k] * u_edge[eoe_safe[k]]
@@ -725,6 +748,89 @@ def centred_coriolis(u_star, u_old, dt, force, edge_mask, refresh_edges=None):
     for _ in range(1, pairs):
         x = two_passes(x if refresh_edges is None else refresh_edges(x)[0])
     return x
+
+
+def centred_coriolis_linear(
+    u_star, u_old, dt, weights, edge_mask, mesh, refresh_edges=None,
+):
+    """Algebraically folded :func:`centred_coriolis` for linear ``apply_edge_weights``.
+
+    Pre-folds ``0.5 * dt`` and ``edge_mask`` into ``weights`` and hoists the
+    constant ``u_old`` contribution ``u_base = u_star * edge_mask + C_half(u_old)``
+    outside the 8/12 fixed-point passes.  Preserves the exact 2-pass halo-refresh
+    cadence (``u_base`` retains 1 valid ring from 2-ring ``u_old``/``u_star``).
+    Requires a level-independent ``edge_mask`` of shape ``(nEdges,)`` or
+    ``(nEdges, 1)`` (use :func:`centred_coriolis` for per-level partial-cell masks).
+    """
+    if edge_mask.ndim == 2 and edge_mask.shape[1] != 1:
+        raise ValueError(
+            "centred_coriolis_linear requires a level-independent edge_mask "
+            f"with shape (nEdges,) or (nEdges, 1); got {edge_mask.shape}"
+        )
+    dtype = u_star.dtype
+    half_dt = jnp.asarray(0.5, dtype=dtype) * jnp.asarray(dt, dtype=dtype)
+    em = edge_mask[:, 0] if edge_mask.ndim == 2 else edge_mask
+    em_u = em[:, jnp.newaxis] if u_star.ndim == 2 else em
+    em_w = em[jnp.newaxis, :, jnp.newaxis] if weights.ndim == 3 else em[jnp.newaxis, :]
+    w_half = (half_dt * weights * em_w).astype(dtype)
+    if u_star.ndim == 2 and w_half.ndim == 2:
+        w_half = w_half[..., jnp.newaxis]
+    # w_half already includes edge_mask, so u_old's contribution is masked once.
+    u_base = u_star * em_u + apply_edge_weights(w_half, u_old, mesh)
+
+    def two_passes(x):
+        for _ in range(2):
+            x = u_base + apply_edge_weights(w_half, x, mesh)
+        return x
+
+    pairs = 6 if dtype == jnp.float64 else 4
+    x = two_passes(u_star)
+    for _ in range(1, pairs):
+        x = two_passes(x if refresh_edges is None else refresh_edges(x)[0])
+    return x
+
+
+def centred_coriolis_delta(
+    s_star, s_old, dt, weights, edge_mask, mesh, *, proj=None, refresh_edges=None,
+):
+    """Fixed-point Coriolis increment ``delta`` for linear ``apply_edge_weights``.
+
+    Solves for ``delta = x - u_star * edge_mask`` when the Coriolis force acts
+    only on projected shear ``(s_star, s_old)``.  Iterating directly on the
+    increment preserves small nonzero fp32 Coriolis updates on weak layers
+    (avoiding ``x_p - u_star_p`` cancellation) and matches :func:`centred_coriolis`
+    in both primal and mask VJP for binary and fractional masks.
+    """
+    if edge_mask.ndim == 2 and edge_mask.shape[1] != 1:
+        raise ValueError(
+            "centred_coriolis_delta requires a level-independent edge_mask "
+            f"with shape (nEdges,) or (nEdges, 1); got {edge_mask.shape}"
+        )
+    dtype = s_star.dtype
+    half_dt = jnp.asarray(0.5, dtype=dtype) * jnp.asarray(dt, dtype=dtype)
+    em = edge_mask[:, 0] if edge_mask.ndim == 2 else edge_mask
+    em_u = em[:, jnp.newaxis] if s_star.ndim == 2 else em
+    em_w = em[jnp.newaxis, :, jnp.newaxis] if weights.ndim == 3 else em[jnp.newaxis, :]
+    w_half = (half_dt * weights * em_w).astype(dtype)
+    if s_star.ndim == 2 and w_half.ndim == 2:
+        w_half = w_half[..., jnp.newaxis]
+    delta_base = apply_edge_weights(w_half, s_old + s_star * em_u, mesh)
+
+    def _step(d):
+        return delta_base + apply_edge_weights(
+            w_half, d if proj is None else proj(d), mesh
+        )
+
+    pairs = 6 if dtype == jnp.float64 else 4
+    # Pass 1 uses s_old + s_star (matching centred_coriolis's x_0 = u_star_m);
+    # Pass 2 completes the first 2-pass pair before the first halo refresh.
+    d = apply_edge_weights(w_half, s_old + s_star, mesh)
+    d = _step(d)
+    for _ in range(1, pairs):
+        d = d if refresh_edges is None else refresh_edges(d)[0]
+        d = _step(d)
+        d = _step(d)
+    return d
 
 
 def cell_to_edge_avg_3d(phi_cell_3d, mesh):
