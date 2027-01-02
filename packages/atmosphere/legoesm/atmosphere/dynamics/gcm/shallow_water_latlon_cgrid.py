@@ -64,7 +64,7 @@ from legoesm.grids.polar_filter import (
 from legoesm.atmosphere.dynamics.gcm.shallow_water_generic import cgrid_latlon_sw_tendencies
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import IntegrationMixin
-from legoesm.core.precision import cast_pytree
+from legoesm.core.precision import cast_pytree, round_to
 from legoesm.core.conservation import conservation_accumulator
 from legoesm import constants
 
@@ -386,7 +386,8 @@ def latlon_vertex_planetary_vorticity(grid: LatLonGrid, *, lat_pad=None):
         lat_int = 0.5 * (lat[:-1] + lat[1:])
         f_vert = jnp.pad(
             twoOmega * jnp.sin(lat_int),
-            (1, 1), constant_values=(-twoOmega, twoOmega),
+            (1, 1), constant_values=round_to(
+                jnp.asarray((-twoOmega, twoOmega)), lat_int.dtype),
         )  # (n_lat+1,)
         if _rotated:
             f_vert_2d = latlon_vertex_coriolis(grid)

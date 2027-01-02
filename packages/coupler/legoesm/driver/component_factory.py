@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from typing import Any, NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from legoesm.core.tracers import needs_host_omega, option_tracers
@@ -525,6 +526,33 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
             f"choose a lane that supports them.")
 
 
+def _warn_fp64_column_lane(config, lane: str) -> None:
+    """Say that *lane* steps in float64 (it does whenever x64 is on) although
+    the run asks for less."""
+    if (jax.config.jax_enable_x64
+            and config.precision not in ("fp64", "float64")):
+        logger.warning("%s keeps its state in float64; precision=%r does not "
+                       "make it faster", lane, config.precision)
+
+
+def _fv3_duo_storage_dtype(precision: str) -> str:
+    """The dtype the FV3 duo steps in, on both of its lanes.
+
+    fp64 is the certified default.  ``mixed`` steps in float32 like fp32, but
+    the driver turns x64 on for it, so the energy sums run in float64 (12 steps
+    at C12 L32: energy drift 4e-10, against 1.1e-7 in fp32 without x64).
+    ``mixed_fp64_storage`` steps in float64 throughout: the kernels have no
+    compute dtype of their own yet.
+    """
+    table = {"fp64": "float64", "float64": "float64",
+             "mixed_fp64_storage": "float64",
+             "fp32": "float32", "float32": "float32", "mixed": "float32"}
+    if precision not in table:
+        raise ValueError(f"fv3_duo: unsupported precision={precision!r}; "
+                         f"expected one of {sorted(table)}.")
+    return table[precision]
+
+
 def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                                  *, bundle=None):
     """The FV3 duo as a COLUMN model for the MPAS lane (route A).
@@ -557,8 +585,6 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
     if model_type != "hydrostatic":
         refused.append(f"model_type={model_type!r} (hydrostatic only: the "
                        "column increments rebuild the hydrostatic pressures)")
-    if config.precision not in ("fp64", "float64", "mixed_fp64_storage"):
-        refused.append(f"precision={config.precision!r} (fp64 only)")
     # the vertical table follows nlev: the certified analytic branch at
     # 5/10, CAM6's L32 table at 32 (user decision 2026-09-26: CAM L32)
     eta = {5: "analytic", 10: "analytic", 32: "cam6_l32"}.get(gc.nlev)
@@ -633,7 +659,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
     dyn = fv3_duo_dynamics_for_layout(
         config, bundle,
         FV3DuoConfig(km=gc.nlev, hydrostatic=True,
-                     storage_dtype="float64", moist=moist, eta=eta,
+                     storage_dtype=_fv3_duo_storage_dtype(config.precision),
+                     moist=moist, eta=eta,
                      fill=config.dycore.fv3_duo_fill,
                      w_limiter_heat_return=config.dycore.w_limiter_heat_return,
                      nord=config.dycore.fv3_duo_nord,
@@ -1163,6 +1190,7 @@ def create_atmosphere_dycore(
             from legoesm.atmosphere.dynamics.gcm.spectral_column import (
                 SpectralColumnModel,
             )
+            _warn_fp64_column_lane(config, "the spectral column lane")
             model = SpectralColumnModel(model, microphysics_config=config)
         return model
 
@@ -1415,6 +1443,7 @@ def create_atmosphere_dycore(
         metrics = build_icon_metrics(icon_native_grid,
                                      ICONVerticalConfig(num_levels=int(nlev)),
                                      topography=icon_topography)
+        _warn_fp64_column_lane(config, "the ICON-NH column lane")
         model = ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
                                 sigma, grid, T_init=float(config.T_init))
         if config.turbulence == "icon_tmx":
@@ -1503,25 +1532,7 @@ def create_atmosphere_dycore(
                 f"{model_type!r} + held_suarez_forcing is uncertified. "
                 "Use model_type='hydrostatic' or drop "
                 "--held-suarez-forcing.")
-        # Precision -> FV3DuoConfig.storage_dtype (coarse policy,
-        # 2026-08-28). fp64 is the certified default; fp32 runs the whole
-        # step uniformly in float32 (conservation probes pe_/nh_cubed_sphere
-        # in fp32); "mixed" is refused below.
-        _PRECISION_TO_DTYPE = {
-            "fp64": "float64", "float64": "float64",
-            # mixed_fp64_storage keeps fp64 STORAGE (only compute/accumulate
-            # differ in the general policy) -> uniform fp64 here = the
-            # certified path, runnable today.
-            "mixed_fp64_storage": "float64",
-            "fp32": "float32", "float32": "float32",
-        }
-        _storage_dtype = _PRECISION_TO_DTYPE.get(config.precision)
-        if _storage_dtype is None:
-            raise ValueError(
-                f"fv3_duo: unsupported precision={config.precision!r}; "
-                f"expected one of {sorted(_PRECISION_TO_DTYPE)} (a per-"
-                f"operation 'mixed' split is not implemented; use fp64 or "
-                f"fp32).")
+        _storage_dtype = _fv3_duo_storage_dtype(config.precision)
         if config.distributed and config.distributed_mode != "spmd":
             raise ValueError(
                 f"fv3_duo distributed runs are SPMD-only "
