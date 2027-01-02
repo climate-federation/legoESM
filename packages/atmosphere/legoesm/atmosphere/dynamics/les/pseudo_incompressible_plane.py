@@ -340,13 +340,13 @@ def project(u, v, w, theta, tracers, pi_prev, dt, g: PseudoIncompressibleGrid):
     """
     cfg = g.cfg
     cp = constants.c_pd
-    c = _rtt(theta, tracers, g)                           # rtt at centres
+    th_rho = _theta_rho(theta, tracers, cfg, g.option_slots)
+    c = g.rho0_theta0[None, None, :] * th_rho             # rtt at centres
     rhs = _rho_weighted_divergence(u, v, w, g) / dt
     tol, atol = precision_floored_poisson_tols(cfg, rhs.dtype)
     pi, _info = _poisson.solve_pressure(
         rhs, c, g.dx, g.dy, g.dz, x0=pi_prev,
         tol=tol, atol=atol, maxiter=cfg.poisson_maxiter)
-    th_rho = _theta_rho(theta, tracers, cfg, g.option_slots)
     # horizontal: gradient + θ_ρ both at the i+½ / j+½ faces (C-grid).
     thr_xf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AX))
     thr_yf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AY))
@@ -439,14 +439,16 @@ def _velocity_gradients(uc, vc, wc, g):
             _ddx_c(wc, dx), _ddy_c(wc, dy), _ddz_c(wc, dz))
 
 
-def eddy_viscosity(uc, vc, wc, g: PseudoIncompressibleGrid):
+def eddy_viscosity(uc, vc, wc, g: PseudoIncompressibleGrid, *, grads=None):
     """Centred SGS eddy viscosity ν_t≥0 at cell centres. Composable via cfg.sgs:
     "none" (0), "smagorinsky" (Mason wall-damped |S|), "vreman" (shared core),
     "lasd" (Bou-Zeid 2005 scale-dependent dynamic C_s², shared ``lasd_core``)."""
     cfg = g.cfg
     if cfg.sgs == "none":
         return jnp.full_like(uc, cfg.nu_floor)   # shape from input (MPI-padded-safe)
-    a11, a12, a13, a21, a22, a23, a31, a32, a33 = _velocity_gradients(uc, vc, wc, g)
+    a11, a12, a13, a21, a22, a23, a31, a32, a33 = (
+        _velocity_gradients(uc, vc, wc, g) if grads is None else grads
+    )
     if cfg.sgs == "vreman":
         return vreman_nu_t(a11, a12, a13, a21, a22, a23, a31, a32, a33,
                            g.dx, g.dy, g.dz, cfg.c_vreman, nu_floor=cfg.nu_floor,
@@ -472,7 +474,7 @@ def eddy_viscosity(uc, vc, wc, g: PseudoIncompressibleGrid):
 
 
 def _sgs_force(u, v, w, theta, g: PseudoIncompressibleGrid, sfc_flux, cd_surf,
-              spd1_mean=None, nu_t=None):
+               spd1_mean=None, nu_t=None, *, centre_vel=None, grads=None):
     """SGS momentum force (faces) + θ diffusion (centres), with the SURFACE vertical
     flux replaced by the wall stress / prescribed heat flux into the first layer.
 
@@ -482,10 +484,12 @@ def _sgs_force(u, v, w, theta, g: PseudoIncompressibleGrid, sfc_flux, cd_surf,
     cell layer (flux convergence /Δz). Returns (Fu_face, Fv_face, Fw_face, Fθ, u_star)."""
     cfg = g.cfg
     dz = g.dz
-    uc, vc, wc = _centre_velocities(u, v, w)
+    uc, vc, wc = _centre_velocities(u, v, w) if centre_vel is None else centre_vel
+    if grads is None:
+        grads = _velocity_gradients(uc, vc, wc, g)
     if nu_t is None:
-        nu_t = eddy_viscosity(uc, vc, wc, g)
-    a11, a12, a13, a21, a22, a23, a31, a32, a33 = _velocity_gradients(uc, vc, wc, g)
+        nu_t = eddy_viscosity(uc, vc, wc, g, grads=grads)
+    a11, a12, a13, a21, a22, a23, a31, a32, a33 = grads
     s12 = 0.5 * (a12 + a21); s13 = 0.5 * (a13 + a31); s23 = 0.5 * (a23 + a32)
     t11, t22, t33 = 2 * nu_t * a11, 2 * nu_t * a22, 2 * nu_t * a33
     t12, t13, t23 = 2 * nu_t * s12, 2 * nu_t * s13, 2 * nu_t * s23
@@ -538,7 +542,8 @@ def _tracer_sgs(tracers, nu_t, g: PseudoIncompressibleGrid, sfc_qv_flux):
     return F.at[:, :, 0, 0].add(sfc_qv_flux / dz)
 
 
-def _surface_state(u, v, theta, g: PseudoIncompressibleGrid, forcing, sfc_means=None):
+def _surface_state(u, v, theta, g: PseudoIncompressibleGrid, forcing, sfc_means=None,
+                   *, uc=None, vc=None):
     """Resolve the surface kinematic heat flux + drag coefficient for cfg.surface.
     ``sfc_means=(spd_mean, th1_mean)`` injects GLOBAL planar means (MPI); None ⇒ local."""
     cfg = g.cfg
@@ -550,8 +555,10 @@ def _surface_state(u, v, theta, g: PseudoIncompressibleGrid, forcing, sfc_means=
     if sfc_means is not None:
         spd_mean, th1_mean = sfc_means
     else:
-        uc = 0.5 * (u + jnp.roll(u, 1, axis=_AX))
-        vc = 0.5 * (v + jnp.roll(v, 1, axis=_AY))
+        if uc is None:
+            uc = 0.5 * (u + jnp.roll(u, 1, axis=_AX))
+        if vc is None:
+            vc = 0.5 * (v + jnp.roll(v, 1, axis=_AY))
         spd_mean = jnp.mean(jnp.sqrt(uc[..., 0] ** 2 + vc[..., 0] ** 2 + 1e-12))
         th1_mean = jnp.mean(theta[..., 0])
     _us, _ths, q0, cd_eff = most_surface_flux(
@@ -560,14 +567,17 @@ def _surface_state(u, v, theta, g: PseudoIncompressibleGrid, forcing, sfc_means=
     return q0, cd_eff
 
 
-def _large_scale_forcing(u, v, theta, tracers, g: PseudoIncompressibleGrid, forcing):
+def _large_scale_forcing(u, v, theta, tracers, g: PseudoIncompressibleGrid, forcing,
+                         *, uc=None, vc=None):
     """Coriolis/geostrophic momentum forcing + large-scale subsidence + dθ/dt_ls (θ) +
     subsidence + dq_v/dt_ls (q_v, slot 0). Returns (Fu_face, Fv_face, Fθ, Ftr|None)."""
     cfg = g.cfg
     Fu = jnp.zeros_like(u); Fv = jnp.zeros_like(v); Fth = jnp.zeros_like(theta)
     if cfg.f_cor != 0.0:
-        uc = 0.5 * (u + jnp.roll(u, 1, axis=_AX))         # shapes from input (MPI-safe)
-        vc = 0.5 * (v + jnp.roll(v, 1, axis=_AY))
+        if uc is None:
+            uc = 0.5 * (u + jnp.roll(u, 1, axis=_AX))     # shapes from input (MPI-safe)
+        if vc is None:
+            vc = 0.5 * (v + jnp.roll(v, 1, axis=_AY))
         v_xf = 0.5 * (vc + jnp.roll(vc, -1, axis=_AX))    # v at x-face
         u_yf = 0.5 * (uc + jnp.roll(uc, -1, axis=_AY))    # u at y-face
         # height-dependent geostrophic wind (BOMEX shear) overrides the scalar default
@@ -603,36 +613,55 @@ def tendencies(u, v, w, theta, tracers, g: PseudoIncompressibleGrid, forcing=Non
     NO pressure gradient (applied by the projection). ``sfc_means=(spd_mean, th1_mean)``
     injects GLOBAL surface planar means for the MPI path; None ⇒ local (serial)."""
     cfg = g.cfg
-    au, av, aw = _adv.advect_momentum(u, v, w, g.dx, g.dy, g.dz,
-                                      cfg.momentum_scheme or cfg.scheme, vel_at_faces=True)
+    div_u = _adv.divergence_centre(u, v, w, g.dx, g.dy, g.dz, vel_at_faces=True)
+    au, av, aw = _adv.advect_momentum(
+        u, v, w, g.dx, g.dy, g.dz, cfg.momentum_scheme or cfg.scheme,
+        vel_at_faces=True, div_u=div_u, u_face=u, v_face=v,
+    )
     aw = aw + buoyancy_faces(theta, tracers, g)
-    ath = _adv.advect_scalar(theta, u, v, w, g.dx, g.dy, g.dz, cfg.scheme,
-                             vel_at_faces=True)
+    ath = _adv.advect_scalar(
+        theta, u, v, w, g.dx, g.dy, g.dz, cfg.scheme,
+        vel_at_faces=True, div_u=div_u, u_face=u, v_face=v,
+    )
     has_tracers = tracers is not None and tracers.shape[-1] > 0
     atr = None
     if has_tracers:
         # vmap over the trailing tracer axis: one batched advection kernel
         # for all slots (kernel count + compile time independent of n_tracers).
         atr = jax.vmap(
-            lambda q: _adv.advect_scalar(q, u, v, w, g.dx, g.dy, g.dz,
-                                         cfg.scheme, vel_at_faces=True),
+            lambda q: _adv.advect_scalar(
+                q, u, v, w, g.dx, g.dy, g.dz, cfg.scheme,
+                vel_at_faces=True, div_u=div_u, u_face=u, v_face=v,
+            ),
             in_axes=-1, out_axes=-1,
         )(tracers)
-    # eddy viscosity computed ONCE, shared by momentum + tracer SGS
+    # eddy viscosity + velocity gradients computed ONCE, shared by momentum/tracer SGS & Coriolis
     need_sgs = cfg.sgs != "none" or cfg.surface != "free" or has_tracers
+    uc = vc = None
     if need_sgs:
         uc, vc, wc = _centre_velocities(u, v, w)
-        nu_t = eddy_viscosity(uc, vc, wc, g)
-        sfc_flux, cd_surf = _surface_state(u, v, theta, g, forcing, sfc_means)
+        grads = (
+            _velocity_gradients(uc, vc, wc, g)
+            if (cfg.sgs != "none" or cfg.surface != "free") else None
+        )
+        nu_t = eddy_viscosity(uc, vc, wc, g, grads=grads)
+        sfc_flux, cd_surf = _surface_state(
+            u, v, theta, g, forcing, sfc_means, uc=uc, vc=vc,
+        )
         if cfg.sgs != "none" or cfg.surface != "free":
             spd1_mean = None if sfc_means is None else sfc_means[0]
-            Fu, Fv, Fw, Fth, _ustar = _sgs_force(u, v, w, theta, g, sfc_flux, cd_surf,
-                                                 spd1_mean=spd1_mean, nu_t=nu_t)
+            Fu, Fv, Fw, Fth, _ustar = _sgs_force(
+                u, v, w, theta, g, sfc_flux, cd_surf,
+                spd1_mean=spd1_mean, nu_t=nu_t,
+                centre_vel=(uc, vc, wc), grads=grads,
+            )
             au = au + Fu; av = av + Fv; aw = aw + Fw; ath = ath + Fth
         if has_tracers:
             atr = atr + _tracer_sgs(tracers, nu_t, g, cfg.sfc_qv_flux)
     # Coriolis / geostrophic / large-scale forcing (θ + q_v)
-    Lu, Lv, Lth, Ltr = _large_scale_forcing(u, v, theta, tracers, g, forcing)
+    Lu, Lv, Lth, Ltr = _large_scale_forcing(
+        u, v, theta, tracers, g, forcing, uc=uc, vc=vc,
+    )
     au = au + Lu; av = av + Lv; ath = ath + Lth
     if Ltr is not None:
         atr = atr + Ltr
@@ -703,6 +732,15 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
     carries the composable surface temperature / large-scale tendencies; ``None`` ⇒ the
     config-level forcing only (Coriolis/SGS/prescribed flux). ``dt`` may be a Python
     float or a JAX scalar. The Poisson coefficient uses the stage potential temperature.
+
+    Krylov warm-start schedule: the Stage-2 and Stage-3 blend projections combine
+    already divergence-free velocity fields (with static ``ρ₀θ₀``) and therefore
+    warm-start BiCGSTAB from zero rather than the Euler-stage pressure, while the
+    returned ``pi_prev`` threads the Stage-3 Euler pressure ``pi3_e`` (not the
+    near-zero blend residual) to the next step's Stage 1.  Velocity and scalar
+    solutions match the prior warm-start schedule to BiCGSTAB Krylov tolerance
+    while cutting redundant blend-projection iterations and improving next-step
+    convergence.
     """
     u0, v0, w0, th0, tr0 = state.u, state.v, state.w, state.theta, state.tracers
     pi0 = state.pi_prev
@@ -711,25 +749,31 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
     u1, v1, w1, th1, tr1, pi1 = _euler_then_project(
         u0, v0, w0, th0, tr0, th0, tr0, pi0, dt, g, forcing)
     # Stage 2: y2 = 3/4 y0 + 1/4 (y1 + dt L(y1))
-    eu, ev, ew, eth, etr, _ = _euler_then_project(
+    # Both u0 and eu are already divergence-free (with static rho0*theta0), so
+    # their blend u2 has ~0 residual divergence; warm-starting the blend
+    # projection from 0 (instead of pi1) lets BiCGSTAB converge immediately
+    # while still projecting exactly if u0 was not initially divergence-free.
+    zero_pi = jnp.zeros_like(pi1)
+    eu, ev, ew, eth, etr, pi2_e = _euler_then_project(
         u1, v1, w1, th1, tr1, th1, tr1, pi1, dt, g, forcing)
-    # (blends in increment form: the weights sum to one exactly, see
-    # pytree_ops.pytree_increment)
     b = 0.25
     u2 = u0 + b * (eu - u0); v2 = v0 + b * (ev - v0)
     w2 = (w0 + b * (ew - w0)).at[..., 0].set(0.0).at[..., -1].set(0.0)
     th2 = th0 + b * (eth - th0)
     tr2 = None if tr0 is None else tr0 + b * (etr - tr0)
-    u2, v2, w2, pi2 = project(u2, v2, w2, th2, tr2, pi1, dt, g)
+    u2, v2, w2, _pi2_b = project(u2, v2, w2, th2, tr2, zero_pi, dt, g)
     # Stage 3: y3 = 1/3 y0 + 2/3 (y2 + dt L(y2))
-    eu, ev, ew, eth, etr, _ = _euler_then_project(
-        u2, v2, w2, th2, tr2, th2, tr2, pi2, dt, g, forcing)
+    eu, ev, ew, eth, etr, pi3_e = _euler_then_project(
+        u2, v2, w2, th2, tr2, th2, tr2, pi2_e, dt, g, forcing)
     b = 2.0 / 3.0
     u3 = u0 + b * (eu - u0); v3 = v0 + b * (ev - v0)
     w3 = (w0 + b * (ew - w0)).at[..., 0].set(0.0).at[..., -1].set(0.0)
     th3 = th0 + b * (eth - th0)
     tr3 = None if tr0 is None else tr0 + b * (etr - tr0)
-    u3, v3, w3, pi3 = project(u3, v3, w3, th3, tr3, pi2, dt, g)
+    u3, v3, w3, _pi3_b = project(u3, v3, w3, th3, tr3, zero_pi, dt, g)
+    # Thread the Euler-stage pressure pi3_e (not the near-zero blend residual)
+    # as pi_prev so the next time step's Stage 1 receives an accurate warm start.
+    pi3 = pi3_e
     # CFL-unlimited [1,2,1] de-noiser on VELOCITY — removes the 2Δ grid noise that
     # NON-dissipative (central) momentum generates. The horizontal filter commutes
     # with the C-grid divergence (periodic x,y), so div(H·u)=H(div u)=0 ⇒ divergence-

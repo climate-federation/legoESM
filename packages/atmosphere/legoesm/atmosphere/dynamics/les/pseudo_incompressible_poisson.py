@@ -70,28 +70,55 @@ def _face_coeff_z(c):
     return 0.5 * (c[..., :-1] + c[..., 1:])
 
 
+def _scaled_face_coeffs(c, dx, dy, dz, cp=constants.c_pd, *, dtype=None):
+    """Precompute ``cp * C_face / d^2`` along x, y, and interior z faces."""
+    dt = (jnp.result_type(c, dx, dy, dz, cp) if dtype is None
+          else jnp.result_type(dtype, c, dx, dy, dz, cp))
+    c_t = jnp.asarray(c, dtype=dt)
+    cp_t = jnp.asarray(cp, dtype=dt)
+    dx_t = jnp.asarray(dx, dtype=dt)
+    dy_t = jnp.asarray(dy, dtype=dt)
+    dz_t = jnp.asarray(dz, dtype=dt)
+    cx_dx2 = (cp_t / (dx_t ** 2)) * _face_coeff_x(c_t)
+    cy_dy2 = (cp_t / (dy_t ** 2)) * _face_coeff_y(c_t)
+    cz_dz2 = (cp_t / (dz_t ** 2)) * _face_coeff_z(c_t)
+    return cx_dx2, cy_dy2, cz_dz2
+
+
+def _laplace_pi_from_coeffs(pi, cx_dx2, cy_dy2, cz_dz2):
+    """Apply ``Cp · ∇·(C ∇π')`` using precomputed scaled face coefficients."""
+    # x, y: periodic fluxes; z: zero-flux walls (interior faces padded with 0)
+    fx = cx_dx2 * (jnp.roll(pi, -1, axis=_AX) - pi)
+    fy = cy_dy2 * (jnp.roll(pi, -1, axis=_AY) - pi)
+    fz = jnp.pad(
+        cz_dz2 * (pi[..., 1:] - pi[..., :-1]), [(0, 0), (0, 0), (1, 1)],
+    )
+    return (
+        (fx - jnp.roll(fx, 1, axis=_AX))
+        + (fy - jnp.roll(fy, 1, axis=_AY))
+        + (fz[..., 1:] - fz[..., :-1])
+    )
+
+
+def _poisson_diag_from_coeffs(cx_dx2, cy_dy2, cz_dz2):
+    """Compute diagonal of :func:`_laplace_pi_from_coeffs` from precomputed faces."""
+    cz_full = jnp.pad(cz_dz2, [(0, 0), (0, 0), (1, 1)])      # 0 at the two walls
+    return -(
+        (cx_dx2 + jnp.roll(cx_dx2, 1, axis=_AX))
+        + (cy_dy2 + jnp.roll(cy_dy2, 1, axis=_AY))
+        + (cz_full[..., 1:] + cz_full[..., :-1])
+    )
+
+
 def laplace_pi(pi, c, dx, dy, dz, cp=constants.c_pd):
     """Matrix-free LHS ``Cp · ∇·( C ∇π' )`` (negative-definite), 7-point C-grid stencil.
 
     Periodic in x, y (``jnp.roll`` neighbours); homogeneous-Neumann (zero-flux) walls in
     z. ``pi`` and ``c`` are ``(ny, nx, nz)`` with no ghosts. Returns ``(ny, nx, nz)``.
     """
-    # x: flux F^x_{i+½} = C_{i+½}·(π_{i+1} − π_i)/Δx ; ∂_x F at centre = (F_{i+½}−F_{i−½})/Δx
-    cx = _face_coeff_x(c)
-    fx = cx * (jnp.roll(pi, -1, axis=_AX) - pi) / dx
-    lap_x = (fx - jnp.roll(fx, 1, axis=_AX)) / dx
-    # y
-    cy = _face_coeff_y(c)
-    fy = cy * (jnp.roll(pi, -1, axis=_AY) - pi) / dy
-    lap_y = (fy - jnp.roll(fy, 1, axis=_AY)) / dy
-    # z with zero-flux walls: interior faces only; wall faces contribute 0.
-    cz = _face_coeff_z(c)                                   # (ny, nx, nz-1)
-    fz_int = cz * (pi[..., 1:] - pi[..., :-1]) / dz          # interior k+½ faces
-    # Pad a zero flux at the bottom (below k=0) and top (above k=nz-1) walls, then
-    # difference: lap_z[k] = (F_{k+½} − F_{k−½})/Δz with F_wall = 0.
-    fz = jnp.pad(fz_int, [(0, 0), (0, 0), (1, 1)])          # (ny, nx, nz+1)
-    lap_z = (fz[..., 1:] - fz[..., :-1]) / dz
-    return cp * (lap_x + lap_y + lap_z)
+    return _laplace_pi_from_coeffs(
+        pi, *_scaled_face_coeffs(c, dx, dy, dz, cp=cp, dtype=pi.dtype),
+    )
 
 
 def poisson_diag(c, dx, dy, dz, cp=constants.c_pd):
@@ -106,18 +133,7 @@ def poisson_diag(c, dx, dy, dz, cp=constants.c_pd):
     ``1/diag`` Jacobi factor loses accuracy under float32 cancellation and weakens the
     preconditioner.
     """
-    cx_p = _face_coeff_x(c)                                  # C_{i+½}
-    cx_m = jnp.roll(cx_p, 1, axis=_AX)                       # C_{i−½}
-    cy_p = _face_coeff_y(c)
-    cy_m = jnp.roll(cy_p, 1, axis=_AY)
-    cz_int = _face_coeff_z(c)                                # interior k+½ (nz-1)
-    cz_full = jnp.pad(cz_int, [(0, 0), (0, 0), (1, 1)])      # 0 at the two walls
-    cz_p = cz_full[..., 1:]                                  # C_{k+½}, 0 at top wall
-    cz_m = cz_full[..., :-1]                                 # C_{k−½}, 0 at bottom wall
-    diag = -((cx_p + cx_m) / dx ** 2
-             + (cy_p + cy_m) / dy ** 2
-             + (cz_p + cz_m) / dz ** 2)
-    return cp * diag
+    return _poisson_diag_from_coeffs(*_scaled_face_coeffs(c, dx, dy, dz, cp=cp))
 
 
 def _zero_mean(f):
@@ -135,13 +151,19 @@ def solve_pressure(rhs, c, dx, dy, dz, x0=None, cp=constants.c_pd,
     baseline (used by the test that proves the Jacobi speedup).
     """
     rhs_c = _zero_mean(rhs)
+    # Precompute loop-invariant face-averaged coefficients once before the
+    # Krylov solve instead of recomputing them on every BiCGSTAB matvec.
+    solve_dt = rhs_c.dtype if x0 is None else jnp.result_type(rhs_c, x0)
+    cx_dx2, cy_dy2, cz_dz2 = _scaled_face_coeffs(
+        c, dx, dy, dz, cp=cp, dtype=solve_dt,
+    )
 
     def A(p):
-        return laplace_pi(p, c, dx, dy, dz, cp=cp)
+        return _laplace_pi_from_coeffs(p, cx_dx2, cy_dy2, cz_dz2)
 
     M = None
     if precondition:
-        inv_diag = 1.0 / poisson_diag(c, dx, dy, dz, cp=cp)
+        inv_diag = 1.0 / _poisson_diag_from_coeffs(cx_dx2, cy_dy2, cz_dz2)
 
         def M(r):                                           # Jacobi: M⁻¹ r = r/diag
             return inv_diag * r

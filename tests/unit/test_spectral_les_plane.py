@@ -162,9 +162,12 @@ def test_shared_gradients_match_pre_change_golden(name):
 
 
 def test_rhs_transform_count_with_shared_gradients():
-    """One LASD + 3/2-dealiased rhs call: velocity gradients 3 fwd + 6 inv
-    (were 18 + 18), dealias 9 pads/truncates, LASD 21 + 42, SGS divergence
-    6 + 3 -> 39 forward + 60 inverse."""
+    """One LASD + 3/2-dealiased rhs call: shared gradients + batched FFTs.
+
+    CPU batches grad_h/div_h (36 fwd + 57 inv, down from 39 + 60); non-CPU
+    backends also batch horizontal_velocity_gradients, advection 3/2 pad/trunc,
+    and sgs_and_wall stress divergence (25 fwd + 46 inv).
+    """
     from jax.extend.core import jaxprs_in_params
 
     def count(j):
@@ -180,7 +183,8 @@ def test_rhs_transform_count_with_shared_gradients():
     g = _grid_cfg(smagorinsky_dynamic=True)
     u, v, w = _rand_uvw(g)
     jx = jax.make_jaxpr(lambda u, v, w: sl.rhs(u, v, w, g, (3.0, 0.0), 1e-4))(u, v, w)
-    assert count(jx.jaxpr) == [39, 60]
+    expected = [36, 57] if jax.default_backend() == "cpu" else [25, 46]
+    assert count(jx.jaxpr) == expected
 
 
 def test_rotational_advection_conserves_energy():

@@ -76,7 +76,7 @@ def _face_values_y(phi, scheme):
     return weno5_z(stencil)
 
 
-def _upwind_flux_h(phi, vel, axis, dx, scheme, vel_at_faces=False):
+def _upwind_flux_h(phi, vel, axis, dx, scheme, vel_at_faces=False, *, vface=None):
     """Conservative horizontal flux divergence ``∂(vel·phi)/∂axis`` (periodic).
 
     ``phi`` is cell-centred. ``vel`` is the advecting velocity: COLLOCATED at centres
@@ -84,7 +84,8 @@ def _upwind_flux_h(phi, vel, axis, dx, scheme, vel_at_faces=False):
     (``vel_at_faces=True``, the C-grid case — ``vel[...,i]`` is the velocity at face
     i+½). The upwind reconstruction side is chosen by the sign of the face velocity.
     """
-    vface = vel if vel_at_faces else 0.5 * (vel + jnp.roll(vel, -1, axis=axis))
+    if vface is None:
+        vface = vel if vel_at_faces else 0.5 * (vel + jnp.roll(vel, -1, axis=axis))
     if scheme == "central":
         # 2nd-order central i+½ interpolation — NON-dissipative (no upwind pick).
         phi_face = 0.5 * (phi + jnp.roll(phi, -1, axis=axis))
@@ -155,7 +156,8 @@ def divergence_centre(u, v, w, dx, dy, dz, vel_at_faces=False):
     return du + dv + dw
 
 
-def advect_scalar(phi, u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False):
+def advect_scalar(phi, u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False,
+                  *, div_u=None, u_face=None, v_face=None):
     """Advective tendency ``−u·∇φ`` in flow-divergence-corrected flux form.
 
     ``φ`` centres ``(ny,nx,nz)``; ``w`` faces ``(ny,nx,nz+1)``. ``u, v`` are centred
@@ -165,14 +167,16 @@ def advect_scalar(phi, u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False):
     """
     if scheme not in _SCHEMES:
         raise ValueError(f"scheme must be one of {_SCHEMES}, got {scheme!r}.")
-    flux_div = (_upwind_flux_h(phi, u, _AX, dx, scheme, vel_at_faces)
-                + _upwind_flux_h(phi, v, _AY, dy, scheme, vel_at_faces)
+    flux_div = (_upwind_flux_h(phi, u, _AX, dx, scheme, vel_at_faces, vface=u_face)
+                + _upwind_flux_h(phi, v, _AY, dy, scheme, vel_at_faces, vface=v_face)
                 + _flux_div_z(phi, w, dz, scheme))
-    div_u = divergence_centre(u, v, w, dx, dy, dz, vel_at_faces)
+    if div_u is None:
+        div_u = divergence_centre(u, v, w, dx, dy, dz, vel_at_faces)
     return -flux_div + phi * div_u
 
 
-def advect_momentum(u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False):
+def advect_momentum(u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False,
+                    *, div_u=None, u_face=None, v_face=None):
     """Advective tendencies ``(−u·∇u, −u·∇v, −u·∇w)`` for the velocities.
 
     Each velocity component is advected component-wise as a scalar by ``(u, v, w)``
@@ -184,9 +188,18 @@ def advect_momentum(u, v, w, dx, dy, dz, scheme="weno5", vel_at_faces=False):
     constraint is enforced exactly by the pressure projection regardless of the
     advection form.)
     """
-    au = advect_scalar(u, u, v, w, dx, dy, dz, scheme, vel_at_faces)
-    av = advect_scalar(v, u, v, w, dx, dy, dz, scheme, vel_at_faces)
-    aw_c = advect_scalar(_face_to_centre_z(w), u, v, w, dx, dy, dz, scheme, vel_at_faces)
+    if div_u is None:
+        div_u = divergence_centre(u, v, w, dx, dy, dz, vel_at_faces)
+    if u_face is None:
+        u_face = u if vel_at_faces else 0.5 * (u + jnp.roll(u, -1, axis=_AX))
+    if v_face is None:
+        v_face = v if vel_at_faces else 0.5 * (v + jnp.roll(v, -1, axis=_AY))
+    au = advect_scalar(u, u, v, w, dx, dy, dz, scheme, vel_at_faces,
+                       div_u=div_u, u_face=u_face, v_face=v_face)
+    av = advect_scalar(v, u, v, w, dx, dy, dz, scheme, vel_at_faces,
+                       div_u=div_u, u_face=u_face, v_face=v_face)
+    aw_c = advect_scalar(_face_to_centre_z(w), u, v, w, dx, dy, dz, scheme, vel_at_faces,
+                         div_u=div_u, u_face=u_face, v_face=v_face)
     aw = _centre_to_face_z(aw_c)
     return au, av, aw
 
