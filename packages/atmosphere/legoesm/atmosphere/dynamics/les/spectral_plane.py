@@ -63,6 +63,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import jax
+import jax.numpy as jnp
 
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     CompressibleEulerConfig,
@@ -172,12 +173,32 @@ class SpectralPlaneCompressibleEulerModel:
         phys_state_new = self._fd_model.step(
             phys_state, dt=dt, physics_fn=physics_fn,
         )
+        use_hd = self.spectral_config.use_spectral_hyperdiff
+        use_da = self.spectral_config.apply_dealias
+        can_fuse = (
+            type(self).to_spectral is _ORIG_TO_SPECTRAL
+            and type(self)._apply_spectral_hyperdiff is _ORIG_APPLY_SPECTRAL_HYPERDIFF
+            and type(self)._apply_dealias is _ORIG_APPLY_DEALIAS
+            and "to_spectral" not in self.__dict__
+            and "_apply_spectral_hyperdiff" not in self.__dict__
+            and "_apply_dealias" not in self.__dict__
+        )
+        if can_fuse and (use_hd or use_da):
+            axis = self._axis
+            factor = None
+            if use_hd and use_da and axis.dealias_mask is not None:
+                K = self.spectral_config.spectral_hyperdiff_coeff
+                factor = axis.dealias_mask / (1.0 + dt * K * (axis.k2 ** 2))
+            elif use_hd:
+                K = self.spectral_config.spectral_hyperdiff_coeff
+                factor = 1.0 / (1.0 + dt * K * (axis.k2 ** 2))
+            elif use_da and axis.dealias_mask is not None:
+                factor = axis.dealias_mask
+            return self._to_spectral_filtered(phys_state_new, factor)
         spec_state_new = self.to_spectral(phys_state_new)
-        if self.spectral_config.use_spectral_hyperdiff:
-            spec_state_new = self._apply_spectral_hyperdiff(
-                spec_state_new, dt,
-            )
-        if self.spectral_config.apply_dealias:
+        if use_hd:
+            spec_state_new = self._apply_spectral_hyperdiff(spec_state_new, dt)
+        if use_da:
             spec_state_new = self._apply_dealias(spec_state_new)
         return spec_state_new
 
@@ -198,17 +219,36 @@ class SpectralPlaneCompressibleEulerModel:
     def to_physical(
         self, state: SpectralPlanePhysicsState,
     ) -> PlaneNonHydrostaticState:
-        """Spectral → physical state (rfft2 inverse over horizontal axes)."""
+        """Spectral → physical state (batched rfft2 inverse over horizontal axes)."""
         nx = self.grid.nx
         ny = self.grid.ny
-        u = to_phys(state.u_hat.data, nx, ny)
-        v = to_phys(state.v_hat.data, nx, ny)
-        w = to_phys(state.w_hat.data, nx, ny)
-        theta_p = to_phys(state.theta_prime_hat.data, nx, ny)
-        rho_p = to_phys(state.rho_prime_hat.data, nx, ny)
-        # Tracers carry a trailing tracer axis after the vertical;
-        # the FFT axes are still (0, 1) = (y, x), unchanged.
-        tracers = to_phys(state.tracers_hat.data, nx, ny)
+        uh = state.u_hat.data
+        vh = state.v_hat.data
+        wh = state.w_hat.data
+        th = state.theta_prime_hat.data
+        rh = state.rho_prime_hat.data
+        trh = state.tracers_hat.data
+        if uh.dtype == vh.dtype == wh.dtype == th.dtype == rh.dtype == trh.dtype:
+            nz = uh.shape[-1]
+            nzw = wh.shape[-1]
+            n_tr = trh.shape[-1]
+            trh_flat = trh.reshape(trh.shape[0], trh.shape[1], nz * n_tr)
+            packed_hat = jnp.concatenate([uh, vh, wh, th, rh, trh_flat], axis=-1)
+            packed = to_phys(packed_hat, nx, ny)
+            c1, c2, c3, c4, c5 = nz, 2 * nz, 2 * nz + nzw, 3 * nz + nzw, 4 * nz + nzw
+            u = packed[..., :c1]
+            v = packed[..., c1:c2]
+            w = packed[..., c2:c3]
+            theta_p = packed[..., c3:c4]
+            rho_p = packed[..., c4:c5]
+            tracers = packed[..., c5:].reshape(ny, nx, nz, n_tr)
+        else:
+            u = to_phys(uh, nx, ny)
+            v = to_phys(vh, nx, ny)
+            w = to_phys(wh, nx, ny)
+            theta_p = to_phys(th, nx, ny)
+            rho_p = to_phys(rh, nx, ny)
+            tracers = to_phys(trh, nx, ny)
         return PlaneNonHydrostaticState(
             u=Field(data=u, name="u", dims=("y", "x", "z"), units="m/s",
                     staggering="edge"),
@@ -232,16 +272,44 @@ class SpectralPlaneCompressibleEulerModel:
             ),
         )
 
-    def to_spectral(
-        self, state: PlaneNonHydrostaticState,
+    def _to_spectral_filtered(
+        self, state: PlaneNonHydrostaticState, factor: jax.Array | None,
     ) -> SpectralPlanePhysicsState:
-        """Physical → spectral state (rfft2 forward over horizontal axes)."""
-        u_hat = to_spec(state.u.data)
-        v_hat = to_spec(state.v.data)
-        w_hat = to_spec(state.w.data)
-        theta_p_hat = to_spec(state.theta_prime.data)
-        rho_p_hat = to_spec(state.rho_prime.data)
-        tracers_hat = to_spec(state.tracers.data)
+        """Batched physical → spectral with optional fused spectral multiplier."""
+        u = state.u.data
+        v = state.v.data
+        w = state.w.data
+        th = state.theta_prime.data
+        rh = state.rho_prime.data
+        tr = state.tracers.data
+        if u.dtype == v.dtype == w.dtype == th.dtype == rh.dtype == tr.dtype:
+            ny, nx, nz = u.shape
+            nzw = w.shape[-1]
+            n_tr = tr.shape[-1]
+            tr_flat = tr.reshape(ny, nx, nz * n_tr)
+            packed_hat = to_spec(jnp.concatenate([u, v, w, th, rh, tr_flat], axis=-1))
+            if factor is not None:
+                packed_hat = packed_hat * factor[..., None]
+            ny_h, nx_r = packed_hat.shape[:2]
+            c1, c2, c3, c4, c5 = nz, 2 * nz, 2 * nz + nzw, 3 * nz + nzw, 4 * nz + nzw
+            u_hat = packed_hat[..., :c1]
+            v_hat = packed_hat[..., c1:c2]
+            w_hat = packed_hat[..., c2:c3]
+            theta_p_hat = packed_hat[..., c3:c4]
+            rho_p_hat = packed_hat[..., c4:c5]
+            tracers_hat = packed_hat[..., c5:].reshape(ny_h, nx_r, nz, n_tr)
+        else:
+            def _xf(arr):
+                h = to_spec(arr)
+                if factor is None:
+                    return h
+                return h * factor.reshape(factor.shape + (1,) * (h.ndim - factor.ndim))
+            u_hat = _xf(u)
+            v_hat = _xf(v)
+            w_hat = _xf(w)
+            theta_p_hat = _xf(th)
+            rho_p_hat = _xf(rh)
+            tracers_hat = _xf(tr)
         return SpectralPlanePhysicsState(
             u_hat=Field(
                 data=u_hat, name="u_hat",
@@ -272,6 +340,12 @@ class SpectralPlaneCompressibleEulerModel:
                 staggering="spectral",
             ),
         )
+
+    def to_spectral(
+        self, state: PlaneNonHydrostaticState,
+    ) -> SpectralPlanePhysicsState:
+        """Physical → spectral state (batched rfft2 forward over horizontal axes)."""
+        return self._to_spectral_filtered(state, None)
 
     # ------------------------------------------------------------------
     # Spectral hyperdiff + dealias
@@ -353,6 +427,13 @@ class SpectralPlaneCompressibleEulerModel:
                 data=apply_dealias(state.tracers_hat.data, axis),
             ),
         )
+
+
+_ORIG_TO_SPECTRAL = SpectralPlaneCompressibleEulerModel.to_spectral
+_ORIG_APPLY_SPECTRAL_HYPERDIFF = (
+    SpectralPlaneCompressibleEulerModel._apply_spectral_hyperdiff
+)
+_ORIG_APPLY_DEALIAS = SpectralPlaneCompressibleEulerModel._apply_dealias
 
 
 # --------------------------------------------------------------------- #

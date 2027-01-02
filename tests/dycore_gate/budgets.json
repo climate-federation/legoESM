@@ -385,7 +385,7 @@
     "mass_rel_max": 2.046007817962294e-15,
     "energy_rel_max": 3.034494967008945e-15,
     "solver": "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-    "variant": "20x4x20 cfg=b5cc94a0d4"
+    "variant": "20x4x20 cfg=6adb63553a"
    },
    "note": "exact dry total energy; warm bubble at rest; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
@@ -406,7 +406,7 @@
     "mass_rel_max": 1.7312373844296334e-15,
     "energy_rel_max": 1.512185566587631e-10,
     "solver": "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
-    "variant": "20x4x20 cfg=a925e302a6"
+    "variant": "20x4x20 cfg=ce237b47b5"
    },
    "note": "exact dry total energy; warm bubble at rest; limit = 1.25 x the largest drift over the run (fp64, fixers off, two Pythons on the CPU, 2026-12-27), rounded up to 2 significant digits, floor 1e-13 (round-off); may only decrease"
   },
