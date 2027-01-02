@@ -162,7 +162,7 @@ FROZEN_WRAPPER_SOURCE = {
     # dry core delegation and dry arithmetic unchanged (reviewed source diff).
     # Main merge: separate cache entries for step and bundle calls sharing a callback.
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
-        "bf5842f94d8a1561",
+        "13e163217b1bd822",
     # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
     # core's step, then one column-physics evaluation applied through the
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own

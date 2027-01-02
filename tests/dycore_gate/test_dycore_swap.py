@@ -9,6 +9,10 @@ fails inside the first step).
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -18,6 +22,7 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
     hydrostatic_to_facewind,
 )
 
+from scripts.matrix.conservation_probes import fp64_share
 from tests.dycore_gate.registry import DRIVER_ROWS, EXEMPT, REGISTRY
 from tests.dycore_gate.test_factory_products import deck_config, product_failures
 from tests.dycore_gate.test_moist_buoyancy import DRIVER_SETUP_REFUSED
@@ -41,6 +46,14 @@ FP64_IN_FP32 = {
 STILL = {".phis[<flat index 0>]", ".phis_hat[<flat index 0>]", "['omga']",
          "['nh']['zs']", "['nh']['ws']", "['nh']['ws3']",
          (("hydrostatic", "fv3_duo", "cubed_sphere"), "['state']['w']")}
+
+
+def _fp64_fields(row, precision):
+    """The fields ``row`` returns in fp64 on purpose in an fp32 or mixed run:
+    in mixed the MPAS core keeps its surface pressure in fp64 too (#1675)."""
+    if precision == "mixed" and row[1] == "mpas":
+        return {".p_s[<flat index 0>]"}
+    return FP64_IN_FP32.get(row, ())
 
 
 def _leaves(state):
@@ -107,7 +120,8 @@ def _not_run(d, row, monkeypatch, kind, first, alone):
             continue
         # what a core returns in fp64 on purpose the loop's fp32 carry rounds
         allowed = {first[n].dtype} | ({jnp.dtype(jnp.float64)} if n in
-                                      FP64_IN_FP32.get(row, ()) else set())
+                                      _fp64_fields(row, d.config.precision)
+                                      else set())
         if x.dtype not in allowed:
             errs.append(f"{n}: {first[n].dtype} became {x.dtype}")
         if not np.all(np.isfinite(x)):
@@ -153,7 +167,7 @@ def _driver(row, precision, tmp_path, request):
                        output_dir=str(tmp_path))
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
 @pytest.mark.parametrize("row", ROWS, ids="-".join)
 def test_driver_runs_the_core_the_deck_names(row, precision, tmp_path, request,
                                              monkeypatch):
@@ -169,12 +183,17 @@ def test_driver_runs_the_core_the_deck_names(row, precision, tmp_path, request,
     state = _start(d, row)
     first = _host(state)
     run = {"fp64": (jnp.float64, jnp.complex128),
-           "fp32": (jnp.float32, jnp.complex64)}[precision]
+           "fp32": (jnp.float32, jnp.complex64),
+           "mixed": ((jnp.float64, jnp.complex128) if row[2] == "gaussian"
+                     else (jnp.float32, jnp.complex64))}[precision]
     assert not [k for k, x in first.items()
                 if jnp.issubdtype(x.dtype, jnp.inexact) and x.dtype not in run]
     # the step returns the state it was given: same tree, shapes and dtypes
-    want = _schema(state, FP64_IN_FP32.get(row, ()))
+    want = _schema(state, _fp64_fields(row, precision))
     dt = float(d.config.dycore.dt)      # the CFL check may have halved it
+    if precision == "mixed" and row[2] == "latlon":
+        # its trace holds no rounding that a GPU would skip (refused here)
+        fp64_share(lambda s: type(core).step(core, s, dt), state)
     for k in range(1, 1 + round(2 * float(deck_config(row).dycore.dt) / dt)):
         state = type(core).step(core, state, dt)
         got = _host(state)
@@ -248,6 +267,45 @@ def test_planted_driver_loop_faults(fault, expect, tmp_path, request, monkeypatc
     errs = _not_run(d, row, monkeypatch, kind, first, _host(alone))
     assert bool(errs) == bool(fault) and (
         not fault or any(expect in e for e in errs)), errs
+
+
+#: run in a process of its own, started with x64 off as a user starts it
+_FRESH = """
+import sys, tempfile
+import jax
+from legoesm.driver.model_driver import ModelDriver
+from tests.dycore_gate.test_factory_products import deck_config
+row, precision, column = tuple(sys.argv[1].split(",")), sys.argv[2], sys.argv[3] == "1"
+cfg = deck_config(row, "kessler" if column else "none")._replace(precision=precision)
+if column:
+    cfg = cfg._replace(dycore=cfg.dycore._replace(column_lane=True),
+                       grid=cfg.grid._replace(nlev=10))
+with tempfile.TemporaryDirectory() as out:
+    d = ModelDriver(cfg._replace(days=2 * cfg.dycore.dt / 86400.0), output_dir=out)
+    d.setup()
+    print("RESULT", d.run(), bool(jax.config.jax_enable_x64), ",".join(sorted(
+        {str(x.dtype) for x in jax.tree.leaves(d.state) if x.dtype.kind in "fc"})))
+"""
+
+
+@pytest.mark.parametrize("row,precision,column,x64,dtypes", [
+    (("hydrostatic", "mpas", "mpas"), "fp32", False, False, "float32"),
+    (("hydrostatic", "spectral", "gaussian"), "fp32", False, True, "complex64"),
+    (("hydrostatic", "fv3_duo", "cubed_sphere"), "fp32", True, False, "float32"),
+    (("hydrostatic", "fv3_duo", "cubed_sphere"), "mixed", True, True, "float32"),
+], ids=["mpas", "spectral", "duo-physics-fp32", "duo-physics-mixed"])
+def test_driver_sets_x64_itself(row, precision, column, x64, dtypes):
+    """Every other test here has x64 on.  A user sets ``precision`` and nothing
+    else: the driver turns x64 on where the run needs it (the Legendre tables,
+    the fp64 sums of mixed) and the state keeps the precision asked for."""
+    env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
+    env["PYTHONPATH"] = os.pathsep.join([os.getcwd(), *sys.path])
+    out = subprocess.run([sys.executable, "-c", _FRESH, ",".join(row), precision,
+                          str(int(column))], env=env, capture_output=True,
+                         text=True, timeout=600)
+    got = [x for x in out.stdout.splitlines() if x.startswith("RESULT")]
+    assert out.returncode == 0 and got == [
+        f"RESULT COMPLETED {x64} {dtypes}"], out.stderr[-2000:]
 
 
 def test_every_core_runs_by_name_in_both_precisions():

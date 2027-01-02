@@ -414,7 +414,7 @@ class FV3DuoColumnModel:
             a[:, ci, ci], (self.mesh.nCells,) + a.shape[3:]),
             self._col_sharding)
         fld = lambda a, nm, un: Field(data=a, name=nm, units=un)  # noqa: E731
-        q = faces["q"]
+        q, dtype = faces["q"], faces["state"]["pt"].dtype
         if len(q) < len(self.tracer_names):
             raise ValueError(
                 f"FV3DuoColumnModel: {len(self.tracer_names)} tracer names "
@@ -425,10 +425,11 @@ class FV3DuoColumnModel:
                                                  else "kg/kg"))
                    for i, nm in enumerate(self.tracer_names)}
         state = FV3DuoColumnState(
-            u=fld(cols(ua6), "u", "m/s"), v=fld(cols(va6), "v", "m/s"),
+            u=fld(cols(ua6).astype(dtype), "u", "m/s"),
+            v=fld(cols(va6).astype(dtype), "v", "m/s"),
             T=fld(cols(faces["state"]["pt"]), "T", "K"),
             p_s=fld(cols(faces["press"]["ps"]), "p_s", "Pa"),
-            phis=fld(jnp.asarray(self._phis), "phis", "m^2/s^2"),
+            phis=fld(jnp.asarray(self._phis, dtype), "phis", "m^2/s^2"),
             tracers=tracers, native=bundle)
         return state, view, faces
 

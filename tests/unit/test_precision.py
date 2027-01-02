@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core import precision
 from legoesm.core.precision import (
     PrecisionPolicy,
     set_policy,
@@ -920,6 +921,24 @@ def test_round_to_measures_its_own_rounding(wide):
             assert (rest == tiny * jnp.array([0, 1, 1])).all()
             g = jax.grad(lambda x: round_to(x, narrow).sum().astype(wide))(x)
             assert (g == 1.0).all()
+
+
+@pytest.mark.parametrize("narrow", [
+    lambda x: precision.finalize_to_storage({"T": x})["T"],
+    lambda x: precision.cast_pytree(x, None, "compute", allow_downcast=True),
+], ids=["finalize_to_storage", "cast_pytree"])
+def test_mixed_narrowing_rounds_for_certain(narrow, monkeypatch):
+    """A GPU may skip a plain fp64 -> fp32 cast that is widened again, and a
+    rest measured after it is zero."""
+    monkeypatch.setattr(precision, "resolve_dtype", lambda module, role:
+                        jnp.float64 if role == "accumulate" else jnp.float32)
+    with jax.enable_x64(True):
+        x = jnp.array([1.0 + 2.0**-25], jnp.float64)
+
+        def rest(x):
+            return x - narrow(x).astype(x.dtype)
+        assert "reduce_precision" in str(jax.make_jaxpr(rest)(x))
+        assert jax.jit(rest)(x)[0] == 2.0**-25
 
 
 def test_divide_has_no_fp32_bias_on_any_device():
