@@ -375,3 +375,32 @@ def test_probe_terms_add_up_and_the_figure_draws():
            "sst_final": lon, "ts_day": np.arange(3.0),
            **{f"ts_{k}": np.arange(3.0) for k, _ in BARS}}
     assert len(make_figure(run, {**run, "sst_final": lat}, "synthetic").axes) == 6
+
+
+def test_ice_part_survives_when_sublimation_and_condensation_cancel():
+    """Ice loses what the water beside it gains: no net vapour, but L_f is owed."""
+    from legoesm.thermo import (
+        frozen_evaporation, latent_heat_sublimation, latent_heat_vaporization)
+    T = jnp.asarray(constants.T_freeze)
+    E = 1e-5
+    lh = (latent_heat_sublimation(T) - latent_heat_vaporization(T)) * E
+    np.testing.assert_allclose(frozen_evaporation(lh, 0.0 * E, T), E, rtol=1e-6)
+    # a lake 25 K warmer than assumed is still told as all liquid
+    warm = latent_heat_vaporization(T + 25.0) * E
+    assert float(frozen_evaporation(warm, E, T)) == 0.0
+    # beyond the 40 K allowance only the part outside it counts
+    L_f = latent_heat_sublimation(T) - latent_heat_vaporization(T)
+    slack = (latent_heat_vaporization(T) - latent_heat_vaporization(T + 40.0)) * E / L_f
+    lh = latent_heat_vaporization(T) * E + 2.0 * L_f * E
+    np.testing.assert_allclose(frozen_evaporation(lh, E, T), 2.0 * E - slack, rtol=1e-6)
+
+
+def test_new_checkpoint_without_the_water_heat_is_refused():
+    from legoesm.coupler.coupler import SurfaceHandback
+    from legoesm.driver.model_driver import (
+        surface_handback_from_payload, surface_handback_payload)
+    ck = surface_handback_payload(SurfaceHandback(*(
+        np.full(3, 0.1) for _ in SurfaceHandback._fields)))
+    del ck["cpl_win_hb_water_heat"]
+    with pytest.raises(ValueError, match="water_heat"):
+        surface_handback_from_payload(ck)

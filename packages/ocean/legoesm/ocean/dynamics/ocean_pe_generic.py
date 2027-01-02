@@ -147,11 +147,13 @@ def baroclinic_split(vel: Faces, h_face: Faces, face_masks_2d: Faces,
 def thickness_weighted_laplacian(q: jax.Array, grid_ops: Any, h_face: Faces,
                                  face_masks: Faces, h: jax.Array,
                                  cell_mask: jax.Array) -> jax.Array:
-    """``mask_cell div(h_face mask_face grad q) / max(h, floor)`` for ``q`` of
-    shape ``(*cells, ncol)``; ``sum(area h L(q))`` telescopes to zero."""
+    """``mask_cell div(h_face mask_face grad q) / h`` for ``q`` of shape
+    ``(*cells, ncol)``, zero where ``h <= 0``.  ``sum(area h L(q))`` telescopes to
+    zero for any positive ``h``, provided no open face touches a cell of none."""
     grad = _as_tuple(grid_ops.gradient(q))
     flux = grid_ops.divergence(*(hf * g * m for hf, g, m in zip(h_face, grad, face_masks)))
-    return flux / jnp.maximum(h, THICKNESS_FLOOR_M) * cell_mask
+    wet = h > 0.0
+    return jnp.where(wet, flux / jnp.where(wet, h, 1.0), 0.0) * cell_mask
 
 
 def vertical_diffusion(q: jax.Array, coeff: float, dz_ref: jax.Array,

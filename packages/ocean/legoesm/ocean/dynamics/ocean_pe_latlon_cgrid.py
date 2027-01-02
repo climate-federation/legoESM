@@ -2395,8 +2395,7 @@ def _bc_ke_and_pressure_gradients(
         # physical thickness ``dz_ref·H_bathy/H_max`` (= ``compute_layer_thickness``
         # at η=0, matching the η=0 reference the rest of the baroclinic path
         # uses) and difference at a common physical depth — which vanishes at
-        # rest for a horizontally-uniform-in-z stratification.  All z-star cells
-        # are active (no below-seafloor cells).
+        # rest for a horizontally-uniform-in-z stratification.
         if getattr(config, "pgf_scheme", "adcroft") == "nemo_sco":
             # The hpg_sco transcription is defined on the masked/partial-cell
             # staircase (r3t = η/ht_0 with ht_0 the staircase depth, gdept_z0
@@ -2424,7 +2423,7 @@ def _bc_ke_and_pressure_gradients(
             h_zstar = compute_layer_thickness(
                 jnp.zeros_like(eta_safe), H_bathy, z_coord,
             )
-            is_active_zstar = jnp.ones(rho_prime.shape, dtype=bool)
+            is_active_zstar = h_zstar > 0.0     # a column of no depth has no slopes
             # ``bottom_slope_2nd_order=True``: z-star divides the column into N
             # compressed cells, so over a tall seamount the bottom cells become
             # very thin and the ONE-SIDED bottom harmonic slope's O(Δz) curvature

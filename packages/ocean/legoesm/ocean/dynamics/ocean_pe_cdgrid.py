@@ -76,7 +76,6 @@ from legoesm.ocean.vertical import (
     vertical_advection_ocean as _vertical_advection_ocean,
 )
 from legoesm.ocean.dynamics.barotropic import fill_land_cells
-from legoesm.ocean.dynamics.ocean_pe_generic import THICKNESS_FLOOR_M
 from legoesm.ocean.physics.mixing import laplacian_viscosity_3d, vertical_diffusion
 from legoesm.grids.halo import pad_halo_4d, synchronize_cgrid_fluxes
 
@@ -142,7 +141,7 @@ def _no_flux_tracer_diffusion(q, h_k, wet, n_tracers, K_h, dt, n_sub, cdgrid):
     """
     rep = lambda a: jnp.repeat(a, n_tracers, axis=-1)
     t_u, t_v = (rep(a) for a in wet_face_thickness_3d(jnp.where(wet > 0.5, h_k, 0.0)))
-    scale = rep(wet) / jnp.maximum(rep(h_k), THICKNESS_FLOOR_M)
+    scale = rep(jnp.where(h_k > 0.0, wet / jnp.where(h_k > 0.0, h_k, 1.0), 0.0))
 
     len_u = cdgrid.dy_edge_x[..., None]
     len_v = cdgrid.dx_edge_y[..., None]

@@ -218,6 +218,19 @@ def test_tracer_budgets_close(kind, grid, mesh, z_coord):
     assert float(jnp.max(jnp.abs(resid))) <= BUDGET_RTOL * float(jnp.max(jnp.abs(src * area[..., None])))
 
 
+def test_lateral_laplacian_has_no_thickness_floor():
+    """A wet cell thinner than the former 1e-10 m floor keeps the budget."""
+    class Ring:
+        gradient = staticmethod(lambda q: jnp.roll(q, -1, 0) - q)
+        divergence = staticmethod(lambda f: f - jnp.roll(f, 1, 0))
+    h = jnp.array([[1e-12], [2e-12], [3e-12], [0.0]])
+    hf = jnp.minimum(h, jnp.roll(h, -1, 0))
+    q = jnp.array([[1.0], [5.0], [2.0], [7.0]])
+    lap = gen.thickness_weighted_laplacian(q, Ring, (hf,), (jnp.ones_like(hf),), h, jnp.ones_like(h))
+    assert float(jnp.max(jnp.abs(lap))) > 1.0 and float(lap[3, 0]) == 0.0
+    assert abs(float(jnp.sum(h * lap))) <= BUDGET_RTOL * float(jnp.sum(jnp.abs(h * lap)))
+
+
 # Thickness-weighted lateral diffusion (Laplacian + biharmonic) closes heat and
 # salt where h varies (z* with a random eta).  Before the fix the models' form
 # leaked 1.6e-6 (lat-lon) / 5.3e-6 (MPAS) of the gross on these fixtures.

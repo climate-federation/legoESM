@@ -1354,11 +1354,18 @@ def prescribed_land_frozen_fraction(T_sfc, phase_width_K=1.0):
 
 def frozen_evaporation(latent_heat_flux, evaporation, T):
     """Part of ``evaporation`` [kg/m2/s] that left ice, recovered from the latent heat
-    [W/m2] charged with it at the temperature ``T``: ``(LH - L_v(T) E) / L_f(T)``,
-    between none and all of it."""
-    excess = ((latent_heat_flux - latent_heat_vaporization(T) * evaporation)
-              / latent_heat_fusion(T))
-    return jnp.clip(excess, jnp.minimum(evaporation, 0.0), jnp.maximum(evaporation, 0.0))
+    [W/m2] charged with it at the temperature ``T``: ``(LH - L_v(T) E) / L_f(T)``.
+
+    Between none and all of ``evaporation``, unless the excess is more than a
+    40 K error of ``T`` explains: then ice and water exchanged vapour of opposite
+    sign in the cell, and the part beyond that error counts too."""
+    L_f = latent_heat_fusion(T)
+    excess = (latent_heat_flux - latent_heat_vaporization(T) * evaporation) / L_f
+    inside = jnp.clip(excess, jnp.minimum(evaporation, 0.0), jnp.maximum(evaporation, 0.0))
+    slack = jnp.abs((latent_heat_vaporization(T) - latent_heat_vaporization(T + 40.0))
+                    * evaporation) / L_f
+    beyond = excess - inside
+    return inside + jnp.sign(beyond) * jnp.maximum(jnp.abs(beyond) - slack, 0.0)
 
 
 def prescribed_land_latent_heat(T_sfc, phase_width_K=1.0):
