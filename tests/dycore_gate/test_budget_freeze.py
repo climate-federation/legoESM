@@ -41,7 +41,7 @@ FROZEN_LEGACY: dict[str, tuple] = {
         "72x144 cfg=6e739dc004"),
     "sw_cubed_sphere": (1e-13, 9e-07,
         "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
-        "km=1 C24 cfg=24dea9231d"),
+        "km=1 C24 cfg=f8766d587a"),
     "sw_mpas": (1e-13, 2.8e-13,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
         "ico4 cfg=15ad052446"),

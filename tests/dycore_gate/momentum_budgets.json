@@ -72,7 +72,7 @@
   },
   "sw_cubed_sphere.fp32": {
    "deck": {
-    "variant": "km=1 C24 cfg=24dea9231d",
+    "variant": "km=1 C24 cfg=f8766d587a",
     "mass0": 1.205306429829569e+18,
     "energy0": [
      1.5434372955968589e+22
